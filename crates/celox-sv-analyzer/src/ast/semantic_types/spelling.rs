@@ -66,6 +66,7 @@ impl TyTable {
                 Some(modport) => format!("virtual {}.{modport}", self.spell_decl(interface)),
                 None => format!("virtual {}", self.spell_decl(interface)),
             },
+            TyData::UnpackedUnion(decl) => format!("union {}", self.spell_decl(decl)),
             TyData::UnpackedStruct(decl) => format!("struct {}", self.spell_decl(decl)),
             TyData::Array { .. } => self.spell(id),
         }

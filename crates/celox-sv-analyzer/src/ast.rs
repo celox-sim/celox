@@ -629,6 +629,12 @@ impl std::ops::DerefMut for Type {
 }
 
 impl Type {
+    pub(crate) fn is_unpacked_union(&self) -> bool {
+        self.members
+            .first()
+            .is_some_and(|member| member.declaration().is_unpacked_union())
+    }
+
     /// The shape of the type, for a change that keeps its semantic type,
     /// such as a bound replaced by its value: unlike through `DerefMut`, the
     /// type keeps its binding.

@@ -11,6 +11,7 @@ pub(super) fn enter(
     scope: &Option<Arc<PackedDimensions>>,
     root: ExprId,
     permits: &mut chandles::Permits,
+    unions: &mut unpacked_structs::UnionPermits,
     jobs: &mut Vec<Job>,
     values: &mut Vec<Expr>,
     native: &Declarations,
@@ -21,6 +22,30 @@ pub(super) fn enter(
     // The one check of every value the binder reads: a chandle
     // is only where 6.14 allows one.
     let permitted = permits.check(session, id, target.as_deref(), tree, native, dimensions)?;
+    if session.types.has_unpacked_union {
+        check_union_target(target.as_deref(), id, native, tree, session, dimensions)?;
+        let permitted_union =
+            unions.check(session, id, target.as_deref(), tree, native, dimensions)?;
+        match &native.expression(id).kind {
+            ExprKind::Group(inner) | ExprKind::MinTypMax { typical: inner, .. } => {
+                unions.grant_if(permitted_union, *inner)
+            }
+            ExprKind::Binary {
+                operator,
+                left,
+                right,
+            } => unions.binary(operator, *left, *right),
+            ExprKind::Conditional {
+                then_expression,
+                else_expression,
+                ..
+            } => {
+                unions.grant_if(permitted_union, *then_expression);
+                unions.grant_if(permitted_union, *else_expression);
+            }
+            _ => {}
+        }
+    }
     if let Some(value) = dimensions.effect_values.get(&id) {
         values.push(value.clone());
         return Ok(());

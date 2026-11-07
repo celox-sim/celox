@@ -21,6 +21,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unions::unpacked_overlay at 237:25: assert_eq wide: expected 0x85, got 0x5",
+      "expectation": "Simulation",
+      "name": "unions::unpacked_overlay",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:25:53: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:26:59: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:27:53: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:28:59: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:29:53: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:30:59: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:31:53: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:32:59: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:33:53: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:34:59: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:35:53: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:36:59: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:37:53: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:38:59: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:39:53: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:40:59: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:41:53: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)\nVdut___024root__0.cpp:42:59: error: no match for ‘operator[]’ (operand types are ‘Vdut_celox_suite_tb__DOT__dut__DOT__wide_t__union__0’ and ‘unsigned int’)",
+      "expectation": "Simulation",
+      "name": "unions::unpacked_whole_values",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

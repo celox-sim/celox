@@ -953,6 +953,17 @@ pub(in crate::ast) fn lower_subroutine(
             "unpacked structure array members in subroutine interfaces",
         ));
     }
+    if class.is_some()
+        && return_type
+            .as_ref()
+            .into_iter()
+            .chain(params.iter().map(|(_, _, ty, _)| ty))
+            .any(|ty| ty.is_unpacked_union())
+    {
+        return Err(unsupported(
+            "unpacked union in the interface of a class method",
+        ));
+    }
     // An event control could not tell a call of such a function from a
     // value (IEEE 1800-2023 15.5).
     if return_type
@@ -1097,9 +1108,10 @@ pub(in crate::ast) fn lower_subroutine(
                             || format!("default of `{formal}`"),
                         )?;
                     }
-                    // The default of a container input is a container value;
-                    // that of a chandle, a chandle.
+                    // Bind a default to its formal just as an explicit argument
+                    // is bound, including the nominal type of a whole union.
                     let shape = (ty.tagged_identity().is_some()
+                        || ty.is_unpacked_union()
                         || ty.is_unpacked_struct_in(&builder.session.types)
                         || ty.is_chandle() && ty.unpacked_ranges.is_empty()
                         || ty.container().is_some() && *direction == ParamDirection::Input)

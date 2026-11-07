@@ -32,7 +32,7 @@ pub(super) use direct::{
     call_name as native_name, callable_name, cast_target_class, cast_target_native, check_argument,
     check_queue_argument, copied_in_target, formal_arguments, format_arguments,
     hierarchical_callee, member_context, object_place, place_output, real_value,
-    remove_real_division_guards, string_literal_bytes, string_literal_content,
+    remove_real_division_guards, scoped_name, string_literal_bytes, string_literal_content,
     targets_tagged_union, ungroup, writable_system_actual,
 };
 pub(super) use enums::{domain as enum_domain, membership as enum_membership};
@@ -301,6 +301,51 @@ pub(super) fn rereadable(value: &Expr) -> bool {
         }
     });
     !effects
+}
+
+/// The variable that `id`, a path through an interface, names: a signal of
+/// the interface, bound as a variable of the scope.
+pub(super) fn interface_variable(
+    id: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Option<String> {
+    let ExprKind::Member { .. } = &native.expression(id).kind else {
+        return None;
+    };
+    let Ok((mut parts, None)) = direct::path(id, native, tree, session, dimensions) else {
+        return None;
+    };
+    if parts.len() < 2 || !packed_structs::bind_interface_path(tree, &mut parts, dimensions) {
+        return None;
+    }
+    let [variable] = parts.as_slice() else {
+        return None;
+    };
+    Some(variable.clone())
+}
+
+/// Bind `right` as the value place `left` receives, which is written as
+/// `lhs`: as [`expression`] does, and for a whole element of an array of
+/// unpacked unions as a value of the union type (IEEE 1800-2023 7.3).
+pub(super) fn assigned(
+    left: ExprId,
+    right: ExprId,
+    native: &Declarations,
+    lhs: &LValue,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Expr> {
+    if matches!(lhs, LValue::Select { .. })
+        && unpacked_structs::native_union(left, native, tree, session, dimensions)?.is_some()
+        && let Some(shape) = crate::ast::dimensions::operand_shape(left, tree, session, dimensions)?
+    {
+        return bind_value(right, native, tree, session, dimensions, Some(&shape));
+    }
+    expression(right, native, lhs, tree, session, dimensions)
 }
 
 pub(super) fn expression(

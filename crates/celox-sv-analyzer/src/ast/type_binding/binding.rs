@@ -395,13 +395,6 @@ fn bind_in_mode(
                         packed,
                         fields,
                     } => {
-                        // Unpacked untagged unions are not supported
-                        // (IEEE 1800-2023 7.3). An unpacked tagged union is
-                        // laid out as a packed one below (7.3.2): its members
-                        // must have a packed form.
-                        if !packed && !soft && *union && !*tagged {
-                            return Ok(None);
-                        }
                         let mut names = Vec::new();
                         let mut voids = Vec::new();
                         let mut seen = HashSet::default();
@@ -552,7 +545,23 @@ fn bind_in_mode(
                     .len()
                     .checked_sub(names.len())
                     .ok_or_else(|| unsupported("aggregate fields"))?;
-                if !packed {
+                if union
+                    && !packed
+                    && values[start..].iter().any(|ty| {
+                        !semantic_types::of_declared(
+                            &mut session.types,
+                            &tree.functions,
+                            ty,
+                            &context.const_env,
+                        )
+                        .is_some_and(|id| {
+                            matches!(session.types.data(id), semantic_types::TyData::Packed(_))
+                        })
+                    })
+                {
+                    return Ok(None);
+                }
+                if !packed && !union {
                     if !ranges.is_empty() {
                         return Ok(None);
                     }
@@ -611,6 +620,8 @@ fn bind_in_mode(
                         packed_structs::AggregateKind::TaggedUnion
                     } else if soft {
                         packed_structs::AggregateKind::SoftUnion
+                    } else if union && !packed {
+                        packed_structs::AggregateKind::UnpackedUnion
                     } else if union {
                         packed_structs::AggregateKind::HardUnion
                     } else {
@@ -628,6 +639,12 @@ fn bind_in_mode(
                 values.push(ty);
             }
         }
+    }
+    if values
+        .last()
+        .is_some_and(|ty| ty.is_unpacked_union() && ty.packed_ranges.len() > 1)
+    {
+        return Err(unsupported("packed array of an unpacked union"));
     }
     // A chandle has its own packed range only; it is no packed array
     // element or enumeration base (IEEE 1800-2023 6.14, 6.19), such as

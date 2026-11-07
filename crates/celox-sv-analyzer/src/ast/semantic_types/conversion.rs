@@ -360,12 +360,16 @@ impl Parts<'_> {
                     ))
                 })
                 .collect::<Option<Arc<[_]>>>()?;
-            PackedElement::Aggregate(self.aggregate_decl(
+            let decl = self.aggregate_decl(
                 table,
                 &owner,
                 members,
                 (declaration.naming(), declaration.keyword()),
-            ))
+            );
+            if declaration.is_unpacked_union() {
+                return Some(TyData::UnpackedUnion(decl));
+            }
+            PackedElement::Aggregate(decl)
         } else {
             PackedElement::Bits
         };

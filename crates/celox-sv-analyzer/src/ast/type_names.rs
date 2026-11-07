@@ -542,7 +542,7 @@ fn element_name(
             class_name(&class, tree, session, env)
         }
         TyData::UnpackedStruct(Decl::Aggregate { decl, members }) => {
-            unpacked_struct_name(decl, &members, tree, session, env)
+            unpacked_aggregate_name("struct", decl, &members, tree, session, env)
         }
         // 20.6.1 has no rule for a virtual interface; it is written as it is
         // declared (25.9).
@@ -561,7 +561,11 @@ fn element_name(
                 (None, None) => format!("virtual {}", session.types.decl(interface).name),
             },
         ),
-        TyData::Null
+        TyData::UnpackedUnion(Decl::Aggregate { decl, members }) => {
+            unpacked_aggregate_name("union", decl, &members, tree, session, env)
+        }
+        TyData::UnpackedUnion(_)
+        | TyData::Null
         | TyData::Class(_)
         | TyData::VirtualInterface { .. }
         | TyData::UnpackedStruct(_)
@@ -721,14 +725,15 @@ fn aggregate_name(
 
 /// An unpacked struct with its members, as the example of 20.6.1 writes
 /// `struct{bit A;bit B;}top.AB_t`.
-fn unpacked_struct_name(
+fn unpacked_aggregate_name(
+    keyword: &str,
     decl: DeclId,
     members: &[(Arc<str>, TyId)],
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     env: &ConstEnv,
 ) -> Converted<String> {
-    let mut name = "struct{".to_owned();
+    let mut name = format!("{keyword}{{");
     for (member, r#type) in members {
         // 20.6.1 has no spelling of the name of a member array.
         if matches!(session.types.data(*r#type), TyData::Array { .. }) {

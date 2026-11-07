@@ -404,6 +404,11 @@ fn array(
             "array locator method on a multidimensional unpacked array",
         ));
     }
+    if shape.is_unpacked_union() {
+        return Err(unsupported(
+            "array locator method on unpacked union elements",
+        ));
+    }
     if shape.real {
         return Err(unsupported("array locator method on real elements"));
     }
