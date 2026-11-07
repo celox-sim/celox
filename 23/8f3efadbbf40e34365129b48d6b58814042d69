@@ -1,0 +1,1 @@
+Port integral unpacked unions to the current semantic type table and expression binder. Preserve current tagged unions and hierarchical member reads, and close the four remaining review findings with regression coverage.
