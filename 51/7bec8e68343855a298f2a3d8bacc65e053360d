@@ -1,0 +1,1 @@
+Resolve package-qualified union variables through the same scope lookup for whole values and selected elements, and exercise the package copy and scalar diagnostic.
