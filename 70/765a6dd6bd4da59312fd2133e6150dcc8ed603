@@ -1,0 +1,1 @@
+Preserve the declared union type for indexed interface variables and default arguments; exercise both matching and incompatible destinations.
