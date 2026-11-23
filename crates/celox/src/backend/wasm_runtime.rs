@@ -328,7 +328,8 @@ impl WasmBackend {
         let mem_pages = mem_pages.max(1);
         let memory = Memory::new(
             &mut store,
-            wasmtime::MemoryType::new(mem_pages as u32, None),
+            wasmtime::MemoryType::new(mem_pages as u32, None)
+                .map_err(|source| wasm_codegen_error("memory creation", source))?,
         )
         .map_err(|source| wasm_codegen_error("memory creation", source))?;
 

@@ -159,8 +159,11 @@ fn run_wasm(
     let engine = Engine::default();
     let module = WasmtimeModule::new(&engine, &wasm.bytes).expect("compile Wasm module");
     let mut store = Store::new(&engine, ());
-    let memory =
-        Memory::new(&mut store, wasmtime::MemoryType::new(1, None)).expect("create Wasm memory");
+    let memory = Memory::new(
+        &mut store,
+        wasmtime::MemoryType::new(1, None).expect("create Wasm memory type"),
+    )
+    .expect("create Wasm memory");
     let mut linker = Linker::new(&engine);
     linker
         .define(&mut store, "env", "memory", memory)
