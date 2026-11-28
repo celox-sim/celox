@@ -302,10 +302,13 @@ fn frames_keep_slot_planes_apart_in_each_frame() {
             .store(&mut stack, &slot.addr, &at(&past), 8, &value)
             .is_err()
     );
-    // The bytes around the slot's planes keep their contents.
+    // The bytes around the slot's planes keep their contents, and the bits
+    // of a plane past the slot's width are zero, as generated code reads
+    // them.
     assert_eq!(stack[0], 0xff);
     assert_eq!(stack[5], 0xff);
-    assert_eq!(stack[2] >> 4, 0xf);
+    assert_eq!(stack[2] >> 4, 0);
+    assert_eq!(stack[4] >> 4, 0);
 }
 
 #[test]
