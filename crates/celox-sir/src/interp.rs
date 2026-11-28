@@ -253,6 +253,15 @@ pub trait InterpMachine<A> {
 
     /// Leave the frame entered last.
     fn pop_frame(&mut self) {}
+
+    /// Run the call of `function` whose frame [`Self::push_frame`] entered
+    /// last, with its arguments stored, outside the interpreter: `None` when
+    /// the interpreter is to run it. The call leaves its outputs, or what
+    /// resumes it when it suspends, in its frame, as an interpreted one does.
+    fn call_function(&mut self, function: FunctionId) -> Option<Result<(), InterpError>> {
+        let _ = function;
+        None
+    }
 }
 
 /// Outcome of one interpreted unit invocation.
@@ -430,6 +439,26 @@ fn run_activations<'u, A, M: InterpMachine<A>>(
                 )));
             }
             machine.push_frame(call.base, call.id)?;
+            if let Err(error) = store_arguments(&call, machine) {
+                machine.pop_frame();
+                return Err(error);
+            }
+            if let Some(result) = machine.call_function(call.id) {
+                let value =
+                    result.and_then(|()| call_outputs(call.function, call.outputs, machine));
+                machine.pop_frame();
+                let value = value?;
+                if let Some(dst) = call.dst {
+                    let caller = match calls.last_mut() {
+                        Some((_, caller)) => caller,
+                        None => &mut *regs,
+                    };
+                    let width = caller.width(dst);
+                    caller.set(dst, truncate(value, width));
+                }
+                // The caller continues after the call.
+                continue;
+            }
             let mut callee = Registers::new(&call.function.unit.register_map, four_state);
             callee.begin_execution();
             calls.push((
@@ -443,7 +472,6 @@ fn run_activations<'u, A, M: InterpMachine<A>>(
                 },
                 callee,
             ));
-            store_arguments(&call, machine)?;
             running = &call.function.unit;
             current = running.entry_block_id;
             next = 0;

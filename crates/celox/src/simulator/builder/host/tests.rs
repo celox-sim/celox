@@ -3859,11 +3859,13 @@ fn native_function_units_compile_at_their_first_call() {
         else y = inc(a);
     end
 endmodule"#;
-    let (program, _, options, ..) =
+    let (program, _, mut options, ..) =
         crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("lazy.sv"))], "Top")
             .force_out_of_line_calls()
             .into_laid_out_program(crate::MemoryLayoutMode::ElementStrided, true, true)
             .unwrap();
+    // Each call waits for the code of its unit.
+    options.diagnostics.function_unit_tier = crate::FunctionUnitTier::Native;
     assert_eq!(program.sir.functions.len(), 2);
     let program = std::sync::Arc::new(program);
     let eager = crate::backend::native::NativeBackend::compile_image(&program, &options).unwrap();
@@ -3936,11 +3938,13 @@ fn the_callees_of_a_called_native_function_unit_compile_before_their_call() {
     endfunction
     always_comb y = outer(sel, a);
 endmodule"#;
-    let (program, _, options, ..) =
+    let (program, _, mut options, ..) =
         crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("lazy.sv"))], "Top")
             .force_out_of_line_calls()
             .into_laid_out_program(crate::MemoryLayoutMode::ElementStrided, true, true)
             .unwrap();
+    // Each call waits for the code of its unit.
+    options.diagnostics.function_unit_tier = crate::FunctionUnitTier::Native;
     assert_eq!(program.sir.functions.len(), 3);
     let program = std::sync::Arc::new(program);
     let eager = crate::backend::native::NativeBackend::compile_image(&program, &options).unwrap();
@@ -3997,13 +4001,15 @@ fn a_native_function_unit_compile_failure_is_a_simulation_error() {
     endfunction
     assign y = inc(a);
 endmodule"#;
-    let (program, _, options, ..) = crate::Simulation::from_sv_sources(
+    let (program, _, mut options, ..) = crate::Simulation::from_sv_sources(
         vec![(source, std::path::Path::new("lazy-failure.sv"))],
         "Top",
     )
     .force_out_of_line_calls()
     .into_laid_out_program(crate::MemoryLayoutMode::ElementStrided, true, true)
     .unwrap();
+    // Each call waits for the code of its unit.
+    options.diagnostics.function_unit_tier = crate::FunctionUnitTier::Native;
     assert_eq!(program.sir.functions.len(), 1);
     let program = std::sync::Arc::new(program);
     let shared =

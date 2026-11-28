@@ -33,6 +33,8 @@ fn backends() -> Vec<&'static str> {
     if cfg!(lazy_native_functions) {
         // The native image's function units, run by the interpreter.
         backends.push("native-interpreted-units");
+        // Each call in its native code or the interpreter, by turns.
+        backends.push("native-mixed-units");
     }
     backends
 }
@@ -76,6 +78,15 @@ fn simulate_run(
         "native-interpreted-units" => run(
             builder
                 .function_unit_tier(celox::FunctionUnitTier::Interpret)
+                .build_native()
+                .map_err(built)?,
+            until,
+            names,
+        ),
+        #[cfg(lazy_native_functions)]
+        "native-mixed-units" => run(
+            builder
+                .function_unit_tier(celox::FunctionUnitTier::Mixed(1))
                 .build_native()
                 .map_err(built)?,
             until,

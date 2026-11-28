@@ -132,6 +132,13 @@ pub const LANE_SEGMENT_ALIGN: usize = 256;
 /// 1)` bytes for a plane of `ceil(width / 8)`, so at most 15 bytes past it.
 /// Storage that ends where unrelated or no storage follows keeps this many
 /// bytes after it.
+///
+/// The bytes past a plane are masked off; the bits of a plane's last byte
+/// past its width are not: they are zero, and generated code may read that
+/// byte whole. Every tier keeps them zero: a store writes only the bits of
+/// the value, and a plane's storage starts zero and is no other value's. A
+/// frame slot's storage (`celox_sir::FrameSlot`), which earlier frames
+/// leave other bytes in, is cleared by its stores instead.
 pub const MAX_ACCESS_OVERREACH: usize = 16;
 /// Minimum gap after a lane segment, which keeps the accesses that reach
 /// past an object inside storage owned by the same lane.

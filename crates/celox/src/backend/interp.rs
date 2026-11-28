@@ -198,6 +198,10 @@ struct Machine<'a> {
     /// through its extern table; the interpreter runs a body itself when
     /// a unit calls it.
     scheduler_callees: &'a [ExecutionUnit<RegionedAbsoluteAddr>],
+    /// Runs the call of a function unit in its native code, given the unit
+    /// and the address of its entered frame, or answers `None` for the
+    /// interpreter to run it: the native image of [`ImageUnits::run`].
+    native_calls: Option<NativeCalls<'a>>,
 }
 
 /// The program's function units and the stack their frames live on.
@@ -276,6 +280,7 @@ impl ImageUnits {
         state: *mut u8,
         frame: *mut u8,
         index: usize,
+        native_calls: Option<NativeCalls<'_>>,
     ) -> Result<(), InterpError> {
         use crate::backend::memory_layout::STATE_HEADER_COMB_CAPTURE_ENABLED_ADDR_OFFSET;
         let layout = self.program.layout();
@@ -339,6 +344,7 @@ impl ImageUnits {
                 depth: call_stack.depth_offset,
             },
             scheduler_callees: &[],
+            native_calls,
         };
         crate::interpreter::execute_unit_with_functions(
             &function.unit,
@@ -350,6 +356,15 @@ impl ImageUnits {
         .map(|_| ())
     }
 }
+
+/// Runs function unit `index` in its native code, with the image's state
+/// at `state` and the frame of the call at `frame`, and answers its status,
+/// or `None` for the interpreter to run it.
+///
+/// Both pointers come from the interpreter's view of the image, which it
+/// does not use until the call returns: the native code changes the image
+/// as a call of an extern function may.
+pub(crate) type NativeCalls<'a> = &'a dyn Fn(usize, *mut u8, *mut u8) -> Option<i64>;
 
 /// Where the frames of function calls live.
 enum FrameStack<'a> {
@@ -558,6 +573,16 @@ impl Frames<'_> {
         Self::write(stack, start, bit_offset, bits, &value.payload);
         if four_state {
             Self::write(stack, start + plane, bit_offset, bits, &value.mask);
+        }
+        // The bits of a plane's last byte past the slot's width are zero, as
+        // generated code keeps them and reads them: whatever an earlier
+        // frame left in the stack there is gone once the slot is stored.
+        let padding = slot.width % 8;
+        if padding != 0 {
+            let planes = if four_state { 2 } else { 1 };
+            for plane_start in (0..planes).map(|index| start + index * plane) {
+                stack[plane_start + plane - 1] &= (1u8 << padding) - 1;
+            }
         }
         Ok(())
     }
@@ -1082,6 +1107,24 @@ impl InterpMachine<RegionedAbsoluteAddr> for Machine<'_> {
         self.stack.leave(self.memory);
     }
 
+    fn call_function(&mut self, function: FunctionId) -> Option<Result<(), InterpError>> {
+        let native_calls = self.native_calls?;
+        let &FrameStack::Image { base: stack, .. } = &self.stack else {
+            return None;
+        };
+        let frame = stack + *self.frames.bases.last()?;
+        // The image and the frame the caller entered in its call stack,
+        // from the machine's view of the image.
+        let state = memory_bytes(self.memory).as_mut_ptr();
+        // SAFETY: `push_frame` kept the frame inside the call stack, which
+        // is inside the image.
+        let frame = unsafe { state.add(frame) };
+        match native_calls(function.0 as usize, state, frame)? {
+            0 => Some(Ok(())),
+            status => Some(Err(InterpError::Fatal(status))),
+        }
+    }
+
     fn load(
         &mut self,
         addr: &RegionedAbsoluteAddr,
@@ -1528,6 +1571,7 @@ impl InterpMachine<RegionedAbsoluteAddr> for Machine<'_> {
                 },
                 stack: self.stack.reborrow(),
                 scheduler_callees: self.scheduler_callees,
+                native_calls: self.native_calls,
             };
             execute_prepared_unit(
                 callee,
@@ -1770,6 +1814,7 @@ fn run_units<'u>(
                 },
                 stack: FrameStack::Owned(&mut *stack),
                 scheduler_callees,
+                native_calls: None,
             };
             if let Ok(base) = machine.object_offset(&addr) {
                 // Snapshot the raw first word; trigger detection extracts the
@@ -1808,6 +1853,7 @@ fn run_units<'u>(
             },
             stack: FrameStack::Owned(&mut *stack),
             scheduler_callees,
+            native_calls: None,
         };
         // Entry blocks of top-level execution units take no parameters: the
         // compiled ABI passes only the memory pointer, so all inputs arrive

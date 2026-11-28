@@ -24,16 +24,49 @@ pub struct RuntimeDiagnostics {
     pub function_unit_tier: FunctionUnitTier,
 }
 
-/// Which tier runs a function unit of a native image that compiles at its
-/// first call: a test switch, which leaves the simulated behavior unchanged.
+/// Which tier runs a call of a function unit of a native image that
+/// compiles at its first call. Each gives the same simulation; the tiers
+/// switch only at calls, and a suspended call may resume in the other.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FunctionUnitTier {
-    /// Its native code, which the call waits for at the first call.
+    /// Its native code once compiled; the interpreter, on the image's state
+    /// and call stack, until then. A call never waits for a compile.
     #[default]
+    Tiered,
+    /// Its native code, which the first call waits for
+    /// (`CELOX_UNIT_TIER=native`).
     Native,
-    /// The interpreter, on the image's state and call stack: the unit is
-    /// never compiled (`CELOX_UNIT_TIER=interpret`).
+    /// The interpreter: no unit is compiled (`CELOX_UNIT_TIER=interpret`).
     Interpret,
+    /// The native code or the interpreter, chosen at each call from the
+    /// seed and the number of calls before it, waiting for the code when
+    /// that is chosen (`CELOX_UNIT_TIER=mixed:<seed>`): a test of the
+    /// switches between the tiers.
+    Mixed(u64),
+    /// The native code of unit `i` when bit `i` of the mask is set, which
+    /// the first call waits for, and the interpreter for the other units
+    /// (`CELOX_UNIT_TIER=split:<mask>`): a test of calls between the tiers.
+    Split(u64),
+}
+
+impl FunctionUnitTier {
+    /// The tier `CELOX_UNIT_TIER` names: `tiered`, `native`, `interpret`,
+    /// `mixed:<seed>` or `split:<mask>`.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "tiered" => Some(Self::Tiered),
+            "native" => Some(Self::Native),
+            "interpret" => Some(Self::Interpret),
+            _ => {
+                if let Some(seed) = value.strip_prefix("mixed:") {
+                    seed.parse().ok().map(Self::Mixed)
+                } else {
+                    let mask = value.strip_prefix("split:")?;
+                    mask.parse().ok().map(Self::Split)
+                }
+            }
+        }
+    }
 }
 
 #[cfg(feature = "host-runtime")]
@@ -122,10 +155,9 @@ mod host {
                 sv_ff_next_state_report: variables
                     .get(OsStr::new("CELOX_SV_FF_NEXT_STATE_REPORT"))
                     .map(std::path::PathBuf::from),
-                function_unit_tier: match string("CELOX_UNIT_TIER").as_deref() {
-                    Some("interpret") => super::FunctionUnitTier::Interpret,
-                    _ => super::FunctionUnitTier::Native,
-                },
+                function_unit_tier: string("CELOX_UNIT_TIER")
+                    .and_then(|value| super::FunctionUnitTier::parse(&value))
+                    .unwrap_or_default(),
             };
             let sir = crate::optimizer::SirDiagnostics {
                 pass_timing,
