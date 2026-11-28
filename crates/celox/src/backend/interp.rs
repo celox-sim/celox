@@ -192,6 +192,8 @@ struct Machine<'a> {
     emit_triggers: bool,
     /// The frames of the function calls being run.
     frames: Frames<'a>,
+    /// Where the frames are.
+    stack: FrameStack<'a>,
     /// The scheduler's outlined bodies, which a compiled image calls
     /// through its extern table; the interpreter runs a body itself when
     /// a unit calls it.
@@ -221,11 +223,212 @@ impl Calls {
     }
 }
 
-/// The frames entered by the calls a unit is running, innermost last.
+/// What running the function units of a native image in the interpreter
+/// needs besides the image: the program, its frame slots, and the image's
+/// extern function table and size. The units run on the image's own state,
+/// call stack and call depth, as their generated code would: a frame is the
+/// same bytes in both, and a call boundary is the same contract
+/// (`celox_sir::FrameLayout`, the native function call ABI).
+pub(crate) struct ImageUnits {
+    program: Arc<crate::ir::LaidOutProgram>,
+    slots: HashMap<RegionedAbsoluteAddr, FrameSlot<RegionedAbsoluteAddr>>,
+    extern_functions: ExternFunctionTable,
+    /// The bytes of the image, its header included.
+    image_bytes: usize,
+}
+
+impl ImageUnits {
+    pub(crate) fn new(
+        program: Arc<crate::ir::LaidOutProgram>,
+        extern_functions: ExternFunctionTable,
+        image_bytes: usize,
+    ) -> Self {
+        let slots = program
+            .sir
+            .functions
+            .iter()
+            .flat_map(|function| &function.frame.slots)
+            .map(|slot| (slot.addr, slot.clone()))
+            .collect();
+        Self {
+            program,
+            slots,
+            extern_functions,
+            image_bytes,
+        }
+    }
+
+    /// Run function unit `index` of the image whose state starts at
+    /// `state`, in its frame at `frame`, as its generated code would: the
+    /// caller stored the arguments in the frame and loads the outputs from
+    /// it, and counted the call in the image's call depth. A suspension
+    /// leaves what resumes it in the frame, as generated code does.
+    ///
+    /// # Safety
+    ///
+    /// `state` is the state of a live image of this program, at least
+    /// `image_bytes` long, whose header holds the image's heap and comb
+    /// capture flags, and `frame` the address of the frame of a call of unit
+    /// `index` in its call stack. Nothing else uses the image during the
+    /// call, as for a call of the unit's generated code.
+    pub(crate) unsafe fn run(
+        &self,
+        state: *mut u8,
+        frame: *mut u8,
+        index: usize,
+    ) -> Result<(), InterpError> {
+        use crate::backend::memory_layout::STATE_HEADER_COMB_CAPTURE_ENABLED_ADDR_OFFSET;
+        let layout = self.program.layout();
+        let functions = &self.program.sir.functions[..];
+        let function = functions
+            .get(index)
+            .ok_or_else(|| InterpError::Machine(format!("no function unit {index}")))?;
+        let call_stack = layout
+            .call_stack
+            .ok_or_else(|| InterpError::Machine("an image without a call stack".to_string()))?;
+        let header = |offset: usize| {
+            // SAFETY: the header words of a live image.
+            unsafe { state.add(offset).cast::<u64>().read_unaligned() as usize }
+        };
+        let base = (frame as usize)
+            .checked_sub(state as usize + call_stack.base_offset)
+            .filter(|&base| base + function.frame.size <= call_stack.size)
+            .ok_or_else(|| InterpError::Machine("a frame outside the call stack".to_string()))?;
+        if call_stack.base_offset + call_stack.size > self.image_bytes
+            || call_stack.depth_offset % 8 != 0
+        {
+            return Err(InterpError::Machine(
+                "a call stack outside the image".to_string(),
+            ));
+        }
+        // SAFETY: the image's state, the one view of it the machine accesses
+        // the state, the frames and the call depth through, and the buffers
+        // its header points at, outside the image, which the caller's
+        // generated code would use the same way.
+        let (memory, comb_capture_enabled, heap) = unsafe {
+            (
+                std::slice::from_raw_parts_mut(state.cast::<u64>(), self.image_bytes / 8),
+                std::slice::from_raw_parts_mut(
+                    header(STATE_HEADER_COMB_CAPTURE_ENABLED_ADDR_OFFSET) as *mut u8,
+                    layout.runtime_event_site_layouts.len().max(1),
+                ),
+                &mut *(header(celox_state_layout::STATE_HEADER_HEAP_ADDR_OFFSET)
+                    as *mut celox_heap::Heap),
+            )
+        };
+        let mut machine = Machine {
+            memory,
+            layout,
+            extern_functions: &self.extern_functions,
+            four_state: layout.four_state,
+            comb_capture_enabled,
+            heap,
+            trigger_snapshots: &[],
+            // Generated function units mark no triggers (see
+            // `LaidOutProgram::reject_unsupported_callee_stores`).
+            emit_triggers: false,
+            frames: Frames {
+                functions,
+                slots: &self.slots,
+                // The caller entered the frame.
+                bases: vec![base],
+            },
+            stack: FrameStack::Image {
+                base: call_stack.base_offset,
+                size: call_stack.size,
+                depth: call_stack.depth_offset,
+            },
+            scheduler_callees: &[],
+        };
+        crate::interpreter::execute_unit_with_functions(
+            &function.unit,
+            &mut machine,
+            &[],
+            layout.four_state,
+            functions,
+        )
+        .map(|_| ())
+    }
+}
+
+/// Where the frames of function calls live.
+enum FrameStack<'a> {
+    /// The interpreter's own stack, grown as calls enter frames.
+    Owned(&'a mut Vec<u8>),
+    /// The call-stack region of the native image the machine's memory is:
+    /// its byte offset and size, and the byte offset of its call-depth word,
+    /// which a call keeps as the call guard of generated code does
+    /// (`celox_sir::extern_abi::NATIVE_FUNCTION_GUARD_TAG`). The machine
+    /// reaches all three through its memory, its one view of the image.
+    Image {
+        base: usize,
+        size: usize,
+        depth: usize,
+    },
+}
+
+impl FrameStack<'_> {
+    fn reborrow(&mut self) -> FrameStack<'_> {
+        match self {
+            Self::Owned(stack) => FrameStack::Owned(stack),
+            &mut Self::Image { base, size, depth } => FrameStack::Image { base, size, depth },
+        }
+    }
+
+    /// The bytes of the stack, in `memory` for an image's.
+    fn bytes<'s>(&'s mut self, memory: &'s mut [u64]) -> &'s mut [u8] {
+        match self {
+            Self::Owned(stack) => stack,
+            &mut Self::Image { base, size, .. } => &mut memory_bytes(memory)[base..base + size],
+        }
+    }
+
+    /// Enter the frame of a call that ends at byte `end` of the stack.
+    fn enter(&mut self, memory: &mut [u64], end: usize) -> Result<(), InterpError> {
+        match self {
+            Self::Owned(stack) => {
+                if stack.len() < end {
+                    stack.resize(end, 0);
+                }
+                Ok(())
+            }
+            &mut Self::Image { size, depth, .. } => {
+                if end > size {
+                    return Err(InterpError::Machine("stack overflow".to_string()));
+                }
+                let calls = &mut memory[depth / 8];
+                if *calls >= celox_sir::MAX_CALL_DEPTH as u64 {
+                    return Err(InterpError::Machine(format!(
+                        "calls nested deeper than {}",
+                        celox_sir::MAX_CALL_DEPTH
+                    )));
+                }
+                *calls += 1;
+                Ok(())
+            }
+        }
+    }
+
+    /// Leave the frame of a call that [`Self::enter`] entered.
+    fn leave(&mut self, memory: &mut [u64]) {
+        if let &mut Self::Image { depth, .. } = self {
+            memory[depth / 8] -= 1;
+        }
+    }
+}
+
+/// The bytes of `memory`.
+fn memory_bytes(memory: &mut [u64]) -> &mut [u8] {
+    // SAFETY: the bytes of the words, which have no padding, and any byte
+    // value is a valid `u8`; the slice borrows `memory`.
+    unsafe { std::slice::from_raw_parts_mut(memory.as_mut_ptr().cast::<u8>(), memory.len() * 8) }
+}
+
+/// The frames entered by the calls a unit is running, innermost last; their
+/// bytes are in the machine's [`FrameStack`].
 struct Frames<'a> {
     functions: &'a [FunctionUnit<RegionedAbsoluteAddr>],
     slots: &'a HashMap<RegionedAbsoluteAddr, FrameSlot<RegionedAbsoluteAddr>>,
-    stack: &'a mut Vec<u8>,
     bases: Vec<usize>,
 }
 
@@ -299,18 +502,18 @@ impl Frames<'_> {
         }
     }
 
-    fn read(&self, start: usize, bit_offset: usize, bits: usize) -> BigUint {
+    fn read(stack: &[u8], start: usize, bit_offset: usize, bits: usize) -> BigUint {
         let first = start + bit_offset / 8;
-        let last = (start + (bit_offset + bits).div_ceil(8)).min(self.stack.len());
-        let bytes = self.stack.get(first..last.max(first)).unwrap_or(&[]);
+        let last = (start + (bit_offset + bits).div_ceil(8)).min(stack.len());
+        let bytes = stack.get(first..last.max(first)).unwrap_or(&[]);
         (BigUint::from_bytes_le(bytes) >> (bit_offset % 8)) & low_mask(bits)
     }
 
-    fn write(&mut self, start: usize, bit_offset: usize, bits: usize, value: &BigUint) {
+    fn write(stack: &mut [u8], start: usize, bit_offset: usize, bits: usize, value: &BigUint) {
         let first = start + bit_offset / 8;
         let last = start + (bit_offset + bits).div_ceil(8);
         let shift = bit_offset % 8;
-        let bytes = &mut self.stack[first..last];
+        let bytes = &mut stack[first..last];
         let old = BigUint::from_bytes_le(bytes);
         let mask = low_mask(bits) << shift;
         let new = (&old ^ (&old & &mask)) | ((value & low_mask(bits)) << shift);
@@ -319,27 +522,31 @@ impl Frames<'_> {
         bytes.copy_from_slice(&encoded);
     }
 
+    /// Load from the frame slot `addr` names, in `stack`.
     fn load(
         &self,
+        stack: &[u8],
         addr: &RegionedAbsoluteAddr,
         access: &ResolvedAccess<'_>,
         bits: usize,
     ) -> Result<SIRValue, InterpError> {
         let (slot, start) = self.slot(addr)?;
         let bit_offset = Self::bit_offset(slot, access, bits)?;
-        let payload = self.read(start, bit_offset, bits);
+        let payload = Self::read(stack, start, bit_offset, bits);
         Ok(if slot.four_state {
             SIRValue::new_four_state(
                 payload,
-                self.read(start + slot.plane_size(), bit_offset, bits),
+                Self::read(stack, start + slot.plane_size(), bit_offset, bits),
             )
         } else {
             SIRValue::new(payload)
         })
     }
 
+    /// Store into the frame slot `addr` names, in `stack`.
     fn store(
-        &mut self,
+        &self,
+        stack: &mut [u8],
         addr: &RegionedAbsoluteAddr,
         access: &ResolvedAccess<'_>,
         bits: usize,
@@ -348,15 +555,20 @@ impl Frames<'_> {
         let (slot, start) = self.slot(addr)?;
         let (four_state, plane) = (slot.four_state, slot.plane_size());
         let bit_offset = Self::bit_offset(slot, access, bits)?;
-        self.write(start, bit_offset, bits, &value.payload);
+        Self::write(stack, start, bit_offset, bits, &value.payload);
         if four_state {
-            self.write(start + plane, bit_offset, bits, &value.mask);
+            Self::write(stack, start + plane, bit_offset, bits, &value.mask);
         }
         Ok(())
     }
 }
 
 impl Machine<'_> {
+    /// The frames, and the bytes of the stack they are in.
+    fn frames(&mut self) -> (&Frames<'_>, &mut [u8]) {
+        (&self.frames, self.stack.bytes(self.memory))
+    }
+
     fn trigger_snapshot(&self, key: (AbsoluteAddr, u32)) -> Option<u64> {
         self.trigger_snapshots
             .binary_search_by_key(&key, |&(entry, _)| entry)
@@ -860,15 +1072,14 @@ impl InterpMachine<RegionedAbsoluteAddr> for Machine<'_> {
             .checked_add(size)
             .filter(|&end| end <= celox_sir::STACK_SIZE)
             .ok_or_else(|| InterpError::Machine("stack overflow".to_string()))?;
-        if self.frames.stack.len() < end {
-            self.frames.stack.resize(end, 0);
-        }
+        self.stack.enter(self.memory, end)?;
         self.frames.bases.push(base);
         Ok(())
     }
 
     fn pop_frame(&mut self) {
         self.frames.bases.pop();
+        self.stack.leave(self.memory);
     }
 
     fn load(
@@ -878,7 +1089,8 @@ impl InterpMachine<RegionedAbsoluteAddr> for Machine<'_> {
         bits: usize,
     ) -> Result<SIRValue, InterpError> {
         if addr.region == FRAME_REGION {
-            return self.frames.load(addr, &access, bits);
+            let (frames, stack) = self.frames();
+            return frames.load(stack, addr, &access, bits);
         }
         let object = self.object_offset(addr)?;
         let absolute_addr_ref = addr.absolute_addr();
@@ -903,9 +1115,9 @@ impl InterpMachine<RegionedAbsoluteAddr> for Machine<'_> {
     ) -> Result<u64, InterpError> {
         debug_assert!(bits <= 64);
         if addr.region == FRAME_REGION {
-            return self
-                .frames
-                .load(addr, &access, bits)?
+            let (frames, stack) = self.frames();
+            return frames
+                .load(stack, addr, &access, bits)?
                 .payload
                 .to_u64()
                 .ok_or_else(|| {
@@ -949,7 +1161,8 @@ impl InterpMachine<RegionedAbsoluteAddr> for Machine<'_> {
         value: &SIRValue,
     ) -> Result<(), InterpError> {
         if addr.region == FRAME_REGION {
-            return self.frames.store(addr, &access, bits, value);
+            let (frames, stack) = self.frames();
+            return frames.store(stack, addr, &access, bits, value);
         }
         if bits != 0
             && let Some(offsets) = self.layout.trace_notification_offsets(addr)
@@ -992,9 +1205,14 @@ impl InterpMachine<RegionedAbsoluteAddr> for Machine<'_> {
         value: u64,
     ) -> Result<(), InterpError> {
         if addr.region == FRAME_REGION {
-            return self
-                .frames
-                .store(addr, &access, bits, &SIRValue::new(BigUint::from(value)));
+            let (frames, stack) = self.frames();
+            return frames.store(
+                stack,
+                addr,
+                &access,
+                bits,
+                &SIRValue::new(BigUint::from(value)),
+            );
         }
         if bits != 0
             && let Some(offsets) = self.layout.trace_notification_offsets(addr)
@@ -1306,9 +1524,9 @@ impl InterpMachine<RegionedAbsoluteAddr> for Machine<'_> {
                 frames: Frames {
                     functions: self.frames.functions,
                     slots: self.frames.slots,
-                    stack: &mut *self.frames.stack,
                     bases: Vec::new(),
                 },
+                stack: self.stack.reborrow(),
                 scheduler_callees: self.scheduler_callees,
             };
             execute_prepared_unit(
@@ -1548,9 +1766,9 @@ fn run_units<'u>(
                 frames: Frames {
                     functions,
                     slots,
-                    stack: &mut *stack,
                     bases: Vec::new(),
                 },
+                stack: FrameStack::Owned(&mut *stack),
                 scheduler_callees,
             };
             if let Ok(base) = machine.object_offset(&addr) {
@@ -1586,9 +1804,9 @@ fn run_units<'u>(
             frames: Frames {
                 functions,
                 slots,
-                stack: &mut *stack,
                 bases: Vec::new(),
             },
+            stack: FrameStack::Owned(&mut *stack),
             scheduler_callees,
         };
         // Entry blocks of top-level execution units take no parameters: the

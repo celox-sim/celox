@@ -30,6 +30,10 @@ fn backends() -> Vec<&'static str> {
     if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
         backends.push("native");
     }
+    if cfg!(lazy_native_functions) {
+        // The native image's function units, run by the interpreter.
+        backends.push("native-interpreted-units");
+    }
     backends
 }
 
@@ -68,6 +72,15 @@ fn simulate_run(
         "wasm" => run(builder.build_wasm().map_err(built)?, until, names),
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         "native" => run(builder.build_native().map_err(built)?, until, names),
+        #[cfg(lazy_native_functions)]
+        "native-interpreted-units" => run(
+            builder
+                .function_unit_tier(celox::FunctionUnitTier::Interpret)
+                .build_native()
+                .map_err(built)?,
+            until,
+            names,
+        ),
         _ => unreachable!("backend {backend}"),
     }
 }

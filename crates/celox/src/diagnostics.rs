@@ -18,6 +18,22 @@ pub struct RuntimeDiagnostics {
     /// (`CELOX_SV_FF_NEXT_STATE_REPORT`), a diagnostic that leaves the
     /// simulated behavior unchanged.
     pub sv_ff_next_state_report: Option<std::path::PathBuf>,
+    /// Which tier runs the function units of a native image that compile at
+    /// their first call (`CELOX_UNIT_TIER`), a test switch that leaves the
+    /// simulated behavior unchanged.
+    pub function_unit_tier: FunctionUnitTier,
+}
+
+/// Which tier runs a function unit of a native image that compiles at its
+/// first call: a test switch, which leaves the simulated behavior unchanged.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FunctionUnitTier {
+    /// Its native code, which the call waits for at the first call.
+    #[default]
+    Native,
+    /// The interpreter, on the image's state and call stack: the unit is
+    /// never compiled (`CELOX_UNIT_TIER=interpret`).
+    Interpret,
 }
 
 #[cfg(feature = "host-runtime")]
@@ -106,6 +122,10 @@ mod host {
                 sv_ff_next_state_report: variables
                     .get(OsStr::new("CELOX_SV_FF_NEXT_STATE_REPORT"))
                     .map(std::path::PathBuf::from),
+                function_unit_tier: match string("CELOX_UNIT_TIER").as_deref() {
+                    Some("interpret") => super::FunctionUnitTier::Interpret,
+                    _ => super::FunctionUnitTier::Native,
+                },
             };
             let sir = crate::optimizer::SirDiagnostics {
                 pass_timing,

@@ -470,6 +470,16 @@ impl SharedNativeCode {
             })
             .collect::<Result<Vec<_>, _>>()?;
         extern_functions.append_native_kernels(kernel_addresses);
+        // Units the interpreter runs call the image's extern functions. No
+        // compile thread holds the functions before their first call.
+        #[cfg(lazy_native_functions)]
+        let mut lazy_functions = lazy_functions;
+        #[cfg(lazy_native_functions)]
+        if let Some((functions, _)) = &mut lazy_functions
+            && let Some(functions) = Arc::get_mut(functions)
+        {
+            functions.set_extern_functions(&extern_functions);
+        }
         let materialize = |event: NativeEventImageRef| -> Result<NativeEventRef, SimulatorError> {
             Ok(NativeEventRef {
                 func: native_function_at(&jit_image, event.func_offset)?,
