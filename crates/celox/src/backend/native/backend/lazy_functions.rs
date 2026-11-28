@@ -17,6 +17,12 @@
 //! A failed compile returns [`NATIVE_FUNCTION_COMPILE_FAILED`] as the call's
 //! status, which propagates to the entry the simulation called;
 //! [`LazyFunctions::failure`] gives the error.
+//!
+//! Until a unit's code is ready, its calls run in the interpreter, on the
+//! image's state and call stack ([`crate::FunctionUnitTier::Tiered`]): a
+//! call never waits for a compile. An interpreted unit calls the code of
+//! the units that have code. The tiers switch only at calls; a frame is the
+//! same bytes in both, so a call suspended in one resumes in the other.
 
 use super::*;
 
@@ -37,6 +43,13 @@ use std::sync::OnceLock;
     reason = "cross-thread: compile statistics the compile thread sums and the simulation reads"
 )]
 use std::sync::atomic::AtomicU64;
+
+/// The call depth from which the calls of units switch tiers no more: an
+/// interpreted unit's calls stay in the interpreter, whose calls take no
+/// host stack, and a mixed call runs in the interpreter. Each switch nests
+/// the host stack of a call, so a deep recursion that switched at every
+/// call would exhaust it.
+const SWITCH_DEPTH: u64 = 64;
 
 /// The bytes of one stub: `mov edx, index; mov rcx, functions; mov rax,
 /// entry; jmp rax`, padded with `int3`.
@@ -81,9 +94,14 @@ struct Compiler {
     cancel: CompileCancel,
     compiled: AtomicU64,
     compile_nanos: AtomicU64,
-    /// The interpreter's view of the units, when the interpreter runs them
-    /// (`RuntimeDiagnostics::function_unit_tier`).
+    /// The interpreter's view of the units, unless only their code runs
+    /// them (`RuntimeDiagnostics::function_unit_tier`).
     interpreted: Option<crate::backend::interp::ImageUnits>,
+    /// The calls of units so far, which choose the tier of a call in
+    /// [`crate::FunctionUnitTier::Mixed`].
+    calls: AtomicU64,
+    /// The calls the interpreter ran.
+    interpreted_calls: AtomicU64,
     /// How long callers waited for code, in all.
     wait_nanos: AtomicU64,
     #[cfg(test)]
@@ -146,6 +164,8 @@ impl LazyFunctions {
                 compiled: AtomicU64::new(0),
                 compile_nanos: AtomicU64::new(0),
                 interpreted: None,
+                calls: AtomicU64::new(0),
+                interpreted_calls: AtomicU64::new(0),
                 wait_nanos: AtomicU64::new(0),
                 #[cfg(test)]
                 fail_compiles: false,
@@ -186,6 +206,11 @@ impl LazyFunctions {
     }
 
     /// The number of units compiled so far.
+    /// The calls of units the interpreter ran.
+    pub(crate) fn interpreted_calls(&self) -> u64 {
+        self.compiler.interpreted_calls.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn compiled(&self) -> u64 {
         self.compiler.compiled.load(Ordering::Relaxed)
     }
@@ -196,15 +221,14 @@ impl LazyFunctions {
         self.compiler.lock().threads.len()
     }
 
-    /// Have the interpreter run the units, if the options say so, which
-    /// calls the image's `extern_functions`. Before the first call only.
+    /// Have the interpreter run the units, unless the options say only
+    /// their code does, with the image's `extern_functions`. Before the
+    /// first call only.
     pub(super) fn set_extern_functions(
         &mut self,
         extern_functions: &crate::dpi::ExternFunctionTable,
     ) {
-        if self.compiler.options.diagnostics.function_unit_tier
-            != crate::FunctionUnitTier::Interpret
-        {
+        if self.compiler.options.diagnostics.function_unit_tier == crate::FunctionUnitTier::Native {
             return;
         }
         let compiler =
@@ -216,21 +240,140 @@ impl LazyFunctions {
         ));
     }
 
-    /// Run unit `index` in the interpreter, as [`enter_lazy_function`] would
-    /// run its code: the status of the call.
+    /// Where a call of unit `index` runs: in the code at the entry it
+    /// answers, in the interpreter for `None`, or nowhere, for a unit whose
+    /// compile failed.
+    /// A call `from_interpreter` past [`SWITCH_DEPTH`] stays there.
+    fn choose(
+        &self,
+        state: *const u8,
+        index: usize,
+        from_interpreter: bool,
+    ) -> Result<Option<usize>, ()> {
+        use crate::FunctionUnitTier as Tier;
+        let compiler = &self.compiler;
+        let unit = compiler.units.get(index).ok_or(())?;
+        let tier = compiler.options.diagnostics.function_unit_tier;
+        if tier != Tier::Native && self.depth(state) >= SWITCH_DEPTH {
+            if from_interpreter || matches!(tier, Tier::Mixed(_)) {
+                Compiler::call(compiler, index);
+                return Ok(None);
+            }
+        }
+        match tier {
+            Tier::Native => self.entry(index).map(Some).ok_or(()),
+            Tier::Interpret => Ok(None),
+            Tier::Tiered => {
+                Compiler::call(compiler, index);
+                match unit.get() {
+                    Some(Ok(code)) => Ok(Some(code.entry)),
+                    Some(Err(_)) => Err(()),
+                    None => Ok(None),
+                }
+            }
+            Tier::Split(mask) => {
+                if index < 64 && mask >> index & 1 == 1 {
+                    self.entry(index).map(Some).ok_or(())
+                } else {
+                    Ok(None)
+                }
+            }
+            Tier::Mixed(seed) => {
+                let call = compiler.calls.fetch_add(1, Ordering::Relaxed);
+                if mix(seed ^ call) & 1 == 0 {
+                    Compiler::call(compiler, index);
+                    Ok(None)
+                } else {
+                    self.entry(index).map(Some).ok_or(())
+                }
+            }
+        }
+    }
+
+    /// The call depth of the image whose state is at `state`.
+    fn depth(&self, state: *const u8) -> u64 {
+        let Some(stack) = self.compiler.program.layout().call_stack else {
+            return 0;
+        };
+        // SAFETY: the call-depth word of a live image, which generated code
+        // or the interpreter calling a unit does not use during the call.
+        unsafe { state.add(stack.depth_offset).cast::<u64>().read_unaligned() }
+    }
+
+    /// Run a call of unit `index` with the frame at `frame` in the tier
+    /// [`Self::choose`] chooses: the status of the call. A call from the
+    /// stub, `from_stub`, points the unit's slot at its code once the code
+    /// is the unit's tier for good.
     ///
     /// # Safety
     ///
-    /// As for [`crate::backend::interp::ImageUnits::run`].
-    unsafe fn interpret(
-        &self,
-        units: &crate::backend::interp::ImageUnits,
-        state: *mut u8,
-        frame: *mut u8,
-        index: usize,
-    ) -> i64 {
+    /// Generated code or an interpreted unit calls unit `index` of the live
+    /// image whose state is at `state`, with the frame of the call at
+    /// `frame`.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "cross-thread: the extern address table's slots, which generated code on any thread reads"
+    )]
+    unsafe fn call(&self, state: *mut u8, frame: *mut u8, index: usize, from_stub: bool) -> i64 {
+        let entry = match self.choose(state, index, false) {
+            Err(()) => return NATIVE_FUNCTION_COMPILE_FAILED,
+            // SAFETY: forwarded from the caller.
+            Ok(None) => return unsafe { self.interpret(state, frame, index) },
+            Ok(Some(entry)) => entry,
+        };
+        if from_stub
+            && !matches!(
+                self.compiler.options.diagnostics.function_unit_tier,
+                crate::FunctionUnitTier::Mixed(_)
+            )
+        {
+            // SAFETY: the header holds the extern address table the caller
+            // called through, whose function unit slots are atomic words.
+            unsafe {
+                let table = state
+                    .add(celox_state_layout::STATE_HEADER_EXTERN_FUNCTIONS_ADDR_OFFSET)
+                    .cast::<*const AtomicUsize>()
+                    .read_unaligned();
+                (*table.add(self.first_slot + index)).store(entry, Ordering::Release);
+            }
+        }
+        // SAFETY: the entry is the unit's code, compiled for this ABI: the
+        // state pointer and the frame address, and the status as the result.
+        let code = unsafe {
+            std::mem::transmute::<usize, unsafe extern "sysv64" fn(*mut u8, *mut u8) -> i64>(entry)
+        };
+        unsafe { code(state, frame) }
+    }
+
+    /// Run a call of unit `index` in the interpreter, as [`Self::call`]
+    /// runs its code, the calls it makes in their tiers: the status of the
+    /// call.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::call`].
+    unsafe fn interpret(&self, state: *mut u8, frame: *mut u8, index: usize) -> i64 {
+        let Some(units) = &self.compiler.interpreted else {
+            return NATIVE_FUNCTION_COMPILE_FAILED;
+        };
+        self.compiler
+            .interpreted_calls
+            .fetch_add(1, Ordering::Relaxed);
+        let native_calls = |callee: usize, state: *mut u8, frame: *mut u8| {
+            // SAFETY: the interpreted unit calls `callee` with the image's
+            // state and the frame it entered in the image's call stack.
+            Some(match self.choose(state, callee, true) {
+                Err(()) => NATIVE_FUNCTION_COMPILE_FAILED,
+                Ok(None) => return None,
+                Ok(Some(entry)) => unsafe {
+                    std::mem::transmute::<usize, unsafe extern "sysv64" fn(*mut u8, *mut u8) -> i64>(
+                        entry,
+                    )(state, frame)
+                },
+            })
+        };
         // SAFETY: forwarded from the caller.
-        match unsafe { units.run(state, frame, index) } {
+        match unsafe { units.run(state, frame, index, Some(&native_calls)) } {
             Ok(()) => 0,
             Err(crate::interpreter::InterpError::Fatal(code)) => code,
             Err(error) => {
@@ -548,12 +691,13 @@ impl LazyFunctions {
             let speculative = requests.states.iter().filter(|state| state.speculative);
             let unused = speculative.clone().filter(|state| !state.called).count();
             tracing::debug!(
-                "[phase-timing] lazy_function_compile: {}/{} units, {:?}, {} for callers before their call ({unused} never called), callers waited {:?}",
+                "[phase-timing] lazy_function_compile: {}/{} units, {:?}, {} for callers before their call ({unused} never called), callers waited {:?}, {} calls interpreted",
                 self.compiled(),
                 self.len(),
                 Duration::from_nanos(self.compiler.compile_nanos.load(Ordering::Relaxed)),
                 speculative.count(),
                 Duration::from_nanos(self.compiler.wait_nanos.load(Ordering::Relaxed)),
+                self.interpreted_calls(),
             );
         }
     }
@@ -566,18 +710,14 @@ impl Drop for LazyFunctions {
     }
 }
 
-/// Where a function unit's stub jumps: compile unit `index` of `functions`,
-/// point the slot of the table `state` uses at it, and run the call.
+/// Where a function unit's stub jumps: run the call of unit `index` of
+/// `functions` in its tier ([`LazyFunctions::call`]).
 ///
 /// # Safety
 ///
 /// Generated code calls it through a stub of [`LazyFunctions::stubs`], with
 /// the state pointer and the frame address of a function call, while the
 /// [`LazyFunctions`] the stub names is alive.
-#[expect(
-    clippy::disallowed_types,
-    reason = "cross-thread: the extern address table's slots, which generated code on any thread reads"
-)]
 unsafe extern "sysv64" fn enter_lazy_function(
     state: *mut u8,
     frame: *mut u8,
@@ -586,37 +726,21 @@ unsafe extern "sysv64" fn enter_lazy_function(
 ) -> i64 {
     // SAFETY: the stub passes the live functions of its image.
     let functions = unsafe { &*functions };
-    if let Some(units) = &functions.compiler.interpreted {
-        let status = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let index = usize::try_from(index).ok()?;
-            // SAFETY: generated code calls unit `index` of its live image
-            // with its state and the frame of the call.
-            Some(unsafe { functions.interpret(units, state, frame, index) })
-        }));
-        return match status {
-            Ok(Some(status)) => status,
-            _ => NATIVE_FUNCTION_COMPILE_FAILED,
-        };
-    }
-    let entry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        functions.entry(usize::try_from(index).ok()?)
+    let status = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let index = usize::try_from(index).ok()?;
+        // SAFETY: generated code calls unit `index` of its live image with
+        // its state and the frame of the call.
+        Some(unsafe { functions.call(state, frame, index, true) })
     }));
-    let Ok(Some(entry)) = entry else {
-        return NATIVE_FUNCTION_COMPILE_FAILED;
-    };
-    // SAFETY: the header holds the extern address table the caller called
-    // through, whose function unit slots are atomic words.
-    unsafe {
-        let table = state
-            .add(celox_state_layout::STATE_HEADER_EXTERN_FUNCTIONS_ADDR_OFFSET)
-            .cast::<*const AtomicUsize>()
-            .read_unaligned();
-        (*table.add(functions.first_slot + index as usize)).store(entry, Ordering::Release);
+    match status {
+        Ok(Some(status)) => status,
+        _ => NATIVE_FUNCTION_COMPILE_FAILED,
     }
-    // SAFETY: the entry is the unit's code, compiled for this ABI: the state
-    // pointer and the frame address, and the status as the result.
-    let code = unsafe {
-        std::mem::transmute::<usize, unsafe extern "sysv64" fn(*mut u8, *mut u8) -> i64>(entry)
-    };
-    unsafe { code(state, frame) }
+}
+
+/// A well-mixed 64-bit function of `value` (SplitMix64's finalizer).
+fn mix(value: u64) -> u64 {
+    let value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
 }

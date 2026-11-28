@@ -206,6 +206,12 @@ pub struct FrameLayout<A> {
 /// One slot of a [`FrameLayout`], laid out as a state object: a value plane
 /// of `width` bits, followed by a mask plane of the same size when it is
 /// four-state.
+///
+/// The bits of each plane's last byte past `width` are zero once the slot
+/// is stored, as in a state object: generated code reads that byte whole,
+/// in its own unit and in the units that call it or that it calls, which
+/// may run in another tier. The call stack's bytes are those earlier frames
+/// left, so every store of a slot clears these bits, in each tier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(serialize = "A: Serialize", deserialize = "A: Deserialize<'de>"))]
 pub struct FrameSlot<A> {

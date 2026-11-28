@@ -773,7 +773,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         let unit_tier = self.options.diagnostics.function_unit_tier;
         self.options.diagnostics = diagnostics.runtime;
         self.options.diagnostics.sv_force_out_of_line |= force_out_of_line;
-        if unit_tier != crate::FunctionUnitTier::Native {
+        if unit_tier != crate::FunctionUnitTier::default() {
             self.options.diagnostics.function_unit_tier = unit_tier;
         }
         self.options.optimize_options.diagnostics = diagnostics.sir;
