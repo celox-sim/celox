@@ -81,6 +81,9 @@ struct Compiler {
     cancel: CompileCancel,
     compiled: AtomicU64,
     compile_nanos: AtomicU64,
+    /// The interpreter's view of the units, when the interpreter runs them
+    /// (`RuntimeDiagnostics::function_unit_tier`).
+    interpreted: Option<crate::backend::interp::ImageUnits>,
     /// How long callers waited for code, in all.
     wait_nanos: AtomicU64,
     #[cfg(test)]
@@ -98,6 +101,8 @@ struct Requests {
     states: Box<[UnitState]>,
     stopped: bool,
     threads: Vec<std::thread::JoinHandle<()>>,
+    /// The error of the first unit the interpreter failed to run.
+    interpret_failure: Option<String>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -134,11 +139,13 @@ impl LazyFunctions {
                     states: vec![UnitState::default(); len].into_boxed_slice(),
                     stopped: false,
                     threads: Vec::new(),
+                    interpret_failure: None,
                 }),
                 requested: Condvar::new(),
                 cancel: CompileCancel::new(),
                 compiled: AtomicU64::new(0),
                 compile_nanos: AtomicU64::new(0),
+                interpreted: None,
                 wait_nanos: AtomicU64::new(0),
                 #[cfg(test)]
                 fail_compiles: false,
@@ -189,11 +196,61 @@ impl LazyFunctions {
         self.compiler.lock().threads.len()
     }
 
-    /// The error of the first called unit that failed to compile. A unit
-    /// compiled for its caller that fails holds its error until it is
-    /// called.
+    /// Have the interpreter run the units, if the options say so, which
+    /// calls the image's `extern_functions`. Before the first call only.
+    pub(super) fn set_extern_functions(
+        &mut self,
+        extern_functions: &crate::dpi::ExternFunctionTable,
+    ) {
+        if self.compiler.options.diagnostics.function_unit_tier
+            != crate::FunctionUnitTier::Interpret
+        {
+            return;
+        }
+        let compiler =
+            Arc::get_mut(&mut self.compiler).expect("no compile thread before the first call");
+        compiler.interpreted = Some(crate::backend::interp::ImageUnits::new(
+            Arc::clone(&compiler.program),
+            extern_functions.clone(),
+            compiler.native_memory_size,
+        ));
+    }
+
+    /// Run unit `index` in the interpreter, as [`enter_lazy_function`] would
+    /// run its code: the status of the call.
+    ///
+    /// # Safety
+    ///
+    /// As for [`crate::backend::interp::ImageUnits::run`].
+    unsafe fn interpret(
+        &self,
+        units: &crate::backend::interp::ImageUnits,
+        state: *mut u8,
+        frame: *mut u8,
+        index: usize,
+    ) -> i64 {
+        // SAFETY: forwarded from the caller.
+        match unsafe { units.run(state, frame, index) } {
+            Ok(()) => 0,
+            Err(crate::interpreter::InterpError::Fatal(code)) => code,
+            Err(error) => {
+                let mut requests = self.compiler.lock();
+                requests.interpret_failure.get_or_insert_with(|| {
+                    format!("interpreting function[{index}] failed: {error}")
+                });
+                NATIVE_FUNCTION_COMPILE_FAILED
+            }
+        }
+    }
+
+    /// The error of the first unit the interpreter failed to run, or else
+    /// of the first called unit that failed to compile. A unit compiled for
+    /// its caller that fails holds its error until it is called.
     pub(crate) fn failure(&self) -> Option<String> {
         let requests = self.compiler.lock();
+        if let Some(failure) = &requests.interpret_failure {
+            return Some(failure.clone());
+        }
         self.compiler
             .units
             .iter()
@@ -529,6 +586,18 @@ unsafe extern "sysv64" fn enter_lazy_function(
 ) -> i64 {
     // SAFETY: the stub passes the live functions of its image.
     let functions = unsafe { &*functions };
+    if let Some(units) = &functions.compiler.interpreted {
+        let status = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let index = usize::try_from(index).ok()?;
+            // SAFETY: generated code calls unit `index` of its live image
+            // with its state and the frame of the call.
+            Some(unsafe { functions.interpret(units, state, frame, index) })
+        }));
+        return match status {
+            Ok(Some(status)) => status,
+            _ => NATIVE_FUNCTION_COMPILE_FAILED,
+        };
+    }
     let entry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         functions.entry(usize::try_from(index).ok()?)
     }));

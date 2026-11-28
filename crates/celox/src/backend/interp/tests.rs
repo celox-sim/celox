@@ -260,7 +260,6 @@ fn frames_keep_slot_planes_apart_in_each_frame() {
     let mut frames = Frames {
         functions: &[],
         slots: &slots,
-        stack: &mut stack,
         bases: vec![0],
     };
     let whole = SIROffset::Static(0);
@@ -271,10 +270,13 @@ fn frames_keep_slot_planes_apart_in_each_frame() {
         }
     }
     let value = SIRValue::new_four_state(BigUint::from(0xabcu32), BigUint::from(0x00fu32));
-    frames.store(&slot.addr, &at(&whole), 12, &value).unwrap();
+    frames
+        .store(&mut stack, &slot.addr, &at(&whole), 12, &value)
+        .unwrap();
     frames.bases.push(8);
     frames
         .store(
+            &mut stack,
             &slot.addr,
             &at(&whole),
             12,
@@ -284,15 +286,22 @@ fn frames_keep_slot_planes_apart_in_each_frame() {
     // Bits 4..8 of the inner frame's slot.
     let upper = SIROffset::Static(4);
     assert_eq!(
-        frames.load(&slot.addr, &at(&upper), 4).unwrap(),
+        frames.load(&stack, &slot.addr, &at(&upper), 4).unwrap(),
         SIRValue::new_four_state(BigUint::zero(), BigUint::zero())
     );
     frames.bases.pop();
-    assert_eq!(frames.load(&slot.addr, &at(&whole), 12).unwrap(), value);
+    assert_eq!(
+        frames.load(&stack, &slot.addr, &at(&whole), 12).unwrap(),
+        value
+    );
     // An access past the slot fails instead of reaching its neighbours.
     let past = SIROffset::Static(8);
-    assert!(frames.load(&slot.addr, &at(&past), 8).is_err());
-    assert!(frames.store(&slot.addr, &at(&past), 8, &value).is_err());
+    assert!(frames.load(&stack, &slot.addr, &at(&past), 8).is_err());
+    assert!(
+        frames
+            .store(&mut stack, &slot.addr, &at(&past), 8, &value)
+            .is_err()
+    );
     // The bytes around the slot's planes keep their contents.
     assert_eq!(stack[0], 0xff);
     assert_eq!(stack[5], 0xff);
@@ -480,4 +489,71 @@ endmodule
     for (time, name, interpreted, compiled) in values {
         assert_eq!(interpreted, compiled, "{name} at {time}");
     }
+}
+
+/// The frames of an image's call stack and its call depth are bytes of the
+/// one view of the image the machine has, where generated code finds them.
+#[test]
+fn image_frames_live_in_the_image() {
+    let addr = RegionedAbsoluteAddrBase {
+        region: FRAME_REGION,
+        instance_id: crate::ir::InstanceId(0),
+        var_id: celox_design::StateObjectId(0),
+    };
+    let slot = FrameSlot {
+        addr,
+        offset: 0,
+        width: 16,
+        four_state: false,
+        handle: false,
+        element_width: None,
+    };
+    let slots = [(slot.addr, slot.clone())].into_iter().collect();
+    // The depth at byte 8, the 16 bytes of frames at byte 16.
+    let mut memory = vec![0u64; 5];
+    let mut stack = FrameStack::Image {
+        base: 16,
+        size: 16,
+        depth: 8,
+    };
+    let mut frames = Frames {
+        functions: &[],
+        slots: &slots,
+        bases: Vec::new(),
+    };
+    let whole = SIROffset::Static(0);
+    let access = ResolvedAccess {
+        offset: &whole,
+        dynamics: [None, None],
+    };
+    for (base, value) in [(0usize, 0x1234u32), (8, 0x5678)] {
+        stack.enter(&mut memory, base + 8).unwrap();
+        frames.bases.push(base);
+        frames
+            .store(
+                stack.bytes(&mut memory),
+                &addr,
+                &access,
+                16,
+                &SIRValue::new(BigUint::from(value)),
+            )
+            .unwrap();
+    }
+    assert_eq!(memory[1], 2, "two calls deep");
+    assert_eq!(memory[2], 0x1234);
+    assert_eq!(memory[3], 0x5678);
+    assert!(stack.enter(&mut memory, 17).is_err(), "past the stack");
+    frames.bases.pop();
+    stack.leave(&mut memory);
+    assert_eq!(
+        frames
+            .load(stack.bytes(&mut memory), &addr, &access, 16)
+            .unwrap(),
+        SIRValue::new(BigUint::from(0x1234u32))
+    );
+    frames.bases.pop();
+    stack.leave(&mut memory);
+    assert_eq!(memory[1], 0);
+    memory[1] = celox_sir::MAX_CALL_DEPTH as u64;
+    assert!(stack.enter(&mut memory, 8).is_err(), "too deep");
 }

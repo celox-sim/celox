@@ -770,8 +770,12 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         // A switch the builder set stays set, whatever order the calls
         // come in.
         let force_out_of_line = self.options.diagnostics.sv_force_out_of_line;
+        let unit_tier = self.options.diagnostics.function_unit_tier;
         self.options.diagnostics = diagnostics.runtime;
         self.options.diagnostics.sv_force_out_of_line |= force_out_of_line;
+        if unit_tier != crate::FunctionUnitTier::Native {
+            self.options.diagnostics.function_unit_tier = unit_tier;
+        }
         self.options.optimize_options.diagnostics = diagnostics.sir;
         self.options.cranelift_options.diagnostics = diagnostics.cranelift;
         #[cfg(any(
@@ -796,6 +800,16 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
     #[doc(hidden)]
     pub fn force_out_of_line_calls(mut self) -> Self {
         self.options.diagnostics.sv_force_out_of_line = true;
+        self
+    }
+
+    /// Run the function units of a native image that compile at their first
+    /// call in `tier`: a test switch for the tiers of function units, which
+    /// leaves the simulated behavior unchanged (see
+    /// `RuntimeDiagnostics::function_unit_tier`).
+    #[doc(hidden)]
+    pub fn function_unit_tier(mut self, tier: crate::FunctionUnitTier) -> Self {
+        self.options.diagnostics.function_unit_tier = tier;
         self
     }
 
@@ -940,3 +954,6 @@ mod covergroup_tests;
 /// opaque calls or whose combinational processes capture.
 #[cfg(test)]
 mod settle_skip_tests;
+/// Function units a native image interprets instead of compiling.
+#[cfg(all(test, lazy_native_functions))]
+mod unit_tier_tests;
