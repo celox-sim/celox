@@ -73,6 +73,17 @@ pub(in crate::ast) struct Registry {
     /// the specializations when it finishes, by scope, in the order the
     /// scopes were first analyzed (see `keep_finish`).
     kept: Vec<(Option<String>, Kept)>,
+    /// What the scopes finished would hand over, in order, while an analysis
+    /// keeps it for later (see [`Registry::defer_records`]).
+    deferred: Option<Vec<DeferredRecord>>,
+}
+
+/// What a scope hands over when it finishes (see `record`).
+#[derive(Clone, Debug)]
+pub(in crate::ast) struct DeferredRecord {
+    declarations: HashMap<String, Arc<DeclarationScope>>,
+    symbols: ScopeSymbols,
+    package_owner: Option<String>,
 }
 
 /// What a scope hands over to the specializations when it finishes (see
@@ -84,6 +95,60 @@ struct Kept {
 }
 
 impl Registry {
+    /// Keep what the scopes finished from now on hand over, instead of
+    /// handing it over: [`Self::replay`] hands it over later. Only the full
+    /// builds of the specializations read what was handed over, and one
+    /// changes the revision.
+    pub(in crate::ast) fn defer_records(&mut self) {
+        self.deferred = Some(Vec::new());
+    }
+
+    /// What was kept since [`Self::defer_records`], and hand over as before.
+    pub(in crate::ast) fn take_deferred(&mut self) -> Vec<DeferredRecord> {
+        self.deferred.take().unwrap_or_default()
+    }
+
+    /// Hand over what [`Self::take_deferred`] gave, in order, as the scopes
+    /// would have when they finished.
+    pub(in crate::ast) fn replay(&mut self, records: Vec<DeferredRecord>) {
+        for record in records {
+            self.record(
+                record.declarations,
+                &record.symbols,
+                record.package_owner.as_deref(),
+            );
+        }
+    }
+
+    /// What changes when an analysis writes to the registry: the requests,
+    /// the revision of its builds, and how much the scopes handed over and
+    /// kept (see [`super::super::packages::DesignFingerprint`]).
+    pub(in crate::ast) fn fingerprint(&self) -> [usize; 14] {
+        let symbols = &self.argument_symbols;
+        [
+            self.request_count(),
+            usize::try_from(self.revision).unwrap_or(usize::MAX),
+            self.declarations.len(),
+            self.kept.len(),
+            symbols.classes.len(),
+            symbols.object_classes.len(),
+            symbols.class_member_types.len(),
+            symbols.subroutines.len(),
+            symbols.locals.len(),
+            symbols.state_signals.len(),
+            symbols.functions.len(),
+            symbols.function_return_types.len(),
+            symbols.subroutine_params.len(),
+            symbols.subroutine_shapes.len(),
+        ]
+    }
+
+    /// The symbols the scopes handed over to the specializations.
+    #[cfg(debug_assertions)]
+    pub(in crate::ast) fn argument_symbols(&self) -> &ScopeSymbols {
+        &self.argument_symbols
+    }
+
     /// Whether a scope asked for a specialization.
     pub fn has_requests(&self) -> bool {
         self.request_count() > 0
@@ -751,7 +816,17 @@ pub(in crate::ast) fn finish(
     let declarations =
         specializations::export_declarations(tree, session, &caller.class_member_types);
     let package_owner = package_owner(tree);
-    record(session, declarations, caller, package_owner.as_deref());
+    if let Some(deferred) = &mut session.foreign.deferred {
+        deferred.push(DeferredRecord {
+            declarations,
+            symbols: caller.clone(),
+            package_owner,
+        });
+    } else {
+        session
+            .foreign
+            .record(declarations, caller, package_owner.as_deref());
+    }
     complete(session)
 }
 
@@ -782,34 +857,38 @@ pub(in crate::ast) fn keep_finish(
 /// made, once for all of them (see [`keep_finish`]).
 pub(in crate::ast) fn finish_kept(session: &mut Session) -> Converted<()> {
     for (owner, kept) in std::mem::take(&mut session.foreign.kept) {
-        record(session, kept.declarations, &kept.symbols, owner.as_deref());
+        session
+            .foreign
+            .record(kept.declarations, &kept.symbols, owner.as_deref());
     }
     complete(session)
 }
 
 /// Record the declarations scope `package_owner` (none for a scope other
 /// than a package) exports, and hand its symbols `caller` over.
-fn record(
-    session: &mut Session,
-    declarations: HashMap<String, Arc<DeclarationScope>>,
-    caller: &ScopeSymbols,
-    package_owner: Option<&str>,
-) {
-    session.foreign.declarations.extend(declarations);
-    #[cfg(debug_assertions)]
-    let mut by_scans = (*session.foreign.argument_symbols).clone();
-    hand_over(
-        Arc::make_mut(&mut session.foreign.argument_symbols),
-        caller,
-        package_owner,
-    );
-    #[cfg(debug_assertions)]
-    {
-        hand_over_by_scans(&mut by_scans, caller, package_owner);
-        debug_assert!(
-            by_scans == *session.foreign.argument_symbols,
-            "the symbols handed over by name sets differ from those of the scans"
+impl Registry {
+    fn record(
+        &mut self,
+        declarations: HashMap<String, Arc<DeclarationScope>>,
+        caller: &ScopeSymbols,
+        package_owner: Option<&str>,
+    ) {
+        self.declarations.extend(declarations);
+        #[cfg(debug_assertions)]
+        let mut by_scans = (*self.argument_symbols).clone();
+        hand_over(
+            Arc::make_mut(&mut self.argument_symbols),
+            caller,
+            package_owner,
         );
+        #[cfg(debug_assertions)]
+        {
+            hand_over_by_scans(&mut by_scans, caller, package_owner);
+            debug_assert!(
+                by_scans == *self.argument_symbols,
+                "the symbols handed over by name sets differ from those of the scans"
+            );
+        }
     }
 }
 

@@ -384,59 +384,173 @@ fn schedule_sources_collecting(
     // their first final lowering, whose scheduling and foreign-writer context
     // is established below. The cache belongs only to this elaboration attempt.
     let mut discovery_analyses = HashMap::default();
+    // Each level of the hierarchy is discovered at once: the analyses of
+    // its modules run on up to `compile_workers` threads, each on a copy of
+    // the design that keeps what the module's scopes hand over to the
+    // specializations of package classes (see `sv::Design::defer_records`),
+    // and are taken in the order of the queue, with what they kept handed
+    // over then, while none of them writes anything else to the design
+    // (see `sv::DesignFingerprint`): only the full builds of specializations
+    // read what was handed over, and one is a write. From the first that
+    // writes on, the rest of the level is analyzed one after another, as
+    // before.
+    // A design whose module analyses write to the design, such as those
+    // that intern types of their own, discovers its levels one module after
+    // another from the first level that could not take all of its parallel
+    // analyses on: the rest would be analyzed twice.
+    let mut discover_in_parallel = parallel.compile_workers > 1;
     while index < queue.len() {
-        let key = queue[index].clone();
-        index += 1;
-        let base = analyzed
-            .get(&key.name)
-            .ok_or_else(|| unsupported_sv_instance(key.name.clone()))?;
-        let module_id = module_ids[&key];
-        // Discovery needs only instance bindings and reflected declarations.
-        // Executable lowering is deferred until hierarchy and foreign writers
-        // are known, rather than constructing and discarding a full SimModule.
-        let discovery = analyze_specialization(
-            base,
-            &mut design,
-            &key,
-            sv::ast::HierarchicalObjects::default(),
-            &[],
-            warnings,
-        )
-        .and_then(|ir| {
-            let source = ir
-                .modules()
-                .iter()
-                .find(|module| module.name() == base.name)
-                .ok_or_else(|| sv::AnalyzerError::Unsupported(format!("module `{}`", base.name)))?;
-            let declarations =
-                hierarchy::ElaboratedModule::from_declarations(source, &key.force_signals)?;
-            Ok((declarations, ir))
-        });
-        let module = match discovery {
-            Ok((declarations, ir)) => {
-                discovery_analyses.insert(module_id, ir);
-                declarations
-            }
-            // Elaborate the hierarchy below the module before resolving its
-            // hierarchical names.
-            Err(error) if super::specialize::waits_for_hierarchy(&error) => {
-                hierarchical_modules.push(module_id);
-                specialize_module_declarations(base, &mut design, &key)?
-            }
-            Err(error) => return Err(error.into()),
+        let level = queue[index..].to_vec();
+        let start = design.fingerprint();
+        let mut parallel = if discover_in_parallel && level.len() > 1 {
+            let order = (0..level.len()).collect::<Vec<_>>();
+            let shared = &design;
+            let analyzed = &analyzed;
+            let tasks = celox_frontend_core::tasks::run_ordered::<_, std::convert::Infallible>(
+                &order,
+                parallel.compile_workers,
+                |task| {
+                    let key = &level[task];
+                    let mut design = shared.clone();
+                    design.defer_records();
+                    let mut warnings = Vec::new();
+                    let ir = analyzed
+                        .get(&key.name)
+                        .ok_or_else(|| sv::AnalyzerError::Unsupported(key.name.clone()))
+                        .and_then(|base| {
+                            analyze_specialization(
+                                base,
+                                &mut design,
+                                key,
+                                sv::ast::HierarchicalObjects::default(),
+                                &[],
+                                &mut warnings,
+                            )
+                        });
+                    let records = design.take_deferred();
+                    let unchanged = design.fingerprint() == start;
+                    #[cfg(debug_assertions)]
+                    debug_assert!(
+                        !unchanged || design.hands_over_alike(shared),
+                        "a module analysis handed over symbols it did not keep"
+                    );
+                    Ok((unchanged, warnings, ir, records))
+                },
+            )
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            let Ok(tasks) = tasks;
+            tasks.into_iter().map(Some).collect::<Vec<_>>()
+        } else {
+            Vec::new()
         };
-        let module = elaborated.entry(module_id).or_insert(module);
-        for instance in module.instances() {
-            let child_key = LoweredSvModuleKey::instance_key(instance);
-            if !analyzed.contains_key(&child_key.name) {
-                return Err(unsupported_sv_instance(child_key.name.clone()).into());
+        #[cfg(test)]
+        let mut fell_back = false;
+        // The analyses the level made are taken while every module before
+        // was taken from them too: one analyzed here, or the declarations
+        // of one that waits for the hierarchy, may write to the design.
+        let mut taking = true;
+        // In debug builds each module taken is analyzed one after another
+        // too, which must give the same.
+        #[cfg(debug_assertions)]
+        let mut check = (!parallel.is_empty()).then(|| design.clone());
+        for (task, key) in level.into_iter().enumerate() {
+            index += 1;
+            let base = analyzed
+                .get(&key.name)
+                .ok_or_else(|| unsupported_sv_instance(key.name.clone()))?;
+            let module_id = module_ids[&key];
+            // The analysis the level made of the module, while the design
+            // is still the one it started from and the analysis left it so.
+            let taken = parallel
+                .get_mut(task)
+                .and_then(Option::take)
+                .filter(|(unchanged, ..)| taking && *unchanged);
+            taking &= taken.is_some();
+            discover_in_parallel &= taken.is_some() || parallel.is_empty();
+            #[cfg(test)]
+            {
+                fell_back |= !parallel.is_empty() && taken.is_none();
             }
-            if !module_ids.contains_key(&child_key) {
-                register_specialization_parent(&child_key, &key, &mut specialization_parents)?;
-                let child_id = ModuleId(module_ids.len());
-                module_ids.insert(child_key.clone(), child_id);
-                queue.push(child_key);
+            // Discovery needs only instance bindings and reflected declarations.
+            // Executable lowering is deferred until hierarchy and foreign writers
+            // are known, rather than constructing and discarding a full SimModule.
+            let discovery = match taken {
+                Some((_, task_warnings, ir, records)) => {
+                    warnings.extend(task_warnings);
+                    design.replay(records);
+                    #[cfg(debug_assertions)]
+                    if let Some(check) = &mut check {
+                        let mut ignored = Vec::new();
+                        let alone = analyze_specialization(
+                            base,
+                            check,
+                            &key,
+                            sv::ast::HierarchicalObjects::default(),
+                            &[],
+                            &mut ignored,
+                        );
+                        debug_assert!(
+                            alone.as_ref().ok() == ir.as_ref().ok()
+                                && alone.is_ok() == ir.is_ok()
+                                && check.hands_over_alike(&design),
+                            "the analysis of `{}` on its own differs",
+                            key.name
+                        );
+                    }
+                    ir
+                }
+                None => analyze_specialization(
+                    base,
+                    &mut design,
+                    &key,
+                    sv::ast::HierarchicalObjects::default(),
+                    &[],
+                    warnings,
+                ),
             }
+            .and_then(|ir| {
+                let source = ir
+                    .modules()
+                    .iter()
+                    .find(|module| module.name() == base.name)
+                    .ok_or_else(|| {
+                        sv::AnalyzerError::Unsupported(format!("module `{}`", base.name))
+                    })?;
+                let declarations =
+                    hierarchy::ElaboratedModule::from_declarations(source, &key.force_signals)?;
+                Ok((declarations, ir))
+            });
+            let module = match discovery {
+                Ok((declarations, ir)) => {
+                    discovery_analyses.insert(module_id, ir);
+                    declarations
+                }
+                // Elaborate the hierarchy below the module before resolving its
+                // hierarchical names.
+                Err(error) if super::specialize::waits_for_hierarchy(&error) => {
+                    hierarchical_modules.push(module_id);
+                    taking = false;
+                    specialize_module_declarations(base, &mut design, &key)?
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let module = elaborated.entry(module_id).or_insert(module);
+            for instance in module.instances() {
+                let child_key = LoweredSvModuleKey::instance_key(instance);
+                if !analyzed.contains_key(&child_key.name) {
+                    return Err(unsupported_sv_instance(child_key.name.clone()).into());
+                }
+                if !module_ids.contains_key(&child_key) {
+                    register_specialization_parent(&child_key, &key, &mut specialization_parents)?;
+                    let child_id = ModuleId(module_ids.len());
+                    module_ids.insert(child_key.clone(), child_id);
+                    queue.push(child_key);
+                }
+            }
+        }
+        #[cfg(test)]
+        if fell_back {
+            tests::record_discovery_fallback();
         }
     }
 

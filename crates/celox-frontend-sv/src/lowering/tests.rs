@@ -124,6 +124,110 @@ std::thread_local! {
     static ANALYSES: std::cell::RefCell<Option<Vec<LoweredSvModuleKey>>> = const {
         std::cell::RefCell::new(None)
     };
+    #[allow(clippy::disallowed_types, reason = "test-local discovery observations")]
+    static DISCOVERY_FALLBACKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A level of the hierarchy whose parallel discovery a write to the design
+/// sent back to the sequential path.
+pub(super) fn record_discovery_fallback() {
+    DISCOVERY_FALLBACKS.set(DISCOVERY_FALLBACKS.get() + 1);
+}
+
+/// The SIR of scheduling `source` with `workers` compile threads, and how
+/// many levels of its hierarchy fell back to discovering their modules one
+/// after another.
+fn schedule_discovering(source: &str, workers: usize) -> (String, usize) {
+    DISCOVERY_FALLBACKS.set(0);
+    let scheduled = super::schedule_sources_with_options(
+        &[(source, std::path::Path::new("discovery.sv"))],
+        "Top",
+        &[],
+        &[],
+        &[],
+        false,
+        &celox_frontend_core::ParallelScheduleOptions {
+            compile_workers: workers,
+            ..Default::default()
+        },
+        &FrontendTraceOptions::default(),
+        None,
+        &mut Vec::new(),
+        sv::AnalysisOptions::default(),
+    );
+    let sir = match scheduled {
+        Ok(output) => format!("{:?}", output.scheduled.sir),
+        Err(error) => format!("error {error:?}"),
+    };
+    (sir, DISCOVERY_FALLBACKS.get())
+}
+
+/// The modules of a level of the hierarchy are discovered on several
+/// threads alike: when none writes to the design, their analyses are taken
+/// as they are; when one asks for a new specialization of a package class,
+/// which writes the design, the level is analyzed one module after another
+/// from it on. Either way the SIR is that of one thread.
+#[test]
+fn discovery_on_several_threads_makes_what_one_makes() {
+    let package = "package lib;
+          class Box #(type T = int);
+            T value;
+            function new(); value = 0; endfunction
+          endclass
+          Box #(int) shared = new();
+        endpackage
+        ";
+    let quiet = format!(
+        "{package}
+         module A(input logic clk, output int q);
+           function automatic int step(int v);
+             return v + 1;
+           endfunction
+           always_ff @(posedge clk) q <= step(q);
+         endmodule
+         module B(input logic clk, output int q);
+           always_ff @(posedge clk) q <= q + 2;
+         endmodule
+         module Top(input logic clk, output int sum);
+           int a, b;
+           A a0(.clk(clk), .q(a));
+           B b0(.clk(clk), .q(b));
+           assign sum = a + b + lib::shared.value;
+         endmodule"
+    );
+    let (sequential, _) = schedule_discovering(&quiet, 1);
+    assert!(!sequential.starts_with("error "), "{sequential}");
+    let (parallel, fallbacks) = schedule_discovering(&quiet, 4);
+    assert_eq!(parallel, sequential);
+    assert_eq!(
+        fallbacks, 0,
+        "what A hands over when it finishes is handed over after the level"
+    );
+    // A asks for `lib::Box #(byte)`, which no package names: its analysis
+    // requests the specialization, and B, on the same level, is analyzed
+    // after it.
+    let writing = format!(
+        "{package}
+         module A(input logic clk, output int q);
+           lib::Box #(byte) own;
+           initial own = new();
+           always_ff @(posedge clk) q <= q + int'(own.value);
+         endmodule
+         module B(input logic clk, output int q);
+           always_ff @(posedge clk) q <= q + 2;
+         endmodule
+         module Top(input logic clk, output int sum);
+           int a, b;
+           A a0(.clk(clk), .q(a));
+           B b0(.clk(clk), .q(b));
+           assign sum = a + b;
+         endmodule"
+    );
+    let (sequential, _) = schedule_discovering(&writing, 1);
+    assert!(!sequential.starts_with("error "), "{sequential}");
+    let (parallel, fallbacks) = schedule_discovering(&writing, 4);
+    assert_eq!(parallel, sequential);
+    assert!(fallbacks > 0, "the request of A sends its level back");
 }
 
 pub(super) fn record_analysis(key: &LoweredSvModuleKey) {

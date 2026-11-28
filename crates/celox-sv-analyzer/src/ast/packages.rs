@@ -112,7 +112,65 @@ pub struct Design {
     pub(super) virtual_interface_calls: virtual_interface_calls::Specializations,
 }
 
+/// What scopes would hand over to the specializations of package classes
+/// when they finish (see [`Design::defer_records`]).
+#[derive(Debug)]
+pub struct DeferredRecords(Vec<classes::foreign::DeferredRecord>);
+
+/// What tells whether an analysis wrote to a [`Design`]: the counts of
+/// what analyses add to it (see [`Design::fingerprint`]). Two analyses that
+/// start from the same design and leave its fingerprint alone each see
+/// what the other would have left them, so they may run in any order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesignFingerprint {
+    foreign: [usize; 14],
+    types: usize,
+    call_sites: usize,
+    virtual_interfaces: usize,
+    virtual_interface_calls: usize,
+}
+
 impl Design {
+    /// See [`DesignFingerprint`].
+    pub fn fingerprint(&self) -> DesignFingerprint {
+        DesignFingerprint {
+            foreign: self.foreign.fingerprint(),
+            types: self.types.len(),
+            call_sites: self.call_sites,
+            virtual_interfaces: self
+                .virtual_interfaces
+                .as_ref()
+                .map_or(0, |interfaces| interfaces.requests.len()),
+            virtual_interface_calls: self.virtual_interface_calls.len(),
+        }
+    }
+
+    /// Whether `other` holds the same symbols handed over to the
+    /// specializations, which [`Self::fingerprint`] only counts.
+    #[cfg(debug_assertions)]
+    pub fn hands_over_alike(&self, other: &Self) -> bool {
+        self.foreign.argument_symbols() == other.foreign.argument_symbols()
+    }
+
+    /// Keep what the scopes analyzed from now on hand over to the
+    /// specializations when they finish, for [`Self::replay`]: analyses
+    /// that write nothing else to the design (see [`DesignFingerprint`])
+    /// can then run on copies of it, in any order.
+    pub fn defer_records(&mut self) {
+        self.foreign.defer_records();
+    }
+
+    /// What the scopes kept since [`Self::defer_records`] would hand over,
+    /// which they then hand over directly again.
+    pub fn take_deferred(&mut self) -> DeferredRecords {
+        DeferredRecords(self.foreign.take_deferred())
+    }
+
+    /// Hand over `records`, as the scopes that kept them would have.
+    pub fn replay(&mut self, records: DeferredRecords) {
+        self.foreign.replay(records.0);
+    }
+
     /// The declarations of the interfaces virtual interface types name, and
     /// of the specializations the analyses of the design named, whose
     /// instances the frontend numbers.

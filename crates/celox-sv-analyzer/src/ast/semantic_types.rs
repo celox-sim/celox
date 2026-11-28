@@ -1029,7 +1029,6 @@ impl TyTable {
     }
 
     /// How many types the table holds.
-    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.types.len()
     }

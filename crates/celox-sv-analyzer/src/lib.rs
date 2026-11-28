@@ -40,7 +40,7 @@ pub use ast::interfaces::{
     InterfacePrototype, interface_prototypes, interface_prototypes_for,
     interface_prototypes_with_options,
 };
-pub use ast::packages::{Design, Packages, RefPortTypeError};
+pub use ast::packages::{DeferredRecords, Design, DesignFingerprint, Packages, RefPortTypeError};
 pub use ast::virtual_interfaces::{
     VirtualInterface, VirtualInterfaceDeclaration, VirtualInterfaceMember, VirtualInterfaceSignal,
     VirtualInterfaces,
