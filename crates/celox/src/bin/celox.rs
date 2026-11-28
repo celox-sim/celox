@@ -408,6 +408,9 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
                     arguments.execution.report,
                 );
                 let elapsed = start.elapsed();
+                if phase_timing {
+                    tracing::debug!("[phase-timing] simulation: {elapsed:?}");
+                }
                 execute_counts = counters.and_then(counters::ExecuteCounters::stop);
                 (result, elapsed)
             };
