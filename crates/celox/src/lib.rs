@@ -94,6 +94,8 @@ pub use celox_slt::scheduler::SchedulerError;
 pub use celox_state_layout::STATE_HEADER_SIZE;
 pub use celox_state_layout::SettleProfile;
 pub use debug::{CompilationTrace, NativeProfileBlock, TraceOptions};
+#[doc(hidden)]
+pub use diagnostics::FunctionUnitTier;
 pub use diagnostics::RuntimeDiagnostics;
 pub use dpi::{DpiError, DpiSymbols};
 pub(crate) use fxhash::FxHashMap as HashMap;
