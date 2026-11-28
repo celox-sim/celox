@@ -3988,6 +3988,9 @@ endmodule"#;
     backend.set(sel, 1u8);
     backend.eval_comb().unwrap();
     assert_eq!(backend.get(y), 123u32.into());
+    // The first call of each unit started threads; the budget was computed
+    // once, not at each of them.
+    assert_eq!(functions.budget_scans(), 1, "the budget is computed once");
 }
 
 /// A native function unit that fails to compile at its first call fails

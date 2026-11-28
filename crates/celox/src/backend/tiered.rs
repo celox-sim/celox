@@ -346,6 +346,54 @@ impl DerivedCompileRequest {
     }
 }
 
+/// The native images of a program with function units, which leave the
+/// units out: they compile at their first call, with the optimizing
+/// options, and one set of them serves every image.
+#[cfg(lazy_native_functions)]
+pub(crate) struct LazyUnitImages {
+    program: Arc<LaidOutProgram>,
+    unit_options: SimulatorOptions,
+    units: Option<Arc<crate::backend::native::backend::LazyFunctions>>,
+}
+
+#[cfg(lazy_native_functions)]
+impl LazyUnitImages {
+    /// The images of `program`, unless it has no function units.
+    pub(crate) fn new(
+        program: &Arc<LaidOutProgram>,
+        unit_options: &SimulatorOptions,
+    ) -> Option<Self> {
+        (!program.sir.functions.is_empty()).then(|| Self {
+            program: Arc::clone(program),
+            unit_options: unit_options.clone(),
+            units: None,
+        })
+    }
+
+    /// The image of `stage`, a reduced copy of the program, for a stage of
+    /// the two-stage compile.
+    pub(crate) fn compile(
+        &mut self,
+        stage: &LaidOutProgram,
+        options: &SimulatorOptions,
+        cancel: &CompileCancel,
+    ) -> Result<CompiledCode, SimulatorError> {
+        let (code, functions) = SharedNativeCode::with_shared_lazy_functions(
+            stage,
+            &self.program,
+            options,
+            &self.unit_options,
+            self.units.as_ref(),
+            cancel,
+        )?;
+        // The optimizing image compiles on the threads the units would take
+        // while the baseline image runs.
+        functions.limit_threads(options.x86_options.baseline);
+        self.units = Some(functions);
+        Ok(CompiledCode::Native(Arc::new(code)))
+    }
+}
+
 /// Static analysis profile of the laid-out design.
 #[derive(Clone, Copy, Debug, Default)]
 struct DesignProfile {
@@ -566,14 +614,21 @@ impl TieredBackend {
                     baseline_options.x86_options.baseline = true;
                     let mut optimizing_options = options.clone();
                     optimizing_options.x86_options.baseline = false;
+                    let program = shared
+                        .cloned()
+                        .unwrap_or_else(|| Arc::new(laid_out.clone()));
+                    #[cfg(lazy_native_functions)]
+                    let mut lazy_images = LazyUnitImages::new(&program, &optimizing_options);
                     return Self::with_two_stage_compiler(
-                        &shared
-                            .cloned()
-                            .unwrap_or_else(|| Arc::new(laid_out.clone())),
+                        &program,
                         &baseline_options,
                         optimizing_options,
-                        |laid_out, options, cancel| {
+                        move |laid_out, options, cancel| {
                             use crate::backend::native::{NativeBackend, SharedNativeCode};
+                            #[cfg(lazy_native_functions)]
+                            if let Some(images) = &mut lazy_images {
+                                return images.compile(laid_out, options, cancel);
+                            }
                             // Safety: the image was produced in-process by the
                             // Celox compiler above.
                             let image = NativeBackend::compile_image_with_cancel(
@@ -870,10 +925,10 @@ impl TieredBackend {
         laid_out: &Arc<LaidOutProgram>,
         baseline_options: &SimulatorOptions,
         optimizing_options: SimulatorOptions,
-        compile: F,
+        mut compile: F,
     ) -> Self
     where
-        F: Fn(
+        F: FnMut(
                 &LaidOutProgram,
                 &SimulatorOptions,
                 &CompileCancel,
