@@ -17,12 +17,12 @@ use super::*;
 
 /// What a dispatcher or `$cast` helper is of, from its name (see
 /// `classes::Class::dispatcher_name` and `classes::Class::cast_name`).
-enum Helper<'a> {
+pub(super) enum Helper<'a> {
     Dispatch { owner: &'a str, method: &'a str },
     Cast { owner: &'a str },
 }
 
-fn helper(name: &str) -> Option<Helper<'_>> {
+pub(super) fn helper(name: &str) -> Option<Helper<'_>> {
     if let Some(owner) = name.strip_suffix("::$cast") {
         return Some(Helper::Cast { owner });
     }
@@ -34,14 +34,14 @@ fn helper(name: &str) -> Option<Helper<'_>> {
 /// The classes of the design and of the scope's imports, by name, and those
 /// with objects, in name order, with those of each class they are or derive
 /// from.
-struct Classes<'a> {
+pub(super) struct Classes<'a> {
     by_name: HashMap<&'a str, &'a classes::Class>,
     concrete: Vec<&'a classes::Class>,
     descendants: HashMap<&'a str, Vec<usize>>,
 }
 
 impl<'a> Classes<'a> {
-    fn new(
+    pub(super) fn new(
         own: &'a [classes::Class],
         design: Option<&'a packages::DesignSubroutines>,
         imported: &'a scope::ScopeSymbols,
@@ -78,8 +78,13 @@ impl<'a> Classes<'a> {
         classes
     }
 
+    /// Class `name`, if it is one of them.
+    pub(super) fn get(&self, name: &str) -> Option<&'a classes::Class> {
+        self.by_name.get(name).copied()
+    }
+
     /// The classes `class` is, derives from or implements.
-    fn ancestors(&self, class: &'a classes::Class) -> HashSet<&'a str> {
+    pub(super) fn ancestors(&self, class: &'a classes::Class) -> HashSet<&'a str> {
         let mut ancestors = HashSet::default();
         let mut pending = vec![class];
         let mut seen = HashSet::default();
@@ -104,7 +109,10 @@ impl<'a> Classes<'a> {
 
     /// The classes with objects that are `ancestor`, derive from it or
     /// implement it, in name order.
-    fn descendants(&self, ancestor: &str) -> impl Iterator<Item = &'a classes::Class> + '_ {
+    pub(super) fn descendants(
+        &self,
+        ancestor: &str,
+    ) -> impl Iterator<Item = &'a classes::Class> + '_ {
         self.descendants
             .get(ancestor)
             .into_iter()
@@ -113,7 +121,7 @@ impl<'a> Classes<'a> {
     }
 
     /// `helper` with the arms or classes it misses added, if it misses any.
-    fn complete(&self, name: &str, helper: &Subroutine) -> Option<Subroutine> {
+    pub(super) fn complete(&self, name: &str, helper: &Subroutine) -> Option<Subroutine> {
         let covered = procedural::case_ids(&helper.body);
         match self::helper(name)? {
             Helper::Dispatch { owner, method } => {

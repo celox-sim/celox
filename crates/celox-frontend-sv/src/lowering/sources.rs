@@ -187,6 +187,9 @@ pub(super) fn analyze_sources_with_requests(
         None => sv::ParsedSource::analyze_packages_with_options(&parsed, None, analysis_options)?,
     };
     step("analyze_packages");
+    for (package, why) in packages.analyzed_again() {
+        tracing::debug!("[sv-frontend] package {package} analyzed again instead of linked: {why}");
+    }
     if let Some(error) = packages.compilation_unit_illegality() {
         return Err(error.clone());
     }

@@ -17,6 +17,7 @@
 
 use std::path::PathBuf;
 
+use super::module_elaboration::link;
 use super::scope::ScopeSymbols;
 use super::*;
 
@@ -64,6 +65,10 @@ pub struct Packages {
     pub(crate) interface_sources: HashMap<String, (std::sync::Arc<SyntaxTree>, PathBuf)>,
     pub(super) timescales: Arc<timescales::Timescales>,
     packages: HashMap<String, Arc<Package>>,
+    /// The packages whose state the last analysis of the rounds could not
+    /// be linked into, which were analyzed again, with why (see
+    /// `link_package`).
+    analyzed_again: Vec<(String, &'static str)>,
     /// The compilation unit of each source file that declares items outside
     /// its modules and packages.
     units: HashMap<PathBuf, Arc<Unit>>,
@@ -314,7 +319,7 @@ pub(super) struct UnitVisibility {
     pub imports: Vec<(usize, String, Option<String>)>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Package {
     name: String,
     /// The names the package declares.
@@ -329,6 +334,59 @@ pub(super) struct Package {
     /// The package as a module, when it has variables: the module the
     /// package's one instance holds them in.
     pub(super) state_module: Option<crate::ir::Module>,
+    /// The module of the package's state that an analysis in a round of
+    /// package analyses made, which is published once the rounds end:
+    /// linked with what the scopes that asked for specializations hand over
+    /// (see [`Module::link_package`]), or as it is.
+    pending_state: Option<Arc<PendingState>>,
+}
+
+/// See [`Package::pending_state`].
+#[derive(Clone, Debug)]
+struct PendingState {
+    /// The module of its state, if it has variables.
+    module: Option<Module>,
+    /// The classes of the package, laid out.
+    classes: Vec<classes::Class>,
+    /// The inline randomizations the analysis lowered, its own and those
+    /// other scopes asked for (see `randomization::inline_subroutines`).
+    inline_randomizations: Vec<classes::constraints::InlineRequest>,
+    /// Whether the analysis was the second one of a package that names
+    /// its own items with their qualified names where a local hides them
+    /// (see `analyze_package`).
+    second: bool,
+}
+
+impl Package {
+    /// The package with its pending state published as it is.
+    fn published(mut self, session: &mut Session) -> Result<Self, AnalyzerError> {
+        if let Some(pending) = self.pending_state.take()
+            && let Some(module) = Arc::unwrap_or_clone(pending).module
+        {
+            self.state_module = Some(publish_state(module, session)?);
+        }
+        Ok(self)
+    }
+}
+
+/// The IR of the module of a package's state.
+fn publish_state(
+    module: Module,
+    session: &mut Session,
+) -> Result<crate::ir::Module, AnalyzerError> {
+    let (ir, publication) = crate::analyze::analyze_source_keeping(Source {
+        modules: vec![module],
+        diagnostics: Vec::new(),
+        types: std::mem::take(&mut session.types),
+        published: std::mem::take(&mut session.published),
+    });
+    session.types = publication.0;
+    session.published = publication.1;
+    Ok(ir?
+        .into_modules()
+        .into_iter()
+        .next()
+        .expect("the source has the module"))
 }
 
 impl Package {
@@ -616,6 +674,12 @@ impl Packages {
     /// hierarchy; a signal with a [`package
     /// variable`](crate::ir::Signal::package_variable) denotes a signal of
     /// one of them.
+    /// The packages whose state could not be linked with what the scopes
+    /// hand over, which were analyzed again, with why.
+    pub fn analyzed_again(&self) -> &[(String, &'static str)] {
+        &self.analyzed_again
+    }
+
     pub fn state_modules(&self) -> impl Iterator<Item = &crate::ir::Module> {
         self.packages
             .values()
@@ -947,6 +1011,9 @@ impl Packages {
         // before any request keeps its analysis.
         let mut kept: HashMap<usize, Arc<Package>> = HashMap::default();
         let mut stable: HashMap<usize, Arc<Package>> = HashMap::default();
+        // The analysis of each package the rounds end with, which the final
+        // analyses link (see `link_package`).
+        let mut last: HashMap<usize, Arc<Package>> = HashMap::default();
         for round_index in 0..64 {
             let mut round = Self {
                 timescales: timescales.clone(),
@@ -975,11 +1042,19 @@ impl Packages {
                         let Ok(package) = analyze_package(name, tree, &round, session) else {
                             continue;
                         };
-                        let package = Arc::new(Package {
+                        let package = Package {
                             dependencies: dependencies[index].clone(),
                             ..package
+                        };
+                        let keep = !before && !session.foreign.has_requests();
+                        // A package analyzed before any request is
+                        // analyzed with what the scopes hand over already.
+                        let package = Arc::new(if keep {
+                            package.published(session)?
+                        } else {
+                            package
                         });
-                        if !before && !session.foreign.has_requests() {
+                        if keep {
                             kept.insert(index, package.clone());
                         } else if session.foreign.request_count() == asked
                             && !std::mem::take(&mut session.foreign_waited)
@@ -995,6 +1070,7 @@ impl Packages {
                         package
                     }
                 };
+                last.insert(index, package.clone());
                 round.packages.insert(name.clone(), package);
             }
             session.foreign_batch = false;
@@ -1024,7 +1100,20 @@ impl Packages {
             if !packages.packages.is_empty() {
                 packages.build_design_subroutines();
             }
-            let package = analyze_package(name, tree, &packages, session)?;
+            let package = match last.get(&index) {
+                Some(round) => match link_package(name, tree, round, &packages, session)? {
+                    Ok(package) => {
+                        #[cfg(debug_assertions)]
+                        check_link(name, tree, &package, &packages, session)?;
+                        package
+                    }
+                    Err(link::Unlinkable(why)) => {
+                        packages.analyzed_again.push((name.clone(), why));
+                        analyze_package(name, tree, &packages, session)?
+                    }
+                },
+                None => analyze_package(name, tree, &packages, session)?,
+            };
             packages.packages.insert(
                 name.clone(),
                 Arc::new(Package {
@@ -1165,6 +1254,120 @@ fn analyze_package(
     // function (IEEE 1800-2023 26.3). Analyze the package again with its
     // items from the first analysis under their qualified names.
     analyze_package_scope(name, tree, session, packages, Some(&first.symbols))
+}
+
+/// The context packages are analyzed in (see `analyze_package`).
+fn package_context<'t>(tree: &'t SyntaxTree) -> AnalysisContext<'t> {
+    AnalysisContext {
+        syntax_tree: tree,
+        parameter_overrides: Cow::Owned(HashMap::default()),
+        imported: Arc::default(),
+        package: None,
+        functions: const_functions::ConstantFunctions::default(),
+        root_subroutines: false,
+        active_interfaces: Arc::default(),
+        timescale: Arc::default(),
+        interface_instance: None,
+        instance_scope: None,
+        declared_values: true,
+        generate_scope: None,
+    }
+}
+
+/// Package `name`, which `round`, the analysis of it the rounds of package
+/// analyses ended with, made, as an analysis with every specialization the
+/// scopes asked for would make it: `round` with its state linked with what
+/// the scopes hand over (see [`Module::link_package`]). What a link does not
+/// do is the error.
+fn link_package(
+    name: &str,
+    tree: &SyntaxTree,
+    round: &Package,
+    packages: &Packages,
+    session: &mut Session,
+) -> Result<Result<Package, link::Unlinkable>, AnalyzerError> {
+    let Some(pending) = &round.pending_state else {
+        return Ok(Err(link::Unlinkable("no round analysis")));
+    };
+    if pending.second {
+        return Ok(Err(link::Unlinkable("second analysis")));
+    }
+    let context = package_context(tree);
+    let timed = AnalysisContext {
+        timescale: timescales::for_tree(packages.timescales.clone(), &context)?,
+        ..context.clone()
+    };
+    let tree = &timed.in_package(name);
+    let imports::ResolvedImports {
+        symbols: mut imported,
+        ..
+    } = imports::resolve_imports(tree, packages, None)?;
+    imported.declarations_only |= session.declarations_only;
+    let view = Module::with_specializations(tree, session, &imported)?;
+    let view = Module::with_interface_specializations(session, Arc::new(view));
+    let mut symbols = round.symbols.clone();
+    if let Err(unlinkable) = link::link_own(
+        &mut symbols.subroutines,
+        tree,
+        session,
+        &pending.classes,
+        &pending.inline_randomizations,
+        &view,
+    ) {
+        return Ok(Err(unlinkable));
+    }
+    let state_module = match &pending.module {
+        Some(module) => {
+            let mut module = module.clone();
+            if let Err(unlinkable) = module.link_package(
+                tree,
+                session,
+                &pending.classes,
+                &pending.inline_randomizations,
+                &view,
+            ) {
+                return Ok(Err(unlinkable));
+            }
+            Some(publish_state(module, session)?)
+        }
+        None => None,
+    };
+    Ok(Ok(Package {
+        symbols,
+        state_module,
+        pending_state: None,
+        ..round.clone()
+    }))
+}
+
+/// Check that the state `linked` has, which [`link_package`] made, is the
+/// one an analysis of package `name` makes, but for what the order of the
+/// analyses names differently (see [`link::normalized`]). The registry is
+/// as it was before, so that the other packages link as without the check.
+#[cfg(debug_assertions)]
+fn check_link(
+    name: &str,
+    tree: &SyntaxTree,
+    linked: &Package,
+    packages: &Packages,
+    session: &mut Session,
+) -> Result<(), AnalyzerError> {
+    let foreign = session.foreign.clone();
+    let analyzed = analyze_package(name, tree, packages, session)?;
+    session.foreign = foreign;
+    fresh_scope(session);
+    let (Some(linked), Some(analyzed)) = (&linked.state_module, &analyzed.state_module) else {
+        assert_eq!(
+            linked.state_module.is_some(),
+            analyzed.state_module.is_some(),
+            "{name}: the link and the analysis disagree on the state"
+        );
+        return Ok(());
+    };
+    if let Some(difference) = link::difference(linked, analyzed) {
+        panic!("{name}: the linked state differs from the analyzed one: {difference}");
+    }
+    Ok(())
 }
 
 /// Whether each name that package `name` qualifies with its own name,
@@ -1517,18 +1720,25 @@ pub(super) fn analyze_package_with_symbols(
             signal
         })
         .collect();
-    let state_module = if variables.is_empty() {
+    // A round of package analyses publishes the state once the rounds end
+    // (see `Package::pending_state`).
+    let mut pending_state = None;
+    let state_module = if session.foreign_batch {
+        pending_state = Some(Arc::new(PendingState {
+            module: (!variables.is_empty()).then_some(module),
+            classes: symbols
+                .classes
+                .iter()
+                .map(|class| (**class).clone())
+                .collect(),
+            inline_randomizations: symbols.inline_randomizations.clone(),
+            second: own_items.is_some(),
+        }));
+        None
+    } else if variables.is_empty() {
         None
     } else {
-        let (ir, publication) = crate::analyze::analyze_source_keeping(Source {
-            modules: vec![module],
-            diagnostics: Vec::new(),
-            types: std::mem::take(&mut session.types),
-            published: std::mem::take(&mut session.published),
-        });
-        session.types = publication.0;
-        session.published = publication.1;
-        ir?.into_modules().into_iter().next()
+        Some(publish_state(module, session)?)
     };
     let qualified = |item: &String| format!("{name}::{item}");
     let mut names: HashMap<String, String> = own
@@ -1557,6 +1767,7 @@ pub(super) fn analyze_package_with_symbols(
         dependencies: Vec::new(),
         symbols,
         state_module,
+        pending_state,
     })
 }
 

@@ -8,6 +8,7 @@ mod declarations;
 mod design_dispatch;
 mod finish;
 mod implicit_nets;
+pub(in crate::ast) mod link;
 mod reachable_imports;
 pub(super) use reachable_imports::{stmt_calls, subroutine_calls};
 
@@ -137,32 +138,7 @@ impl Module {
     ) -> Result<Self, AnalyzerError> {
         for _ in 0..1024 {
             let revision = session.foreign.revision();
-            let mut symbols = (*imported).clone();
-            session.foreign.extend(syntax_tree, &mut symbols);
-            // A specialization of a package class that names a class of the
-            // compilation unit, such as `uvm_component_registry #(C)` for a
-            // test that UVM creates by name, runs the class's methods and
-            // static initializers: the scope uses the unit, as one naming
-            // the class does (IEEE 1800-2023 3.12.1, 8.25).
-            // Only the unit of this scope's source is taken, for an item
-            // declared before the scope: another is not visible here
-            // (3.12.1).
-            if let Some(unit) = symbols.unit.take()
-                && let Some(unit_symbols) = unit.taken(
-                    symbols
-                        .classes
-                        .iter()
-                        .map(|class| class.name.as_str())
-                        .chain(
-                            symbols
-                                .subroutines
-                                .iter()
-                                .map(|subroutine| subroutine.name.as_str()),
-                        ),
-                )?
-            {
-                symbols.extend(unit_symbols);
-            }
+            let symbols = Self::with_specializations(syntax_tree, session, &imported)?;
             let declarations_only = symbols.declarations_only;
             let export_symbols = export_symbols || session.foreign.has_templates();
             // The specializations the scope asks of package class templates
@@ -228,6 +204,62 @@ impl Module {
         ))
     }
 
+    /// `imported`, the symbols of the packages a scope uses, with those of
+    /// the specializations of package class templates that the scopes made.
+    pub(super) fn with_specializations(
+        syntax_tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        imported: &scope::ScopeSymbols,
+    ) -> Result<scope::ScopeSymbols, AnalyzerError> {
+        let mut symbols = imported.clone();
+        session.foreign.extend(syntax_tree, &mut symbols);
+        // A specialization of a package class that names a class of the
+        // compilation unit, such as `uvm_component_registry #(C)` for a
+        // test that UVM creates by name, runs the class's methods and
+        // static initializers: the scope uses the unit, as one naming
+        // the class does (IEEE 1800-2023 3.12.1, 8.25).
+        // Only the unit of this scope's source is taken, for an item
+        // declared before the scope: another is not visible here
+        // (3.12.1).
+        if let Some(unit) = symbols.unit.take()
+            && let Some(unit_symbols) = unit.taken(
+                symbols
+                    .classes
+                    .iter()
+                    .map(|class| class.name.as_str())
+                    .chain(
+                        symbols
+                            .subroutines
+                            .iter()
+                            .map(|subroutine| subroutine.name.as_str()),
+                    ),
+            )?
+        {
+            symbols.extend(unit_symbols);
+        }
+        Ok(symbols)
+    }
+
+    /// `imported` with what the specializations of parameterized interfaces
+    /// that earlier analyses named give a scope.
+    pub(super) fn with_interface_specializations(
+        session: &mut Session,
+        mut imported: Arc<scope::ScopeSymbols>,
+    ) -> Arc<scope::ScopeSymbols> {
+        // The specializations of parameterized interfaces that earlier
+        // analyses named reach their instances from this scope too (25.9).
+        let specialized =
+            virtual_interfaces::specialization_signals(session, imported.state_signals.iter());
+        if !specialized.is_empty() {
+            Arc::make_mut(&mut imported)
+                .state_signals
+                .extend(specialized);
+        }
+        // So do the subroutines that call their tasks and functions.
+        virtual_interface_calls::import_specializations(session, &mut imported);
+        imported
+    }
+
     pub(super) fn from_selected_scope_once(
         syntax_tree: &AnalysisContext<'_>,
         session: &mut Session,
@@ -254,18 +286,7 @@ impl Module {
         } else {
             &empty_parameter_overrides
         };
-        // The specializations of parameterized interfaces that earlier
-        // analyses named reach their instances from this scope too (25.9).
-        let mut imported = imported;
-        let specialized =
-            virtual_interfaces::specialization_signals(session, imported.state_signals.iter());
-        if !specialized.is_empty() {
-            Arc::make_mut(&mut imported)
-                .state_signals
-                .extend(specialized);
-        }
-        // So do the subroutines that call their tasks and functions.
-        virtual_interface_calls::import_specializations(session, &mut imported);
+        let imported = Self::with_interface_specializations(session, imported);
         let specialization =
             syntax_tree.child(syntax_tree.syntax_tree, applicable_parameter_overrides);
         let specialization = specialization.importing(imported.clone());
