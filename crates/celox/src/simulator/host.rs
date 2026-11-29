@@ -80,7 +80,7 @@ pub struct Simulator<B: SimBackend = crate::DefaultBackend> {
         reason = "cross-thread: the simulation thread stashes runtime events here and a RuntimeEventDrain handle on another thread drains them"
     )]
     pending_host_events: Arc<std::sync::Mutex<PendingRuntimeEvents>>,
-    pub(crate) program: RuntimeProgram,
+    pub(crate) program: crate::ir::SharedRuntime,
     /// The program's scheduling facts.
     pub(crate) schedule: celox_design::schedule::ScheduleModel<crate::AbsoluteAddr>,
     pub(crate) vcd_writer: Option<crate::WaveformWriter>,
@@ -193,9 +193,10 @@ impl<B: SimBackend> Simulator<B> {
     /// Construct the engine before a timed scheduler starts initial kernels.
     pub(crate) fn with_backend_and_program_for_simulation(
         backend: B,
-        program: RuntimeProgram,
+        program: impl Into<crate::ir::SharedRuntime>,
         warnings: Vec<CompilationWarning>,
     ) -> Self {
+        let program = program.into();
         let schedule =
             celox_design::schedule::ScheduleModel::derive(&program.design, &program.runtime_schema);
         let derived = DerivedClocks::new(&backend, &schedule, &program.runtime_schema);

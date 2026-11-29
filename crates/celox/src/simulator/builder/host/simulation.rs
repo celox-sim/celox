@@ -361,11 +361,11 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
             &options,
             &injected_components,
         )?;
-        // A backend that kept the program leaves only its runtime metadata
-        // to copy.
+        // A backend that kept the program shares its runtime metadata with
+        // the simulator.
         let runtime = match std::sync::Arc::try_unwrap(laid_out) {
-            Ok(laid_out) => laid_out.into_runtime(),
-            Err(shared) => shared.runtime().clone(),
+            Ok(laid_out) => crate::ir::SharedRuntime::from(laid_out.into_runtime()),
+            Err(shared) => crate::ir::SharedRuntime::Shared(shared),
         };
         let start = options.diagnostics.phase_timing.then(crate::timing::now);
         let mut simulation = Self::start_simulation(
@@ -498,7 +498,7 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
     /// `backend`.
     pub(super) fn start_simulation<B: crate::SimBackend>(
         backend: B,
-        program: crate::ir::RuntimeProgram,
+        program: impl Into<crate::ir::SharedRuntime>,
         warnings: Vec<CompilationWarning>,
         options: &SimulatorOptions,
         vcd_path: Option<(std::path::PathBuf, crate::WaveformFormat)>,
