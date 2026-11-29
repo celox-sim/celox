@@ -2273,6 +2273,15 @@ impl InterpBackend {
         Vec<u8>,
         Box<celox_heap::Heap>,
     ) {
+        // The interpreter keeps its frames apart from the image, where
+        // compiled code finds them: the frames of a call running, or put
+        // back for a process that runs next, move with the image.
+        if let Some(stack) = self.layout.call_stack {
+            let frames = &self.calls.stack[..self.calls.stack.len().min(stack.size)];
+            if stack.base_offset + frames.len() <= self.memory.len_words() * 8 {
+                self.memory.write_bytes(stack.base_offset, frames);
+            }
+        }
         (
             std::mem::take(&mut self.memory),
             Arc::clone(&self.runtime_event_buffer),

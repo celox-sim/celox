@@ -1659,3 +1659,80 @@ module Top {
     );
     assert!(!sim.is_compiled());
 }
+
+/// A chain of task calls suspended at a delay, and a recursive one, adopted
+/// by the compiled tier at each time of the run: the frames the interpreter
+/// holds when the image is adopted, those the runtime put back for the
+/// process to run next included, move with the image.
+#[test_case::test_case(false; "two-state")]
+#[test_case::test_case(true; "four-state")]
+fn frames_the_interpreter_holds_at_adoption_move_with_the_image(four_state: bool) {
+    const CHAIN: &str = r#"`timescale 1ns/1ns
+module Top(output int a);
+    task automatic k0(output int sum);
+        int s0;
+        s0 = 3;
+        #2;
+        #2;
+        sum = s0;
+    endtask
+    task automatic k1(output int sum);
+        int below = 0;
+        int s0;
+        s0 = 33;
+        #2;
+        k0(below);
+        #2;
+        sum = below + s0;
+    endtask
+    task automatic k2(output int sum);
+        int below = 0;
+        int s0;
+        s0 = 63;
+        #2;
+        k1(below);
+        #2;
+        sum = below + s0;
+    endtask
+    initial k2(a);
+endmodule
+"#;
+    const RECURSIVE: &str = r#"`timescale 1ns/1ns
+module Top(output int a);
+    task automatic keep(int depth, output int sum);
+        int own;
+        int below = 0;
+        own = depth * 30 + 3;
+        #2;
+        if (depth > 0) keep(depth - 1, below);
+        #2;
+        sum = below + own;
+    endtask
+    int two = 2;
+    initial keep(two, a);
+endmodule
+"#;
+    for source in [CHAIN, RECURSIVE] {
+        // The chain runs until 12.
+        for adoption in 0..12u64 {
+            let mut sim = crate::Simulation::from_sv_sources(
+                vec![(source, std::path::Path::new("adopt.sv"))],
+                "Top",
+            )
+            .force_out_of_line_calls()
+            .four_state(four_state)
+            .build_tiered()
+            .unwrap();
+            sim.run_until(adoption).unwrap();
+            sim.simulator.backend.wait_for_images_for_test();
+            sim.run_until(20).unwrap();
+            assert!(sim.simulator.backend.is_compiled(), "adopted at {adoption}");
+            let a = sim.signal("a");
+            assert_eq!(
+                sim.get_four_state(a),
+                (99u32.into(), 0u32.into()),
+                "adopted at {adoption}"
+            );
+        }
+    }
+}

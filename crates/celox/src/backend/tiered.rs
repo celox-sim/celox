@@ -449,6 +449,16 @@ pub struct TieredBackend {
 }
 
 impl TieredBackend {
+    /// Wait until the background compiles of the images are done; the next
+    /// safe points adopt them. For a program without derived edges, whose
+    /// worker retires after the optimizing image.
+    #[cfg(test)]
+    pub(crate) fn wait_for_images_for_test(&mut self) {
+        if let Some(worker) = self.compiler_worker.take() {
+            worker.join().expect("the compile worker does not panic");
+        }
+    }
+
     #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
     pub(crate) fn publish_scheduler_for_test(&mut self) {
         self.keep_incremental_for_test();
