@@ -35,6 +35,8 @@ fn backends() -> Vec<&'static str> {
         backends.push("native-interpreted-units");
         // Each call in its native code or the interpreter, by turns.
         backends.push("native-mixed-units");
+        // The tiered backend's images, whose units run the same way.
+        backends.push("tiered-mixed-units");
     }
     backends
 }
@@ -79,6 +81,15 @@ fn simulate_run(
             builder
                 .function_unit_tier(celox::FunctionUnitTier::Interpret)
                 .build_native()
+                .map_err(built)?,
+            until,
+            names,
+        ),
+        #[cfg(lazy_native_functions)]
+        "tiered-mixed-units" => run(
+            builder
+                .function_unit_tier(celox::FunctionUnitTier::Mixed(1))
+                .build_tiered()
                 .map_err(built)?,
             until,
             names,

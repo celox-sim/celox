@@ -1660,6 +1660,177 @@ module Top {
     assert!(!sim.is_compiled());
 }
 
+/// The images of a program with function units leave the units out: one
+/// set of units, compiled at their first call, serves the baseline image
+/// and the optimizing one, which compile each unit once. The optimizing
+/// stage waits until the baseline image ran the units.
+#[cfg(lazy_native_functions)]
+#[test]
+fn both_images_of_a_program_with_function_units_share_its_lazy_units() {
+    // The program and options of the default build.
+    let (layout_sender, layout_receiver) = mpsc::channel();
+    let mut sim: Simulator<TieredBackend> = SimulatorBuilder::<Simulator>::new(FACTORIAL, "Top")
+        .transform_sir(call_factorial)
+        .build_tiered_with_compiler(move |laid_out, options, _| {
+            layout_sender
+                .send((laid_out.clone(), options.clone()))
+                .unwrap();
+            Err(SimulatorError::from(crate::RuntimeErrorCode::InternalError))
+        })
+        .unwrap();
+    let (laid_out, mut baseline_options) = layout_receiver
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap();
+    let mut optimizing_options = baseline_options.clone();
+    baseline_options.x86_options.baseline = true;
+    optimizing_options.x86_options.baseline = false;
+    let program = Arc::new(laid_out);
+    let mut images = LazyUnitImages::new(&program, &optimizing_options).unwrap();
+    let upgrade_gate = Gate::closed();
+    let worker_gate = upgrade_gate.0.clone();
+    sim.backend = TieredBackend::with_two_stage_compiler(
+        &program,
+        &baseline_options,
+        optimizing_options,
+        move |laid_out, options, cancel| {
+            if !options.x86_options.baseline {
+                wait_for_gate_or_cancel(&worker_gate, cancel)?;
+            }
+            images.compile(laid_out, options, cancel)
+        },
+    );
+    let a = sim.signal("a");
+    let y = sim.signal("y");
+    sim.modify(|io| io.set(a, 5u32)).unwrap();
+    assert_eq!(sim.get_as::<u32>(y), 120);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let mut n = 0u32;
+    while !sim.is_compiled() && std::time::Instant::now() < deadline {
+        n = (n + 1) % 8;
+        sim.modify(|io| io.set(a, n)).unwrap();
+        sim.get_as::<u32>(y);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(sim.is_compiled(), "{:?}", sim.backend.promotion_error());
+    let no_unit_code = |code: &SharedNativeCode| {
+        code.program_image()
+            .code_entries()
+            .iter()
+            .all(|entry| !entry.name.starts_with("function["))
+    };
+    // The optimizing stage waits: this is the baseline image.
+    let baseline = adopted_native_code(&sim.backend);
+    assert!(no_unit_code(&baseline), "the baseline image holds no unit");
+    for (n, factorial) in [(6u32, 720u32), (1, 1), (12, 479_001_600)] {
+        sim.modify(|io| io.set(a, n)).unwrap();
+        assert_eq!(sim.get_as::<u32>(y), factorial, "fact({n})");
+    }
+    upgrade_gate.open();
+    sim.backend.wait_for_images_for_test();
+    sim.modify(|io| io.set(a, 7u32)).unwrap();
+    assert_eq!(sim.get_as::<u32>(y), 5040);
+    let optimizing = adopted_native_code(&sim.backend);
+    assert!(
+        !Arc::ptr_eq(&baseline, &optimizing),
+        "the optimizing image replaced it"
+    );
+    assert!(
+        no_unit_code(&optimizing),
+        "the optimizing image holds no unit"
+    );
+    let (baseline_units, units) = (
+        baseline.lazy_functions().unwrap(),
+        optimizing.lazy_functions().unwrap(),
+    );
+    assert!(std::ptr::eq(baseline_units, units), "one set of units");
+    for (n, factorial) in [(10u32, 3_628_800u32), (3, 6)] {
+        sim.modify(|io| io.set(a, n)).unwrap();
+        assert_eq!(sim.get_as::<u32>(y), factorial, "fact({n})");
+    }
+    assert!(units.compiled() <= 1, "each unit compiles once");
+}
+
+/// Tasks suspended in function units while the tiered backend interprets
+/// resume in the native image's code after it is adopted, and the run
+/// writes what a native run writes, in two and four states.
+#[cfg(lazy_native_functions)]
+#[test_case::test_case(false; "two-state")]
+#[test_case::test_case(true; "four-state")]
+fn calls_suspended_before_adoption_resume_in_native_code(four_state: bool) {
+    let source = |output: &std::path::Path| {
+        format!(
+            r#"
+    module Top;
+        timeunit 1ns; timeprecision 1ns;
+        integer file;
+        int seen = 0;
+        int a, b;
+        task automatic inner(input int id, output int r);
+            int x = id * 3;
+            #(id) x += 1;
+            #(4 + id) r = x + seen;
+        endtask
+        task automatic outer(input int id, output int r);
+            int got;
+            inner(id, got);
+            #1 r = got + $time;
+        endtask
+        initial begin
+            file = $fopen("{}", "w");
+            fork
+                outer(1, a);
+                outer(2, b);
+                #5 seen = 10;
+            join
+            $fdisplay(file, "%0t a %0d b %0d", $time, a, b);
+            $fclose(file);
+            $finish;
+        end
+    endmodule
+    "#,
+            output.display()
+        )
+    };
+    fn builder(source: &str, four_state: bool) -> crate::SimulatorBuilder<'_, crate::Simulation> {
+        crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("adopt.sv"))], "Top")
+            .force_out_of_line_calls()
+            .four_state(four_state)
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let native_output = dir.path().join("native.txt");
+    let native_source = source(&native_output);
+    let mut native = builder(&native_source, four_state).build_native().unwrap();
+    native.run_until(100).unwrap();
+    drop(native);
+    let native_output = std::fs::read_to_string(native_output).unwrap();
+    assert_eq!(native_output, "9 a 21 b 26\n");
+
+    let tiered_output = dir.path().join("tiered.txt");
+    let tiered_source = source(&tiered_output);
+    let mut tiered = builder(&tiered_source, four_state).build_tiered().unwrap();
+    // Both chains are suspended inside `inner`.
+    tiered.run_until(3).unwrap();
+    assert!(!tiered.simulator.backend.is_compiled());
+    tiered.simulator.backend.wait_for_images_for_test();
+    tiered.run_until(100).unwrap();
+    assert!(
+        tiered.simulator.backend.is_compiled(),
+        "{:?}",
+        tiered.simulator.backend.promotion_error()
+    );
+    let units = adopted_native_code(&tiered.simulator.backend);
+    let units = units.lazy_functions().unwrap();
+    assert!(
+        units.interpreted_calls() + units.compiled() > 0,
+        "native image ran the units"
+    );
+    drop(tiered);
+    assert_eq!(
+        std::fs::read_to_string(tiered_output).unwrap(),
+        native_output
+    );
+}
+
 /// A chain of task calls suspended at a delay, and a recursive one, adopted
 /// by the compiled tier at each time of the run: the frames the interpreter
 /// holds when the image is adopted, those the runtime put back for the

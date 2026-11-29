@@ -40,9 +40,19 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 #[expect(
     clippy::disallowed_types,
+    reason = "cross-thread: whether the compile threads are limited, which the tiered backend's compile worker sets while threads running generated code read it"
+)]
+use std::sync::atomic::AtomicBool;
+#[expect(
+    clippy::disallowed_types,
     reason = "cross-thread: compile statistics the compile thread sums and the simulation reads"
 )]
 use std::sync::atomic::AtomicU64;
+#[expect(
+    clippy::disallowed_types,
+    reason = "cross-thread: the state bound of the units, which the images they serve lower and the compile threads read"
+)]
+use std::sync::atomic::AtomicUsize;
 
 /// The call depth from which the calls of units switch tiers no more: an
 /// interpreted unit's calls stay in the interpreter, whose calls take no
@@ -85,7 +95,14 @@ struct Compiler {
     program: Arc<LaidOutProgram>,
     /// The options the image compiled with, with the units' frames.
     options: SimulatorOptions,
-    native_memory_size: usize,
+    /// The state the smallest image the units serve allocates, which their
+    /// code may use at most (see [`LazyFunctions::attach`]).
+    native_memory_size: AtomicUsize,
+    /// The most state the code of a compiled unit uses.
+    required_state_size: AtomicUsize,
+    /// One compile thread only, which compiles called units alone: an image
+    /// is compiling meanwhile (see [`LazyFunctions::limit_threads`]).
+    limited: AtomicBool,
     units: Box<[OnceLock<Result<LazyCode, String>>]>,
     requests: Mutex<Requests>,
     /// Signalled when a request arrives or the compile threads are to stop.
@@ -121,6 +138,12 @@ struct Requests {
     threads: Vec<std::thread::JoinHandle<()>>,
     /// The error of the first unit the interpreter failed to run.
     interpret_failure: Option<String>,
+    /// The compile threads to start once not limited, from
+    /// [`Compiler::threads`], which scans the program once for it.
+    budget: Option<usize>,
+    /// How many times the budget was computed.
+    #[cfg(test)]
+    budget_scans: usize,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -149,7 +172,9 @@ impl LazyFunctions {
             compiler: Arc::new(Compiler {
                 program,
                 options,
-                native_memory_size,
+                native_memory_size: AtomicUsize::new(native_memory_size),
+                required_state_size: AtomicUsize::new(0),
+                limited: AtomicBool::new(false),
                 units,
                 requests: Mutex::new(Requests {
                     called: VecDeque::new(),
@@ -158,6 +183,9 @@ impl LazyFunctions {
                     stopped: false,
                     threads: Vec::new(),
                     interpret_failure: None,
+                    budget: None,
+                    #[cfg(test)]
+                    budget_scans: 0,
                 }),
                 requested: Condvar::new(),
                 cancel: CompileCancel::new(),
@@ -171,6 +199,40 @@ impl LazyFunctions {
                 fail_compiles: false,
             }),
             first_slot,
+        }
+    }
+
+    /// Serve the units to another image of the program, which allocates
+    /// `native_memory_size` bytes of state too, unless the code of a unit
+    /// compiled so far needs more; later compiles fit both.
+    pub(crate) fn attach(&self, native_memory_size: usize) -> bool {
+        let compiler = &self.compiler;
+        let previous = compiler
+            .native_memory_size
+            .fetch_min(native_memory_size, Ordering::AcqRel);
+        if compiler.required_state_size.load(Ordering::Acquire) <= native_memory_size {
+            return true;
+        }
+        compiler
+            .native_memory_size
+            .fetch_max(previous, Ordering::AcqRel);
+        false
+    }
+
+    /// Compile on one thread, called units only, while `limited`: an image
+    /// compiles meanwhile on the threads the units would take. Callers do
+    /// not wait for a compile, so the units' compiles only come later.
+    pub(crate) fn limit_threads(&self, limited: bool) {
+        self.compiler.limited.store(limited, Ordering::Release);
+        if !limited {
+            let mut requests = self.compiler.lock();
+            // The threads start at the first call of a unit.
+            if !requests.threads.is_empty() {
+                // Some thread runs: a thread that does not start is no error.
+                let _ = Compiler::spawn(&self.compiler, &mut requests);
+            }
+            drop(requests);
+            self.compiler.requested.notify_all();
         }
     }
 
@@ -206,6 +268,12 @@ impl LazyFunctions {
     }
 
     /// The number of units compiled so far.
+    /// How many times the compile-thread budget was computed.
+    #[cfg(test)]
+    pub(crate) fn budget_scans(&self) -> usize {
+        self.compiler.lock().budget_scans
+    }
+
     /// The calls of units the interpreter ran.
     pub(crate) fn interpreted_calls(&self) -> u64 {
         self.compiler.interpreted_calls.load(Ordering::Relaxed)
@@ -236,7 +304,7 @@ impl LazyFunctions {
         compiler.interpreted = Some(crate::backend::interp::ImageUnits::new(
             Arc::clone(&compiler.program),
             extern_functions.clone(),
-            compiler.native_memory_size,
+            compiler.native_memory_size.load(Ordering::Relaxed),
         ));
     }
 
@@ -492,24 +560,10 @@ impl Compiler {
         if std::mem::replace(&mut requests.states[index].called, true) {
             return;
         }
-        if requests.threads.is_empty() {
-            let threads = this.threads();
-            for speculates in std::iter::once(false).chain((1..threads).map(|_| true)) {
-                let compiler = Arc::clone(this);
-                match std::thread::Builder::new()
-                    .name("celox-lazy-compile".into())
-                    .spawn(move || compiler.work(speculates))
-                {
-                    Ok(thread) => requests.threads.push(thread),
-                    Err(error) if requests.threads.is_empty() => {
-                        drop(requests);
-                        let _ = this.units[index]
-                            .set(Err(format!("no compile thread started: {error}")));
-                        return;
-                    }
-                    Err(_) => break,
-                }
-            }
+        if let Err(error) = Self::spawn(this, &mut requests) {
+            drop(requests);
+            let _ = this.units[index].set(Err(format!("no compile thread started: {error}")));
+            return;
         }
         let compiled = this.units[index].get().is_some();
         if !compiled {
@@ -528,6 +582,40 @@ impl Compiler {
         }
         drop(requests);
         this.requested.notify_all();
+    }
+
+    /// Start the compile threads not yet started: one, which compiles only
+    /// called units, while limited, else as many as [`Self::threads`]
+    /// gives, the others also compiling the callees of called units. An
+    /// error when not even one starts.
+    fn spawn(this: &Arc<Self>, requests: &mut Requests) -> std::io::Result<()> {
+        if requests.stopped {
+            return Ok(());
+        }
+        let threads = if this.limited.load(Ordering::Acquire) {
+            1
+        } else {
+            *requests.budget.get_or_insert_with(|| {
+                #[cfg(test)]
+                {
+                    requests.budget_scans += 1;
+                }
+                this.threads()
+            })
+        };
+        while requests.threads.len() < threads {
+            let compiler = Arc::clone(this);
+            let speculates = !requests.threads.is_empty();
+            match std::thread::Builder::new()
+                .name("celox-lazy-compile".into())
+                .spawn(move || compiler.work(speculates))
+            {
+                Ok(thread) => requests.threads.push(thread),
+                Err(error) if requests.threads.is_empty() => return Err(error),
+                Err(_) => break,
+            }
+        }
+        Ok(())
     }
 
     /// How many compile threads to start: those an eager compile of the
@@ -648,10 +736,15 @@ impl Compiler {
             Some(&self.cancel),
         )
         .map_err(|error| error.to_string())?;
-        if compiled.required_state_size > self.native_memory_size {
+        // Recorded before the check, so that an image attached meanwhile
+        // sees it; the check then fails or holds for both.
+        self.required_state_size
+            .fetch_max(compiled.required_state_size, Ordering::AcqRel);
+        let allocated = self.native_memory_size.load(Ordering::Acquire);
+        if compiled.required_state_size > allocated {
             return Err(format!(
-                "the unit needs {} bytes of native state, the image allocates {}",
-                compiled.required_state_size, self.native_memory_size
+                "the unit needs {} bytes of native state, the image allocates {allocated}",
+                compiled.required_state_size
             ));
         }
         let unavailable = compiled.required_native_features & !current_native_feature_bits();
