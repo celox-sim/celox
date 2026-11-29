@@ -90,6 +90,7 @@ impl ScopeElaboration<'_> {
             constant_functions: syntax_tree.functions.clone(),
             subroutine_params: self.subroutine_params.clone(),
             subroutine_shapes: self.subroutine_shapes.clone(),
+            subroutine_directions: self.signature_directions.clone(),
             subroutines: self.exported_subroutines(),
             locals: self.exported_locals(),
             dpi_imports: self.dpi_imports.clone(),

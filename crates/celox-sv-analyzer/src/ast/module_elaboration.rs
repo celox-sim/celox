@@ -50,7 +50,12 @@ struct ScopeElaboration<'a> {
     subroutine_params: HashMap<String, Vec<String>>,
     /// The declared shape of each argument of each of those subroutines.
     subroutine_shapes: HashMap<String, Arc<Vec<VariableDimensions>>>,
-    subroutine_directions: lifetimes::Directions,
+    subroutine_directions: Arc<lifetimes::Directions>,
+    /// The argument directions of the scope's own subroutines and of those
+    /// of the packages it uses, which its symbols export with their names
+    /// and shapes: `subroutine_directions` without the names that only the
+    /// scope's calls use.
+    signature_directions: Arc<lifetimes::Directions>,
     /// The generate items the DPI imports were collected from. They are kept
     /// while the scope elaborates, as the tables of their scopes are.
     dpi_items: Vec<generate::Item>,
@@ -280,7 +285,8 @@ impl Module {
                 packed_dimensions: PackedDimensions::default(),
                 subroutine_params: HashMap::default(),
                 subroutine_shapes: HashMap::default(),
-                subroutine_directions: lifetimes::Directions::default(),
+                subroutine_directions: Arc::default(),
+                signature_directions: Arc::default(),
                 dpi_items: Vec::new(),
                 dpi_imports: Vec::new(),
                 instances: Vec::new(),

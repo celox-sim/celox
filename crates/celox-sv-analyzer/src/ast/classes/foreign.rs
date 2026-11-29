@@ -622,6 +622,7 @@ fn caller_view(caller: &ScopeSymbols, name: &str) -> ScopeSymbols {
         // unqualified call in its own scope, not the caller's (26.3).
         subroutine_params: qualified(&caller.subroutine_params),
         subroutine_shapes: qualified(&caller.subroutine_shapes),
+        subroutine_directions: Arc::new(qualified(&caller.subroutine_directions)),
         subroutines: caller
             .subroutines
             .iter()
@@ -910,6 +911,12 @@ fn hand_over(known: &mut ScopeSymbols, caller: &ScopeSymbols, package_owner: Opt
     known
         .subroutine_shapes
         .extend(caller.subroutine_shapes.clone());
+    Arc::make_mut(&mut known.subroutine_directions).extend(
+        caller
+            .subroutine_directions
+            .iter()
+            .map(|(name, directions)| (name.clone(), directions.clone())),
+    );
     let mut known_subroutines = known
         .subroutines
         .iter()
@@ -1036,6 +1043,12 @@ fn hand_over_by_scans(
     known
         .subroutine_shapes
         .extend(caller.subroutine_shapes.clone());
+    Arc::make_mut(&mut known.subroutine_directions).extend(
+        caller
+            .subroutine_directions
+            .iter()
+            .map(|(name, directions)| (name.clone(), directions.clone())),
+    );
     for subroutine in &caller.subroutines {
         if !known
             .subroutines
