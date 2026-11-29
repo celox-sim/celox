@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795988372922,
+  "lastUpdate": 1795988745804,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -472800,6 +472800,32 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-celox-tiered/heliodor_suite_66_linux_boot_end_to_end",
             "unit": "ms",
             "value": 284066.275027
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "4512d5b22556bcd46097716ed836b3ee8acaa91b",
+          "message": "perf(sv): the copies of a state layout share its object tables (#4910)",
+          "timestamp": "2026-11-29T09:56:28Z",
+          "url": "https://github.com/celox-sim/celox/commit/4512d5b22556bcd46097716ed836b3ee8acaa91b"
+        },
+        "date": 1795988745804,
+        "cpu": "AMD EPYC 7763",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-veryl-tiered-x86_64/heliodor_suite_66_linux_boot_end_to_end",
+            "unit": "ms",
+            "value": 330478.438728
           }
         ]
       }
