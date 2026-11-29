@@ -554,7 +554,7 @@
     }
   ],
   "driver_profile": "release",
-  "measured_at": "2026-11-28T13:57:05.630850+00:00",
-  "celox_revision": "ee408c19507078153911ae13da20c4ae9372c5df",
-  "run_url": "https://github.com/celox-sim/celox/actions/runs/46148767302"
+  "measured_at": "2026-11-29T14:23:10.241169+00:00",
+  "celox_revision": "77b2c27e3b494acd0f4c52f7fe21a86041585b73",
+  "run_url": "https://github.com/celox-sim/celox/actions/runs/46268164249"
 }
