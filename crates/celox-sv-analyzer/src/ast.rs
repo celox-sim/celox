@@ -354,6 +354,10 @@ pub struct Module {
     initial_processes: Vec<InitialProcess>,
     locals: Vec<Arc<LocalVariable>>,
     subroutines: Vec<Arc<Subroutine>>,
+    /// Where the locals and the subroutines of the packages the module uses
+    /// begin among `locals` and `subroutines` (see
+    /// `ScopeElaboration::lower_imported`): those before are its own.
+    imported_from: (usize, usize),
     dpi_imports: Vec<crate::ir::DpiImport>,
     /// The functions its constant expressions may call.
     constant_functions: const_functions::ConstantFunctions,

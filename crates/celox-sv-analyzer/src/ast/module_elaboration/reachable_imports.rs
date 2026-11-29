@@ -8,7 +8,7 @@
 use super::*;
 
 /// The names of the subroutines `expr` calls.
-fn expr_calls<'a>(expr: &'a Expr, calls: &mut Vec<&'a str>) {
+pub(super) fn expr_calls<'a>(expr: &'a Expr, calls: &mut Vec<&'a str>) {
     match expr {
         Expr::Ident(_) | Expr::Literal(_) => {}
         Expr::Select { expr, msb, lsb, .. } => {
@@ -56,7 +56,7 @@ fn expr_calls<'a>(expr: &'a Expr, calls: &mut Vec<&'a str>) {
 
 /// The names of the subroutines a constant expression, such as a run-time
 /// select position, calls.
-fn const_calls<'a>(expr: &'a ConstExpr, calls: &mut Vec<&'a str>) {
+pub(super) fn const_calls<'a>(expr: &'a ConstExpr, calls: &mut Vec<&'a str>) {
     match expr {
         ConstExpr::Literal(_) | ConstExpr::Ident(_) => {}
         ConstExpr::Select { expr, bit } => {
@@ -91,7 +91,7 @@ fn const_calls<'a>(expr: &'a ConstExpr, calls: &mut Vec<&'a str>) {
 
 /// The names of the subroutines the positions, handles and guards of an
 /// assignment target call.
-fn lvalue_calls<'a>(lvalue: &'a LValue, calls: &mut Vec<&'a str>) {
+pub(super) fn lvalue_calls<'a>(lvalue: &'a LValue, calls: &mut Vec<&'a str>) {
     match lvalue {
         LValue::Ident(_) => {}
         LValue::Select {
