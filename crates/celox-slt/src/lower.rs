@@ -19,6 +19,7 @@ mod packed_decode;
 mod slices;
 mod worklist;
 
+pub(crate) use constants::eval_const_node;
 use constants::try_const_eval;
 pub use count_idioms::matches_slt_count_idiom;
 use count_idioms::{match_slt_boolean_not, normalized_slt_lane_op, slt_const_u64, slt_width};
