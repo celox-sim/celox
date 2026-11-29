@@ -347,20 +347,6 @@ impl Sites {
         }
     }
 
-    fn update(
-        &self,
-        g: &mut Generator<'_>,
-        index: usize,
-        record: Option<RegisterId>,
-        checks: &[WaitCheck<'_>],
-    ) {
-        let changed = self.apply(g, index, record);
-        g.if_bit(changed, 0, |g| {
-            self.notify(g, index);
-            g.check_waits_at(checks, false);
-        });
-    }
-
     /// Write one site's update and pulse its scheduler edges, returning
     /// whether the target changed. The caller checks the waits.
     fn apply(&self, g: &mut Generator<'_>, index: usize, record: Option<RegisterId>) -> RegisterId {
@@ -563,22 +549,67 @@ impl Sites {
         g.check_waits_at(checks, false);
         g.b.seal_block(SIRTerminator::Jump(again, Vec::new()));
         g.b.switch_to_block(flagged);
+        // A flagged update that changes its target checks the waits before
+        // the next site, as a queued one does. The sites share one check:
+        // each jumps to it with the index of the block that follows the
+        // site, where the check resumes, instead of copying the scan of every
+        // wait once per site.
+        let immediate = self.sites.iter().any(|site| {
+            !self.processes[site.process].is_empty() && site.pending.is_some() && site.delay == 0
+        });
+        let check = immediate.then(|| {
+            let resume = g.b.alloc_bit(SCHEDULER_TIME_WIDTH, false);
+            (g.b.new_block_with(vec![resume]), resume)
+        });
+        let mut resumes = Vec::new();
         for (index, site) in self.sites.iter().enumerate() {
             if self.processes[site.process].is_empty() {
                 continue;
             }
-            if let Some(pending) = site.pending {
-                let flag = g.load(pending, 1);
-                g.if_bit(flag, 0, |g| {
-                    let zero = g.constant(0, 1);
-                    g.store(pending, 1, zero);
-                    if site.delay == 0 {
-                        self.update(g, index, None, checks);
-                    } else {
-                        self.stage(g, index);
-                    }
-                });
+            let Some(pending) = site.pending else {
+                continue;
+            };
+            let flag = g.load(pending, 1);
+            let set = g.mask_bit(flag, 0);
+            let run = g.b.new_block();
+            let next = g.b.new_block();
+            g.b.seal_block(SIRTerminator::Branch {
+                cond: set,
+                true_block: (run, Vec::new()),
+                false_block: (next, Vec::new()),
+            });
+            g.b.switch_to_block(run);
+            let zero = g.constant(0, 1);
+            g.store(pending, 1, zero);
+            match check {
+                Some((check, _)) if site.delay == 0 => {
+                    let changed = self.apply(g, index, None);
+                    let notify = g.b.new_block();
+                    g.b.seal_block(SIRTerminator::Branch {
+                        cond: changed,
+                        true_block: (notify, Vec::new()),
+                        false_block: (next, Vec::new()),
+                    });
+                    g.b.switch_to_block(notify);
+                    self.notify(g, index);
+                    let target = g.constant(resumes.len() as u64, SCHEDULER_TIME_WIDTH);
+                    resumes.push(next);
+                    g.b.seal_block(SIRTerminator::Jump(check, vec![target]));
+                }
+                _ => {
+                    self.stage(g, index);
+                    g.b.seal_block(SIRTerminator::Jump(next, Vec::new()));
+                }
             }
+            g.b.switch_to_block(next);
+        }
+        if let Some((check, resume)) = check {
+            let done = g.b.new_block();
+            g.b.seal_block(SIRTerminator::Jump(done, Vec::new()));
+            g.b.switch_to_block(check);
+            g.check_waits_at(checks, false);
+            g.dispatch_sites(resume, &resumes, bad);
+            g.b.switch_to_block(done);
         }
     }
 }
