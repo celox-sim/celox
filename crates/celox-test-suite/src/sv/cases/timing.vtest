@@ -1029,6 +1029,36 @@ endmodule
   (assert_eq a 4)
   (assert_eq b 3))
 
+(case finite_feedback_through_one_interconnect_instance_converges
+  ; The second instance of `Mid`, which has an interconnect port, elaborates
+  ; a clone of its specialization; only that instance closes the loop.
+  (source "interconnect_feedback.sv" #"
+    module Leaf(output logic [3:0] y);
+      assign y = 4'd5;
+    endmodule
+    module Sink(input logic [3:0] x);
+    endmodule
+    module Mid(input interconnect bus, input bit [7:0] s, b, output bit [7:0] a);
+      Sink sink(.x(bus));
+      always @(s or b) a = (b < 4) ? b + s : b;
+    endmodule
+    module Top(output bit [7:0] a0, a1, b1);
+      bit [7:0] s;
+      interconnect bus0, bus1;
+      initial begin #1; s = 1; end
+      Leaf l0(.y(bus0));
+      Leaf l1(.y(bus1));
+      Mid m0(.bus(bus0), .s(s), .b(8'd0), .a(a0));
+      Mid m1(.bus(bus1), .s(s), .b(b1), .a(a1));
+      assign b1 = (a1 < 4) ? a1 : 8'd3;
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq a0 1)
+  (assert_eq a1 4)
+  (assert_eq b1 3))
+
 (case list_in_a_loop_through_always_comb_converges
   ; As `always @*` the list would close a combinational loop with the
   ; always_comb, so it runs as a process and the loop converges.

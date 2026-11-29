@@ -922,13 +922,19 @@ fn schedule_sources_collecting(
         &analyzed[&top].packages,
         &design,
     );
-    let no_demotions = HashSet::default();
-    let mut demoted: HashMap<ModuleId, HashSet<usize>> = HashMap::default();
+    // The demoted level lists by specialization key, which a retry keeps:
+    // an interconnect specialization's clone, made anew in every attempt,
+    // keeps its key (see `level_list_demotions`).
+    let mut demoted: HashMap<LoweredSvModuleKey, HashSet<usize>> = HashMap::default();
     let mut trace = trace;
     let no_foreign_writes = HashMap::default();
     // Specialization keys, resolved hierarchical names and foreign writers are
-    // fixed above. A retry changes only the demoted level lists of the modules
-    // reported by `demote_level_lists`; retain every other lowered module.
+    // fixed above. Each attempt lowers every module: elaboration takes the
+    // lowered modules, and scheduling, the frontend's largest step, runs
+    // without them. A retry lowers them all again from their analyses, with
+    // the interconnects resolved anew from the specializations as they were
+    // before the first attempt.
+    let initial_module_ids = module_ids.clone();
     let mut lowered_modules = HashMap::default();
     let no_foreign_references = HashSet::default();
     let mut reported_forces = false;
@@ -938,10 +944,28 @@ fn schedule_sources_collecting(
         // on up to `compile_workers` threads, the largest first. What they
         // give is passed on in that order, up to the first that fails, as
         // lowering them one after another would.
-        let pending: Vec<(&LoweredSvModuleKey, ModuleId)> = module_ids
+        //
+        // A clone of an interconnect specialization with level lists of its
+        // own demoted is lowered with them after the specializations, from
+        // the analysis of the module it is cloned from, for the resolution
+        // of the interconnects to take instead of a copy (see
+        // `resolve_interconnects`).
+        let mut pending: Vec<(&LoweredSvModuleKey, ModuleId)> = module_ids
             .iter()
             .filter(|(_, module_id)| !lowered_modules.contains_key(*module_id))
             .map(|(key, &module_id)| (key, module_id))
+            .collect();
+        let first_clone = pending.len();
+        let mut clones: Vec<(&LoweredSvModuleKey, ModuleId)> = demoted
+            .keys()
+            .filter(|key| !key.interconnect_descriptor.is_empty())
+            .filter_map(|key| Some((key, *module_ids.get(&cloned_from(key))?)))
+            .collect();
+        clones.sort_by_key(|(key, _)| key.interconnect_descriptor.clone());
+        pending.extend(clones);
+        let level_lists: Vec<HashSet<usize>> = pending
+            .iter()
+            .map(|(key, _)| level_list_demotions(&demoted, key))
             .collect();
         // The signals of other instances each one's names denote.
         let signals: Vec<Vec<_>> = pending
@@ -957,13 +981,15 @@ fn schedule_sources_collecting(
             .collect();
         let mut prepared = Vec::with_capacity(pending.len());
         let mut failure = None;
-        for (&(key, module_id), signals) in pending.iter().zip(&signals) {
+        for ((&(key, module_id), signals), level_lists) in
+            pending.iter().zip(&signals).zip(&level_lists)
+        {
             let mut prepare = || -> Result<_, FrontendError> {
                 let base = analyzed
                     .get(&key.name)
                     .ok_or_else(|| unsupported_sv_instance(key.name.clone()))?;
                 let level_lists = LevelLists::Lowered {
-                    demoted: demoted.get(&module_id).unwrap_or(&no_demotions),
+                    demoted: level_lists,
                 };
                 // Move out the discovery result: final lowering owns its source
                 // module, so keeping another complete IR through retries is needless.
@@ -1038,7 +1064,9 @@ fn schedule_sources_collecting(
         )
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         let Ok(lowerings) = lowerings;
-        for ((_, module_id), (lowering_warnings, report, lowered)) in pending.iter().zip(lowerings)
+        let mut clone_lowerings = HashMap::default();
+        for (index, ((key, module_id), (lowering_warnings, report, lowered))) in
+            pending.iter().zip(lowerings).enumerate()
         {
             warnings.extend(lowering_warnings);
             if let (Some(lines), Some(path)) =
@@ -1046,7 +1074,11 @@ fn schedule_sources_collecting(
             {
                 recursion::append_lines(lines, path);
             }
-            lowered_modules.insert(*module_id, lowered?);
+            if index < first_clone {
+                lowered_modules.insert(*module_id, lowered?);
+            } else {
+                clone_lowerings.insert((*key).clone(), lowered?);
+            }
         }
         if let Some((failure_warnings, error)) = failure {
             warnings.extend(failure_warnings);
@@ -1108,7 +1140,7 @@ fn schedule_sources_collecting(
         }
         checkpoint!("specialize_modules");
         resolve_inout_drivers(&module_ids, &mut lowered_modules);
-        resolve_interconnects(&mut module_ids, &mut lowered_modules)?;
+        resolve_interconnects(&mut module_ids, &mut lowered_modules, clone_lowerings)?;
         validate_specialized_instance_net_drivers(&module_ids, &lowered_modules, four_state)?;
         validate_forced_interface_members(&module_ids, &lowered_modules, &forced)?;
         let root = &lowered_modules[&root_id];
@@ -1171,25 +1203,23 @@ fn schedule_sources_collecting(
         let mut modules = HashMap::default();
         let mut module_names = HashMap::default();
         // A combinational loop through level lists is scheduled again with
-        // them demoted, which lowers their modules again and elaborates every
-        // module anew. Without a list left to demote, a loop is final and
-        // nothing below runs again: the elaborated modules take the lowered
-        // modules' symbolic modules and calls instead of copies, and the
-        // lowering is released before scheduling builds the program, the
-        // frontend's largest.
-        let last_attempt = !can_demote_level_lists(&lowered_modules, &demoted);
+        // them demoted, which lowers and elaborates every module anew; what
+        // the demotion reads of the lowered modules is kept apart for it.
+        // Without a list left to demote, a loop is final and the analyses
+        // are released too.
+        let candidates = LevelListCandidates::of(&lowered_modules, &module_ids, &demoted);
+        let last_attempt = candidates.is_empty();
         let design_waits = DesignWaits::of(&lowered_modules);
         let mut home = None;
         for (key, &module_id) in &module_ids {
-            let (mut sim_module, mut calls) = if last_attempt {
+            // The elaborated modules take the lowered modules' symbolic
+            // modules and calls instead of copies.
+            let (mut sim_module, mut calls) = {
                 let lowered = lowered_modules.get_mut(&module_id).unwrap();
                 (
                     std::mem::take(&mut lowered.sim_module),
                     lowered.calls.take(),
                 )
-            } else {
-                let lowered = &lowered_modules[&module_id];
-                (lowered.sim_module.clone(), lowered.calls.clone())
             };
             let lowered = &lowered_modules[&module_id];
             if let Some(references) = references.get(&module_id) {
@@ -1315,9 +1345,7 @@ fn schedule_sources_collecting(
         };
         checkpoint!("packages");
         drop(package_states);
-        if last_attempt {
-            drop(std::mem::take(&mut lowered_modules));
-        }
+        drop(std::mem::take(&mut lowered_modules));
         let mut loop_members = Vec::new();
         let scheduled =
             celox_frontend_core::symbolic::assembly::schedule_symbolic_rtl_reporting_loops(
@@ -1336,77 +1364,148 @@ fn schedule_sources_collecting(
             Ok(scheduled) => return Ok(scheduled),
             Err(error) => error,
         };
-        let changed = demote_level_lists(&loop_members, &lowered_modules, &mut demoted);
-        if changed.is_empty() {
+        if !candidates.demote(&loop_members, &mut demoted) {
             return Err(error.into());
         }
-        for module_id in changed {
-            lowered_modules.remove(&module_id);
-        }
+        module_ids.clone_from(&initial_module_ids);
     }
 }
 
-/// Whether a module has an `always @*` or equivalent explicit-list process
-/// that [`demote_level_lists`] could still demote.
-fn can_demote_level_lists(
-    lowered_modules: &HashMap<ModuleId, LoweredSvModule>,
-    demoted: &HashMap<ModuleId, HashSet<usize>>,
-) -> bool {
-    lowered_modules.iter().any(|(module_id, lowered)| {
-        lowered.source.comb_processes().iter().any(|process| {
-            process.kind() == sv::ir::CombProcessKind::AlwaysStar
-                && !demoted
-                    .get(module_id)
-                    .is_some_and(|demoted| demoted.contains(&process.creation_order()))
-        })
-    })
+/// The `always @*` and equivalent explicit-list processes not yet demoted,
+/// by module, with what demoting those that drive a range of a
+/// combinational loop reads of their lowered modules, which scheduling runs
+/// without.
+struct LevelListCandidates {
+    modules: HashMap<ModuleId, ModuleCandidates>,
 }
 
-/// Demote `always @*` and equivalent explicit-list processes which drive
-/// a range of a combinational loop. Return the changed modules so only
-/// their lowering is invalidated before scheduling again.
-fn demote_level_lists(
-    loop_members: &[celox_frontend_core::symbolic::assembly::LoopMember],
-    lowered_modules: &HashMap<ModuleId, LoweredSvModule>,
-    demoted: &mut HashMap<ModuleId, HashSet<usize>>,
-) -> HashSet<ModuleId> {
-    let mut changed = HashSet::default();
-    for (module_id, member) in loop_members {
-        let Some(lowered) = lowered_modules.get(module_id) else {
-            continue;
-        };
-        let Some(signal_name) = lowered
-            .signal_names
-            .iter()
-            .find_map(|(name, &id)| (id == member.id).then_some(name.as_str()))
-        else {
-            continue;
-        };
-        let scan = DriverScan::of(&lowered.source);
-        for process in lowered.source.comb_processes() {
-            let creation_order = process.creation_order();
-            if process.kind() != sv::ir::CombProcessKind::AlwaysStar
-                || demoted
-                    .get(module_id)
-                    .is_some_and(|demoted| demoted.contains(&creation_order))
-            {
+struct ModuleCandidates {
+    /// The module's specialization, by which its demotions are kept.
+    key: LoweredSvModuleKey,
+    /// The processes by creation order, each with the names it assigns.
+    processes: Vec<(usize, HashSet<String>)>,
+    /// The name of each variable that a process assigns by its name: the
+    /// first of the module's signal names that denote the variable.
+    names: HashMap<SourceVarId, String>,
+}
+
+impl LevelListCandidates {
+    fn of(
+        lowered_modules: &HashMap<ModuleId, LoweredSvModule>,
+        module_ids: &HashMap<LoweredSvModuleKey, ModuleId>,
+        demoted: &HashMap<LoweredSvModuleKey, HashSet<usize>>,
+    ) -> Self {
+        let keys: HashMap<ModuleId, &LoweredSvModuleKey> =
+            module_ids.iter().map(|(key, &id)| (id, key)).collect();
+        let mut modules = HashMap::default();
+        for (module_id, lowered) in lowered_modules {
+            let Some(&key) = keys.get(module_id) else {
+                continue;
+            };
+            let demoted = level_list_demotions(demoted, key);
+            let scan = DriverScan::of(&lowered.source);
+            let processes: Vec<(usize, HashSet<String>)> = lowered
+                .source
+                .comb_processes()
+                .iter()
+                .filter(|process| {
+                    process.kind() == sv::ir::CombProcessKind::AlwaysStar
+                        && !demoted.contains(&process.creation_order())
+                })
+                .map(|process| {
+                    let mut assigned = HashSet::default();
+                    scan.body(
+                        &mut |lvalue| {
+                            assigned.insert(lvalue.name().to_string());
+                        },
+                        process.body(),
+                    );
+                    (process.creation_order(), assigned)
+                })
+                .collect();
+            if processes.is_empty() {
                 continue;
             }
-            let mut drives = false;
-            scan.body(
-                &mut |lvalue| drives |= lvalue.name() == signal_name,
-                process.body(),
+            let mut first = HashMap::default();
+            for (name, &id) in &lowered.signal_names {
+                first.entry(id).or_insert(name);
+            }
+            let names = first
+                .into_iter()
+                .filter(|(_, name)| {
+                    processes
+                        .iter()
+                        .any(|(_, assigned)| assigned.contains(name.as_str()))
+                })
+                .map(|(id, name)| (id, name.clone()))
+                .collect();
+            modules.insert(
+                *module_id,
+                ModuleCandidates {
+                    key: key.clone(),
+                    processes,
+                    names,
+                },
             );
-            if drives {
-                demoted
-                    .entry(*module_id)
-                    .or_default()
-                    .insert(creation_order);
-                changed.insert(*module_id);
+        }
+        Self { modules }
+    }
+
+    /// Whether no process is left to demote.
+    fn is_empty(&self) -> bool {
+        self.modules.is_empty()
+    }
+
+    /// Demote the processes which drive a range of a combinational loop.
+    /// Return whether one was.
+    fn demote(
+        &self,
+        loop_members: &[celox_frontend_core::symbolic::assembly::LoopMember],
+        demoted: &mut HashMap<LoweredSvModuleKey, HashSet<usize>>,
+    ) -> bool {
+        let mut changed = false;
+        for (module_id, member) in loop_members {
+            let Some(module) = self.modules.get(module_id) else {
+                continue;
+            };
+            let Some(name) = module.names.get(&member.id) else {
+                continue;
+            };
+            for (creation_order, assigned) in &module.processes {
+                if assigned.contains(name) {
+                    changed |= demoted
+                        .entry(module.key.clone())
+                        .or_default()
+                        .insert(*creation_order);
+                }
             }
         }
+        changed
     }
-    changed
+}
+
+/// The specialization an interconnect specialization's clone is made from:
+/// its key without the instance it is made for.
+fn cloned_from(key: &LoweredSvModuleKey) -> LoweredSvModuleKey {
+    let mut original = key.clone();
+    original.interconnect_descriptor.clear();
+    original
+}
+
+/// The level lists demoted in the specialization `key`: a clone of an
+/// interconnect specialization has those of the specialization it is made
+/// from, whose lowering it copies, and its own.
+fn level_list_demotions(
+    demoted: &HashMap<LoweredSvModuleKey, HashSet<usize>>,
+    key: &LoweredSvModuleKey,
+) -> HashSet<usize> {
+    let mut lists = demoted.get(key).cloned().unwrap_or_default();
+    if !key.interconnect_descriptor.is_empty()
+        && let Some(original) = demoted.get(&cloned_from(key))
+    {
+        lists.extend(original);
+    }
+    lists
 }
 
 /// Whether a module of `analyses` or the state of a package of `packages`
