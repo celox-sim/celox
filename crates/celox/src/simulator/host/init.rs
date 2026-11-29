@@ -75,9 +75,10 @@ pub(super) fn write_initial_run_to_plane(
 impl<B: SimBackend> Simulator<B> {
     pub(crate) fn apply_initial_values(&mut self) {
         let mut applied = false;
-        let initial_memory_values = self.program.design.take_initial_state();
+        // The handle, not the program: the loop changes the simulator.
+        let program = self.program.clone();
         let mut occurrences = memory_files::LoadOccurrences::default();
-        for init in &initial_memory_values {
+        for init in program.design.initial_state() {
             applied = true;
             let signal = self.backend.resolve_signal(&init.address);
             match &init.data {
@@ -129,9 +130,6 @@ impl<B: SimBackend> Simulator<B> {
         if applied {
             self.dirty = true;
         }
-        self.program
-            .design
-            .restore_initial_state(initial_memory_values);
     }
 
     /// Set the simulation's plusargs (IEEE 1800-2023 21.6). The tool's

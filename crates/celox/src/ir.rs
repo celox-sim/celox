@@ -535,6 +535,12 @@ impl RuntimeDesign {
         &mut self.semantic.memory_file_bases
     }
 
+    /// The values the state starts with.
+    #[cfg(feature = "host-runtime")]
+    pub(crate) fn initial_state(&self) -> &[celox_design::InitialStateValue<AbsoluteAddr>] {
+        &self.semantic.initial_state
+    }
+
     #[cfg(feature = "host-runtime")]
     pub(crate) fn take_initial_state(
         &mut self,
@@ -701,6 +707,50 @@ impl Deref for OptimizedSir {
 
     fn deref(&self) -> &Self::Target {
         &self.runtime
+    }
+}
+
+/// The runtime program of a simulator: its own, or the one of the laid-out
+/// program its backend keeps, which it reads in place instead of a copy.
+#[cfg(feature = "host-runtime")]
+#[derive(Clone)]
+pub(crate) enum SharedRuntime {
+    Owned(std::sync::Arc<RuntimeProgram>),
+    Shared(std::sync::Arc<LaidOutProgram>),
+}
+
+#[cfg(feature = "host-runtime")]
+impl SharedRuntime {
+    /// The program to change, a copy of its own from here on when it was
+    /// shared.
+    #[cfg(test)]
+    pub(crate) fn to_mut(&mut self) -> &mut RuntimeProgram {
+        if let Self::Shared(program) = self {
+            *self = Self::Owned(std::sync::Arc::new(program.runtime().clone()));
+        }
+        match self {
+            Self::Owned(program) => std::sync::Arc::make_mut(program),
+            Self::Shared(_) => unreachable!("made owned above"),
+        }
+    }
+}
+
+#[cfg(feature = "host-runtime")]
+impl std::ops::Deref for SharedRuntime {
+    type Target = RuntimeProgram;
+
+    fn deref(&self) -> &RuntimeProgram {
+        match self {
+            Self::Owned(program) => program,
+            Self::Shared(program) => program.runtime(),
+        }
+    }
+}
+
+#[cfg(feature = "host-runtime")]
+impl From<RuntimeProgram> for SharedRuntime {
+    fn from(program: RuntimeProgram) -> Self {
+        Self::Owned(std::sync::Arc::new(program))
     }
 }
 
