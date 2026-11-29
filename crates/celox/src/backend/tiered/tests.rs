@@ -1690,22 +1690,19 @@ fn both_images_of_a_program_with_function_units_share_its_lazy_units() {
     let mut images = LazyUnitImages::new(&program, &optimizing_options).unwrap();
     let upgrade_gate = Gate::closed();
     let worker_gate = upgrade_gate.0.clone();
+    let stage_program = Arc::clone(&program);
     sim.backend = TieredBackend::with_two_stage_compiler(
         &program,
         &baseline_options,
         optimizing_options,
         false,
         move |laid_out, options, cancel| {
-            // The baseline stage compiles a copy without the units' bodies,
-            // which keeps their frames; the optimizing one, the program.
+            // A program without derived edges or fused domains, which the
+            // baseline stage would change, compiles itself in both stages:
+            // no copy.
             assert!(
-                !options.x86_options.baseline
-                    || laid_out.sir.functions.iter().all(|function| function
-                        .unit
-                        .blocks
-                        .is_empty()
-                        && !function.frame.slots.is_empty()),
-                "a stage copy without unit bodies"
+                std::ptr::eq(laid_out, &*stage_program),
+                "the stage compiles the program itself"
             );
             if !options.x86_options.baseline {
                 wait_for_gate_or_cancel(&worker_gate, cancel)?;
