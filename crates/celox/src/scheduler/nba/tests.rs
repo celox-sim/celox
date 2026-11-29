@@ -1,3 +1,4 @@
+use crate::ir::SIRInstruction;
 use crate::{KernelSchedule, SchedulerMode, Simulation};
 
 #[test]
@@ -751,4 +752,79 @@ fn sampled_bank_publishes_only_assigned_registers() {
     check(build().build_cranelift().unwrap());
     #[cfg(feature = "wasm-runtime")]
     check(build().build_wasm().unwrap());
+}
+
+/// The flagged sites of a publication share one scan of the waits: each
+/// flagged update that changes its target checks them, as a queued one
+/// does, without a copy of the scan per site.
+#[test]
+fn flagged_sites_share_one_wait_scan() {
+    let scheduler = |sites: usize| {
+        let mut source = String::from(
+            "`timescale 1ns/1ns\nmodule Top;\n    bit clk = 0;\n    always #1 clk = !clk;\n",
+        );
+        for index in 0..sites {
+            source += &format!(
+                "    logic [7:0] r{index} = 0;\n    initial forever begin @(posedge clk); r{index} <= r{index} + 1; end\n"
+            );
+        }
+        for index in 0..16 {
+            source += &format!(
+                "    bit w{index} = 0;\n    int n{index} = 0;\n    always #{} w{index} = !w{index};\n    initial forever begin @(posedge w{index}); n{index}++; end\n",
+                index + 2
+            );
+        }
+        source += "endmodule\n";
+        let options = crate::SimulatorOptions {
+            emit_triggers: true,
+            scheduler: crate::SchedulerMode::Compiled,
+            ..Default::default()
+        };
+        let (program, _) = crate::compile_sv_to_sir(
+            &[(source.as_str(), std::path::Path::new("flagged.sv"))],
+            "Top",
+            &[],
+            &[],
+            false,
+            &Default::default(),
+            None,
+            None,
+            None,
+            None,
+            &[],
+            &options.optimize_options,
+        )
+        .unwrap();
+        let w0 = program.get_addr(&[], &["w0"]).unwrap();
+        let mut program = program.into_laid_out(false);
+        crate::scheduler::enable_native_services(&mut program);
+        crate::scheduler::attach(&mut program, true, false, false);
+        let schema = &program.runtime.runtime_schema;
+        let flagged = schema
+            .nba_sites
+            .iter()
+            .filter(|site| site.pending.is_some() && site.delay == 0)
+            .count();
+        let unit = &program.sir.processes[schema.scheduler.as_ref().unwrap().unit.unwrap()];
+        let loads = unit
+            .blocks
+            .values()
+            .flat_map(|block| &block.instructions)
+            .filter(|instruction| {
+                matches!(instruction, SIRInstruction::Load(_, address, ..) if address.absolute_addr() == w0)
+            })
+            .count();
+        (flagged, loads)
+    };
+    let (few, few_loads) = scheduler(2);
+    let (many, many_loads) = scheduler(12);
+    assert_eq!(
+        (few, many),
+        (2, 12),
+        "the sites publish through their flags"
+    );
+    assert_eq!(
+        few_loads, many_loads,
+        "the wait scans do not grow with the sites"
+    );
 }
