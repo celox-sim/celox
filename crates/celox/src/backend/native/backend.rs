@@ -337,6 +337,53 @@ impl SharedNativeCode {
         unsafe { Self::from_image_parts(image, &options.dpi, Some(Arc::new(functions))) }
     }
 
+    /// An image of `stage`, a reduced copy of `program` with its layout and
+    /// function units, without the units: they compile at their first call
+    /// with `unit_options`, in `functions`, the units of another image of
+    /// `program`, when given and their code fits this image, else in units
+    /// of its own. The image and its units.
+    #[cfg(lazy_native_functions)]
+    pub(crate) fn with_shared_lazy_functions(
+        stage: &LaidOutProgram,
+        program: &Arc<LaidOutProgram>,
+        options: &SimulatorOptions,
+        unit_options: &SimulatorOptions,
+        functions: Option<&Arc<LazyFunctions>>,
+        cancel: &CompileCancel,
+    ) -> Result<(Self, Arc<LazyFunctions>), SimulatorError> {
+        let (image, _) = compile_program::compile_program_with_outlining_threshold(
+            stage,
+            options,
+            false,
+            Some(cancel),
+            32_768,
+            true,
+        )?;
+        let functions =
+            match functions.filter(|functions| functions.attach(image.native_memory_size)) {
+                Some(functions) => Arc::clone(functions),
+                None => {
+                    let unit_options = function_options(program, unit_options)?
+                        .ok_or_else(|| codegen_message("no function units to compile lazily"))?;
+                    // Unique until the image takes it, which then gives the
+                    // interpreter its view of the units.
+                    Arc::new(LazyFunctions::new(
+                        Arc::clone(program),
+                        unit_options,
+                        image.native_memory_size,
+                    ))
+                }
+            };
+        // Safety: the image was produced in-process by the Celox compiler.
+        let code = unsafe { Self::from_image_parts(image, &options.dpi, Some(functions))? };
+        let functions = code
+            .lazy_functions
+            .as_ref()
+            .map(|(functions, _)| Arc::clone(functions))
+            .expect("the image keeps its units");
+        Ok((code, functions))
+    }
+
     /// The image of `laid_out` without its function units, and the units.
     #[cfg(lazy_native_functions)]
     fn compile_lazy(
