@@ -619,10 +619,15 @@ impl TieredBackend {
                         .unwrap_or_else(|| Arc::new(laid_out.clone()));
                     #[cfg(lazy_native_functions)]
                     let mut lazy_images = LazyUnitImages::new(&program, &optimizing_options);
+                    #[cfg(lazy_native_functions)]
+                    let function_bodies = lazy_images.is_none();
+                    #[cfg(not(lazy_native_functions))]
+                    let function_bodies = true;
                     return Self::with_two_stage_compiler(
                         &program,
                         &baseline_options,
                         optimizing_options,
+                        function_bodies,
                         move |laid_out, options, cancel| {
                             use crate::backend::native::{NativeBackend, SharedNativeCode};
                             #[cfg(lazy_native_functions)]
@@ -921,10 +926,14 @@ impl TieredBackend {
     /// optimizing result is later swapped in at a scheduler safe point. A
     /// failed baseline leaves the interpreter as the permanent tier, and a
     /// failed or cancelled optimizing stage keeps the baseline code.
+    /// `function_bodies`: whether the images compile the program's function
+    /// units, which the reduced copies of the program the stages compile
+    /// then keep; images that leave them out get copies without them.
     pub(crate) fn with_two_stage_compiler<F>(
         laid_out: &Arc<LaidOutProgram>,
         baseline_options: &SimulatorOptions,
         optimizing_options: SimulatorOptions,
+        function_bodies: bool,
         mut compile: F,
     ) -> Self
     where
@@ -1025,8 +1034,15 @@ impl TieredBackend {
                     // plans, and settles before each domain rather than
                     // compiling a fused copy of the settle per domain into
                     // the scheduler.
+                    let copy = |program: &LaidOutProgram| {
+                        if function_bodies {
+                            program.clone()
+                        } else {
+                            program.clone_without_function_bodies()
+                        }
+                    };
                     let first_tier_laid_out = crate::scheduler::without_fused_domains(
-                        crate::derived_edge::without_units(&background_laid_out),
+                        crate::derived_edge::strip_units(copy(&background_laid_out)),
                         wiring_clocks,
                     );
                     let result = logged(&worker_log, TieredCompileKind::Baseline, || {
@@ -1056,7 +1072,7 @@ impl TieredBackend {
                     // The core without the derived-edge units, while it is
                     // being compiled.
                     let core = defer_edges
-                        .then(|| crate::derived_edge::without_units(&background_laid_out));
+                        .then(|| crate::derived_edge::strip_units(copy(&background_laid_out)));
                     let optimized: &LaidOutProgram = core.as_ref().unwrap_or(&background_laid_out);
                     // Without derived edges there are no units to defer.
                     let kind = if defer_edges || derived_receiver.is_none() {
