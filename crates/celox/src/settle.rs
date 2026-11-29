@@ -10,7 +10,7 @@ use crate::ir::{
     ExecutionUnit, LaidOutProgram, RegionedAbsoluteAddr, RegisterId, RegisterType, SIRInstruction,
     SIROffset, STABLE_REGION,
 };
-use celox_design::{SPARSE_WORKING_REGION, WORKING_REGION};
+use celox_design::{EVENT_COUNTER_WIDTH, SPARSE_WORKING_REGION, WORKING_REGION};
 use celox_sir::native_memory::NativeMemoryOp;
 use celox_sir::{BinaryOp, BlockId, SIRTerminator, SIRValue};
 use celox_state_layout::{SettleLayout, SettleObject};
@@ -570,6 +570,15 @@ struct Marker<'a> {
     homes: Vec<(usize, usize)>,
 }
 
+/// A full-width counter update whose old value and sum are local to the update.
+struct CounterIncrement {
+    address: RegionedAbsoluteAddr,
+    old: RegisterId,
+    sum: RegisterId,
+    occurred: RegisterId,
+    readers: Vec<u32>,
+}
+
 /// One register of a run of contiguous whole-object commits.
 struct WideObject {
     /// Its commit, kept after the wide commit as the typed shadow of the raw
@@ -1033,6 +1042,7 @@ impl<'a> Marker<'a> {
             .copied()
             .filter(|block| include(*block))
             .collect();
+        let mut increments = self.counter_increments(unit, &block_ids);
         for block_id in block_ids {
             let block = unit.blocks.get_mut(&block_id).expect("listed block");
             let old_instructions = std::mem::take(&mut block.instructions);
@@ -1047,6 +1057,21 @@ impl<'a> Marker<'a> {
             };
             let mut index = 0;
             while index < old_instructions.len() {
+                if let Some(inc) = increments.remove(&(block_id, index)) {
+                    let one = segment.one(unit, &mut alloc);
+                    let dirty = self.dirty_mark(unit, &mut alloc, &mut segment, &inc.address);
+                    let mark = alloc.block();
+                    let rest = segment.split(unit, &mut alloc, inc.occurred, mark);
+                    let mut update = vec![
+                        old_instructions[index].clone(),
+                        SIRInstruction::Binary(inc.sum, inc.old, BinaryOp::Add, one),
+                        old_instructions[index + 2].clone(),
+                    ];
+                    self.mark_unconditionally(&mut update, one, dirty, inc.readers);
+                    insert_block(unit, mark, update, SIRTerminator::Jump(rest, Vec::new()));
+                    index += 3;
+                    continue;
+                }
                 if self.wide {
                     let run = self.wide_run(&old_instructions[index..]);
                     if run.len() >= 2 {
@@ -1258,6 +1283,77 @@ impl<'a> Marker<'a> {
         let mut marks = Vec::new();
         self.mark_unconditionally(&mut marks, one, dirty_value, readers);
         insert_block(unit, mark, marks, SIRTerminator::Jump(rest, Vec::new()));
+    }
+
+    /// Load/add/store of a private counter can all run only when the unsigned
+    /// one-bit addend is set. On that edge the counter changes even on wrap.
+    fn counter_increments(
+        &self,
+        unit: &ExecutionUnit<RegionedAbsoluteAddr>,
+        blocks: &[BlockId],
+    ) -> crate::HashMap<(BlockId, usize), CounterIncrement> {
+        let mut candidates = Vec::new();
+        for &block in blocks {
+            for (index, triple) in unit.blocks[&block].instructions.windows(3).enumerate() {
+                let [
+                    SIRInstruction::Load(old, src, SIROffset::Static(0), EVENT_COUNTER_WIDTH),
+                    SIRInstruction::Binary(sum, lhs, BinaryOp::Add, occurred),
+                    SIRInstruction::Store(
+                        dst,
+                        SIROffset::Static(0),
+                        EVENT_COUNTER_WIDTH,
+                        value,
+                        triggers,
+                        captures,
+                    ),
+                ] = triple
+                else {
+                    continue;
+                };
+                let addr = dst.absolute_addr();
+                let word = RegisterType::Bit {
+                    width: EVENT_COUNTER_WIDTH,
+                    signed: false,
+                };
+                if src == dst
+                    && old == lhs
+                    && sum == value
+                    && triggers.is_empty()
+                    && captures.is_empty()
+                    && self.layout.widths.get(&addr) == Some(&EVENT_COUNTER_WIDTH)
+                    && !self.layout.unpacked_arrays.contains_key(&addr)
+                    && !(self.layout.four_state
+                        && self.layout.is_4states.get(&addr).copied().unwrap_or(false))
+                    && unit.register_map.get(old) == Some(&word)
+                    && unit.register_map.get(sum) == Some(&word)
+                    && unit.register_map.get(occurred) == Some(&bit_type())
+                {
+                    let readers = self.readers(dst);
+                    if !readers.is_empty() {
+                        candidates.push((
+                            (block, index),
+                            CounterIncrement {
+                                address: *dst,
+                                old: *old,
+                                sum: *sum,
+                                occurred: *occurred,
+                                readers,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return crate::HashMap::default();
+        }
+        // Moving these definitions past a branch must not change a value
+        // used by another instruction, block parameter or terminator.
+        let uses = celox_sir::analysis::collect_use_sites(unit);
+        candidates
+            .into_iter()
+            .filter(|(_, inc)| uses[&inc.old].len() == 1 && uses[&inc.sum].len() == 1)
+            .collect()
     }
 
     /// Whether a write of `address` is a write of a cone source
@@ -1631,11 +1727,8 @@ mod tests {
         );
     }
 
-    /// A unit outside the partitioned settle marks the partitions that read
-    /// what a call of it writes, after the call, and only those.
-    #[test]
-    fn calls_mark_the_partitions_reading_what_they_write() {
-        let source = "module Top (a: input logic<8>, b: input logic<8>, f: input logic<8>, y: output logic<8>) { assign y = a + b + f; }";
+    fn with_marker(test: impl FnOnce(&Marker<'_>, AbsoluteAddr, AbsoluteAddr)) {
+        let source = "module Top (a: input logic<32>, b: input logic<32>, f: input logic<8>, y: output logic<32>) { assign y = a + b + f; }";
         let (program, _) = crate::compile_to_sir(
             &[(source, std::path::Path::new("settle-calls.veryl"))],
             "Top",
@@ -1661,7 +1754,7 @@ mod tests {
             1,
             vec![SettleObject {
                 start,
-                end: start + 1,
+                end: start + 4,
                 partitions: vec![0],
             }],
         );
@@ -1676,67 +1769,159 @@ mod tests {
             wide: false,
             homes: Vec::new(),
         };
-        let marks = |writes: Vec<AbsoluteAddr>| {
-            let call = SIRInstruction::Call {
-                function: celox_sir::FunctionId(0),
-                frame: RegisterId(0),
-                args: Vec::new(),
-                outputs: Vec::new(),
-                dst: None,
-                effects: std::sync::Arc::new(celox_sir::CallEffects {
-                    writes: writes
-                        .into_iter()
-                        .map(|address| {
-                            RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, address)
-                        })
-                        .collect(),
-                    ..Default::default()
-                }),
-            };
-            let mut unit = ExecutionUnit {
-                entry_block_id: BlockId(0),
-                blocks: [(
-                    BlockId(0),
-                    BasicBlock {
-                        id: BlockId(0),
-                        params: Vec::new(),
-                        instructions: vec![
-                            SIRInstruction::Imm(RegisterId(0), SIRValue::new(0u8)),
-                            call,
-                        ],
-                        terminator: celox_sir::SIRTerminator::Return,
-                    },
-                )]
-                .into_iter()
-                .collect(),
-                register_map: [(
-                    RegisterId(0),
-                    RegisterType::Bit {
-                        width: 32,
-                        signed: false,
-                    },
-                )]
-                .into_iter()
-                .collect(),
-            };
-            marker.instrument(&mut unit);
-            let instructions = &unit.blocks[&BlockId(0)].instructions;
-            let call = instructions
-                .iter()
-                .position(|instruction| instruction.call_effects().is_some())
-                .unwrap();
-            instructions[call..]
+        test(&marker, a, b);
+    }
+
+    /// A unit outside the partitioned settle marks the partitions that read
+    /// what a call of it writes, after the call, and only those.
+    #[test]
+    fn calls_mark_the_partitions_reading_what_they_write() {
+        with_marker(|marker, a, b| {
+            let flags = marker.flags;
+            let marks = |writes: Vec<AbsoluteAddr>| {
+                let call = SIRInstruction::Call {
+                    function: celox_sir::FunctionId(0),
+                    frame: RegisterId(0),
+                    args: Vec::new(),
+                    outputs: Vec::new(),
+                    dst: None,
+                    effects: std::sync::Arc::new(celox_sir::CallEffects {
+                        writes: writes
+                            .into_iter()
+                            .map(|address| {
+                                RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, address)
+                            })
+                            .collect(),
+                        ..Default::default()
+                    }),
+                };
+                let mut unit = ExecutionUnit {
+                    entry_block_id: BlockId(0),
+                    blocks: [(
+                        BlockId(0),
+                        BasicBlock {
+                            id: BlockId(0),
+                            params: Vec::new(),
+                            instructions: vec![
+                                SIRInstruction::Imm(RegisterId(0), SIRValue::new(0u8)),
+                                call,
+                            ],
+                            terminator: celox_sir::SIRTerminator::Return,
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                    register_map: [(
+                        RegisterId(0),
+                        RegisterType::Bit {
+                            width: 32,
+                            signed: false,
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                };
+                marker.instrument(&mut unit);
+                let instructions = &unit.blocks[&BlockId(0)].instructions;
+                let call = instructions
+                    .iter()
+                    .position(|instruction| instruction.call_effects().is_some())
+                    .unwrap();
+                instructions[call..]
                 .iter()
                 .filter(|instruction| {
                     matches!(instruction, SIRInstruction::Store(address, SIROffset::Static(0), 8, ..)
                         if *address == flags)
                 })
                 .count()
-        };
-        assert_eq!(marks(vec![a]), 1);
-        assert_eq!(marks(vec![b, a]), 1);
-        assert_eq!(marks(vec![b]), 0);
-        assert_eq!(marks(Vec::new()), 0);
+            };
+            assert_eq!(marks(vec![a]), 1);
+            assert_eq!(marks(vec![b, a]), 1);
+            assert_eq!(marks(vec![b]), 0);
+            assert_eq!(marks(Vec::new()), 0);
+        });
+    }
+
+    #[test]
+    fn counter_update_and_reader_marks_share_the_event_guard() {
+        with_marker(|marker, a, _| {
+            let counter = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, a);
+            for escape in [None, Some(false), Some(true)] {
+                let mut b = celox_sir::SIRBuilder::new();
+                let occurred = b.alloc_bit(1, false);
+                let old = b.alloc_bit(EVENT_COUNTER_WIDTH, false);
+                let sum = b.alloc_bit(EVENT_COUNTER_WIDTH, false);
+                b.emit(SIRInstruction::Imm(occurred, SIRValue::new(0u8)));
+                b.emit(SIRInstruction::Load(
+                    old,
+                    counter,
+                    SIROffset::Static(0),
+                    EVENT_COUNTER_WIDTH,
+                ));
+                b.emit(SIRInstruction::Binary(sum, old, BinaryOp::Add, occurred));
+                b.emit(SIRInstruction::Store(
+                    counter,
+                    SIROffset::Static(0),
+                    EVENT_COUNTER_WIDTH,
+                    sum,
+                    vec![],
+                    vec![],
+                ));
+                if let Some(use_sum) = escape {
+                    // An edge argument must still be defined when no event occurred.
+                    let param = b.alloc_bit(EVENT_COUNTER_WIDTH, false);
+                    let next = b.new_block_with(vec![param]);
+                    b.seal_block(SIRTerminator::Jump(
+                        next,
+                        vec![if use_sum { sum } else { old }],
+                    ));
+                    b.switch_to_block(next);
+                }
+                b.seal_block(SIRTerminator::Return);
+                let (blocks, register_map, _) = b.drain();
+                let mut unit = ExecutionUnit {
+                    entry_block_id: BlockId(0),
+                    blocks,
+                    register_map,
+                };
+                marker.instrument(&mut unit);
+                let entry = &unit.blocks[&unit.entry_block_id];
+                let SIRTerminator::Branch {
+                    cond,
+                    true_block,
+                    false_block,
+                } = &entry.terminator
+                else {
+                    panic!("expected a change guard")
+                };
+                if escape.is_some() {
+                    assert_ne!(*cond, occurred);
+                    assert!(entry.instructions.iter().any(
+                        |i| matches!(i, SIRInstruction::Binary(r, _, BinaryOp::Add, _) if *r == sum)
+                    ));
+                } else {
+                    assert_eq!(*cond, occurred);
+                    assert!(
+                        entry
+                            .instructions
+                            .iter()
+                            .all(|i| matches!(i, SIRInstruction::Imm(..)))
+                    );
+                    let update = &unit.blocks[&true_block.0];
+                    assert!(matches!(update.instructions.as_slice(), [
+                        SIRInstruction::Load(_, src, ..),
+                        SIRInstruction::Binary(_, _, BinaryOp::Add, one),
+                        SIRInstruction::Store(dst, ..),
+                        SIRInstruction::Store(flag, _, _, mark, ..)
+                    ] if *src == counter && *dst == counter && *flag == marker.flags && one == mark));
+                    assert_eq!(
+                        update.terminator,
+                        SIRTerminator::Jump(false_block.0, vec![])
+                    );
+                    assert!(unit.blocks[&false_block.0].instructions.is_empty());
+                }
+            }
+        });
     }
 
     /// A commit that follows a wide run is not one of the run's shadows:
