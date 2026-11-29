@@ -40,6 +40,9 @@ pub(crate) struct Session {
     /// processes reads (see `procedural::timed_tasks::classify`), kept
     /// across the scopes, which import the same ones.
     pub(super) body_facts: procedural::timed_tasks::BodyFactsCache,
+    /// The IR of the subroutines the scopes share, published once for all
+    /// the modules that have them (see [`PublishedSubroutines`]).
+    pub(super) published: PublishedSubroutines,
     pub(super) dimensions: dimensions::State,
     pub(super) inline_randomizations: Vec<classes::constraints::Inline>,
     pub(super) next_call_site: usize,
@@ -198,6 +201,7 @@ impl Session {
             virtual_interface_calls: design.virtual_interface_calls.clone(),
             types: std::mem::take(&mut design.types),
             body_facts: std::mem::take(&mut design.body_facts),
+            published: std::mem::take(&mut design.published),
             controls_assertions: packages.controls_assertions(),
             ..Self::default()
         }
@@ -236,6 +240,7 @@ impl Session {
         design.foreign = self.foreign;
         design.types = self.types;
         design.body_facts = self.body_facts;
+        design.published = self.published;
         design.virtual_interfaces = self.virtual_interfaces;
         design.virtual_interface_calls = self.virtual_interface_calls;
     }

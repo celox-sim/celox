@@ -47,6 +47,7 @@ impl CallTarget<'_> {
         self.module
             .subroutines()
             .iter()
+            .map(|subroutine| &**subroutine)
             .find(|subroutine| subroutine.name == name)
     }
 
@@ -645,6 +646,7 @@ pub(in crate::lowering) fn import(
             if !caller
                 .subroutines()
                 .iter()
+                .map(|own| &**own)
                 .chain(&imported.subroutines)
                 .any(|own| own.name == subroutine.name)
             {

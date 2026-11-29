@@ -129,7 +129,7 @@ mod packed_dimensions;
 mod process_nodes;
 mod session;
 mod source;
-pub(crate) use source::Publication;
+pub(crate) use source::{Publication, PublishedSubroutines};
 mod type_nodes;
 pub(crate) use context::*;
 pub(crate) use expression_nodes::*;
@@ -246,6 +246,9 @@ pub struct Source {
     /// The types the analysis interned, which its types are bound in: the
     /// IR is published with them (see [`Publication`]).
     types: semantic_types::TyTable,
+    /// The subroutines already published, which modules of the source
+    /// share.
+    published: PublishedSubroutines,
 }
 
 /// The executable bodies of a module, moved out of it (see
@@ -255,7 +258,7 @@ pub(crate) struct ModuleBodies {
     pub comb_processes: Vec<CombProcess>,
     pub ff_processes: Vec<FfProcess>,
     pub initial_processes: Vec<InitialProcess>,
-    pub subroutines: Vec<Subroutine>,
+    pub subroutines: Vec<Arc<Subroutine>>,
 }
 
 /// Overrides supplied by one instantiation. Types have been resolved in its scope.
@@ -350,7 +353,7 @@ pub struct Module {
     ff_processes: Vec<FfProcess>,
     initial_processes: Vec<InitialProcess>,
     locals: Vec<Arc<LocalVariable>>,
-    subroutines: Vec<Subroutine>,
+    subroutines: Vec<Arc<Subroutine>>,
     dpi_imports: Vec<crate::ir::DpiImport>,
     /// The functions its constant expressions may call.
     constant_functions: const_functions::ConstantFunctions,

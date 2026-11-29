@@ -103,6 +103,8 @@ pub struct Design {
     /// What the analyses keep of the bodies of imported subroutines (see
     /// `Session::body_facts`).
     pub(super) body_facts: procedural::timed_tasks::BodyFactsCache,
+    /// The subroutines published so far (see `Session::published`).
+    pub(super) published: super::PublishedSubroutines,
     /// The declarations of the interfaces virtual interface types name,
     /// with the specializations of parameterized ones the analyses have
     /// named so far (25.9).
@@ -155,6 +157,7 @@ impl Design {
     /// [`Source`](super::Source) and published the IR with.
     pub(crate) fn restore_publication(&mut self, publication: super::Publication) {
         self.types = publication.0;
+        self.published = publication.1;
     }
 
     /// Check whether `actual` and `formal` have equivalent types for binding a
@@ -862,6 +865,7 @@ impl Packages {
             foreign: std::mem::take(&mut session.foreign),
             types: std::mem::take(&mut session.types),
             body_facts: std::mem::take(&mut session.body_facts),
+            published: std::mem::take(&mut session.published),
             virtual_interfaces: session.virtual_interfaces.clone(),
             virtual_interface_calls: session.virtual_interface_calls.clone(),
         };
@@ -1520,8 +1524,10 @@ pub(super) fn analyze_package_with_symbols(
             modules: vec![module],
             diagnostics: Vec::new(),
             types: std::mem::take(&mut session.types),
+            published: std::mem::take(&mut session.published),
         });
         session.types = publication.0;
+        session.published = publication.1;
         ir?.into_modules().into_iter().next()
     };
     let qualified = |item: &String| format!("{name}::{item}");

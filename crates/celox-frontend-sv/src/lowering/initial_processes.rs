@@ -1,6 +1,7 @@
 //! Lowering of declaration initializers and of `initial` and `final` procedures.
 
 use super::*;
+use std::sync::Arc;
 
 /// Process kind and index identify a thread without merging the lowering paths.
 /// Each instance owns an initialization RNG seeded with the same default
@@ -132,7 +133,7 @@ pub(super) fn delayed_publication_process(
     }
 }
 
-fn waits_after_startup(body: &[sv::ir::Stmt], subroutines: &[sv::ir::Subroutine]) -> bool {
+fn waits_after_startup(body: &[sv::ir::Stmt], subroutines: &[Arc<sv::ir::Subroutine>]) -> bool {
     use sv::ir::{Expr, LoopKind, Stmt};
     let [
         Stmt::Delay {

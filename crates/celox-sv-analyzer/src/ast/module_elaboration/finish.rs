@@ -263,7 +263,7 @@ impl ScopeElaboration<'_> {
                     reachable.contains(subroutine.name.as_str())
                         && known.insert(subroutine.name.as_str())
                 })
-                .map(|subroutine| (**subroutine).clone())
+                .cloned()
                 .collect::<Vec<_>>();
             let mut foreign_locals = Vec::new();
             if let Some(design) = &design {
@@ -281,14 +281,18 @@ impl ScopeElaboration<'_> {
                     let subroutine = &design.subroutines[name];
                     foreign_locals.extend(subroutine_locals(subroutine));
                     subroutine_names(subroutine, &mut named);
-                    missing.push((**subroutine).clone());
+                    missing.push(subroutine.clone());
                 }
                 // So do the other package subroutines the scope has: its own
                 // copies, such as a dispatcher it completed (see
                 // `Self::complete_dispatchers`), and those it imports from
                 // an interface whose instance it binds, which declares their
                 // locals as names of its own (IEEE 1800-2023 25.3).
-                for subroutine in self.subroutines.iter().chain(&missing) {
+                for subroutine in self
+                    .subroutines
+                    .iter()
+                    .chain(missing.iter().map(|subroutine| &**subroutine))
+                {
                     foreign_locals.extend(subroutine_locals(subroutine));
                 }
                 foreign_locals.retain(|local| design.locals.contains_key(local));
@@ -310,7 +314,9 @@ impl ScopeElaboration<'_> {
                     }
                 }
             }
-            self.subroutines.extend(missing);
+            // Shared with the scopes they come from: the scope does not
+            // change them.
+            self.imported_subroutines.extend(missing);
             let mut known: HashSet<&str> = self
                 .locals
                 .iter()
@@ -584,7 +590,12 @@ impl ScopeElaboration<'_> {
                 .map(Arc::new)
                 .chain(self.imported_locals)
                 .collect(),
-            subroutines: self.subroutines,
+            subroutines: self
+                .subroutines
+                .into_iter()
+                .map(Arc::new)
+                .chain(self.imported_subroutines)
+                .collect(),
             dpi_imports: self.dpi_imports,
             constant_functions: syntax_tree.functions.clone(),
             symbolic_functions: self.functions,

@@ -279,7 +279,7 @@ impl Home {
     fn subroutine(&self, name: &str) -> Option<&sv::ir::Subroutine> {
         self.subroutines
             .get(name)
-            .map(|&index| &self.source.subroutines()[index])
+            .map(|&index| &*self.source.subroutines()[index])
     }
 
     /// Whether the root has a function that the state module of `package`
@@ -339,7 +339,7 @@ impl HomeLink {
     fn reaches_same(
         &mut self,
         root: &str,
-        subroutines: &HashMap<String, sv::ir::Subroutine>,
+        subroutines: &HashMap<String, Arc<sv::ir::Subroutine>>,
     ) -> bool {
         if self.differ.is_none() {
             // The subroutines that differ, and everything that calls them.

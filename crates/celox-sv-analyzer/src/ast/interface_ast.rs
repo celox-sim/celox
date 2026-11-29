@@ -441,8 +441,10 @@ fn signature_from(
         modules: vec![module],
         diagnostics: Vec::new(),
         types: std::mem::take(&mut session.types),
+        published: std::mem::take(&mut session.published),
     });
     session.types = publication.0;
+    session.published = publication.1;
     let ir = ir?;
     let module = ir
         .modules()
