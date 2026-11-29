@@ -578,31 +578,23 @@ fn domain_waits(program: &LaidOutProgram) -> Vec<bool> {
 /// settle instead of one per domain. A first execution tier compiles them
 /// sooner and runs the same schedule.
 pub(crate) fn without_fused_domains(
-    mut program: LaidOutProgram,
+    program: LaidOutProgram,
     wiring_clocks: bool,
 ) -> LaidOutProgram {
-    let Some(schema) = program.runtime.runtime_schema.scheduler.clone() else {
-        return program;
-    };
-    let Some(unit) = schema.unit else {
-        return program;
-    };
-    let Ok(mut plan) = Plan::new(&program, &schema.slots, wiring_clocks) else {
-        return program;
-    };
-    let Some(lazy) = &mut plan.lazy else {
-        return program;
-    };
-    let mut fused = false;
-    for domain in &mut lazy.domains {
-        if matches!(domain, DomainSettle::Fused(_)) {
-            *domain = DomainSettle::Settled;
-            fused = true;
-        }
+    match settled_plan(&program, wiring_clocks) {
+        Some(settled) => with_settled_plan(program, settled),
+        None => program,
     }
-    if !fused {
-        return program;
-    }
+}
+
+/// `program`, or a copy of it, with its compiled scheduler generated from
+/// `settled`, its plan with the fused domains settled ([`settled_plan`] of
+/// the same program).
+pub(crate) fn with_settled_plan(
+    mut program: LaidOutProgram,
+    settled: SettledPlan,
+) -> LaidOutProgram {
+    let SettledPlan { unit, schema, plan } = settled;
     let outline = !program.scheduler_callees.is_empty();
     let mut callees = Vec::new();
     let mut roles = Vec::new();
@@ -619,6 +611,32 @@ pub(crate) fn without_fused_domains(
     program.scheduler_callee_roles = roles;
     testbench::regenerate(&mut program, true);
     program
+}
+
+/// The unit of a program's compiled scheduler, its schema, and its plan
+/// with every fused domain settled.
+pub(crate) struct SettledPlan {
+    unit: usize,
+    schema: celox_design::SchedulerSchema<AbsoluteAddr>,
+    plan: Plan,
+}
+
+/// [`SettledPlan`] of `program`, if its compiled scheduler fuses domains,
+/// which [`without_fused_domains`] settles: `None` when it leaves the program
+/// as it is.
+pub(crate) fn settled_plan(program: &LaidOutProgram, wiring_clocks: bool) -> Option<SettledPlan> {
+    let schema = program.runtime.runtime_schema.scheduler.clone()?;
+    let unit = schema.unit?;
+    let mut plan = Plan::new(program, &schema.slots, wiring_clocks).ok()?;
+    let lazy = plan.lazy.as_mut()?;
+    let mut fused = false;
+    for domain in &mut lazy.domains {
+        if matches!(domain, DomainSettle::Fused(_)) {
+            *domain = DomainSettle::Settled;
+            fused = true;
+        }
+    }
+    fused.then_some(SettledPlan { unit, schema, plan })
 }
 
 /// An event the scheduler records edges of.

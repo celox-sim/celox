@@ -1041,18 +1041,39 @@ impl TieredBackend {
                             program.clone_without_function_bodies()
                         }
                     };
-                    let first_tier_laid_out = crate::scheduler::without_fused_domains(
-                        crate::derived_edge::strip_units(copy(&background_laid_out)),
-                        wiring_clocks,
-                    );
+                    // A copy only when the stage changes the program, which
+                    // a program without derived edges or fused domains it
+                    // does not: then the stage compiles the program itself.
+                    let first_tier_copy = if background_laid_out
+                        .runtime
+                        .runtime_schema
+                        .derived_edges
+                        .is_empty()
+                    {
+                        crate::scheduler::settled_plan(&background_laid_out, wiring_clocks).map(
+                            |settled| {
+                                crate::scheduler::with_settled_plan(
+                                    copy(&background_laid_out),
+                                    settled,
+                                )
+                            },
+                        )
+                    } else {
+                        Some(crate::scheduler::without_fused_domains(
+                            crate::derived_edge::strip_units(copy(&background_laid_out)),
+                            wiring_clocks,
+                        ))
+                    };
+                    let first_tier_laid_out: &LaidOutProgram =
+                        first_tier_copy.as_ref().unwrap_or(&background_laid_out);
                     let result = logged(&worker_log, TieredCompileKind::Baseline, || {
                         compile(
-                            &first_tier_laid_out,
+                            first_tier_laid_out,
                             &worker_baseline_options,
                             &worker_cancel,
                         )
                     });
-                    drop(first_tier_laid_out);
+                    drop(first_tier_copy);
                     let ready = result.is_ok();
                     let delivered = baseline_sender.send(result).is_ok();
                     // A failed baseline leaves nothing to replace; the
