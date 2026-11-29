@@ -7744,3 +7744,71 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq done 1)
   (expect_output "code=7\n"))
+
+; A package's randomization methods get the arms of the classes that later
+; packages derive from its classes, both for the object's class and for the
+; classes its random handles hold, also when the class names start like the
+; method names (IEEE 1800-2023 18.6.1, 18.6.2).
+(case package_classes_named_like_randomization_methods_randomize_derived_classes
+  (source "class.sv" #"
+package t;
+    class R #(type T = int);
+        static function int id();
+            return 1;
+        endfunction
+    endclass
+endpackage
+package p;
+    import t::*;
+    class rand_mode_item;
+        typedef R#(rand_mode_item) type_id;
+        rand bit [3:0] v;
+        static int post = 0;
+        function void post_randomize();
+            post += 1;
+        endfunction
+    endclass
+    class randomize_base;
+        typedef R#(randomize_base) type_id;
+        rand bit [3:0] a;
+        rand rand_mode_item it;
+    endclass
+endpackage
+package q;
+    import t::*;
+    import p::*;
+    class item_x extends rand_mode_item;
+        typedef R#(item_x) type_id;
+        function void post_randomize();
+            post += 10;
+        endfunction
+    endclass
+    class derived extends randomize_base;
+        typedef R#(derived) type_id;
+        static int hooks = 0;
+        function void post_randomize();
+            hooks += 1;
+        endfunction
+    endclass
+    function automatic int run();
+        randomize_base b;
+        derived d;
+        item_x x;
+        d = new;
+        x = new;
+        d.it = x;
+        b = d;
+        return b.randomize();
+    endfunction
+endpackage
+module Top(output bit done);
+    initial begin
+        int ok;
+        ok = q::run();
+        $display("ok=%0d hooks=%0d post=%0d", ok, q::derived::hooks, p::rand_mode_item::post);
+        done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1)
+  (expect_output "ok=1 hooks=1 post=10\n"))

@@ -584,6 +584,7 @@ impl ScopeElaboration<'_> {
             comb_processes: self.comb_processes,
             ff_processes: self.ff_processes,
             initial_processes: self.initial_processes,
+            imported_from: (self.locals.len(), self.subroutines.len()),
             locals: self
                 .locals
                 .into_iter()
@@ -704,7 +705,7 @@ fn ast_type_of(r#type: &crate::ir::Type) -> Option<Type> {
 
 /// The names of the locals of `subroutine`: its formals, its result and the
 /// variables it declares.
-fn subroutine_locals(subroutine: &Subroutine) -> Vec<String> {
+pub(super) fn subroutine_locals(subroutine: &Subroutine) -> Vec<String> {
     let mut names: Vec<String> = subroutine
         .params
         .iter()
@@ -725,7 +726,7 @@ fn subroutine_locals(subroutine: &Subroutine) -> Vec<String> {
 
 /// Add to `names` every name the body of `subroutine` reads, writes or
 /// calls.
-fn subroutine_names(subroutine: &Subroutine, names: &mut HashSet<String>) {
+pub(super) fn subroutine_names(subroutine: &Subroutine, names: &mut HashSet<String>) {
     fn expr_names(expr: &Expr, names: &mut HashSet<String>) {
         match expr {
             Expr::Ident(name)
