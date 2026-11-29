@@ -828,6 +828,7 @@ fn concat_contributions(
 fn split_shared_interconnect_specializations(
     module_ids: &mut HashMap<LoweredSvModuleKey, ModuleId>,
     modules: &mut HashMap<ModuleId, LoweredSvModule>,
+    clones: &mut HashMap<LoweredSvModuleKey, LoweredSvModule>,
     contributions: &mut HashMap<VarKey, Vec<Contribution>>,
     externals: &mut Vec<InstanceExternal>,
     edges: &mut Vec<Edge>,
@@ -876,14 +877,24 @@ fn split_shared_interconnect_specializations(
         // instance gets a clone under its own key.
         for (next_id, &(parent_id, index)) in (first_free..).zip(instances.iter().skip(1)) {
             let new_id = ModuleId(next_id);
-            let clone = modules[&child_id].clone();
-            modules.insert(new_id, clone);
             let descriptor = vec![(
                 "$instance".to_string(),
                 format!("{}:{}", parent_id.0, index),
             )];
             let mut new_key = base_key.clone();
             new_key.interconnect_descriptor = descriptor.clone();
+            // A clone lowered on its own, with level lists of its own
+            // demoted, has what was found of the module since its lowering.
+            let clone = match clones.remove(&new_key) {
+                Some(mut lowered) => {
+                    lowered
+                        .inout_driven_inside
+                        .clone_from(&modules[&child_id].inout_driven_inside);
+                    lowered
+                }
+                None => modules[&child_id].clone(),
+            };
+            modules.insert(new_id, clone);
             module_ids.insert(new_key, new_id);
             modules
                 .get_mut(&parent_id)
@@ -987,10 +998,13 @@ fn split_shared_interconnect_specializations(
 
 /// Resolve every interconnect of the design to the type of its
 /// connections, rewriting the variables in place. See the module
-/// documentation.
+/// documentation. A clone of a specialization that `clones` has a lowering
+/// for, by its key, takes that lowering instead of a copy of the module it
+/// is made from.
 pub(super) fn resolve_interconnects(
     module_ids: &mut HashMap<LoweredSvModuleKey, ModuleId>,
     modules: &mut HashMap<ModuleId, LoweredSvModule>,
+    mut clones: HashMap<LoweredSvModuleKey, LoweredSvModule>,
 ) -> Result<(), sv::AnalyzerError> {
     if modules
         .values()
@@ -1356,6 +1370,7 @@ pub(super) fn resolve_interconnects(
     split_shared_interconnect_specializations(
         module_ids,
         modules,
+        &mut clones,
         &mut contributions,
         &mut externals,
         &mut edges,

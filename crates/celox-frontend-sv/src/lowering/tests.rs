@@ -737,7 +737,7 @@ fn level_lists_in_a_combinational_loop_stay_processes() {
 }
 
 #[test]
-fn level_list_retry_reuses_unaffected_parameter_specializations() {
+fn level_list_retry_lowers_every_specialization_again() {
     let source = "module Leaf #(parameter N = 8)
                         (input bit [N-1:0] d, output wire [N-1:0] q);
                         for (genvar i = 0; i < N; i++) assign q[i] = ~d[i];
@@ -760,14 +760,43 @@ fn level_list_retry_reuses_unaffected_parameter_specializations() {
             *lowered.entry(key).or_default() += 1;
         }
     }
+    // Scheduling runs without the lowered modules, so the retry lowers the
+    // unaffected specializations again too: once per attempt each.
     assert_eq!(lowered.len(), 3, "Top and two distinct Leaf parameters");
-    assert_eq!(lowered[&LoweredSvModuleKey::base("Top".into())], 2);
-    let leaves: Vec<_> = lowered
-        .iter()
-        .filter(|(key, _)| key.name == "Leaf")
-        .collect();
-    assert_eq!(leaves.len(), 2);
-    assert!(leaves.iter().all(|(_, count)| **count == 1), "{leaves:?}");
+    assert!(lowered.values().all(|&count| count == 2), "{lowered:?}");
+}
+
+#[test]
+fn level_list_retry_demotes_a_split_interconnect_clone() {
+    // `Mid` has an interconnect port, so its second instance elaborates a
+    // clone of its specialization (`split_shared_interconnect_specializations`).
+    // Only that instance closes a loop, through its level list and an
+    // assignment that cannot be demoted: the retry demotes the clone alone.
+    let source = "module Leaf(output logic [3:0] y);
+                        assign y = 4'd5;
+                      endmodule
+                      module Sink(input logic [3:0] x);
+                      endmodule
+                      module Mid(input interconnect bus, input bit [7:0] s, b,
+                                 output bit [7:0] a);
+                        Sink sink(.x(bus));
+                        always @(s or b) a = (b < 4) ? b + s : b;
+                      endmodule
+                      module Top(output bit [7:0] a0, a1, b1);
+                        bit [7:0] s;
+                        interconnect bus0, bus1;
+                        initial begin #1; s = 1; end
+                        Leaf l0(.y(bus0));
+                        Leaf l1(.y(bus1));
+                        Mid m0(.bus(bus0), .s(s), .b(8'd0), .a(a0));
+                        Mid m1(.bus(bus1), .s(s), .b(b1), .a(a1));
+                        assign b1 = (a1 < 4) ? a1 : 8'd3;
+                      endmodule";
+    assert_eq!(
+        procedure_kernels(source),
+        2,
+        "the initial block and the clone's list"
+    );
 }
 
 #[test]
