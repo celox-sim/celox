@@ -176,13 +176,23 @@ fn edits(
     if !guarded.into_iter().all(|g| g) {
         return None;
     }
-    // Host writes, register commits and procedural updates all mark the
-    // complete reader set of the home they write. An internal publisher
-    // at or after P could leave P pending for the next sweep.
+    // Host writes, register commits and procedural updates mark the
+    // readers of the bits they write (`SettleObject::read_bits`): every one
+    // marks the partitions accessing all of the home, a write of other bits
+    // leaves a partition accessing only some of them alone. So a write
+    // marking P marks Q too only when Q accesses all of the home. An internal
+    // publisher at or after P could leave P pending for the next sweep.
     for object in &settle.objects {
+        let whole = |q: u32| {
+            object.partitions.binary_search(&q).is_ok()
+                && object
+                    .read_bits
+                    .binary_search_by_key(&q, |(reader, _)| *reader)
+                    .is_err()
+        };
         for &p in &object.partitions {
             if let Some(readers) = candidates.get_mut(p as usize) {
-                readers.retain(|&q| object.partitions.binary_search(&(q as u32)).is_ok());
+                readers.retain(|&q| whole(q as u32));
             }
         }
     }
@@ -314,6 +324,7 @@ mod tests {
             start,
             end: start + 1,
             partitions,
+            read_bits: Vec::new(),
         };
         let layout = SettleLayout::new(32, 3, vec![object(0, vec![0, 1]), object(1, vec![1, 2])]);
         let chosen = edits(&units, &flags, &layout, &Default::default()).unwrap();
@@ -324,6 +335,11 @@ mod tests {
             arm.instructions.as_slice(),
             [SIRInstruction::Store(_, SIROffset::Static(8), ..)]
         ));
+        // P1 reading only some bits of the input: a write of the others marks
+        // P0 alone, so P0 must still notify P1.
+        let mut partial = layout.clone();
+        partial.objects[0].read_bits = vec![(1, vec![(0, 3)])];
+        assert!(edits(&units, &flags, &partial, &Default::default()).is_none());
         let mut separate = layout;
         separate.objects.push(object(2, vec![0]));
         assert!(edits(&units, &flags, &separate, &Default::default()).is_none());

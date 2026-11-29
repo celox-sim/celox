@@ -1495,6 +1495,7 @@ mod tests {
                 start: 0,
                 end: 2,
                 partitions: vec![0],
+                read_bits: Vec::new(),
             }],
         ));
         let dirty = signal(12, 8, false);

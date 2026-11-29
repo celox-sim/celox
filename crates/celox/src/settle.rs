@@ -39,6 +39,11 @@ pub(crate) fn layout(
             1
         }
     };
+    let read_bits: crate::HashMap<_, _> = settle
+        .read_bits
+        .iter()
+        .map(|(address, readers)| (*address, readers))
+        .collect();
     let mut objects: Vec<SettleObject> = Vec::new();
     for (address, partitions) in &settle.marks {
         let Some(&start) = layout.offsets.get(address) else {
@@ -49,18 +54,50 @@ pub(crate) fn layout(
             start,
             end,
             partitions: partitions.clone(),
+            read_bits: read_bits
+                .get(address)
+                .map(|readers| (*readers).clone())
+                .unwrap_or_default(),
         });
     }
-    // Aliases share storage: one entry per home, with every reader.
+    // Aliases share storage: one entry per home, with every reader. A
+    // partition reads the bits it reads of any of them; one that is not
+    // listed for one of them reads all of the home.
     objects.sort_unstable_by_key(|object| (object.start, object.end));
     let mut merged: Vec<SettleObject> = Vec::new();
     for object in objects {
         match merged.last_mut() {
             Some(last) if last.start == object.start => {
                 last.end = last.end.max(object.end);
+                let mut bits: crate::HashMap<u32, Option<Vec<(usize, usize)>>> =
+                    crate::HashMap::default();
+                for part in [&*last, &object] {
+                    for &partition in &part.partitions {
+                        let read = part
+                            .read_bits
+                            .binary_search_by_key(&partition, |(reader, _)| *reader)
+                            .ok()
+                            .map(|index| part.read_bits[index].1.clone());
+                        match (bits.entry(partition).or_insert(Some(Vec::new())), read) {
+                            (Some(known), Some(read)) => known.extend(read),
+                            (entry, _) => *entry = None,
+                        }
+                    }
+                }
                 last.partitions.extend(object.partitions);
                 last.partitions.sort_unstable();
                 last.partitions.dedup();
+                let mut read_bits: Vec<_> = bits
+                    .into_iter()
+                    .filter_map(|(partition, ranges)| {
+                        let mut ranges = ranges?;
+                        ranges.sort_unstable();
+                        ranges.dedup();
+                        Some((partition, ranges))
+                    })
+                    .collect();
+                read_bits.sort_unstable();
+                last.read_bits = read_bits;
             }
             _ => merged.push(object),
         }
@@ -957,19 +994,52 @@ impl<'a> Marker<'a> {
 
     /// The partitions reading the stable state `address` names.
     fn readers(&self, address: &RegionedAbsoluteAddr) -> Vec<u32> {
+        self.object(address)
+            .map(|object| object.partitions.clone())
+            .unwrap_or_default()
+    }
+
+    /// The settle object at the home of `address`, if the settle reads it.
+    fn object(&self, address: &RegionedAbsoluteAddr) -> Option<&'a SettleObject> {
         if address.region != STABLE_REGION {
-            return Vec::new();
+            return None;
         }
-        let Some(&start) = self.layout.offsets.get(&address.absolute_addr()) else {
-            return Vec::new();
-        };
+        let &start = self.layout.offsets.get(&address.absolute_addr())?;
         let index = self
             .settle
             .objects
             .partition_point(|object| object.start < start);
-        match self.settle.objects.get(index) {
-            Some(object) if object.start == start => object.partitions.clone(),
-            _ => Vec::new(),
+        self.settle
+            .objects
+            .get(index)
+            .filter(|object| object.start == start)
+    }
+
+    /// The partitions to mark for a write of `width` bits at `offset` of
+    /// `address`: of a static range, those reading or writing one of those
+    /// bits ([`SettleObject::read_bits`]); otherwise every partition of the
+    /// object. The offsets of an unpacked array's elements need not be its
+    /// value bits.
+    fn readers_of(
+        &self,
+        address: &RegionedAbsoluteAddr,
+        offset: &SIROffset,
+        width: usize,
+    ) -> Vec<u32> {
+        let Some(object) = self.object(address) else {
+            return Vec::new();
+        };
+        match offset {
+            SIROffset::Static(lsb)
+                if width > 0
+                    && !self
+                        .layout
+                        .unpacked_arrays
+                        .contains_key(&address.absolute_addr()) =>
+            {
+                object.readers_of(*lsb, lsb + width - 1)
+            }
+            _ => object.partitions.clone(),
         }
     }
 
@@ -1162,7 +1232,7 @@ impl<'a> Marker<'a> {
             segment.instructions.push(instruction);
             return;
         };
-        let readers = self.readers(&address);
+        let readers = self.readers_of(&address, &offset, width);
         if readers.is_empty() {
             segment.instructions.push(instruction);
             return;
@@ -1756,6 +1826,7 @@ mod tests {
                 start,
                 end: start + 4,
                 partitions: vec![0],
+                read_bits: Vec::new(),
             }],
         );
         let flags = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, flags);
@@ -1922,6 +1993,143 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// The bits each partition reads survive a native image's encoding.
+    #[test]
+    fn settle_read_bits_survive_the_image_encoding() {
+        let mut settle = SettleLayout::new(
+            64,
+            3,
+            vec![SettleObject {
+                start: 8,
+                end: 24,
+                partitions: vec![0, 1, 2],
+                read_bits: vec![(0, vec![(0, 3), (9, 9)]), (2, vec![(100, 127)])],
+            }],
+        );
+        settle.wait_flags = 2;
+        let bytes = postcard::to_allocvec(&settle).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<SettleLayout>(&bytes).unwrap(),
+            settle
+        );
+    }
+
+    /// A store of some bits of an object marks the partitions that read one
+    /// of them and those that read all of it; a store at a dynamic offset
+    /// marks every reader.
+    #[test]
+    fn stores_mark_the_partitions_reading_the_bits_they_write() {
+        let source = "module Top (a: input logic<8>, f: input logic<8>, y: output logic<8>) { assign y = a + f; }";
+        let (program, _) = crate::compile_to_sir(
+            &[(source, std::path::Path::new("settle-bits.veryl"))],
+            "Top",
+            &[],
+            &[],
+            false,
+            &Default::default(),
+            None,
+            None,
+            None,
+            None,
+            &[],
+            &Default::default(),
+        )
+        .unwrap();
+        let [a, flags] = ["a", "f"].map(|name| program.get_addr(&[], &[name]).unwrap());
+        let program = program.into_laid_out(false);
+        let layout = program.layout();
+        // Partition 0 reads bits 0..=3 of `a`, partition 1 bits 4..=7 and
+        // partition 2 all of it.
+        let start = layout.offsets[&a];
+        let settle = SettleLayout::new(
+            layout.offsets[&flags],
+            3,
+            vec![SettleObject {
+                start,
+                end: start + 1,
+                partitions: vec![0, 1, 2],
+                read_bits: vec![(0, vec![(0, 3)]), (1, vec![(4, 7)])],
+            }],
+        );
+        let flags = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, flags);
+        let marker = Marker {
+            settle: &settle,
+            layout,
+            flags,
+            scheduler_dirty: None,
+            predicates: Default::default(),
+            clock_homes: crate::HashSet::default(),
+            wide: false,
+            homes: Vec::new(),
+        };
+        let a = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, a);
+        let marked = |offset: SIROffset, width: usize| {
+            let mut unit = ExecutionUnit {
+                entry_block_id: BlockId(0),
+                blocks: [(
+                    BlockId(0),
+                    BasicBlock {
+                        id: BlockId(0),
+                        params: Vec::new(),
+                        instructions: vec![
+                            SIRInstruction::Imm(RegisterId(0), SIRValue::new(1u8)),
+                            SIRInstruction::Imm(RegisterId(1), SIRValue::new(0u8)),
+                            SIRInstruction::Store(
+                                a,
+                                offset,
+                                width,
+                                RegisterId(0),
+                                Vec::new(),
+                                Vec::new(),
+                            ),
+                        ],
+                        terminator: celox_sir::SIRTerminator::Return,
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                register_map: [
+                    (
+                        RegisterId(0),
+                        RegisterType::Bit {
+                            width,
+                            signed: false,
+                        },
+                    ),
+                    (
+                        RegisterId(1),
+                        RegisterType::Bit {
+                            width: 3,
+                            signed: false,
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            };
+            marker.instrument(&mut unit);
+            let mut partitions: Vec<usize> = unit
+                .blocks
+                .values()
+                .flat_map(|block| &block.instructions)
+                .filter_map(|instruction| match instruction {
+                    SIRInstruction::Store(address, SIROffset::Static(offset), 8, ..)
+                        if *address == flags =>
+                    {
+                        Some(offset / 8)
+                    }
+                    _ => None,
+                })
+                .collect();
+            partitions.sort_unstable();
+            partitions
+        };
+        assert_eq!(marked(SIROffset::Static(5), 1), [1, 2]);
+        assert_eq!(marked(SIROffset::Static(1), 3), [0, 2]);
+        assert_eq!(marked(SIROffset::Static(3), 2), [0, 1, 2]);
+        assert_eq!(marked(SIROffset::Dynamic(RegisterId(1)), 1), [0, 1, 2]);
     }
 
     /// A commit that follows a wide run is not one of the run's shadows:
