@@ -83,12 +83,19 @@ fn table_bytes<K, V>(table: &fxhash::FxHashMap<K, V>) -> u64 {
     (table.capacity() as u64).saturating_mul((size_of::<K>() + size_of::<V>() + 1) as u64)
 }
 
+/// [`table_bytes`] of a layered table, its shared entries included: a copy
+/// shares them, but the budget of compile workers counts them as it did
+/// when a copy had its own.
+fn layered_table_bytes<K, V>(table: &celox_state_layout::LayeredMap<K, V>) -> u64 {
+    (table.capacity() as u64).saturating_mul((size_of::<K>() + size_of::<V>() + 1) as u64)
+}
+
 /// About the heap a copy of `layout` takes: its tables of objects.
 pub(super) fn layout_bytes<A>(layout: &celox_state_layout::MemoryLayout<A>) -> u64 {
     [
-        table_bytes(&layout.offsets),
-        table_bytes(&layout.widths),
-        table_bytes(&layout.is_4states),
+        layered_table_bytes(&layout.offsets),
+        layered_table_bytes(&layout.widths),
+        layered_table_bytes(&layout.is_4states),
         table_bytes(&layout.unpacked_arrays),
         table_bytes(&layout.working_offsets),
         table_bytes(&layout.sparse_offsets),

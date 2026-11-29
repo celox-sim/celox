@@ -11,8 +11,10 @@ use fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
 use std::hash::Hash;
 
+mod layered;
 mod settle;
 mod trace;
+pub use layered::LayeredMap;
 pub use settle::{SettleLayout, SettleObject, SettleProfile};
 pub use trace::{TRACE_GROUP_BYTES, TraceLayout};
 
@@ -241,10 +243,10 @@ pub struct MemoryLayout<A> {
     pub four_state: bool,
     pub mode: MemoryLayoutMode,
     /// Stable region offsets. Includes all declared state objects.
-    pub offsets: HashMap<A, usize>,
-    pub widths: HashMap<A, usize>,
+    pub offsets: LayeredMap<A, usize>,
+    pub widths: LayeredMap<A, usize>,
     /// Whether each state object has a four-state source type.
-    pub is_4states: HashMap<A, bool>,
+    pub is_4states: LayeredMap<A, bool>,
     pub unpacked_arrays: HashMap<A, UnpackedArrayLayout>,
     /// Stable region size in bytes.
     pub total_size: usize,
@@ -630,9 +632,9 @@ where
             settle: None,
             four_state,
             mode,
-            offsets,
-            widths,
-            is_4states,
+            offsets: offsets.into(),
+            widths: widths.into(),
+            is_4states: is_4states.into(),
             unpacked_arrays,
             total_size: current_offset,
             working_offsets,

@@ -902,7 +902,7 @@ struct Generator<'a> {
     /// In a four-state design, which state objects keep unknown bits: their
     /// loads and stores move both planes, and edge levels are four-state
     /// (see [`Self::level_at`]). `None` in a two-state design.
-    four_state: Option<&'a crate::HashMap<AbsoluteAddr, bool>>,
+    four_state: Option<&'a celox_state_layout::LayeredMap<AbsoluteAddr, bool>>,
     /// See [`Plan::event_bits`].
     event_bits: usize,
     /// One ready bit per compiled kernel, rounded to full words.

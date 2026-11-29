@@ -171,13 +171,13 @@ fn compare(cheap: &LayoutAndEvents, full: &LayoutAndEvents) -> usize {
     failures
 }
 
-fn diff_map<K: Ord + std::fmt::Debug, V: PartialEq + std::fmt::Debug>(
+fn diff_map<'a, K: Ord + std::fmt::Debug + 'a, V: PartialEq + std::fmt::Debug + 'a>(
     name: &str,
-    cheap: &fxhash::FxHashMap<K, V>,
-    full: &fxhash::FxHashMap<K, V>,
+    cheap: impl IntoIterator<Item = (&'a K, &'a V)>,
+    full: impl IntoIterator<Item = (&'a K, &'a V)>,
 ) {
-    let cheap: BTreeMap<_, _> = cheap.iter().collect();
-    let full: BTreeMap<_, _> = full.iter().collect();
+    let cheap: BTreeMap<_, _> = cheap.into_iter().collect();
+    let full: BTreeMap<_, _> = full.into_iter().collect();
     let mut shown = 0;
     for (key, c) in &cheap {
         match full.get(key) {

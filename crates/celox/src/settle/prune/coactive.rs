@@ -17,7 +17,7 @@ pub(crate) fn full_settle<'a>(
     units: &'a [Unit],
     flags: RegionedAbsoluteAddr,
     settle: &celox_state_layout::SettleLayout,
-    offsets: &crate::HashMap<AbsoluteAddr, usize>,
+    offsets: &celox_state_layout::LayeredMap<AbsoluteAddr, usize>,
 ) -> Cow<'a, [Unit]> {
     let Some(edits) = edits(units, &flags, settle, offsets) else {
         return Cow::Borrowed(units);
@@ -60,7 +60,7 @@ fn edits(
     units: &[Unit],
     flags: &RegionedAbsoluteAddr,
     settle: &celox_state_layout::SettleLayout,
-    offsets: &crate::HashMap<AbsoluteAddr, usize>,
+    offsets: &celox_state_layout::LayeredMap<AbsoluteAddr, usize>,
 ) -> Option<Vec<Vec<Edit>>> {
     let n = settle.partitions;
     let mut guarded = vec![false; n];
