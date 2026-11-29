@@ -745,6 +745,47 @@ pub struct LaidOutProgram {
 }
 
 impl LaidOutProgram {
+    /// A copy of the program whose function units keep their frames and
+    /// effects but not their bodies, for the images that leave the units
+    /// out: the units compile at their first call from the program itself.
+    /// A large program's unit bodies are much of its size.
+    #[cfg(feature = "host-runtime")]
+    pub(crate) fn clone_without_function_bodies(&self) -> Self {
+        let celox_sir::SirProgram {
+            updates,
+            parallel,
+            processes,
+            functions,
+        } = &self.sir;
+        Self {
+            sir: celox_sir::SirProgram {
+                updates: updates.clone(),
+                parallel: parallel.clone(),
+                processes: processes.clone(),
+                functions: functions
+                    .iter()
+                    .map(|function| celox_sir::FunctionUnit {
+                        unit: celox_sir::ExecutionUnit {
+                            entry_block_id: function.unit.entry_block_id,
+                            blocks: Default::default(),
+                            register_map: Default::default(),
+                        },
+                        frame: function.frame.clone(),
+                        effects: std::sync::Arc::clone(&function.effects),
+                    })
+                    .collect(),
+            },
+            runtime: self.runtime.clone(),
+            layout: self.layout.clone(),
+            deferred_derived_edges: self.deferred_derived_edges.clone(),
+            cone_homes: self.cone_homes.clone(),
+            scheduler_callees: self.scheduler_callees.clone(),
+            scheduler_callee_roles: self.scheduler_callee_roles.clone(),
+            scheduler_block_roles: self.scheduler_block_roles.clone(),
+            settle_instrumented: self.settle_instrumented,
+        }
+    }
+
     /// Fail when a function unit makes a store that `backend` cannot compile
     /// in a callee yet:
     ///
