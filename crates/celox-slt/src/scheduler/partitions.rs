@@ -319,7 +319,12 @@ fn partition_fanout_boundaries<A: Clone + Eq + Hash>(
             };
             let path = &prepared.input[id];
             (matches!(path.target, LogicPathTarget::Var(_))
-                && !path.sources.is_empty()
+                // Pure assignments with no inputs also share an activation:
+                // initialization or a full invalidation of the settle.
+                && (!path.sources.is_empty()
+                    || (path.address_sources.is_empty()
+                        && path.local_inputs.is_empty()
+                        && path.pre_lower_nodes.is_empty()))
                 && path.previous_sources.is_empty()
                 && !path_has_effects(path)
                 && !prepared.adj[id].contains(&id))
@@ -375,7 +380,8 @@ fn partition_fanout_boundaries<A: Clone + Eq + Hash>(
 }
 
 /// Cut a combinational schedule into partitions of about
-/// `partitioning.target_cost`, or `None` when it would be one.
+/// `partitioning.target_cost`. A lone partition only needs a guard when
+/// it holds a large run of input-free work.
 pub(super) fn plan_settle_partitions<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display>(
     prepared: &mut PreparedSchedule<Addr>,
     arena: &SLTNodeArena<Addr>,
@@ -518,7 +524,7 @@ pub(super) fn plan_settle_partitions<Addr: Clone + Eq + Ord + Hash + Debug + Cop
             .map(|&path| path_costs[path])
             .sum::<usize>();
     }
-    if first_work.len() < 2 {
+    if first_work.is_empty() || (first_work.len() == 1 && cost <= partitioning.target_cost) {
         return None;
     }
     let mut partition_of_work = vec![0; prepared.scheduled_work.len()];
@@ -640,6 +646,11 @@ pub(super) fn plan_settle_partitions<Addr: Clone + Eq + Ord + Hash + Debug + Cop
                 );
             }
         }
+    }
+    // A large schedule consisting solely of input-free assignments still
+    // needs its one guard: otherwise every settle would repeat all stores.
+    if count == 1 && (pinned[0] || !reads[0].is_empty()) {
+        return None;
     }
     // Reading a copy's target reads its source: the copy may become an
     // alias of its source, whose changes then reach the target without the
