@@ -758,6 +758,73 @@ endmodule
     fn copy_of_a_process_output_matches_single_pass() {
         matches_single_pass(COPY, &["r", "q"], 40);
     }
+
+    /// A process writing some bits of a wide structure marks the partitions
+    /// reading those bits; the readers of other members, of a select that
+    /// spans members, and of all of it still follow every write, a forced
+    /// member included.
+    #[test]
+    fn member_writes_of_a_wide_structure_match_single_pass() {
+        let source = r#"`timescale 1ns/1ns
+module Top(output logic [7:0] y0, output logic [7:0] y1, output logic [7:0] y2,
+           output logic [7:0] across, output logic odd);
+    typedef struct packed { logic [7:0] a; logic [99:0] pad; logic [7:0] b; logic [7:0] c; } s_t;
+    s_t s;
+    always_comb y0 = s.a + 8'd1;
+    always_comb y1 = s.b ^ 8'h5a;
+    always_comb y2 = s.c - 8'd3;
+    assign across = s[11:4];
+    assign odd = ^s;
+    initial begin
+        s = '0;
+        for (int i = 0; i < 12; i++) begin
+            #1 s.a = s.a + 8'd3;
+            #1 s.b[3] = ~s.b[3];
+            #1 s.c[7:4] = s.c[7:4] + 4'd1;
+            #1 s.pad[12] = ~s.pad[12];
+        end
+    end
+    initial begin
+        #9 force s.b[6] = 1'b1;
+        #11 release s.b[6];
+    end
+endmodule"#;
+        let samples = matches_single_pass(source, &["y0", "y1", "y2", "across", "odd"], 52);
+        assert_eq!(samples[49][0], BigUint::from(37u32), "a = 12 * 3, plus one");
+    }
+
+    /// A force of some bits of a structure whose members other logic drives
+    /// reruns the drivers and the readers of those bits, and through a
+    /// member computed from a forced one, the readers of that member; a
+    /// release restores the driven value.
+    #[test]
+    fn member_forces_of_a_driven_structure_match_single_pass() {
+        let source = r#"`timescale 1ns/1ns
+module Top(output logic [7:0] ra, output logic [7:0] rb, output logic [7:0] rc, output logic all);
+    typedef struct packed { logic [7:0] a; logic [99:0] pad; logic [7:0] b; logic [7:0] c; } s_t;
+    s_t t;
+    logic [7:0] n;
+    assign t.a = n;
+    assign t.b = t.a + 8'd1;
+    assign t.c = ~n;
+    assign t.pad = {92'd0, n};
+    always_comb ra = t.a ^ 8'h0f;
+    always_comb rb = t.b;
+    always_comb rc = t.c + 8'd2;
+    assign all = ^t;
+    initial begin
+        n = 0;
+        repeat (20) #1 n = n + 8'd7;
+    end
+    initial begin
+        #3 force t.b[2] = 1'b1;
+        #4 force t.a = 8'h55;
+        #3 release t.b[2];
+        #5 release t.a;
+    end
+endmodule"#;
+        matches_single_pass(source, &["ra", "rb", "rc", "all"], 24);
+    }
 }
 
 /// A shared producer marks readers across flag words, with unrelated readers

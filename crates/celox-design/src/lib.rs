@@ -1890,6 +1890,12 @@ pub struct SettlePartitions<A> {
     /// its writers as well, so that, as in a single pass, the settle
     /// recomputes it.
     pub marks: Vec<(A, Vec<u32>)>,
+    /// The partitions of `marks` that read and write only some bits of an
+    /// object, with those bits (inclusive `lsb`, `msb` ranges of the object's
+    /// value), sorted by partition: a write of other bits need not mark
+    /// them. A partition of `marks` that is not listed reads or writes all of
+    /// the object, or bits no static range names.
+    pub read_bits: Vec<(A, Vec<(u32, Vec<(usize, usize)>)>)>,
     /// After the untracked byte, one flag byte per process of
     /// [`RuntimeSchema::processes`]: the compiled scheduler checks a
     /// process's edge wait only when its flag is set, and `marks` list the

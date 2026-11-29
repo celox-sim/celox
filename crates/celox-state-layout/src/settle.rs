@@ -13,6 +13,34 @@ pub struct SettleObject {
     pub start: usize,
     pub end: usize,
     pub partitions: Vec<u32>,
+    /// The partitions of `partitions` that read and write only some bits of
+    /// the object, with those bits (inclusive `lsb`, `msb` ranges of its
+    /// value), sorted by partition. Generated code that writes other bits
+    /// leaves their flags alone; the others access all of the object.
+    #[serde(default)]
+    pub read_bits: Vec<(u32, Vec<(usize, usize)>)>,
+}
+
+impl SettleObject {
+    /// The partitions to mark when bits `lsb..=msb` of the object change.
+    pub fn readers_of(&self, lsb: usize, msb: usize) -> Vec<u32> {
+        self.partitions
+            .iter()
+            .copied()
+            .filter(|partition| {
+                match self
+                    .read_bits
+                    .binary_search_by_key(partition, |(reader, _)| *reader)
+                {
+                    Ok(index) => self.read_bits[index]
+                        .1
+                        .iter()
+                        .any(|&(low, high)| low <= msb && lsb <= high),
+                    Err(_) => true,
+                }
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,5 +172,25 @@ impl SettleProfile {
             .zip(&self.changed)
             .map(|(runs, changed)| runs - changed)
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readers_of_bits_are_the_partitions_reading_one_of_them_or_all() {
+        let object = SettleObject {
+            start: 0,
+            end: 4,
+            partitions: vec![1, 3, 4, 7],
+            read_bits: vec![(1, vec![(0, 3), (20, 23)]), (4, vec![(8, 15)])],
+        };
+        // Partitions 3 and 7 read all of it.
+        assert_eq!(object.readers_of(0, 0), [1, 3, 7]);
+        assert_eq!(object.readers_of(4, 7), [3, 7]);
+        assert_eq!(object.readers_of(15, 20), [1, 3, 4, 7]);
+        assert_eq!(object.readers_of(24, 31), [3, 7]);
     }
 }

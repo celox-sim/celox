@@ -283,6 +283,9 @@ pub struct SettlePartitionPlan<Addr> {
     /// The bit ranges (`lsb`, `msb`) of each object it reads, `None` for
     /// all of the object.
     pub read_bits: Vec<(Addr, Option<Vec<(usize, usize)>>)>,
+    /// The bit ranges (`lsb`, `msb`) of each object it writes, `None` for
+    /// all of the object or bits no static range names.
+    pub write_bits: Vec<(Addr, Option<Vec<(usize, usize)>>)>,
     /// The chunks it compares after it ran, with the readers it marks when
     /// one changed.
     pub watched: Vec<SettleWatch<Addr>>,
@@ -562,6 +565,7 @@ fn sort_impl<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display, E>(
                         plan: SettlePartitionPlan {
                             cost: partition.cost,
                             read_bits: partition.read_bits,
+                            write_bits: partition.write_bits,
                             watched: partition
                                 .watched
                                 .into_iter()

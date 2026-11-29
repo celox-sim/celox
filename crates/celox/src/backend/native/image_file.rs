@@ -16,7 +16,8 @@ const TRAILER_MAGIC: &[u8; 8] = b"CELOXNPI";
 // Version 73 adds the update points of the scheduler schema.
 // Version 74 adds the value change kernels of the scheduler schema.
 // Version 76 adds the pending register-event mask to the scheduler slots.
-const CONTAINER_VERSION: u16 = 76;
+// Version 77 adds the bits each partition reads to the settle objects.
+const CONTAINER_VERSION: u16 = 77;
 const TRAILER_SIZE: usize = 32;
 // This optional prefix descriptor does not change the Postcard payload. Older
 // readers ignore framing flags and continue to locate the payload at EOF.
