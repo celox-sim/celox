@@ -946,7 +946,7 @@ impl TieredBackend {
             + 'static,
     {
         let mut interp = Box::new(
-            InterpBackend::new(laid_out, baseline_options)
+            InterpBackend::new_shared(laid_out, baseline_options)
                 .expect("interpreter construction cannot fail for a laid-out program"),
         );
         // Two-stage builds must fit both native images inside one

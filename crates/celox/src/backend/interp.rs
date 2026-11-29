@@ -204,24 +204,48 @@ struct Machine<'a> {
     native_calls: Option<NativeCalls<'a>>,
 }
 
+/// The program's function units: its own, shared, or a copy of them.
+enum Functions {
+    Shared(Arc<crate::ir::LaidOutProgram>),
+    Owned(Vec<FunctionUnit<RegionedAbsoluteAddr>>),
+}
+
+impl Default for Functions {
+    fn default() -> Self {
+        Self::Owned(Vec::new())
+    }
+}
+
+impl std::ops::Deref for Functions {
+    type Target = [FunctionUnit<RegionedAbsoluteAddr>];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Shared(program) => &program.sir.functions,
+            Self::Owned(functions) => functions,
+        }
+    }
+}
+
 /// The program's function units and the stack their frames live on.
 #[derive(Default)]
 struct Calls {
-    functions: Vec<FunctionUnit<RegionedAbsoluteAddr>>,
+    functions: Functions,
     /// Each frame slot, by its address.
     slots: HashMap<RegionedAbsoluteAddr, FrameSlot<RegionedAbsoluteAddr>>,
     stack: Vec<u8>,
 }
 
 impl Calls {
-    fn new(functions: &[FunctionUnit<RegionedAbsoluteAddr>]) -> Self {
+    fn new(functions: Functions) -> Self {
+        let slots = functions
+            .iter()
+            .flat_map(|function| &function.frame.slots)
+            .map(|slot| (slot.addr, slot.clone()))
+            .collect();
         Self {
-            functions: functions.to_vec(),
-            slots: functions
-                .iter()
-                .flat_map(|function| &function.frame.slots)
-                .map(|slot| (slot.addr, slot.clone()))
-                .collect(),
+            functions,
+            slots,
             stack: Vec::new(),
         }
     }
@@ -1789,6 +1813,7 @@ fn run_units<'u>(
         slots,
         stack,
     } = calls;
+    let functions: &[FunctionUnit<RegionedAbsoluteAddr>] = functions;
     // Snapshot the first word of every trigger-bearing object at group
     // entry; trigger detection compares the stored range against it. The
     // trigger-bearing addresses are precomputed per group so a tick only
@@ -1963,6 +1988,33 @@ impl InterpBackend {
         laid_out: &LaidOutProgram,
         options: &SimulatorOptions,
     ) -> Result<Self, SimulatorError> {
+        Self::with_functions(
+            laid_out,
+            Functions::Owned(laid_out.sir.functions.clone()),
+            options,
+        )
+    }
+
+    /// The function units the backend runs.
+    #[cfg(test)]
+    pub(crate) fn function_units_for_test(&self) -> &[FunctionUnit<RegionedAbsoluteAddr>] {
+        &self.calls.functions
+    }
+
+    /// [`Self::new`] for a program the caller shares: the backend runs its
+    /// function units instead of a copy of them.
+    pub(crate) fn new_shared(
+        laid_out: &Arc<LaidOutProgram>,
+        options: &SimulatorOptions,
+    ) -> Result<Self, SimulatorError> {
+        Self::with_functions(laid_out, Functions::Shared(Arc::clone(laid_out)), options)
+    }
+
+    fn with_functions(
+        laid_out: &LaidOutProgram,
+        functions: Functions,
+        options: &SimulatorOptions,
+    ) -> Result<Self, SimulatorError> {
         let layout = laid_out.layout().clone();
         let four_state = options.four_state;
 
@@ -2109,7 +2161,7 @@ impl InterpBackend {
             comb_trigger_addrs,
             trigger_snapshots: Vec::new(),
             emit_triggers: options.emit_triggers,
-            calls: Calls::new(&laid_out.sir.functions),
+            calls: Calls::new(functions),
             #[cfg(hotspot_jit)]
             hotspots: None,
             extern_functions: options
