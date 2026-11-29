@@ -7709,3 +7709,38 @@ module Top(output int early, output int id);
 endmodule
 "#)
  (top Top) (run_until 0) (assert_eq early 1) (assert_eq id 1))
+
+; The first analysis of `a` waits for `R#(A)`, which `type_id` and the
+; result of `get_type` name: a later analysis does not take over what that
+; one lowered (IEEE 1800-2023 8.25).
+(case package_classes_name_the_specializations_they_wait_for
+  (source "class.sv" #"
+package t;
+    class R #(type T = int);
+        int code = 7;
+        static function R#(T) get();
+            R#(T) r = new;
+            return r;
+        endfunction
+    endclass
+endpackage
+package a;
+    import t::*;
+    class A;
+        typedef R#(A) type_id;
+        static function type_id get_type();
+            return type_id::get();
+        endfunction
+    endclass
+endpackage
+module Top(output bit done);
+    initial begin
+        a::A::type_id r;
+        r = a::A::get_type();
+        $display("code=%0d", r.code);
+        done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1)
+  (expect_output "code=7\n"))

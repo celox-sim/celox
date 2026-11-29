@@ -107,6 +107,12 @@ impl Registry {
     pub fn record_lowered(&mut self, name: String, lowered: crate::ast::procedural::Lowered) {
         self.lowered.insert(name, Arc::new(lowered));
     }
+    /// Forget what the last analysis of package `name` lowered for its
+    /// classes: a request of it waited, which left what names the
+    /// specialization unbound in what it lowered.
+    pub fn forget_lowered(&mut self, name: &str) {
+        self.lowered.remove(name);
+    }
     pub fn has_templates(&self) -> bool {
         !self.templates.is_empty()
     }
@@ -356,6 +362,7 @@ pub(in crate::ast) fn request(
         // the package once for all those it makes (see `build_requested`);
         // until then the specialization has no name.
         if session.foreign_requests_wait && !request.built {
+            session.foreign_waited = true;
             return Ok(None);
         }
         build(session, &owner_name, None)?;
