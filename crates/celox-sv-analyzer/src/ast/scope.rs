@@ -42,6 +42,10 @@ pub(super) struct ScopeSymbols {
     pub constant_functions: const_functions::ConstantFunctions,
     pub subroutine_params: HashMap<String, Vec<String>>,
     pub subroutine_shapes: HashMap<String, Arc<Vec<VariableDimensions>>>,
+    /// The direction of each argument of each subroutine the scope makes
+    /// visible, from its declaration: a scope binds its calls without the
+    /// subroutine's body.
+    pub subroutine_directions: Arc<HashMap<String, Vec<crate::procedural::ParamDirection>>>,
     pub subroutines: Vec<Arc<Subroutine>>,
     pub locals: Vec<Arc<LocalVariable>>,
     pub dpi_imports: Vec<crate::ir::DpiImport>,
@@ -337,6 +341,17 @@ impl ScopeSymbols {
             .extend_missing(&other.constant_functions);
         extend_missing(&mut self.subroutine_params, &other.subroutine_params);
         extend_missing(&mut self.subroutine_shapes, &other.subroutine_shapes);
+        // Shared until a scope adds to them.
+        if self.subroutine_directions.is_empty() {
+            self.subroutine_directions = other.subroutine_directions.clone();
+        } else if !other.subroutine_directions.is_empty()
+            && !Arc::ptr_eq(&self.subroutine_directions, &other.subroutine_directions)
+        {
+            extend_missing(
+                Arc::make_mut(&mut self.subroutine_directions),
+                &other.subroutine_directions,
+            );
+        }
         extend_unnamed(&mut self.subroutines, &other.subroutines, |subroutine| {
             &*subroutine.name
         });
@@ -485,6 +500,12 @@ impl ScopeSymbols {
             .retain(|name| kept(&name.to_string()));
         self.subroutine_params.retain(|name, _| kept(name));
         self.subroutine_shapes.retain(|name, _| kept(name));
+        if names
+            .iter()
+            .any(|name| self.subroutine_directions.contains_key(name))
+        {
+            Arc::make_mut(&mut self.subroutine_directions).retain(|name, _| kept(name));
+        }
         self.subroutines.retain(|subroutine| kept(&subroutine.name));
         self.locals.retain(|local| kept(&local.name));
         self.dpi_imports
@@ -659,6 +680,12 @@ impl ScopeSymbols {
                     )
                 })
                 .collect(),
+            subroutine_directions: Arc::new(
+                self.subroutine_directions
+                    .iter()
+                    .map(|(name, directions)| (key(name), directions.clone()))
+                    .collect(),
+            ),
             subroutines: self
                 .subroutines
                 .iter()
