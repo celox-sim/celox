@@ -176,7 +176,7 @@ pub(super) struct Analysis<'a> {
     pub(super) unit: &'a Unit,
     pub(super) flags: &'a RegionedAbsoluteAddr,
     pub(super) partitions: usize,
-    offsets: &'a crate::HashMap<AbsoluteAddr, usize>,
+    offsets: &'a celox_state_layout::LayeredMap<AbsoluteAddr, usize>,
     pub(super) defs: crate::HashMap<RegisterId, &'a Instruction>,
     /// The block declaring each parameter, and its position.
     params: crate::HashMap<RegisterId, (BlockId, usize)>,
@@ -191,7 +191,7 @@ impl<'a> Analysis<'a> {
         unit: &'a Unit,
         flags: &'a RegionedAbsoluteAddr,
         partitions: usize,
-        offsets: &'a crate::HashMap<AbsoluteAddr, usize>,
+        offsets: &'a celox_state_layout::LayeredMap<AbsoluteAddr, usize>,
     ) -> Self {
         let mut defs = crate::HashMap::default();
         let mut params = crate::HashMap::default();
