@@ -18,6 +18,8 @@ pub(super) struct PlannedPartition<Addr> {
     pub(super) cost: usize,
     /// The bits it reads ([`SettlePartitionPlan::read_bits`]).
     pub(super) read_bits: Vec<(Addr, ReadBits)>,
+    /// The bits it writes ([`SettlePartitionPlan::write_bits`]).
+    pub(super) write_bits: Vec<(Addr, ReadBits)>,
 }
 
 /// A chunk of an object a partition writes, compared before and after the
@@ -806,6 +808,11 @@ pub(super) fn plan_settle_partitions<Addr: Clone + Eq + Ord + Hash + Debug + Cop
                 .map(|(address, ranges)| (*address, ranges.clone()))
                 .collect();
             bits.sort_unstable_by_key(|(address, _)| *address);
+            let mut write_bits: Vec<(Addr, ReadBits)> = writes[partition]
+                .iter()
+                .map(|address| (*address, written[partition].get(address).cloned().flatten()))
+                .collect();
+            write_bits.sort_unstable_by_key(|(address, _)| *address);
             PlannedPartition {
                 reads: reads[partition].iter().copied().collect(),
                 writes: writes[partition].iter().copied().collect(),
@@ -814,6 +821,7 @@ pub(super) fn plan_settle_partitions<Addr: Clone + Eq + Ord + Hash + Debug + Cop
                 pinned: pinned[partition],
                 cost: costs[partition],
                 read_bits: bits,
+                write_bits,
             }
         })
         .collect();

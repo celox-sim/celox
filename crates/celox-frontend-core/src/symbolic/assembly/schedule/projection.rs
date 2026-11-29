@@ -596,19 +596,56 @@ fn project_settle_partitions(
 ) -> Option<celox_design::SettlePartitions<StateAddr>> {
     settle_flags.map(|settle| {
         let mut marks: HashMap<StateAddr, BTreeSet<u32>> = HashMap::default();
+        // The bits of each object each partition reads or writes, `None`
+        // for all of them: another write of bits a partition writes must be
+        // recomputed, as a single pass would, and one of other bits leaves
+        // what it computes as it was.
+        let mut bits: HashMap<(StateAddr, u32), Option<Vec<(usize, usize)>>> = HashMap::default();
         for (index, partition) in settle_partitions.iter().enumerate() {
             let index = index as u32;
-            for addr in &partition.reads {
-                if let Some(&state) = source_to_state.get(addr) {
-                    marks.entry(state).or_default().insert(index);
-                }
-            }
-            for addr in &partition.writes {
-                if let Some(&state) = source_to_state.get(addr) {
-                    marks.entry(state).or_default().insert(index);
+            let plan = &partition.plan;
+            for (accessed, known) in [
+                (&partition.reads, &plan.read_bits),
+                (&partition.writes, &plan.write_bits),
+            ] {
+                let ranges: HashMap<AbsoluteAddr, &Option<Vec<(usize, usize)>>> = known
+                    .iter()
+                    .map(|(address, ranges)| (*address, ranges))
+                    .collect();
+                for addr in accessed {
+                    if let Some(&state) = source_to_state.get(addr) {
+                        marks.entry(state).or_default().insert(index);
+                        let accessed = ranges.get(addr).copied().cloned().flatten();
+                        match (
+                            bits.entry((state, index)).or_insert(Some(Vec::new())),
+                            accessed,
+                        ) {
+                            (Some(known), Some(accessed)) => known.extend(accessed),
+                            (entry, _) => *entry = None,
+                        }
+                    }
                 }
             }
         }
+        let mut read_bits: HashMap<StateAddr, Vec<(u32, Vec<(usize, usize)>)>> = HashMap::default();
+        for ((state, partition), ranges) in bits {
+            if let Some(mut ranges) = ranges.filter(|ranges| !ranges.is_empty()) {
+                ranges.sort_unstable();
+                ranges.dedup();
+                read_bits
+                    .entry(state)
+                    .or_default()
+                    .push((partition, ranges));
+            }
+        }
+        let mut read_bits: Vec<_> = read_bits
+            .into_iter()
+            .map(|(state, mut partitions)| {
+                partitions.sort_unstable();
+                (state, partitions)
+            })
+            .collect();
+        read_bits.sort_unstable();
         // Host and procedural writes notify the same waiters as settle writes.
         for (source, readers) in &settle.external_readers {
             let flags = marks.entry(project(*source)).or_default();
@@ -625,6 +662,7 @@ fn project_settle_partitions(
             flags: project(settle.flags),
             partitions: settle_partitions.len() as u32,
             marks,
+            read_bits,
             waits: process_count as u32,
             profile: settle.profile.is_some(),
             copies: settle_copies
