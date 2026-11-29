@@ -120,6 +120,22 @@ impl<'a> Classes<'a> {
             .map(|&index| self.concrete[index])
     }
 
+    /// Randomization method `subroutine` (see [`super::link::complete_randomization`])
+    /// with the arms of these classes it misses added, if it misses any.
+    pub(super) fn complete_randomization(
+        &self,
+        subroutine: &Subroutine,
+        session: &Session,
+    ) -> Option<Subroutine> {
+        let mut held = std::borrow::Cow::Borrowed(subroutine);
+        // Arms added before a method the link step cannot complete stay.
+        let _ = super::link::complete_randomization(&mut held, session, self);
+        match held {
+            std::borrow::Cow::Owned(complete) => Some(complete),
+            std::borrow::Cow::Borrowed(_) => None,
+        }
+    }
+
     /// `helper` with the arms or classes it misses added, if it misses any.
     pub(super) fn complete(&self, name: &str, helper: &Subroutine) -> Option<Subroutine> {
         let covered = procedural::case_ids(&helper.body);
@@ -203,8 +219,8 @@ impl ScopeElaboration<'_> {
         // sees: they become the scope's own.
         let mut completed: Vec<Subroutine> = Vec::new();
         let mut taken: HashMap<String, usize> = HashMap::default();
+        let visible = Classes::new(&own_classes, None, imported);
         if !imported.classes.is_empty() || !imported.object_classes.is_empty() {
-            let visible = Classes::new(&own_classes, None, imported);
             for class in imported.classes.iter().chain(&imported.object_classes) {
                 let names = class
                     .dispatched_methods()
@@ -227,6 +243,19 @@ impl ScopeElaboration<'_> {
                         completed.push(complete);
                     }
                 }
+            }
+        }
+        // The randomization methods of a package's classes, which it may
+        // have lowered before the specializations it names handed over the
+        // classes derived from them (a lowering of the package's classes
+        // is reused, see `classes::foreign::Registry::forget_lowered`), get
+        // the arms of those classes, as the link step adds them (see
+        // `link::link_own`).
+        if self.is_package {
+            for subroutine in &mut self.subroutines {
+                // A method the link step cannot complete is left as it was
+                // lowered; the link step then analyzes the package again.
+                let _ = super::link::complete_randomization(subroutine, session, &visible);
             }
         }
         if complete_design {
@@ -255,10 +284,16 @@ impl ScopeElaboration<'_> {
                         }
                     }
                 };
-                let complete = helper(&name)
-                    .is_some()
-                    .then(|| full.complete(&name, subroutine))
-                    .flatten();
+                // A randomization method the module's code reaches, its own or
+                // another scope's, also gets the arms of the classes of the
+                // design (IEEE 1800-2023 18.6.2): an object of a class
+                // another package derives may be randomized through a
+                // handle of its base class.
+                let complete = if helper(&name).is_some() {
+                    full.complete(&name, subroutine)
+                } else {
+                    full.complete_randomization(subroutine, session)
+                };
                 let mut calls = Vec::new();
                 subroutine_calls(complete.as_ref().unwrap_or(subroutine), &mut calls);
                 let calls: Vec<String> = calls.into_iter().map(str::to_owned).collect();

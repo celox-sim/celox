@@ -482,68 +482,118 @@ fn complete_randomizations(
     classes: &Classes<'_>,
 ) -> Result<(), Unlinkable> {
     for subroutine in subroutines.iter_mut() {
-        // The name of a randomization method is its class's with the
-        // method after the last `::` (`randomization::lower_methods`; the
-        // key of an inline randomization is a number). The class's name
-        // itself may contain `randomize` or `rand_mode`.
-        let Some((owner, suffix)) = subroutine.name.rsplit_once("::") else {
-            continue;
+        complete_randomization(subroutine, session, classes)?;
+    }
+    Ok(())
+}
+
+/// A subroutine as a list holds it: shared by the scopes that take it, or
+/// a scope's own.
+pub(super) trait HeldSubroutine {
+    fn subroutine(&self) -> &Subroutine;
+    /// The subroutine to change: a copy of the list's own if it is shared.
+    fn subroutine_mut(&mut self) -> &mut Subroutine;
+}
+
+impl HeldSubroutine for Arc<Subroutine> {
+    fn subroutine(&self) -> &Subroutine {
+        self
+    }
+
+    fn subroutine_mut(&mut self) -> &mut Subroutine {
+        Arc::make_mut(self)
+    }
+}
+
+impl HeldSubroutine for Subroutine {
+    fn subroutine(&self) -> &Subroutine {
+        self
+    }
+
+    fn subroutine_mut(&mut self) -> &mut Subroutine {
+        self
+    }
+}
+
+/// Another scope's subroutine, copied once it changes.
+impl HeldSubroutine for std::borrow::Cow<'_, Subroutine> {
+    fn subroutine(&self) -> &Subroutine {
+        self
+    }
+
+    fn subroutine_mut(&mut self) -> &mut Subroutine {
+        self.to_mut()
+    }
+}
+
+/// Complete `subroutine`, if it is a randomization method of one of
+/// `classes`, as [`complete_randomizations`] does. Arms it adds before
+/// failing stay: each is one lowering the method adds.
+pub(super) fn complete_randomization(
+    subroutine: &mut impl HeldSubroutine,
+    session: &Session,
+    classes: &Classes<'_>,
+) -> Result<(), Unlinkable> {
+    // The name of a randomization method is its class's with the
+    // method after the last `::` (`randomization::lower_methods`; the
+    // key of an inline randomization is a number). The class's name
+    // itself may contain `randomize` or `rand_mode`.
+    let Some((owner, suffix)) = subroutine.subroutine().name.rsplit_once("::") else {
+        return Ok(());
+    };
+    let inline = suffix.starts_with("$inline_randomize@");
+    if !(inline || suffix == "randomize" || suffix == "rand_mode") {
+        return Ok(());
+    }
+    let Some(class) = classes.get(owner) else {
+        return Ok(());
+    };
+    let suffix = suffix.to_owned();
+    complete_hooks(subroutine, class, classes, session)?;
+    let Some(items) = randomization_items(subroutine.subroutine()) else {
+        return Ok(());
+    };
+    let covered = items
+        .iter()
+        .flat_map(|item| &item.labels)
+        .filter_map(class_label)
+        .collect::<HashSet<_>>();
+    let missing = classes
+        .descendants(&class.name)
+        .filter(|derived| derived.name != class.name && !covered.contains(&derived.id))
+        .filter(|derived| !(inline && derived.check_constraint_program().is_err()))
+        .filter(|derived| suffix == "rand_mode" || derived.check_randomize(&session.types).is_ok())
+        .collect::<Vec<_>>();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let template = items.iter().find_map(|item| {
+        let id = item.labels.iter().find_map(class_label)?;
+        let target = classes.descendants(&class.name).find(|c| c.id == id)?;
+        Some((item.clone(), target.name.clone()))
+    });
+    let mut arms = Vec::new();
+    for derived in missing {
+        let label = CaseLabel::Value(Expr::Literal(format!("32'd{}", derived.id)));
+        let body = match &template {
+            Some((item, target)) => {
+                let mut body = item.body.clone();
+                retarget_calls(&mut body, target, &derived.name);
+                body
+            }
+            None if !inline => {
+                plain_randomization_arm(subroutine.subroutine(), &derived.name, &suffix)
+                    .ok_or(Unlinkable("randomization without receiver"))?
+            }
+            None => return Err(Unlinkable("inline randomization without an arm")),
         };
-        let inline = suffix.starts_with("$inline_randomize@");
-        if !(inline || suffix == "randomize" || suffix == "rand_mode") {
-            continue;
-        }
-        let Some(class) = classes.get(owner) else {
-            continue;
-        };
-        let suffix = suffix.to_owned();
-        complete_hooks(subroutine, class, classes, session)?;
-        let Some(items) = randomization_items(subroutine) else {
-            continue;
-        };
-        let covered = items
-            .iter()
-            .flat_map(|item| &item.labels)
-            .filter_map(class_label)
-            .collect::<HashSet<_>>();
-        let missing = classes
-            .descendants(&class.name)
-            .filter(|derived| derived.name != class.name && !covered.contains(&derived.id))
-            .filter(|derived| !(inline && derived.check_constraint_program().is_err()))
-            .filter(|derived| {
-                suffix == "rand_mode" || derived.check_randomize(&session.types).is_ok()
-            })
-            .collect::<Vec<_>>();
-        if missing.is_empty() {
-            continue;
-        }
-        let template = items.iter().find_map(|item| {
-            let id = item.labels.iter().find_map(class_label)?;
-            let target = classes.descendants(&class.name).find(|c| c.id == id)?;
-            Some((item.clone(), target.name.clone()))
+        arms.push(CaseItemBase {
+            labels: vec![label],
+            body,
         });
-        let mut arms = Vec::new();
-        for derived in missing {
-            let label = CaseLabel::Value(Expr::Literal(format!("32'd{}", derived.id)));
-            let body = match &template {
-                Some((item, target)) => {
-                    let mut body = item.body.clone();
-                    retarget_calls(&mut body, target, &derived.name);
-                    body
-                }
-                None if !inline => plain_randomization_arm(subroutine, &derived.name, &suffix)
-                    .ok_or(Unlinkable("randomization without receiver"))?,
-                None => return Err(Unlinkable("inline randomization without an arm")),
-            };
-            arms.push(CaseItemBase {
-                labels: vec![label],
-                body,
-            });
-        }
-        let subroutine = Arc::make_mut(subroutine);
-        if let Some(items) = randomization_items_mut(subroutine) {
-            items.extend(arms);
-        }
+    }
+    if let Some(items) = randomization_items_mut(subroutine.subroutine_mut()) {
+        items.extend(arms);
     }
     Ok(())
 }
@@ -554,7 +604,7 @@ fn complete_randomizations(
 /// the objects of the classes of its `rand` handles, through any depth of
 /// handles (see `classes::rand_member_classes` and `classes::hook_targets`).
 fn complete_hooks(
-    subroutine: &mut Arc<Subroutine>,
+    subroutine: &mut impl HeldSubroutine,
     class: &classes::Class,
     classes: &Classes<'_>,
     session: &Session,
@@ -601,7 +651,11 @@ fn complete_hooks(
     });
     // The dispatches on the class of a visited object, the pre_randomize
     // hooks' before the post_randomize hooks'.
-    let this = subroutine.params.first().map(|param| param.name.clone());
+    let this = subroutine
+        .subroutine()
+        .params
+        .first()
+        .map(|param| param.name.clone());
     let visited = |stmt: &Stmt| match stmt {
         Stmt::Case {
             selector:
@@ -620,7 +674,7 @@ fn complete_hooks(
         _ => None,
     };
     let mut found = Vec::new();
-    for stmt in &subroutine.body {
+    for stmt in &subroutine.subroutine().body {
         stmt.walk(&mut |stmt| {
             if let (Some(object), Stmt::Case { items, .. }) = (visited(stmt), stmt) {
                 let covered = items
@@ -660,7 +714,7 @@ fn complete_hooks(
         return Ok(());
     }
     let mut arms = arms.into_iter();
-    for stmt in &mut Arc::make_mut(subroutine).body {
+    for stmt in &mut subroutine.subroutine_mut().body {
         stmt.walk_mut(&mut |stmt| {
             if visited(stmt).is_some()
                 && let Stmt::Case { items, .. } = stmt
