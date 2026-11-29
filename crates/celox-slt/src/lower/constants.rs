@@ -12,14 +12,23 @@ pub(super) fn try_const_eval<A: Hash + Eq + Clone>(
     node_id: NodeId,
     arena: &SLTNodeArena<A>,
 ) -> Option<(BigUint, BigUint)> {
+    eval_const_node(node_id, arena, |child| try_const_eval(child, arena))
+}
+
+/// Evaluate one operation with the supplied values of its operands.
+pub(crate) fn eval_const_node<A: Hash + Eq + Clone>(
+    node_id: NodeId,
+    arena: &SLTNodeArena<A>,
+    mut operand: impl FnMut(NodeId) -> Option<(BigUint, BigUint)>,
+) -> Option<(BigUint, BigUint)> {
     match arena.get(node_id) {
         SLTNode::Constant(val, mask, width, _signed) => {
             let width_mask = slt_value_mask(*width);
             Some((val & &width_mask, mask & width_mask))
         }
         SLTNode::Binary(lhs, op, rhs) => {
-            let (lv, lm) = try_const_eval(*lhs, arena)?;
-            let (rv, rm) = try_const_eval(*rhs, arena)?;
+            let (lv, lm) = operand(*lhs)?;
+            let (rv, rm) = operand(*rhs)?;
             // Only fold 2-state (no X/Z) constants for safety.
             if lm != BigUint::from(0u32) || rm != BigUint::from(0u32) {
                 return None;
@@ -44,7 +53,7 @@ pub(super) fn try_const_eval<A: Hash + Eq + Clone>(
             let mut combined_val = BigUint::from(0u32);
             let mut total_width = 0usize;
             for (part_node, part_width) in parts.iter().rev() {
-                let (v, m) = try_const_eval(*part_node, arena)?;
+                let (v, m) = operand(*part_node)?;
                 if m != BigUint::from(0u32) {
                     return None;
                 }
@@ -59,7 +68,7 @@ pub(super) fn try_const_eval<A: Hash + Eq + Clone>(
             Some((combined_val, BigUint::from(0u32)))
         }
         SLTNode::Slice { expr, access } => {
-            let (v, m) = try_const_eval(*expr, arena)?;
+            let (v, m) = operand(*expr)?;
             if m != BigUint::from(0u32) {
                 return None;
             }
