@@ -186,7 +186,7 @@ pub(super) fn lower_wide_binary(
             lower_wide_sub(ctx, block, dst, lhs, rhs, n_chunks);
         }
 
-        // Wide equality/inequality: chunk-wise AND/OR of per-chunk comparisons
+        // Wide equality/inequality: test the combined differing bits once
         BinaryOp::Eq
         | BinaryOp::Ne
         | BinaryOp::EqCase
@@ -551,78 +551,48 @@ fn lower_wide_equality(
     let is_eq = matches!(op, BinaryOp::Eq | BinaryOp::EqCase | BinaryOp::EqWildcard);
     let lhs_chunks = ctx.get_wide_chunks(&lhs, block);
     let rhs_chunks = ctx.get_wide_chunks(&rhs, block);
-    let lhs_masks = if ctx.four_state && matches!(op, BinaryOp::EqCase | BinaryOp::NeCase) {
-        Some(get_wide_mask_chunks(ctx, block, &lhs, n_chunks))
-    } else {
-        None
-    };
-    let rhs_masks = if ctx.four_state && matches!(op, BinaryOp::EqCase | BinaryOp::NeCase) {
-        Some(get_wide_mask_chunks(ctx, block, &rhs, n_chunks))
-    } else {
-        None
-    };
-
-    let init = ctx.alloc_vreg(SpillDesc::remat(if is_eq { 1 } else { 0 }));
-    block.push(MInst::LoadImm {
-        dst: init,
-        value: if is_eq { 1 } else { 0 },
+    let masks = (ctx.four_state && matches!(op, BinaryOp::EqCase | BinaryOp::NeCase)).then(|| {
+        (
+            get_wide_mask_chunks(ctx, block, &lhs, n_chunks),
+            get_wide_mask_chunks(ctx, block, &rhs, n_chunks),
+        )
     });
-    let mut cond = init;
 
+    // Every XOR contributes its differing bits. Combining them before
+    // testing for zero avoids materializing a boolean for each chunk.
+    let zero = ctx.alloc_vreg(SpillDesc::remat(0));
+    block.push(MInst::LoadImm {
+        dst: zero,
+        value: 0,
+    });
+    let mut differences = zero;
     for i in 0..n_chunks {
         let l = ctx.wide_chunk_or_zero(&lhs_chunks, i, block);
         let r = ctx.wide_chunk_or_zero(&rhs_chunks, i, block);
-        let eq = ctx.alloc_vreg(SpillDesc::transient());
-        block.push(MInst::Cmp {
-            dst: eq,
-            lhs: l,
-            rhs: r,
-            kind: CmpKind::Eq,
-        });
-        let eq =
-            if let (Some(lhs_masks), Some(rhs_masks)) = (lhs_masks.as_ref(), rhs_masks.as_ref()) {
-                let mask_eq = ctx.alloc_vreg(SpillDesc::transient());
-                block.push(MInst::Cmp {
-                    dst: mask_eq,
-                    lhs: lhs_masks[i],
-                    rhs: rhs_masks[i],
-                    kind: CmpKind::Eq,
-                });
-                let both_eq = ctx.alloc_vreg(SpillDesc::transient());
-                block.push(MInst::And {
-                    dst: both_eq,
-                    lhs: eq,
-                    rhs: mask_eq,
-                });
-                both_eq
-            } else {
-                eq
-            };
-        let next = ctx.alloc_vreg(SpillDesc::transient());
-        if is_eq {
-            block.push(MInst::And {
-                dst: next,
-                lhs: cond,
-                rhs: eq,
-            });
-        } else {
-            // ne: accumulate OR of (chunk != chunk)
-            let neq = ctx.alloc_vreg(SpillDesc::transient());
-            let one = ctx.alloc_vreg(SpillDesc::remat(1));
-            block.push(MInst::LoadImm { dst: one, value: 1 });
+        let mask_words = masks.as_ref().map(|(lm, rm)| (lm[i], rm[i]));
+        for (lhs, rhs) in std::iter::once((l, r)).chain(mask_words) {
+            let diff = ctx.alloc_vreg(SpillDesc::transient());
             block.push(MInst::Xor {
-                dst: neq,
-                lhs: eq,
-                rhs: one,
+                dst: diff,
+                lhs,
+                rhs,
             });
+            let next = ctx.alloc_vreg(SpillDesc::transient());
             block.push(MInst::Or {
                 dst: next,
-                lhs: cond,
-                rhs: neq,
+                lhs: differences,
+                rhs: diff,
             });
+            differences = next;
         }
-        cond = next;
     }
+    let cond = ctx.alloc_vreg(SpillDesc::transient());
+    block.push(MInst::CmpImm {
+        dst: cond,
+        lhs: differences,
+        imm: 0,
+        kind: if is_eq { CmpKind::Eq } else { CmpKind::Ne },
+    });
     // Result is a 1-bit value in chunk 0, rest zero
     let mut dst_chunks = Vec::with_capacity(n_chunks);
     dst_chunks.push((cond, 64));

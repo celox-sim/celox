@@ -1634,3 +1634,53 @@ fn planes_round_trip_run_time_four_state_values() {
         }
     }
 }
+
+#[test]
+fn wide_equality_tests_the_combined_differences_once() {
+    let addresses = [0, 1, 2].map(|id| AbsoluteAddr {
+        instance_id: InstanceId(0),
+        var_id: VarId(id),
+    });
+    let [lhs, rhs, out] =
+        addresses.map(|a| RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, a));
+    for (op, four_state) in [
+        (BinaryOp::Eq, false),
+        (BinaryOp::Ne, false),
+        (BinaryOp::EqCase, true),
+        (BinaryOp::NeCase, true),
+    ] {
+        let mut b = celox_sir::SIRBuilder::new();
+        let left = b.alloc_logic(129);
+        let right = b.alloc_logic(129);
+        let result = b.alloc_bit(1, false);
+        b.emit(SIRInstruction::Load(left, lhs, SIROffset::Static(0), 129));
+        b.emit(SIRInstruction::Load(right, rhs, SIROffset::Static(0), 129));
+        b.emit(SIRInstruction::Binary(result, left, op, right));
+        b.emit(SIRInstruction::Store(
+            out,
+            SIROffset::Static(0),
+            1,
+            result,
+            vec![],
+            vec![],
+        ));
+        let unit = b.flush_eu().unwrap();
+        let mut layout = empty_layout();
+        layout.four_state = four_state;
+        for ((addr, width), offset) in addresses.into_iter().zip([129, 129, 1]).zip([0, 64, 128]) {
+            layout.offsets.insert(addr, offset);
+            layout.widths.insert(addr, width);
+            layout.is_4states.insert(addr, width > 1 && four_state);
+        }
+        layout.total_size = 136;
+        layout.merged_total_size = 136;
+        let machine = lower_execution_unit(&unit, &layout, four_state);
+        let comparisons = machine
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter(|i| matches!(i, MInst::Cmp { .. } | MInst::CmpImm { .. }))
+            .count();
+        assert_eq!(comparisons, 1);
+    }
+}
