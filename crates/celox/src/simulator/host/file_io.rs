@@ -457,6 +457,7 @@ mod queue_tests {
                     for site in &mut simulation
                         .simulator
                         .program
+                        .to_mut()
                         .runtime_schema
                         .runtime_event_sites
                     {
