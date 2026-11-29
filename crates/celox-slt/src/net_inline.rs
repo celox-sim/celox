@@ -19,6 +19,7 @@
 //! that stay observable from outside.
 
 mod columns;
+mod constant_elements;
 
 use std::fmt::{Debug, Display};
 use std::hash::Hash;
@@ -416,6 +417,31 @@ pub fn inline_nets_with_arrays<A: Copy + Eq + Hash + Ord + Debug + Display>(
             drivers.entry(var.id).or_default().push(index);
         }
     }
+    let cyclic = cyclic_variables(&drivers, &reads);
+    if !element_widths.is_empty() {
+        let foldable: Vec<_> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                plain[i]
+                    && !ordered.contains(&i)
+                    && path.order_before.is_empty()
+                    && path.comb_capture_enable_sites.is_empty()
+                    && !path.comb_capture_enable_always
+            })
+            .collect();
+        for i in constant_elements::fold(
+            paths,
+            arena,
+            &drivers,
+            element_widths,
+            &pinned,
+            &cyclic,
+            &foldable,
+        )? {
+            reads[i].clear();
+        }
+    }
     let mut readers: HashMap<A, Vec<usize>> = HashMap::default();
     for (index, vars) in reads.iter().enumerate() {
         if !plain[index] {
@@ -425,7 +451,6 @@ pub fn inline_nets_with_arrays<A: Copy + Eq + Hash + Ord + Debug + Display>(
             readers.entry(*var).or_default().push(index);
         }
     }
-    let cyclic = cyclic_variables(&drivers, &reads);
     let mut arrays: Vec<_> = element_widths.iter().collect();
     arrays.sort_unstable_by_key(|(array, _)| **array);
     for (&array, &rows) in arrays {
@@ -1111,6 +1136,78 @@ mod tests {
             comb_capture_enable_always: false,
             pre_lower_nodes: Vec::new(),
             expr,
+        }
+    }
+
+    #[test]
+    fn propagates_only_uniquely_driven_known_array_elements() {
+        for (pin_array, overlap, unknown) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let mut arena = SLTNodeArena::new();
+            let literal = arena
+                .alloc(SLTNode::Constant(
+                    5u8.into(),
+                    u8::from(unknown).into(),
+                    8,
+                    false,
+                ))
+                .unwrap();
+            let dynamic = input(&mut arena, 1, 0, 7);
+            let low = input(&mut arena, 10, 0, 7);
+            let high = input(&mut arena, 10, 8, 15);
+            let comparison = arena
+                .alloc(SLTNode::Binary(low, BinaryOp::LtU, literal))
+                .unwrap();
+            let flag = input(&mut arena, 20, 0, 0);
+            let other = arena
+                .alloc(SLTNode::Constant(9u8.into(), 0u8.into(), 8, false))
+                .unwrap();
+            let mux = arena
+                .alloc(SLTNode::Mux {
+                    cond: flag,
+                    then_expr: other,
+                    else_expr: low,
+                })
+                .unwrap();
+            let mut output = path(30, 0, 7, mux, &[10]);
+            output.sources.insert(VarAtomBase::new(20, 0, 0));
+            let mut changing = path(31, 0, 7, high, &[]);
+            changing.sources.insert(VarAtomBase::new(10, 8, 15));
+            // Readers precede their drivers in the input list.
+            let mut paths = vec![
+                output,
+                changing,
+                path(20, 0, 0, comparison, &[10]),
+                path(10, 8, 15, dynamic, &[1]),
+                path(10, 0, 7, literal, &[]),
+            ];
+            if overlap {
+                paths.push(path(10, 0, 7, dynamic, &[1]));
+            }
+            let mut pinned = pinned(&[30, 31]);
+            if pin_array {
+                pinned.insert(10);
+            }
+            super::inline_nets_with_arrays(
+                &mut paths,
+                &mut arena,
+                &pinned,
+                &[(10, 8), (20, 1)].into_iter().collect(),
+            )
+            .unwrap();
+            assert_eq!(paths[1].expr, high);
+            if pin_array || overlap || unknown {
+                assert_eq!(paths[0].expr, mux);
+            } else {
+                assert!(paths[0].sources.is_empty());
+                assert!(
+                    matches!(arena.get(paths[0].expr),SLTNode::Constant(v,m,8,false) if *v==5u8.into() && m.bits()==0)
+                );
+            }
         }
     }
 
