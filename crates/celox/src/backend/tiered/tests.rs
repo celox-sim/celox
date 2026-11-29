@@ -963,6 +963,7 @@ fn build_gated_two_stage(
         &Arc::new(laid_out),
         &baseline_options,
         optimizing_options,
+        true,
         move |laid_out, options, cancel| {
             if options.x86_options.baseline {
                 wait_for_gate_or_cancel(&worker_baseline_gate, cancel)?;
@@ -1030,6 +1031,7 @@ fn build_lazy_derived_test(
         &Arc::new(laid_out),
         &baseline_options,
         optimizing_options,
+        true,
         move |program, options, cancel| {
             let stage = if options.x86_options.baseline {
                 0
@@ -1692,7 +1694,19 @@ fn both_images_of_a_program_with_function_units_share_its_lazy_units() {
         &program,
         &baseline_options,
         optimizing_options,
+        false,
         move |laid_out, options, cancel| {
+            // The baseline stage compiles a copy without the units' bodies,
+            // which keeps their frames; the optimizing one, the program.
+            assert!(
+                !options.x86_options.baseline
+                    || laid_out.sir.functions.iter().all(|function| function
+                        .unit
+                        .blocks
+                        .is_empty()
+                        && !function.frame.slots.is_empty()),
+                "a stage copy without unit bodies"
+            );
             if !options.x86_options.baseline {
                 wait_for_gate_or_cancel(&worker_gate, cancel)?;
             }

@@ -1019,11 +1019,16 @@ fn attach_with_mode(program: &mut LaidOutProgram, deferred: bool, host_edges: bo
     program.runtime.runtime_schema.derived_edges = edges;
 }
 
-/// `program` without its derived-edge units, for a tier whose host walks
-/// the derived-tick plans instead. The units follow every other process
-/// unit, so the others keep their indices.
+/// [`strip_units`] of a copy of `program`.
+#[cfg(test)]
 pub(crate) fn without_units(program: &LaidOutProgram) -> LaidOutProgram {
-    let mut program = program.clone();
+    strip_units(program.clone())
+}
+
+/// `program`, a copy the caller made, without its derived-edge units, for a
+/// tier whose host walks the derived-tick plans instead. The units follow
+/// every other process unit, so the others keep their indices.
+pub(crate) fn strip_units(mut program: LaidOutProgram) -> LaidOutProgram {
     let first = program
         .runtime
         .runtime_schema
