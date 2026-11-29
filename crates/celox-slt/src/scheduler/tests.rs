@@ -858,6 +858,44 @@ fn a_full_fanout_partition_excludes_unrelated_neighbors() {
 }
 
 #[test]
+fn input_free_assignments_share_a_partition_separate_from_changing_inputs() {
+    let mut arena = SLTNodeArena::new();
+    let mut paths: Vec<_> = [
+        (10, Some(1)),
+        (11, None),
+        (12, None),
+        (13, None),
+        (14, Some(2)),
+    ]
+    .into_iter()
+    .map(|(target, source)| simple_path(&mut arena, target, source))
+    .collect();
+    for (id, path) in paths[..4].iter_mut().enumerate() {
+        path.order_before.insert(crate::LogicPathId(id + 1));
+    }
+    let result = partitioned_sort_with_cost(paths, &arena, Default::default(), 2);
+    let writes: Vec<_> = result
+        .partitions
+        .iter()
+        .map(|p| p.writes.as_slice())
+        .collect();
+    assert_eq!(writes, [&[10][..], &[11, 12, 13][..], &[14][..]]);
+    assert!(result.partitions[1].reads.is_empty());
+}
+
+#[test]
+fn a_large_input_free_schedule_keeps_its_single_activation_guard() {
+    let mut arena = SLTNodeArena::new();
+    let paths = (11..17)
+        .map(|id| simple_path(&mut arena, id, None))
+        .collect();
+    let result = partitioned_sort_with_cost(paths, &arena, Default::default(), 2);
+    assert_eq!(result.partitions.len(), 1);
+    assert!(result.partitions[0].reads.is_empty());
+    assert!(!result.partitions[0].pinned);
+}
+
+#[test]
 fn unchanged_fanout_skips_all_three_publications() {
     let mut arena = SLTNodeArena::new();
     let mut paths: Vec<_> = [(10, 1), (11, 1), (12, 1), (20, 10), (21, 11), (22, 12)]
