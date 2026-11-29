@@ -1,4 +1,5 @@
 use super::super::*;
+use std::sync::Arc;
 
 /// Records the ranges of `signal_name` that `body` writes: by assignments,
 /// and through the output arguments and bodies of the subroutines it calls,
@@ -16,7 +17,7 @@ fn body_driver_ranges(
 /// What `body_driver_ranges` looks for and in which module.
 struct DriverScan<'a> {
     signal_name: &'a str,
-    subroutines: &'a [sv::ir::Subroutine],
+    subroutines: &'a [Arc<sv::ir::Subroutine>],
     /// The bits an assignment target drives, when they are known.
     range: &'a dyn Fn(&sv::ir::LValue) -> Option<(i128, i128)>,
 }

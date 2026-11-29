@@ -444,7 +444,7 @@ mod tests {
     #[test]
     fn deep_normalized_control_uses_jobs_on_the_default_thread_stack() {
         let source = source("module M;function automatic int f();return 7;endfunction endmodule");
-        let mut function = source.modules[0].subroutines[0].clone();
+        let mut function = (*source.modules[0].subroutines[0]).clone();
         let mut statements = Vec::new();
         for _ in 0..1000 {
             statements = vec![Stmt::If {

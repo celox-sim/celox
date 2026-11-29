@@ -335,6 +335,7 @@ pub(crate) fn watched_properties(
         module
             .subroutines()
             .iter()
+            .map(|subroutine| &**subroutine)
             .find(|subroutine| subroutine.name == name)
     };
     let mut conditions = Vec::new();

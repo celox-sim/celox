@@ -52,7 +52,7 @@ pub(super) struct ProcModule<'a> {
     pub next_id: SourceVarId,
     pub constants: &'a HashMap<String, i128>,
     pub parameter_types: &'a HashMap<String, (usize, bool)>,
-    pub subroutines: Arc<HashMap<String, sv::ir::Subroutine>>,
+    pub subroutines: Arc<HashMap<String, Arc<sv::ir::Subroutine>>>,
     /// The names the subroutines write (see [`super::WrittenNames`]).
     pub(super) written_names: Arc<super::WrittenNames>,
     pub constant_functions: sv::RuntimeConstantFunctions<'a>,
@@ -154,7 +154,7 @@ pub(super) struct FunctionSites {
 /// the module: its subroutines by name, and the functions a lowering may
 /// evaluate.
 pub(super) struct ModuleTables {
-    subroutines: Arc<HashMap<String, sv::ir::Subroutine>>,
+    subroutines: Arc<HashMap<String, Arc<sv::ir::Subroutine>>>,
     written_names: Arc<super::WrittenNames>,
     constant_functions: sv::RuntimeConstantTable,
     /// See [`ProcModule::no_covergroups`].
@@ -163,7 +163,7 @@ pub(super) struct ModuleTables {
 
 impl ModuleTables {
     pub fn new(module: &sv::ir::Module, no_covergroups: bool) -> Self {
-        let subroutines: HashMap<String, sv::ir::Subroutine> = module
+        let subroutines: HashMap<String, Arc<sv::ir::Subroutine>> = module
             .subroutines()
             .iter()
             .map(|subroutine| (subroutine.name.clone(), subroutine.clone()))
@@ -178,7 +178,7 @@ impl ModuleTables {
                 .map(|import| (import.name(), import))
                 .collect(),
         };
-        let written_names = super::WrittenNames::of(&calls, subroutines.values());
+        let written_names = super::WrittenNames::of(&calls, subroutines.values().map(Arc::as_ref));
         Self {
             no_covergroups,
             written_names: Arc::new(written_names),
@@ -191,13 +191,13 @@ impl ModuleTables {
 /// The subroutines and DPI-C imports of [`ModuleTables`], as a
 /// [`ProcModule`] finds them by name.
 struct TableCalls<'a> {
-    subroutines: &'a HashMap<String, sv::ir::Subroutine>,
+    subroutines: &'a HashMap<String, Arc<sv::ir::Subroutine>>,
     dpi_imports: HashMap<&'a str, &'a sv::ir::DpiImport>,
 }
 
 impl super::CallDefinitions for TableCalls<'_> {
     fn subroutine(&self, name: &str) -> Option<&sv::ir::Subroutine> {
-        self.subroutines.get(name)
+        self.subroutines.get(name).map(Arc::as_ref)
     }
 
     fn dpi_import(&self, name: &str) -> Option<&sv::ir::DpiImport> {
@@ -406,7 +406,7 @@ impl<'a> ProcModule<'a> {
     }
 
     pub fn subroutine(&self, name: &str) -> Option<&sv::ir::Subroutine> {
-        self.subroutines.get(name)
+        self.subroutines.get(name).map(Arc::as_ref)
     }
 
     /// The local index of the extern function `import` links to. Imports

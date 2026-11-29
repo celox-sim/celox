@@ -306,7 +306,7 @@ fn publish(
             bodies
                 .subroutines
                 .into_iter()
-                .map(|subroutine| subroutine.map(&mut Into::into, &mut Into::into, &mut |t| t))
+                .map(|subroutine| lent.published().publish(subroutine))
                 .collect(),
         )
         .with_interface_scope_names(module.interface_scope_names().to_vec())

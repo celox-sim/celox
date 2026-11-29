@@ -93,7 +93,7 @@ impl Module {
         &self.locals
     }
 
-    pub fn subroutines(&self) -> &[Subroutine] {
+    pub fn subroutines(&self) -> &[Arc<Subroutine>] {
         &self.subroutines
     }
 

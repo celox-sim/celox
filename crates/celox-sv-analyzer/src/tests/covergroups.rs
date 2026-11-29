@@ -3526,6 +3526,7 @@ fn subroutines_ending<'a>(ir: &'a Ir, suffix: &str) -> Vec<&'a crate::ir::Subrou
     ir.modules()
         .iter()
         .flat_map(|module| module.subroutines())
+        .map(|subroutine| &**subroutine)
         .filter(|subroutine| {
             subroutine.name.starts_with("$covergroup::") && subroutine.name.ends_with(suffix)
         })

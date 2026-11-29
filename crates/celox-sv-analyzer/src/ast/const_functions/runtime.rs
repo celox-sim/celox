@@ -91,9 +91,12 @@ impl<'a> RuntimeConstantFunctions<'a> {
         let subroutines = module
             .subroutines()
             .iter()
-            .cloned()
             .map(|subroutine| {
-                subroutine.map(&mut Into::into, &mut lvalue, &mut std::convert::identity)
+                (**subroutine).clone().map(
+                    &mut Into::into,
+                    &mut lvalue,
+                    &mut std::convert::identity,
+                )
             })
             .collect::<Vec<Subroutine>>();
         let readers = simulation_state_readers(&subroutines);

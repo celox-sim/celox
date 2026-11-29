@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Arc;
 
 #[test]
 fn locator_locals_take_their_dimensions_from_the_type_table() {
@@ -919,7 +920,7 @@ fn written_names_of_a_call_chain_grow_with_the_chain() {
     let ir = sv::analyze_source(&source, Path::new("chain.sv")).unwrap();
     let module = &ir.modules()[0];
     let scan = DriverScan::of(module);
-    let names = WrittenNames::of(&scan, module.subroutines());
+    let names = WrittenNames::of(&scan, module.subroutines().iter().map(Arc::as_ref));
     let find = |name: &str| {
         module
             .subroutines()

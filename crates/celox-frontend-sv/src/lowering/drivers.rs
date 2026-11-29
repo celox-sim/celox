@@ -1,6 +1,7 @@
 //! The variables each process of a module writes.
 
 use super::*;
+use std::sync::Arc;
 
 /// The variables a process kernel of `module` may write after it first
 /// suspends. Such a write can land between the evaluation of an edge
@@ -49,7 +50,10 @@ pub(super) fn kernel_window_writes(
 
 /// Whether `stmt` may suspend its process: a timing control, or a call of a
 /// task, in it or in a subroutine it calls.
-pub(super) fn stmt_may_suspend(subroutines: &[sv::ir::Subroutine], stmt: &sv::ir::Stmt) -> bool {
+pub(super) fn stmt_may_suspend(
+    subroutines: &[Arc<sv::ir::Subroutine>],
+    stmt: &sv::ir::Stmt,
+) -> bool {
     let mut found = false;
     let mut calls = Vec::new();
     stmt.walk(&mut |stmt| {
@@ -443,7 +447,7 @@ impl CallDefinitions for DriverScan<'_> {
 
 impl CallDefinitions for procedural::ProcModule<'_> {
     fn subroutine(&self, name: &str) -> Option<&sv::ir::Subroutine> {
-        self.subroutines.get(name)
+        self.subroutines.get(name).map(Arc::as_ref)
     }
 
     fn dpi_import(&self, name: &str) -> Option<&sv::ir::DpiImport> {
@@ -475,7 +479,7 @@ impl<'a> DriverScan<'a> {
         for subroutine in module.subroutines() {
             subroutines
                 .entry(subroutine.name.as_str())
-                .or_insert(subroutine);
+                .or_insert(&**subroutine);
         }
         let mut dpi_imports = HashMap::default();
         for import in module.dpi_imports() {
@@ -492,7 +496,7 @@ impl<'a> DriverScan<'a> {
     /// gathered once, for scans of many bodies.
     pub(super) fn with_written_names(module: &'a sv::ir::Module) -> Self {
         let mut scan = Self::of(module);
-        scan.written = WrittenNames::of(&scan, module.subroutines());
+        scan.written = WrittenNames::of(&scan, module.subroutines().iter().map(Arc::as_ref));
         scan
     }
 
