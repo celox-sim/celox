@@ -183,3 +183,105 @@ fn repeated_diamonds_keep_distinct_conditions_and_observable_first_arms() {
         assert_eq!(format!("{function:?}"), before, "blocker={blocker}");
     }
 }
+
+#[test]
+fn guarded_updates_preserve_arm_effects_and_values_at_the_join() {
+    let [head, first, guard, second, tail] = [0, 1, 2, 3, 4].map(BlockId);
+    for taken in [true, false] {
+        let mut regs = VRegAllocator::new();
+        let [cond, constant, loaded, result] = std::array::from_fn(|_| regs.alloc());
+        let branch = |body, skip| MInst::BranchPred {
+            predicate: BranchPredicate::CompareImm {
+                lhs: cond,
+                imm: 0,
+                kind: CmpKind::Ne,
+            },
+            true_bb: if taken { body } else { skip },
+            false_bb: if taken { skip } else { body },
+        };
+        let load = |dst, offset| MInst::Load {
+            dst,
+            base: BaseReg::SimState,
+            offset,
+            size: OpSize::S64,
+        };
+        let store = |src, offset| MInst::Store {
+            src,
+            base: BaseReg::SimState,
+            offset,
+            size: OpSize::S64,
+        };
+        let mut original = MFunction::new(regs, vec![SpillDesc::transient(); 4]);
+        for (id, insts) in [
+            (head, vec![load(cond, 0), branch(first, guard)]),
+            (first, vec![store(cond, 8), MInst::Jump { target: guard }]),
+            (
+                guard,
+                vec![
+                    MInst::LoadImm {
+                        dst: constant,
+                        value: 42,
+                    },
+                    branch(second, tail),
+                ],
+            ),
+            (
+                second,
+                vec![
+                    load(loaded, 8),
+                    store(constant, 16),
+                    MInst::Jump { target: tail },
+                ],
+            ),
+            (tail, vec![store(result, 24), MInst::Return]),
+        ] {
+            original.push_block(MBlock {
+                id,
+                insts,
+                phis: vec![],
+            });
+        }
+        original.blocks[4].phis.push(PhiNode {
+            dst: result,
+            sources: vec![(guard, constant), (second, loaded)],
+        });
+        original.verify();
+        let mut optimized = original.clone();
+        merge_guarded_updates(&mut optimized);
+        optimized.verify();
+        assert_eq!(optimized.blocks.len(), 3);
+        let (code, size) = compile(optimized);
+        for input in [0u64, 1, 1 << 32] {
+            let executes = (input != 0) == taken;
+            let mut state = vec![0; size];
+            state[..8].copy_from_slice(&input.to_le_bytes());
+            state[8..16].fill(0xff);
+            assert_eq!(unsafe { code.call(&mut state) }, 0);
+            let word = |i: usize| u64::from_le_bytes(state[i..i + 8].try_into().unwrap());
+            assert_eq!(word(8), if executes { input } else { u64::MAX });
+            assert_eq!(word(16), if executes { 42 } else { 0 });
+            assert_eq!(word(24), if executes { input } else { 42 });
+        }
+
+        let mut memory_test = original.clone();
+        for id in [head, guard] {
+            let MInst::BranchPred { predicate, .. } =
+                memory_test.blocks[id.0 as usize].insts.last_mut().unwrap()
+            else {
+                unreachable!()
+            };
+            *predicate = BranchPredicate::MemoryNonZero {
+                base: BaseReg::SimState,
+                offset: 8,
+                size: OpSize::S64,
+            };
+        }
+        merge_guarded_updates(&mut memory_test);
+        assert_eq!(memory_test.blocks.len(), 5);
+
+        // Both incoming paths must execute a store preceding the second test.
+        original.blocks[2].insts.insert(0, store(cond, 32));
+        merge_guarded_updates(&mut original);
+        assert_eq!(original.blocks.len(), 5);
+    }
+}

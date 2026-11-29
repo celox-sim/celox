@@ -174,3 +174,131 @@ pub(super) fn run(func: &mut MFunction) {
             .retain(|block| block.id != plan.join && !plan.edges.contains(&block.id));
     }
 }
+
+/// Combine successive `if cond { A }; if cond { B }` regions after register
+/// predicate selection exposes identical comparisons. Preserve the order of
+/// effects in A and B and the incoming values at their common continuation.
+pub(crate) fn merge_guarded_updates(func: &mut MFunction) {
+    if func.blocks.len() < 5 {
+        return;
+    }
+    let indices: HashMap<_, _> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id, i))
+        .collect();
+    let mut incoming = vec![0usize; func.blocks.len()];
+    for block in &func.blocks {
+        for target in block.successors() {
+            // Let CFG construction diagnose a malformed target.
+            let Some(&index) = indices.get(&target) else {
+                return;
+            };
+            incoming[index] += 1;
+        }
+    }
+    let mut removed = HashSet::default();
+    for head in 0..func.blocks.len() {
+        while let Some((first, guard, second, tail)) =
+            guarded_updates(func, &indices, &incoming, head)
+        {
+            let head_id = func.blocks[head].id;
+            let first_id = func.blocks[first].id;
+            let guard_id = func.blocks[guard].id;
+            let second_id = func.blocks[second].id;
+            let tail_id = func.blocks[tail].id;
+            let mut branch = func.blocks[head].insts.pop().unwrap();
+            branch.rewrite_successors(|id| if id == guard_id { tail_id } else { id });
+            // Only constants can precede the second test. Keep them available
+            // on both edges, including to phi operands in the continuation.
+            func.blocks[guard].insts.pop();
+            let constants = std::mem::take(&mut func.blocks[guard].insts);
+            func.blocks[head].insts.extend(constants);
+            func.blocks[head].insts.push(branch);
+            func.blocks[first].insts.pop();
+            let body = std::mem::take(&mut func.blocks[second].insts);
+            func.blocks[first].insts.extend(body);
+            for phi in &mut func.blocks[tail].phis {
+                for (pred, _) in &mut phi.sources {
+                    if *pred == second_id {
+                        *pred = first_id;
+                    } else if *pred == guard_id {
+                        *pred = head_id;
+                    }
+                }
+            }
+            // Both outgoing edges to the tail are replaced one-for-one.
+            // Incoming counts of every surviving block remain valid.
+            removed.extend([guard_id, second_id]);
+        }
+    }
+    func.blocks.retain(|block| !removed.contains(&block.id));
+}
+
+fn guarded_updates(
+    func: &MFunction,
+    indices: &HashMap<BlockId, usize>,
+    incoming: &[usize],
+    head: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    let blocks = &func.blocks;
+    let branch = blocks[head].terminator()?;
+    let targets = |inst: &MInst| match (branch, inst) {
+        (
+            MInst::Branch { cond, .. },
+            MInst::Branch {
+                cond: next,
+                true_bb,
+                false_bb,
+            },
+        ) if cond == next => Some((*true_bb, *false_bb)),
+        (
+            MInst::BranchPred { predicate, .. },
+            MInst::BranchPred {
+                predicate: next,
+                true_bb,
+                false_bb,
+            },
+        ) if predicate == next && !matches!(predicate, BranchPredicate::MemoryNonZero { .. }) => {
+            Some((*true_bb, *false_bb))
+        }
+        _ => None,
+    };
+    let (true_bb, false_bb) = targets(branch)?;
+    let jump = |i: usize| match blocks[i].terminator()? {
+        MInst::Jump { target } => Some(*target),
+        _ => None,
+    };
+    for (taken, first, guard) in [(true, true_bb, false_bb), (false, false_bb, true_bb)] {
+        let (first, guard) = (indices[&first], indices[&guard]);
+        if incoming[first] != 1 || incoming[guard] != 2 || jump(first) != Some(blocks[guard].id) {
+            continue;
+        }
+        let Some((test, prefix)) = blocks[guard].insts.split_last() else {
+            continue;
+        };
+        let Some((yes, no)) = targets(test) else {
+            continue;
+        };
+        if !blocks[guard].phis.is_empty()
+            || !prefix
+                .iter()
+                .all(|inst| matches!(inst, MInst::LoadImm { .. }))
+        {
+            continue;
+        }
+        let (second, tail) = if taken { (yes, no) } else { (no, yes) };
+        let (second, tail) = (indices[&second], indices[&tail]);
+        let mut ids = [head, first, guard, second, tail];
+        ids.sort_unstable();
+        if incoming[second] == 1
+            && blocks[second].phis.is_empty()
+            && jump(second) == Some(blocks[tail].id)
+            && ids.windows(2).all(|pair| pair[0] != pair[1])
+        {
+            return Some((first, guard, second, tail));
+        }
+    }
+    None
+}
