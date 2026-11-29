@@ -2,13 +2,15 @@
 //!
 //! A virtual method call dispatches on the class of the object (IEEE
 //! 1800-2023 8.20), and `$cast` checks it (8.16), whatever scope runs the
-//! code. A scope lowers both over the classes it sees, but an object may
-//! reach it from code of another scope: a handle of a base class in a
-//! package variable that another scope assigned an object of a class of a
-//! package this scope does not use, or the code of an interface instance it
-//! binds. The scope adds to each dispatcher and `$cast` helper its code
-//! reaches the classes of the design's packages it misses: only those it
-//! reaches, so a scope that calls none pays nothing.
+//! code. The scope that declares a class lowers both over the classes it
+//! sees, but an object may reach them from code of another scope: an object
+//! of a class of the scope that overrides a method of a class it imports, a
+//! handle of a base class in a package variable that another scope
+//! assigned an object of a class of a package this scope does not use, or
+//! the code of an interface instance it binds. The scope adds to each
+//! dispatcher and `$cast` helper its code reaches the classes it misses, of
+//! the scope, of the scopes it uses and of the design's packages: only
+//! those it reaches, so a scope that calls none pays nothing.
 
 use super::reachable_imports::subroutine_calls;
 use super::*;
@@ -30,20 +32,31 @@ fn helper(name: &str) -> Option<Helper<'_>> {
 }
 
 /// The classes of the design and of the scope's imports, by name, and those
-/// with objects, in name order.
+/// with objects, in name order, with those of each class they are or derive
+/// from.
 struct Classes<'a> {
     by_name: HashMap<&'a str, &'a classes::Class>,
     concrete: Vec<&'a classes::Class>,
+    descendants: HashMap<&'a str, Vec<usize>>,
 }
 
 impl<'a> Classes<'a> {
-    fn new(design: &'a packages::DesignSubroutines, imported: &'a scope::ScopeSymbols) -> Self {
-        let mut by_name: HashMap<&str, &classes::Class> = design
-            .classes
+    fn new(
+        own: &'a [classes::Class],
+        design: Option<&'a packages::DesignSubroutines>,
+        imported: &'a scope::ScopeSymbols,
+    ) -> Self {
+        let mut by_name: HashMap<&str, &classes::Class> = own
             .iter()
-            .map(|(name, class)| (name.as_str(), &**class))
+            .map(|class| (class.name.as_str(), class))
             .collect();
-        for class in imported.classes.iter().chain(&imported.object_classes) {
+        for class in design
+            .into_iter()
+            .flat_map(|design| design.classes.values())
+            .map(|class| &**class)
+            .chain(imported.classes.iter().map(|class| &**class))
+            .chain(imported.object_classes.iter().map(|class| &**class))
+        {
             by_name.entry(class.name.as_str()).or_insert(class);
         }
         let mut concrete: Vec<_> = by_name
@@ -52,25 +65,32 @@ impl<'a> Classes<'a> {
             .filter(|class| !class.is_abstract && !class.is_interface)
             .collect();
         concrete.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        Self { by_name, concrete }
+        let mut classes = Self {
+            by_name,
+            concrete,
+            descendants: HashMap::default(),
+        };
+        for index in 0..classes.concrete.len() {
+            for ancestor in classes.ancestors(classes.concrete[index]) {
+                classes.descendants.entry(ancestor).or_default().push(index);
+            }
+        }
+        classes
     }
 
-    /// Whether `class` is `ancestor`, derives from it or implements it.
-    fn derives(&self, class: &classes::Class, ancestor: &str) -> bool {
+    /// The classes `class` is, derives from or implements.
+    fn ancestors(&self, class: &'a classes::Class) -> HashSet<&'a str> {
+        let mut ancestors = HashSet::default();
         let mut pending = vec![class];
         let mut seen = HashSet::default();
         while let Some(class) = pending.pop() {
             for name in &class.lineage {
-                if name == ancestor {
-                    return true;
-                }
-                let Some(base) = self.by_name.get(name.as_str()) else {
+                ancestors.insert(name.as_str());
+                let Some(&base) = self.by_name.get(name.as_str()) else {
                     continue;
                 };
                 for interface in &base.interfaces {
-                    if interface == ancestor {
-                        return true;
-                    }
+                    ancestors.insert(interface.as_str());
                     if seen.insert(interface.as_str())
                         && let Some(&interface) = self.by_name.get(interface.as_str())
                     {
@@ -79,7 +99,17 @@ impl<'a> Classes<'a> {
                 }
             }
         }
-        false
+        ancestors
+    }
+
+    /// The classes with objects that are `ancestor`, derive from it or
+    /// implement it, in name order.
+    fn descendants(&self, ancestor: &str) -> impl Iterator<Item = &'a classes::Class> + '_ {
+        self.descendants
+            .get(ancestor)
+            .into_iter()
+            .flatten()
+            .map(|&index| self.concrete[index])
     }
 
     /// `helper` with the arms or classes it misses added, if it misses any.
@@ -88,8 +118,8 @@ impl<'a> Classes<'a> {
         match self::helper(name)? {
             Helper::Dispatch { owner, method } => {
                 let mut targets: Vec<(String, Vec<u32>)> = Vec::new();
-                for class in &self.concrete {
-                    if covered.contains(&class.id) || !self.derives(class, owner) {
+                for class in self.descendants(owner) {
+                    if covered.contains(&class.id) {
                         continue;
                     }
                     let Some(implementation) = class.method(method) else {
@@ -110,9 +140,8 @@ impl<'a> Classes<'a> {
             }
             Helper::Cast { owner } => {
                 let ids: Vec<u32> = self
-                    .concrete
-                    .iter()
-                    .filter(|class| !covered.contains(&class.id) && self.derives(class, owner))
+                    .descendants(owner)
+                    .filter(|class| !covered.contains(&class.id))
                     .map(|class| class.id)
                     .collect();
                 if ids.is_empty() {
@@ -127,22 +156,28 @@ impl<'a> Classes<'a> {
 }
 
 impl ScopeElaboration<'_> {
-    /// Add to each dispatcher and `$cast` helper the scope's code reaches,
-    /// its own or one it imports, the classes of the design it misses. The
-    /// overrides the added arms call are reached through them, as a package
-    /// subroutine the scope does not import is (see
-    /// [`Self::reachable_imports`]).
-    pub(super) fn complete_dispatchers(&mut self) {
-        if self.is_package {
-            return;
-        }
-        let Some(design) = self.imported.design_subroutines.0.clone() else {
-            return;
-        };
-        if design.classes.is_empty() {
-            return;
-        }
+    /// Complete the dispatchers and `$cast` helpers of the classes the scope
+    /// imports with the classes it sees that they miss: its own, which
+    /// derive from them, and those of other scopes it uses. A module then
+    /// adds to each one its code reaches, its own or one it imports, the
+    /// classes of the design it misses. The overrides the added arms call
+    /// are reached through them, as a package subroutine the scope does not
+    /// import is (see [`Self::reachable_imports`]).
+    pub(super) fn complete_dispatchers(
+        &mut self,
+        syntax_tree: &AnalysisContext<'_>,
+        session: &mut Session,
+    ) {
+        let design = self.imported.design_subroutines.0.clone();
         let imported = self.imported;
+        let complete_design = !self.is_package
+            && design
+                .as_ref()
+                .is_some_and(|design| !design.classes.is_empty());
+        if imported.classes.is_empty() && imported.object_classes.is_empty() && !complete_design {
+            return;
+        }
+        let own_classes = classes::scope_classes(syntax_tree, session, &self.const_env);
         let mut first_imported: HashMap<&str, &Subroutine> = HashMap::default();
         for subroutine in &imported.subroutines {
             first_imported
@@ -155,42 +190,83 @@ impl ScopeElaboration<'_> {
             .enumerate()
             .map(|(index, subroutine)| (subroutine.name.clone(), index))
             .collect();
-        // A helper of the scope's own is reached only through a call.
-        let mut pending: Vec<String> = self
-            .own_calls_except(|subroutine| helper(&subroutine.name).is_some())
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let mut reached: HashSet<String> = pending.iter().cloned().collect();
-        let mut classes = None;
+        // The helpers of the imported classes, which the scope that declares
+        // them lowered over the classes it saw, with the classes the scope
+        // sees: they become the scope's own.
         let mut completed: Vec<Subroutine> = Vec::new();
-        while let Some(name) = pending.pop() {
-            let subroutine = match own.get(&name) {
-                Some(&index) => &self.subroutines[index],
-                None => match first_imported.get(name.as_str()).copied().or_else(|| {
-                    design
-                        .subroutines
-                        .get(&name)
-                        .map(|subroutine| &**subroutine)
-                }) {
-                    Some(subroutine) => subroutine,
-                    None => continue,
-                },
-            };
-            let mut subroutine = subroutine;
-            if helper(&name).is_some() {
-                let classes = classes.get_or_insert_with(|| Classes::new(&design, imported));
-                if let Some(complete) = classes.complete(&name, subroutine) {
-                    completed.push(complete);
-                    subroutine = completed.last().unwrap();
+        let mut taken: HashMap<String, usize> = HashMap::default();
+        if !imported.classes.is_empty() || !imported.object_classes.is_empty() {
+            let visible = Classes::new(&own_classes, None, imported);
+            for class in imported.classes.iter().chain(&imported.object_classes) {
+                let names = class
+                    .dispatched_methods()
+                    .map(|method| classes::Class::dispatcher_name(&class.name, &method.name))
+                    .chain(std::iter::once(classes::Class::cast_name(&class.name)));
+                for name in names {
+                    if own.contains_key(&name) || taken.contains_key(&name) {
+                        continue;
+                    }
+                    let Some(helper) = first_imported.get(name.as_str()) else {
+                        continue;
+                    };
+                    if let Some(mut complete) = visible.complete(&name, helper) {
+                        // As the scope dispatches, as one that lowers it
+                        // does.
+                        if matches!(self::helper(&name), Some(Helper::Dispatch { .. })) {
+                            procedural::dispatch_in(syntax_tree, &mut complete);
+                        }
+                        taken.insert(name, completed.len());
+                        completed.push(complete);
+                    }
                 }
             }
-            let mut calls = Vec::new();
-            subroutine_calls(subroutine, &mut calls);
-            for call in calls {
-                if !reached.contains(call) {
-                    reached.insert(call.to_owned());
-                    pending.push(call.to_owned());
+        }
+        if complete_design {
+            let full = Classes::new(&own_classes, design.as_deref(), imported);
+            // A helper of the scope's own is reached only through a call.
+            let mut pending: Vec<String> = self
+                .own_calls_except(|subroutine| helper(&subroutine.name).is_some())
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let mut reached: HashSet<String> = pending.iter().cloned().collect();
+            while let Some(name) = pending.pop() {
+                let subroutine = match (taken.get(&name), own.get(&name)) {
+                    (Some(&index), _) => &completed[index],
+                    (None, Some(&index)) => &self.subroutines[index],
+                    (None, None) => {
+                        match first_imported.get(name.as_str()).copied().or_else(|| {
+                            design
+                                .as_ref()?
+                                .subroutines
+                                .get(&name)
+                                .map(|subroutine| &**subroutine)
+                        }) {
+                            Some(subroutine) => subroutine,
+                            None => continue,
+                        }
+                    }
+                };
+                let complete = helper(&name)
+                    .is_some()
+                    .then(|| full.complete(&name, subroutine))
+                    .flatten();
+                let mut calls = Vec::new();
+                subroutine_calls(complete.as_ref().unwrap_or(subroutine), &mut calls);
+                let calls: Vec<String> = calls.into_iter().map(str::to_owned).collect();
+                if let Some(complete) = complete {
+                    match taken.get(&name) {
+                        Some(&index) => completed[index] = complete,
+                        None => {
+                            taken.insert(name, completed.len());
+                            completed.push(complete);
+                        }
+                    }
+                }
+                for call in calls {
+                    if reached.insert(call.clone()) {
+                        pending.push(call);
+                    }
                 }
             }
         }
