@@ -30,7 +30,7 @@ pub(crate) fn clock_cone(
     units: &[Unit],
     flags: &RegionedAbsoluteAddr,
     partitions: usize,
-    offsets: &crate::HashMap<AbsoluteAddr, usize>,
+    offsets: &celox_state_layout::LayeredMap<AbsoluteAddr, usize>,
     seeds: impl IntoIterator<Item = usize>,
 ) -> Option<(Vec<Unit>, usize)> {
     let marks = publish_marks(units, flags, partitions, offsets)?;
@@ -98,7 +98,7 @@ pub(crate) fn publish_marks(
     units: &[Unit],
     flags: &RegionedAbsoluteAddr,
     partitions: usize,
-    offsets: &crate::HashMap<AbsoluteAddr, usize>,
+    offsets: &celox_state_layout::LayeredMap<AbsoluteAddr, usize>,
 ) -> Option<Vec<Vec<usize>>> {
     let mut marks: Vec<Vec<usize>> = vec![Vec::new(); partitions];
     for unit in units {
