@@ -1214,7 +1214,8 @@ mod tests {
         endclass
         module Top(output int o);
             typedef Registry#(Item) R;
-            initial o = R::registered;
+            // The module calls what the specialization's initializer calls.
+            initial begin Item it; it = new; o = R::registered + it.code(2) + total(2); end
         endmodule";
         let ir = crate::analyze_source(source, std::path::Path::new("names.sv"))
             .expect("the source analyzes");

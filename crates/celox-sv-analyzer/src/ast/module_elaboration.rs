@@ -317,6 +317,9 @@ impl Module {
                 scope.bodies(syntax_tree, session, array_initial_processes)?;
             scope.rename_imported_calls();
             scope.hoist_call_actuals();
+            // Before the bodies are checked, as they would be over the
+            // classes the dispatchers reach.
+            scope.complete_dispatchers(syntax_tree, session);
             // What checks the calls and the bodies of the subroutines of
             // covergroups reports in the terms of the covergroups.
             scope.validate_bodies(session).map_err(|error| {
@@ -325,7 +328,6 @@ impl Module {
             scope.reject_package_samplers()?;
             let assignments = scope.assignments();
             let symbols = scope.symbols(syntax_tree, session, inline_randomizations);
-            scope.complete_dispatchers();
             scope.drop_unreached_covergroup_subroutines();
             let imported_parameters = scope.lower_imported()?;
             scope.prune_symbolic_functions(syntax_tree);
