@@ -165,6 +165,7 @@ impl Module {
             // The specializations the scope asks of package class templates
             // are made once it ends, all in one analysis of each package.
             let wait = std::mem::replace(&mut session.foreign_requests_wait, true);
+            session.foreign_waited = false;
             let result = Self::from_selected_scope_once(
                 syntax_tree,
                 session,
@@ -176,6 +177,13 @@ impl Module {
                 header_ports,
             );
             session.foreign_requests_wait = wait;
+            // A later analysis of the package lowers its classes again,
+            // with the specializations made.
+            if session.foreign_waited
+                && let Some(package) = &syntax_tree.package
+            {
+                session.foreign.forget_lowered(package);
+            }
             // A round of package analyses only collects the requests, and
             // keeps what the scope would hand over (see
             // `Packages::analyze_packages`).

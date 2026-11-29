@@ -27,6 +27,10 @@ pub(crate) struct Session {
     /// waits for it rather than analyzing the package at once (see
     /// [`classes::foreign::build_requested`]).
     pub(super) foreign_requests_wait: bool,
+    /// Whether a request of the scope analysis waited for the
+    /// specializations to be made (see [`Self::foreign_requests_wait`]):
+    /// what names the specialization was left unbound.
+    pub(super) foreign_waited: bool,
     /// Whether the packages are analyzed in rounds that only collect the
     /// specializations they request (see `Packages::analyze_packages`): a
     /// scope analysis ends after one pass, keeping what it would hand over

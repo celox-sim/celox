@@ -2515,6 +2515,38 @@ fn compilation_unit_types_of_separate_files_specialize_package_classes_separatel
 }
 
 #[test]
+fn classes_lowered_while_their_specialization_waits_are_lowered_again() {
+    // The first analysis of `a` asks for `t::R#(A)` and waits for it: what
+    // `type_id` names, the result of `get_type` among them, is unbound then.
+    // The analyses of `a` that take over what an earlier one lowered for
+    // its classes do not take that (IEEE 1800-2023 8.25).
+    let source = "package t;
+        class R #(type T = int);
+            int code = 7;
+            static function R#(T) get(); R#(T) r = new; return r; endfunction
+        endclass
+    endpackage
+    package a;
+        import t::*;
+        class A;
+            typedef R#(A) type_id;
+            static function type_id get_type(); return type_id::get(); endfunction
+        endclass
+    endpackage
+    module Top;
+        initial begin
+            a::A::type_id r;
+            r = a::A::get_type();
+            $display(\"code=%0d\", r.code);
+        end
+    endmodule";
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["code=7"]
+    );
+}
+
+#[test]
 fn a_specialization_asked_of_a_package_runs_with_the_classes_it_does_not_change() {
     // The package is analyzed again for `p::C#(5)`. The classes that the
     // specialization does not change keep what their first analysis made:

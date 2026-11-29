@@ -977,9 +977,15 @@ impl Packages {
                         });
                         if !before && !session.foreign.has_requests() {
                             kept.insert(index, package.clone());
-                        } else if session.foreign.request_count() == asked {
-                            // A package that asked for nothing new has what
-                            // it asks for: later rounds take this analysis.
+                        } else if session.foreign.request_count() == asked
+                            && !std::mem::take(&mut session.foreign_waited)
+                        {
+                            // A package that asked for nothing new, and had
+                            // every specialization it asked for, has what it
+                            // asks for: later rounds take this analysis. One
+                            // that asked for a specialization another asked
+                            // for in the same round left what names it
+                            // unbound, and is analyzed again.
                             stable.insert(index, package.clone());
                         }
                         package
