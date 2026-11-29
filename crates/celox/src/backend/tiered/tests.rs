@@ -1921,3 +1921,39 @@ endmodule
         }
     }
 }
+
+/// An interpreter backend built for a program the caller shares, as the
+/// tiered backend builds its own, runs the program's function units, not a
+/// copy of them; one built for a borrowed program copies them.
+#[test]
+fn a_shared_interpreter_runs_the_programs_own_function_units() {
+    let (layout_sender, layout_receiver) = mpsc::channel();
+    let _sim: Simulator<TieredBackend> = SimulatorBuilder::<Simulator>::new(FACTORIAL, "Top")
+        .transform_sir(call_factorial)
+        .build_tiered_with_compiler(move |laid_out, options, _| {
+            layout_sender
+                .send((laid_out.clone(), options.clone()))
+                .unwrap();
+            Err(SimulatorError::from(crate::RuntimeErrorCode::InternalError))
+        })
+        .unwrap();
+    let (laid_out, options) = layout_receiver
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap();
+    let program = Arc::new(laid_out);
+    assert!(!program.sir.functions.is_empty());
+    let shared = InterpBackend::new_shared(&program, &options).unwrap();
+    assert!(std::ptr::eq(
+        shared.function_units_for_test(),
+        &program.sir.functions[..]
+    ));
+    let copied = InterpBackend::new(&program, &options).unwrap();
+    assert!(!std::ptr::eq(
+        copied.function_units_for_test(),
+        &program.sir.functions[..]
+    ));
+    assert_eq!(
+        copied.function_units_for_test().len(),
+        program.sir.functions.len()
+    );
+}
