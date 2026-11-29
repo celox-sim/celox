@@ -123,7 +123,8 @@ pub struct Module {
     initial_processes: Vec<InitialProcess>,
     /// Shared with the scopes that import them, as a class library's are.
     locals: Vec<Arc<LocalVariable>>,
-    subroutines: Vec<Subroutine>,
+    /// Shared with the modules that call them, as their locals are.
+    subroutines: Vec<Arc<Subroutine>>,
     declaration_subroutines: Vec<Subroutine>,
     dpi_imports: Vec<DpiImport>,
     imported_parameters: Vec<Parameter>,
@@ -159,6 +160,7 @@ impl Module {
     pub fn constructs_covergroup(&self) -> bool {
         self.subroutines
             .iter()
+            .map(|subroutine| &**subroutine)
             .chain(&self.declaration_subroutines)
             .any(|subroutine| crate::ast::covergroup_constructor(&subroutine.name))
     }
@@ -384,7 +386,7 @@ impl Module {
         ff_processes: Vec<FfProcess>,
         initial_processes: Vec<InitialProcess>,
         locals: Vec<Arc<LocalVariable>>,
-        subroutines: Vec<Subroutine>,
+        subroutines: Vec<Arc<Subroutine>>,
     ) -> Self {
         Self {
             id,
@@ -535,7 +537,7 @@ impl Module {
     }
 
     /// Functions and tasks, with their statement bodies.
-    pub fn subroutines(&self) -> &[Subroutine] {
+    pub fn subroutines(&self) -> &[Arc<Subroutine>] {
         &self.subroutines
     }
 
@@ -550,7 +552,8 @@ impl Module {
         locals: Vec<LocalVariable>,
         dpi_imports: Vec<DpiImport>,
     ) {
-        self.subroutines.extend(subroutines);
+        self.subroutines
+            .extend(subroutines.into_iter().map(Arc::new));
         self.signals.extend(signals);
         self.locals.extend(locals.into_iter().map(Arc::new));
         self.dpi_imports.extend(dpi_imports);
@@ -2434,29 +2437,36 @@ impl Expr {
 
     /// Whether `self` reads identifier `name`.
     pub fn reads(&self, name: &str) -> bool {
+        self.reads_any(&|ident| ident == name)
+    }
+
+    /// Whether `self` reads an identifier that `read` holds for.
+    pub fn reads_any(&self, read: &impl Fn(&str) -> bool) -> bool {
         match self {
-            Expr::Ident(ident) => ident == name,
+            Expr::Ident(ident) => read(ident),
             Expr::Literal(_) => false,
             Expr::Select { expr, msb, lsb, .. } => {
-                expr.reads(name) || msb.reads(name) || lsb.reads(name)
+                expr.reads_any(read) || msb.reads_any(read) || lsb.reads_any(read)
             }
-            Expr::Resize { expr, .. } | Expr::Unary { expr, .. } => expr.reads(name),
-            Expr::Concat(parts) => parts.iter().any(|part| part.reads(name)),
+            Expr::Resize { expr, .. } | Expr::Unary { expr, .. } => expr.reads_any(read),
+            Expr::Concat(parts) => parts.iter().any(|part| part.reads_any(read)),
             Expr::RepeatConcat { count, parts } => {
-                count.reads(name) || parts.iter().any(|part| part.reads(name))
+                count.reads_any(read) || parts.iter().any(|part| part.reads_any(read))
             }
-            Expr::Binary { left, right, .. } => left.reads(name) || right.reads(name),
+            Expr::Binary { left, right, .. } => left.reads_any(read) || right.reads_any(read),
             Expr::Mux {
                 condition,
                 then_expr,
                 else_expr,
-            } => condition.reads(name) || then_expr.reads(name) || else_expr.reads(name),
-            Expr::Call { args, .. } => args.iter().flatten().any(|arg| arg.reads(name)),
+            } => {
+                condition.reads_any(read) || then_expr.reads_any(read) || else_expr.reads_any(read)
+            }
+            Expr::Call { args, .. } => args.iter().flatten().any(|arg| arg.reads_any(read)),
             Expr::Inside { expr, items } => {
-                expr.reads(name)
+                expr.reads_any(read)
                     || items
                         .iter()
-                        .any(|item| item.exprs().iter().any(|e| e.reads(name)))
+                        .any(|item| item.exprs().iter().any(|e| e.reads_any(read)))
             }
         }
     }
@@ -2588,11 +2598,16 @@ impl ConstExpr {
 
     /// Whether `self` reads identifier `name`.
     pub fn reads(&self, name: &str) -> bool {
-        matches!(self, ConstExpr::Ident(ident) if ident == name)
+        self.reads_any(&|ident| ident == name)
+    }
+
+    /// Whether `self` reads an identifier that `read` holds for.
+    pub fn reads_any(&self, read: &impl Fn(&str) -> bool) -> bool {
+        matches!(self, ConstExpr::Ident(ident) if read(ident))
             || self
                 .operands()
                 .into_iter()
-                .any(|operand| operand.reads(name))
+                .any(|operand| operand.reads_any(read))
     }
 
     /// Whether evaluating `self` again has no effects.
@@ -3608,6 +3623,32 @@ mod virtual_instances {
         }
     }
 
+    /// Whether `subroutine` names a placeholder, which expanding the
+    /// instances replaces: one that does not stays as it is.
+    pub(super) fn mentioned_by(subroutine: &Subroutine) -> bool {
+        let placeholder = |name: &str| VirtualInterfaceSignal::of(name).is_some();
+        let mut found = subroutine
+            .persistent_locals
+            .iter()
+            .any(|name| placeholder(name))
+            || subroutine
+                .params
+                .iter()
+                .filter_map(|param| param.default.as_ref())
+                .any(|default| default.reads_any(&placeholder));
+        for stmt in subroutine.body.iter().chain(&subroutine.sensitivity_body) {
+            if found {
+                break;
+            }
+            stmt.visit(
+                &mut |expr| found |= expr.reads_any(&placeholder),
+                &mut |_| {},
+                &mut |_| {},
+            );
+        }
+        found
+    }
+
     /// The interface whose placeholders `expr` reads, if any.
     fn mentioned(expr: &Expr) -> Option<DefinitionId> {
         let mut found = None;
@@ -3995,11 +4036,7 @@ impl Module {
                 })
                 .collect();
         }
-        for subroutine in self
-            .subroutines
-            .iter_mut()
-            .chain(&mut self.declaration_subroutines)
-        {
+        let expand_subroutine = |subroutine: &mut Subroutine| {
             expand_stmts(&mut subroutine.body, ids);
             expand_stmts(&mut subroutine.sensitivity_body, ids);
             subroutine.persistent_locals = std::mem::take(&mut subroutine.persistent_locals)
@@ -4011,6 +4048,27 @@ impl Module {
                     expand(default);
                 }
             }
+        };
+        // A subroutine shared with other modules is copied for this one
+        // when it reaches the instances, as those of its classes may.
+        for subroutine in &mut self.subroutines {
+            if virtual_instances::mentioned_by(subroutine) {
+                expand_subroutine(Arc::make_mut(subroutine));
+            } else {
+                #[cfg(debug_assertions)]
+                {
+                    let mut expanded = (**subroutine).clone();
+                    expand_subroutine(&mut expanded);
+                    debug_assert!(
+                        expanded == **subroutine,
+                        "expanding the instances changes `{}`, which names no placeholder",
+                        subroutine.name
+                    );
+                }
+            }
+        }
+        for subroutine in &mut self.declaration_subroutines {
+            expand_subroutine(subroutine);
         }
         let members = virtual_instances::instance_signals(&self.signals, ids);
         self.signals

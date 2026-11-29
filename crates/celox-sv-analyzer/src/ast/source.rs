@@ -75,6 +75,7 @@ impl Source {
             modules,
             diagnostics: session.diagnostics.clone(),
             types: std::mem::take(&mut session.types),
+            published: std::mem::take(&mut session.published),
         })
     }
 
@@ -383,6 +384,7 @@ impl Source {
             modules,
             diagnostics: session.diagnostics.clone(),
             types: std::mem::take(&mut session.types),
+            published: std::mem::take(&mut session.published),
         })
     }
 
@@ -426,7 +428,7 @@ impl Source {
 
     /// The modules, to publish them as IR, with the types of the analysis.
     pub(crate) fn into_publication(self) -> (Vec<Module>, Publication) {
-        (self.modules, Publication(self.types))
+        (self.modules, Publication(self.types, self.published))
     }
 
     pub(crate) fn warnings(&self) -> Vec<warnings::AnalyzerWarning> {
@@ -621,7 +623,42 @@ mod scope_tests {
 /// reads: a type bound during the analysis is bound in them (see
 /// [`semantic_types::bind_declared`]), so the publication takes that
 /// binding instead of resolving the type again.
-pub(crate) struct Publication(pub(super) semantic_types::TyTable);
+pub(crate) struct Publication(
+    pub(super) semantic_types::TyTable,
+    pub(super) PublishedSubroutines,
+);
+
+/// The IR of each subroutine that several scopes share, published once:
+/// the scopes that take a package's subroutines share them (see
+/// `ScopeElaboration::lower_imported`), and so do the modules made of
+/// them. An entry keeps its source subroutine, so no other one can take
+/// its address while the entry lasts.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PublishedSubroutines {
+    entries: HashMap<usize, (Arc<Subroutine>, Arc<crate::ir::Subroutine>)>,
+}
+
+impl PublishedSubroutines {
+    /// The IR of `subroutine`: shared with the other modules that have the
+    /// same one, or made for this module when no other scope has it.
+    pub(crate) fn publish(&mut self, subroutine: Arc<Subroutine>) -> Arc<crate::ir::Subroutine> {
+        let convert = |subroutine: Subroutine| {
+            Arc::new(subroutine.map(&mut Into::into, &mut Into::into, &mut |t| t))
+        };
+        if Arc::strong_count(&subroutine) == 1 {
+            return convert(Arc::unwrap_or_clone(subroutine));
+        }
+        let key = Arc::as_ptr(&subroutine) as usize;
+        if let Some((known, published)) = self.entries.get(&key)
+            && Arc::ptr_eq(known, &subroutine)
+        {
+            return published.clone();
+        }
+        let published = convert((*subroutine).clone());
+        self.entries.insert(key, (subroutine, published.clone()));
+        published
+    }
+}
 
 impl Publication {
     /// A session of its own for publishing one module, which works in
@@ -642,6 +679,13 @@ impl Publication {
 pub(crate) struct Lent<'a> {
     publication: &'a mut Publication,
     session: Session,
+}
+
+impl Lent<'_> {
+    /// The subroutines the publication shares between modules.
+    pub(crate) fn published(&mut self) -> &mut PublishedSubroutines {
+        &mut self.publication.1
+    }
 }
 
 impl std::ops::Deref for Lent<'_> {

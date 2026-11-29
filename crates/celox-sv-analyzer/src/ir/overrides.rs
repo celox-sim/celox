@@ -367,7 +367,7 @@ impl Module {
         let by_name: HashMap<&str, &Subroutine> = self
             .subroutines
             .iter()
-            .map(|subroutine| (subroutine.name.as_str(), subroutine))
+            .map(|subroutine| (subroutine.name.as_str(), &**subroutine))
             .collect();
         // The dispatchers of classes outside the module that call an
         // override of a class of the module, by override.
@@ -720,10 +720,13 @@ impl Module {
             let exported = export.subroutine();
             let mut called = false;
             for (dispatcher, ids) in &export.dispatchers {
+                // The module's own copy of the dispatcher, which other
+                // modules may share.
                 let Some(subroutine) = self
                     .subroutines
                     .iter_mut()
                     .find(|subroutine| subroutine.name == *dispatcher)
+                    .map(Arc::make_mut)
                 else {
                     continue;
                 };
@@ -760,7 +763,7 @@ impl Module {
             }
             for subroutine in std::iter::once(&exported).chain(&export.callees) {
                 if subroutines.insert(subroutine.name.clone()) {
-                    self.subroutines.push(subroutine.clone());
+                    self.subroutines.push(Arc::new(subroutine.clone()));
                 }
             }
             for local in &export.locals {

@@ -68,6 +68,9 @@ struct ScopeElaboration<'a> {
     /// The locals of the subroutines of the packages the scope uses (see
     /// `Self::lower_imported`), shared with the packages.
     imported_locals: Vec<Arc<LocalVariable>>,
+    /// The subroutines of the packages the scope uses that its code reaches
+    /// (see `Self::lower_imported`), shared with the packages.
+    imported_subroutines: Vec<Arc<Subroutine>>,
     subroutines: Vec<Subroutine>,
     comb_processes: Vec<CombProcess>,
     ff_processes: Vec<FfProcess>,
@@ -302,6 +305,7 @@ impl Module {
                 functions: HashMap::default(),
                 locals: Vec::new(),
                 imported_locals: Vec::new(),
+                imported_subroutines: Vec::new(),
                 subroutines: Vec::new(),
                 comb_processes: Vec::new(),
                 ff_processes: Vec::new(),
