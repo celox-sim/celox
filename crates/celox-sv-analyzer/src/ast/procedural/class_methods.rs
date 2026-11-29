@@ -30,18 +30,11 @@ pub(super) fn dispatch_body(
         vec![this.clone()],
     );
     let class_of = classes::object_call(system_functions::ObjectOp::ClassOf, vec![this]);
-    let method = dispatcher.strip_suffix("$virtual").unwrap_or(dispatcher);
-    let scope = tree
-        .root_unit()
-        .map_or_else(|_| "$unit".to_owned(), |unit| unit.name.spelling.clone());
     let unknown_class = Stmt::SystemTask {
         task: system_functions::SystemTask::Fatal,
         args: vec![
             SystemTaskArg::Expr(Expr::Literal("1".into())),
-            SystemTaskArg::Str(format!(
-                "virtual method `{method}`, as `{scope}` dispatches it, has no override \
-                 for an object of class %0d"
-            )),
+            SystemTaskArg::Str(unknown_class_message(tree, dispatcher)),
             SystemTaskArg::Expr(class_of.clone()),
         ],
         site: None,
@@ -62,6 +55,36 @@ pub(super) fn dispatch_body(
             then_body: vec![Stmt::Eval(null_dereference)],
             else_body: vec![unknown_class],
         }]),
+    }
+}
+
+/// The message of the error of dispatcher `dispatcher`, lowered in scope
+/// `tree`, for an object of a class it has no override for.
+fn unknown_class_message(tree: &AnalysisContext<'_>, dispatcher: &str) -> String {
+    let method = dispatcher.strip_suffix("$virtual").unwrap_or(dispatcher);
+    let scope = tree
+        .root_unit()
+        .map_or_else(|_| "$unit".to_owned(), |unit| unit.name.spelling.clone());
+    format!(
+        "virtual method `{method}`, as `{scope}` dispatches it, has no override \
+         for an object of class %0d"
+    )
+}
+
+/// `dispatcher`, which [`dispatch_body`] lowered in another scope, as scope
+/// `tree` dispatches: the error for an object of a class it has no
+/// override for names `tree`.
+pub(in crate::ast) fn dispatch_in(tree: &AnalysisContext<'_>, dispatcher: &mut Subroutine) {
+    let message = unknown_class_message(tree, &dispatcher.name);
+    if let Some(Stmt::Case {
+        default: Some(default),
+        ..
+    }) = dispatcher.body.first_mut()
+        && let [Stmt::If { else_body, .. }] = default.as_mut_slice()
+        && let [Stmt::SystemTask { args, .. }] = else_body.as_mut_slice()
+        && let Some(SystemTaskArg::Str(text)) = args.get_mut(1)
+    {
+        *text = message;
     }
 }
 
