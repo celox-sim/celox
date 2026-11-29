@@ -366,6 +366,7 @@ fn run_regalloc_in_place(
         func.verify_result()
             .map_err(|error| RegallocError::mir("input MIR verification", error))?;
     }
+    super::mir_opt::merge_guarded_updates(func);
     // Edge splitting can nearly double the block count. Classify the original
     // MIR so medium-size functions do not pay for global allocator trimming.
     let release_unused_pages =

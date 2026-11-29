@@ -20,6 +20,7 @@ mod bit_permutation;
 mod bitmap_worklist;
 mod boolean;
 mod branch_merge;
+pub(super) use branch_merge::merge_guarded_updates;
 mod circular_scan;
 mod constants;
 mod counted_loop;
