@@ -82,6 +82,14 @@ pub(super) fn import(symbols: &mut scope::ScopeSymbols, calls: &Subroutines) {
                 .map(|param| param.name.clone())
                 .collect(),
         );
+        Arc::make_mut(&mut symbols.subroutine_directions).insert(
+            subroutine.name.clone(),
+            subroutine
+                .params
+                .iter()
+                .map(|param| param.direction)
+                .collect(),
+        );
         if let Some(shapes) = calls.shapes.get(&subroutine.name) {
             symbols
                 .subroutine_shapes

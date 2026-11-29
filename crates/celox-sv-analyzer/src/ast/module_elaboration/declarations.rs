@@ -319,14 +319,13 @@ impl ScopeElaboration<'_> {
     ) -> Result<(), AnalyzerError> {
         // Instance connections may call subroutines, of the module or of the
         // packages it uses, with untyped assignment patterns.
-        let shapes;
-        (self.subroutine_params, shapes, self.subroutine_directions) =
-            procedural::subroutine_argument_names(
-                syntax_tree,
-                session,
-                &self.const_env,
-                &self.type_aliases,
-            )?;
+        let (params, shapes, own) = procedural::subroutine_argument_names(
+            syntax_tree,
+            session,
+            &self.const_env,
+            &self.type_aliases,
+        )?;
+        self.subroutine_params = params;
         self.subroutine_shapes = shapes
             .into_iter()
             .map(|(name, shapes)| (name, Arc::new(shapes)))
@@ -342,36 +341,27 @@ impl ScopeElaboration<'_> {
                 .or_insert_with(|| shapes.clone());
         }
         // The subroutines of the packages the module uses, by their qualified
-        // names and by the names its imports give them.
+        // names, as their declarations give them, and those that only their
+        // lowered bodies make, such as inline randomizations; their imports
+        // give them the names below.
+        #[cfg(debug_assertions)]
+        let declared = own.clone();
+        let mut directions = (*self.imported.subroutine_directions).clone();
+        directions.extend(own);
         for subroutine in &self.imported.subroutines {
-            self.subroutine_directions
-                .entry(subroutine.name.clone())
-                .or_insert_with(|| {
+            if !directions.contains_key(&subroutine.name) {
+                directions.insert(
+                    subroutine.name.clone(),
                     subroutine
                         .params
                         .iter()
                         .map(|param| param.direction)
-                        .collect()
-                });
-        }
-        // The subroutines of other instances that hierarchical names call.
-        for subroutine in &self.imported.hierarchical_subroutines {
-            self.subroutine_directions.insert(
-                subroutine.name.clone(),
-                subroutine
-                    .formals
-                    .iter()
-                    .map(|formal| formal.direction)
-                    .collect(),
-            );
-        }
-        for (name, target) in &self.imported.aliases {
-            if let Some(directions) = self.subroutine_directions.get(target).cloned() {
-                self.subroutine_directions
-                    .entry(name.clone())
-                    .or_insert(directions);
+                        .collect(),
+                );
             }
         }
+        #[cfg(debug_assertions)]
+        self.check_signature_directions(&declared, &directions);
         self.dpi_items =
             generate::items(syntax_tree, session, &self.const_env, &self.type_aliases)?;
         self.dpi_imports = dpi::imports(&self.dpi_items, syntax_tree, session, &self.type_aliases)?;
@@ -398,7 +388,7 @@ impl ScopeElaboration<'_> {
                     .map(|arg| arg.name().to_string())
                     .collect(),
             );
-            self.subroutine_directions.insert(
+            directions.insert(
                 import.name().to_string(),
                 import
                     .arguments()
@@ -407,10 +397,77 @@ impl ScopeElaboration<'_> {
                     .collect(),
             );
         }
+        // The symbols export these, the directions of the subroutines the
+        // scope declares and those of the packages it uses.
+        self.signature_directions = Arc::new(directions);
+        // The subroutines of other instances that hierarchical names call,
+        // and the names imports give package subroutines.
+        let mut calls: Option<lifetimes::Directions> = None;
+        for subroutine in &self.imported.hierarchical_subroutines {
+            calls
+                .get_or_insert_with(|| (*self.signature_directions).clone())
+                .insert(
+                    subroutine.name.clone(),
+                    subroutine
+                        .formals
+                        .iter()
+                        .map(|formal| formal.direction)
+                        .collect(),
+                );
+        }
+        for (name, target) in &self.imported.aliases {
+            let known = calls.as_ref().unwrap_or(&self.signature_directions);
+            if !known.contains_key(name)
+                && let Some(directions) = known.get(target).cloned()
+            {
+                calls
+                    .get_or_insert_with(|| (*self.signature_directions).clone())
+                    .insert(name.clone(), directions);
+            }
+        }
+        self.subroutine_directions = match calls {
+            Some(calls) => Arc::new(calls),
+            None => self.signature_directions.clone(),
+        };
         self.packed_dimensions.subroutine_param_shapes = Arc::new(self.subroutine_shapes.clone());
-        self.packed_dimensions.subroutine_directions = Arc::new(self.subroutine_directions.clone());
+        self.packed_dimensions.subroutine_directions = self.subroutine_directions.clone();
         self.packed_dimensions.subroutine_param_names = Arc::new(self.subroutine_params.clone());
         Ok(())
+    }
+
+    /// Check that the directions the symbols of the packages give are those
+    /// of the bodies they carry, from which the directions were taken
+    /// before declarations exported them: the scope binds the calls it bound
+    /// before as it did. The declarations also give the directions of the
+    /// subroutines whose bodies the scope does not carry.
+    #[cfg(debug_assertions)]
+    fn check_signature_directions(
+        &self,
+        own: &lifetimes::Directions,
+        directions: &lifetimes::Directions,
+    ) {
+        if self.imported.declarations_only {
+            return;
+        }
+        let differing = self
+            .imported
+            .subroutines
+            .iter()
+            .filter(|subroutine| !own.contains_key(&subroutine.name))
+            .filter(|subroutine| {
+                let from_body = subroutine
+                    .params
+                    .iter()
+                    .map(|param| param.direction)
+                    .collect::<Vec<_>>();
+                directions.get(&subroutine.name) != Some(&from_body)
+            })
+            .map(|subroutine| subroutine.name.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert!(
+            differing.is_empty(),
+            "argument directions of the declarations differ from those of the bodies: {differing:?}"
+        );
     }
 
     /// The values of the array parameters. Returns the processes that initialize

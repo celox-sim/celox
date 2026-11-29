@@ -1609,6 +1609,40 @@ mod tests {
     }
 
     #[test]
+    fn package_symbols_give_the_directions_of_the_declarations() {
+        // A scope binds the actuals of a call of a package subroutine by the
+        // directions of its formals (IEEE 1800-2023 13.5), which the
+        // package's declarations give whether or not its bodies are
+        // analyzed.
+        use crate::procedural::ParamDirection::{Inout, Input, Output, Ref};
+        let source = "package p;
+                task automatic t(input int a, output int b, inout int c, ref int d); endtask
+                function automatic void f(output int o, input int i); endfunction
+                class C; virtual function void m(output int o); endfunction endclass
+            endpackage";
+        let path = std::path::Path::new("directions.sv");
+        let tree = crate::source_tree::parse_source(source, path).expect("the source parses");
+        for declarations_only in [false, true] {
+            let packages = Packages::analyze_needed(
+                &[(&tree, path)],
+                &HashSet::from_iter(["p".to_owned()]),
+                &HashSet::default(),
+                crate::AnalysisOptions::default(),
+                declarations_only,
+            )
+            .expect("the package analyzes");
+            let symbols = &packages.get("p").expect("the package").symbols;
+            assert_eq!(symbols.subroutines.is_empty(), declarations_only);
+            let directions = &symbols.subroutine_directions;
+            assert_eq!(directions["p::t"], [Input, Output, Inout, Ref]);
+            assert_eq!(directions["p::f"], [Output, Input]);
+            // A method takes its object first.
+            assert_eq!(directions["p::C::m"], [Input, Output]);
+            assert_eq!(directions["p::C::m$virtual"], [Input, Output]);
+        }
+    }
+
+    #[test]
     fn plain_self_qualified_names_need_one_analysis() {
         // A package that qualifies its own items where nothing hides them is
         // analyzed once: `p::x` is `x` there (IEEE 1800-2023 26.3).
