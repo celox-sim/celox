@@ -144,6 +144,7 @@ impl Plan {
                 .then(profile::Counters::default),
             role: "scheduler".into(),
             block_roles: Vec::new(),
+            wait_bodies: Some(HashMap::default()),
             constant_block: None,
             constants: HashMap::default(),
             program,

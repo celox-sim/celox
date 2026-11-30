@@ -650,6 +650,7 @@ fn generate(
         profile: None,
         role: "testbench".into(),
         block_roles: Vec::new(),
+        wait_bodies: None,
     };
     let initialize = g.b.new_block();
     let start = g.b.new_block();
