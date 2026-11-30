@@ -828,3 +828,75 @@ fn flagged_sites_share_one_wait_scan() {
         "the wait scans do not grow with the sites"
     );
 }
+
+/// A scan of many waits is a callee of its own, compiled once for every
+/// place in the scheduler that scans them, instead of a copy at each.
+#[test]
+fn large_wait_scans_are_one_callee() {
+    let mut source = String::from(
+        "`timescale 1ns/1ns\nmodule Top;\n    bit clk = 0;\n    always #1 clk = !clk;\n    logic [7:0] r = 0;\n    initial forever begin @(posedge clk); r <= r + 1; end\n",
+    );
+    for index in 0..96 {
+        source += &format!(
+            "    bit w{index} = 0;\n    int n{index} = 0;\n    always #{} w{index} = !w{index};\n    initial forever begin @(posedge w{index}); n{index}++; end\n",
+            index + 2
+        );
+    }
+    source += "endmodule\n";
+    let options = crate::SimulatorOptions {
+        emit_triggers: true,
+        scheduler: crate::SchedulerMode::Compiled,
+        ..Default::default()
+    };
+    let (program, _) = crate::compile_sv_to_sir(
+        &[(source.as_str(), std::path::Path::new("scans.sv"))],
+        "Top",
+        &[],
+        &[],
+        false,
+        &Default::default(),
+        None,
+        None,
+        None,
+        None,
+        &[],
+        &options.optimize_options,
+    )
+    .unwrap();
+    let w0 = program.get_addr(&[], &["w0"]).unwrap();
+    let mut program = program.into_laid_out(false);
+    crate::scheduler::enable_native_services(&mut program);
+    let schema = program.runtime.runtime_schema.scheduler.clone().unwrap();
+    let plan = crate::scheduler::Plan::new(&program, &schema.slots, false).unwrap();
+    let mut callees = Vec::new();
+    let mut roles = Vec::new();
+    let generated = crate::scheduler::generate_unit(
+        &plan,
+        &program,
+        &schema.slots,
+        true,
+        &mut callees,
+        &mut roles,
+    );
+    let loads = |unit: &crate::scheduler::Unit| {
+        unit.blocks
+            .values()
+            .flat_map(|block| &block.instructions)
+            .filter(|instruction| {
+                matches!(instruction, SIRInstruction::Load(_, address, ..) if address.absolute_addr() == w0)
+            })
+            .count()
+    };
+    let scans: Vec<usize> = callees.iter().map(loads).filter(|&n| n > 0).collect();
+    // The eight full scans left the unit; what loads the signal there is the
+    // waiting kernel's own registration and the check after it runs.
+    assert_eq!(
+        loads(&generated.unit),
+        13,
+        "the scheduler scans the waits in callees"
+    );
+    assert!(
+        !scans.is_empty() && scans.len() <= 2,
+        "one callee per kind of scan: {scans:?}"
+    );
+}
