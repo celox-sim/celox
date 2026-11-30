@@ -3872,6 +3872,40 @@ pub fn plan_interfaces_of_first_modules(
     plan_interfaces_from_trees(&sources, bindings)
 }
 
+/// A class declared in an interface belongs to each instance (IEEE
+/// 1800-2023 25.3), which the shared class declaration cannot represent:
+/// its methods would read the members of one instance for every instance.
+/// Reject it in every elaboration, as [`InterfaceDecl::collect_item`] does
+/// for the interfaces a structural plan collects; without this check an
+/// interface with ports that no module port names escaped that rejection
+/// and its class silently read the first instance's members.
+fn reject_class_declared_in_interface(
+    unit: &native::Unit,
+    native: &native::Declarations,
+) -> Converted<()> {
+    for id in body_items(unit, native)? {
+        let item = native.body_item(id);
+        let native::BodyItemKind::Unconverted { category, .. } = &item.kind else {
+            continue;
+        };
+        if category != "class" {
+            continue;
+        }
+        if native.covergroups.iter().any(|covergroup| {
+            item.tokens.start <= covergroup.tokens.start && covergroup.tokens.end <= item.tokens.end
+        }) {
+            return Err(unsupported(
+                "covergroup embedded in a class declared in an interface (IEEE 1800-2023 19.4, 25.3)",
+            ));
+        }
+        return Err(unsupported(format!(
+            "task, class, or verification declaration in interface `{}`",
+            native_name(&unit.name)
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn plan_interfaces_from_trees(
     sources: &[(&str, &SyntaxTree)],
     bindings: &[(String, String, Vec<(String, String)>)],
@@ -3890,6 +3924,7 @@ pub(crate) fn plan_interfaces_from_trees(
             let name = native_name(&unit.name);
             match unit.kind {
                 native::UnitKind::Interface => {
+                    reject_class_declared_in_interface(unit, native)?;
                     if unit.ports.is_empty() {
                         contract_names.insert(name.clone());
                     }
