@@ -5,7 +5,7 @@
       __defProp(target, name, { get: all[name], enumerable: true });
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/errors.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/errors.js
   var ErrorHandler = class {
     constructor() {
       this.listeners = [];
@@ -39,12 +39,6 @@
   function onUnexpectedError(e) {
     if (!isCancellationError(e)) {
       errorHandler.onUnexpectedError(e);
-    }
-    return void 0;
-  }
-  function onUnexpectedExternalError(e) {
-    if (!isCancellationError(e)) {
-      errorHandler.onUnexpectedExternalError(e);
     }
     return void 0;
   }
@@ -102,7 +96,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/assert.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/assert.js
   function assertNever(value, message = "Unreachable") {
     throw new Error(message);
   }
@@ -131,7 +125,7 @@
     return true;
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/types.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/types.js
   function isString(str) {
     return typeof str === "string";
   }
@@ -139,7 +133,7 @@
     return !!obj && typeof obj[Symbol.iterator] === "function";
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/iterator.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/iterator.js
   var Iterable;
   (function(Iterable2) {
     function is(thing) {
@@ -311,7 +305,7 @@
     Iterable2.asyncToArrayFlat = asyncToArrayFlat;
   })(Iterable || (Iterable = {}));
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/lifecycle.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/lifecycle.js
   function setParentOfDisposable(child, parent) {
   }
   function dispose(arg) {
@@ -456,7 +450,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/linkedList.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/linkedList.js
   var Node = class _Node {
     static {
       this.Undefined = new _Node(void 0);
@@ -566,7 +560,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/nls.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/nls.js
   function getNLSMessages() {
     return globalThis._VSCODE_NLS_MESSAGES;
   }
@@ -613,7 +607,7 @@
     return message;
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/platform.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/platform.js
   var LANGUAGE_DEFAULT = "en";
   var _isWindows = false;
   var _isMacintosh = false;
@@ -621,12 +615,12 @@
   var _isChromeOS = false;
   var _isNative = false;
   var _isWeb = false;
-  var _isElectron = false;
   var _isIOS = false;
   var _isMobile = false;
   var _locale = void 0;
   var _language = LANGUAGE_DEFAULT;
   var _platformLocale = LANGUAGE_DEFAULT;
+  var _regionalLocale = LANGUAGE_DEFAULT;
   var _translationsConfigFile = void 0;
   var _userAgent = void 0;
   var $globalThis = globalThis;
@@ -643,7 +637,6 @@
     _isMacintosh = nodeProcess.platform === "darwin";
     _isLinux = nodeProcess.platform === "linux";
     _isLinux && !!nodeProcess.env["SNAP"] && !!nodeProcess.env["SNAP_REVISION"];
-    _isElectron = isElectronProcess;
     !!nodeProcess.env["CI"] || !!nodeProcess.env["BUILD_ARTIFACTSTAGINGDIRECTORY"] || !!nodeProcess.env["GITHUB_WORKSPACE"];
     _locale = LANGUAGE_DEFAULT;
     _language = LANGUAGE_DEFAULT;
@@ -653,6 +646,7 @@
         const nlsConfig = JSON.parse(rawNlsConfig);
         _locale = nlsConfig.userLocale;
         _platformLocale = nlsConfig.osLocale;
+        _regionalLocale = nlsConfig.regionalLocale ?? nlsConfig.osLocale;
         _language = nlsConfig.resolvedLanguage || LANGUAGE_DEFAULT;
         _translationsConfigFile = nlsConfig.languagePack?.translationsConfigFile;
       } catch (e) {
@@ -671,6 +665,7 @@
     _language = getNLSLanguage() || LANGUAGE_DEFAULT;
     _locale = navigator.language.toLowerCase();
     _platformLocale = _locale;
+    _regionalLocale = _locale;
   } else {
     console.error("Unable to resolve platform.");
   }
@@ -684,9 +679,6 @@
   }
   var isWindows = _isWindows;
   var isMacintosh = _isMacintosh;
-  var isNative = _isNative;
-  var isElectron = _isElectron;
-  var isWeb = _isWeb;
   var isWebWorker = _isWeb && typeof $globalThis.importScripts === "function";
   var webWorkerOrigin = isWebWorker ? $globalThis.origin : void 0;
   var userAgent = _userAgent;
@@ -723,9 +715,9 @@
   var isSafari = !!(!isChrome && (userAgent && userAgent.indexOf("Safari") >= 0));
   var isEdge = !!(userAgent && userAgent.indexOf("Edg/") >= 0);
   var isAndroid = !!(userAgent && userAgent.indexOf("Android") >= 0);
-  var hasElectronUserAgent = !!(userAgent && userAgent.indexOf("Electron") >= 0);
+  !!(userAgent && userAgent.indexOf("Electron") >= 0);
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/process.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/process.js
   var safeProcess;
   var vscodeGlobal = globalThis.vscode;
   if (typeof vscodeGlobal !== "undefined" && typeof vscodeGlobal.process !== "undefined") {
@@ -781,7 +773,7 @@
   var env = safeProcess.env;
   var platform = safeProcess.platform;
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/stopwatch.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/stopwatch.js
   var performanceNow = globalThis.performance.now.bind(globalThis.performance);
   var StopWatch = class _StopWatch {
     static create(highResolution) {
@@ -807,7 +799,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/event.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/event.js
   var _bufferLeakWarnCountThreshold = 100;
   var _bufferLeakWarnTimeThreshold = 6e4;
   function _isBufferLeakWarningEnabled() {
@@ -1425,14 +1417,14 @@
       this._options = options;
       if (this._options?.leakWarningThreshold) {
         this._leakWarningThreshold = this._options?.leakWarningThreshold ?? _globalLeakWarningThreshold;
-        this._leakWarningName = this._options?.leakWarningName ?? nextLeakageMonitorName();
+        this._leakWarningName = this._options?.leakWarningName;
         this._leakWarningErrorHandler = this._options?.onListenerError ?? onUnexpectedError;
       }
       this._perfMon = this._options?._profName ? new EventProfiling(this._options._profName) : void 0;
       this._deliveryQueue = this._options?.deliveryQueue;
     }
     _getLeakageMonitor() {
-      if (this._leakWarningThreshold === void 0 || this._leakWarningName === void 0 || this._leakWarningErrorHandler === void 0) {
+      if (this._leakWarningThreshold === void 0 || this._leakWarningErrorHandler === void 0) {
         return void 0;
       }
       return this._leakageMon ??= new LeakageMonitor(this._leakWarningErrorHandler, this._leakWarningThreshold, this._leakWarningName);
@@ -1480,7 +1472,7 @@
         let removeMonitor;
         if (this._leakWarningThreshold !== void 0 && this._size >= Math.ceil(this._leakWarningThreshold * 0.2)) {
           const leakageMon = this._getLeakageMonitor();
-          if (leakageMon) {
+          if (leakageMon && this._size + 1 >= leakageMon.threshold) {
             contained.stack = Stacktrace.create();
             removeMonitor = leakageMon.check(contained.stack, this._size + 1);
           }
@@ -1626,7 +1618,7 @@
     result.dispose();
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/cache.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/cache.js
   function identity(t) {
     return t;
   }
@@ -1652,7 +1644,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/lazy.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/lazy.js
   var LazyValueState;
   (function(LazyValueState2) {
     LazyValueState2[LazyValueState2["Uninitialized"] = 0] = "Uninitialized";
@@ -1696,7 +1688,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/strings.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/strings.js
   function escapeRegExpCharacters(value) {
     return value.replace(/[\\\{\}\*\+\?\|\^\$\.\[\]\(\)]/g, "\\$&");
   }
@@ -1921,7 +1913,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/worker/webWorker.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/worker/webWorker.js
   var DEFAULT_CHANNEL = "default";
   var INITIALIZE = "$initialize";
   var RequestMessage = class {
@@ -2203,7 +2195,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/worker/webWorkerBootstrap.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/worker/webWorkerBootstrap.js
   var initialized = false;
   function initialize(factory) {
     if (initialized) {
@@ -2217,7 +2209,7 @@
     return webWorkerServer;
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/diff/diffChange.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/diff/diffChange.js
   var DiffChange = class {
     /**
      * Constructs a new DiffChange with the given sequence information
@@ -2243,7 +2235,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/buffer.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/buffer.js
   var hasBuffer = typeof Buffer !== "undefined";
   new Lazy(() => new Uint8Array(256));
   var textDecoder;
@@ -2276,6 +2268,10 @@
   };
   var hexChars = "0123456789abcdef";
   function encodeHex({ buffer }) {
+    const toHex = buffer.toHex;
+    if (typeof toHex === "function") {
+      return toHex.call(buffer);
+    }
     let result = "";
     for (let i = 0; i < buffer.length; i++) {
       const byte = buffer[i];
@@ -2285,7 +2281,7 @@
     return result;
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/hash.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/hash.js
   function numberHash(val, initialHashVal) {
     return (initialHashVal << 5) - initialHashVal + val | 0;
   }
@@ -2475,7 +2471,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/diff/diff.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/diff/diff.js
   var StringDiffSequence = class {
     constructor(source) {
       this.source = source;
@@ -2489,8 +2485,66 @@
       return characters;
     }
   };
+  var CodePointDiffSequence = class {
+    constructor(source) {
+      let elementCount = 0;
+      for (let offset = 0; offset < source.length; ) {
+        const charCode = source.charCodeAt(offset);
+        offset += isHighSurrogate(charCode) && offset + 1 < source.length && isLowSurrogate(source.charCodeAt(offset + 1)) ? 2 : 1;
+        elementCount++;
+      }
+      this.elements = new Int32Array(elementCount);
+      this.offsets = new Int32Array(elementCount + 1);
+      let elementIndex = 0;
+      for (let offset = 0; offset < source.length; elementIndex++) {
+        this.offsets[elementIndex] = offset;
+        const charCode = source.charCodeAt(offset);
+        if (isHighSurrogate(charCode) && offset + 1 < source.length) {
+          const nextCharCode = source.charCodeAt(offset + 1);
+          if (isLowSurrogate(nextCharCode)) {
+            this.elements[elementIndex] = computeCodePoint(charCode, nextCharCode);
+            offset += 2;
+            continue;
+          }
+        }
+        this.elements[elementIndex] = charCode;
+        offset++;
+      }
+      this.offsets[elementCount] = source.length;
+    }
+    getElements() {
+      return this.elements;
+    }
+    getOffset(elementIndex) {
+      return this.offsets[elementIndex];
+    }
+  };
   function stringDiff(original, modified, pretty) {
-    return new LcsDiff(new StringDiffSequence(original), new StringDiffSequence(modified)).ComputeDiff(pretty).changes;
+    if (!containsSurrogatePair(original) && !containsSurrogatePair(modified)) {
+      return new LcsDiff(new StringDiffSequence(original), new StringDiffSequence(modified)).ComputeDiff(pretty).changes;
+    }
+    const originalSequence = new CodePointDiffSequence(original);
+    const modifiedSequence = new CodePointDiffSequence(modified);
+    return new LcsDiff(originalSequence, modifiedSequence).ComputeDiff(pretty).changes.map((change) => {
+      const originalStart = originalSequence.getOffset(change.originalStart);
+      const originalEnd = originalSequence.getOffset(change.originalStart + change.originalLength);
+      const modifiedStart = modifiedSequence.getOffset(change.modifiedStart);
+      const modifiedEnd = modifiedSequence.getOffset(change.modifiedStart + change.modifiedLength);
+      return {
+        originalStart,
+        originalLength: originalEnd - originalStart,
+        modifiedStart,
+        modifiedLength: modifiedEnd - modifiedStart
+      };
+    });
+  }
+  function containsSurrogatePair(value) {
+    for (let i = 0; i + 1 < value.length; i++) {
+      if (isHighSurrogate(value.charCodeAt(i)) && isLowSurrogate(value.charCodeAt(i + 1))) {
+        return true;
+      }
+    }
+    return false;
   }
   var Debug = class {
     static Assert(condition, message) {
@@ -3212,7 +3266,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/position.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/position.js
   var Position = class _Position {
     constructor(lineNumber, column) {
       this.lineNumber = lineNumber;
@@ -3341,7 +3395,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/range.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/range.js
   var Range = class _Range {
     constructor(startLineNumber, startColumn, endLineNumber, endColumn) {
       if (startLineNumber > endLineNumber || startLineNumber === endLineNumber && startColumn > endColumn) {
@@ -3730,7 +3784,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/uint.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/uint.js
   function toUint8(v) {
     if (v < 0) {
       return 0;
@@ -3750,7 +3804,7 @@
     return v | 0;
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/characterClassifier.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/characterClassifier.js
   var CharacterClassifier = class _CharacterClassifier {
     constructor(_defaultValue) {
       const defaultValue = toUint8(_defaultValue);
@@ -3784,7 +3838,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/languages/linkComputer.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/languages/linkComputer.js
   var Uint8Matrix = class {
     constructor(rows, cols, defaultValue) {
       const data = new Uint8Array(rows * cols);
@@ -4144,7 +4198,7 @@
     return LinkComputer.computeLinks(model);
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/languages/supports/inplaceReplaceSupport.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/languages/supports/inplaceReplaceSupport.js
   var BasicInplaceReplace = class _BasicInplaceReplace {
     constructor() {
       this._defaultValueSet = [
@@ -4225,7 +4279,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/cancellation.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/cancellation.js
   var shortcutEvent = Object.freeze(function(callback, context) {
     const handle = setTimeout(callback.bind(context), 0);
     return { dispose() {
@@ -4255,6 +4309,56 @@
       isCancellationRequested: true,
       onCancellationRequested: shortcutEvent
     });
+    function throwIfCanceled(token) {
+      if (token.isCancellationRequested) {
+        throw new CancellationError();
+      }
+    }
+    CancellationToken2.throwIfCanceled = throwIfCanceled;
+    function any(tokens, lifetime) {
+      if (tokens.some((token) => token.isCancellationRequested)) {
+        return CancellationToken2.Cancelled;
+      }
+      const active = [...new Set(tokens.filter((token) => token !== CancellationToken2.None))];
+      if (active.length < 2) {
+        return active[0] ?? CancellationToken2.None;
+      }
+      const source = new CancellationTokenSource();
+      lifetime.add(toDisposable(() => {
+        if (!source.token.isCancellationRequested) {
+          source.dispose();
+        }
+      }));
+      const listeners = lifetime.add(new DisposableStore());
+      for (const token of active) {
+        listeners.add(token.onCancellationRequested(() => {
+          listeners.dispose();
+          source.cancel();
+        }));
+      }
+      return source.token;
+    }
+    CancellationToken2.any = any;
+    function fromAbortSignal(signal, lifetime) {
+      if (signal.aborted) {
+        return CancellationToken2.Cancelled;
+      }
+      const token = lifetime.add(new MutableToken());
+      lifetime.add(Event.once(Event.fromDOMEventEmitter(signal, "abort"))(() => token.cancel()));
+      return token;
+    }
+    CancellationToken2.fromAbortSignal = fromAbortSignal;
+    CancellationToken2.toAbortSignal = (token, lifetime) => {
+      if (token === CancellationToken2.None) {
+        return new AbortController().signal;
+      }
+      if (token.isCancellationRequested) {
+        return AbortSignal.abort(new CancellationError());
+      }
+      const controller = new AbortController();
+      lifetime.add(token.onCancellationRequested(() => controller.abort(new CancellationError())));
+      return controller.signal;
+    };
   })(CancellationToken || (CancellationToken = {}));
   var MutableToken = class {
     constructor() {
@@ -4321,7 +4425,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/keyCodes.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/keyCodes.js
   var KeyCodeStrMap = class {
     constructor() {
       this._keyCodeToStr = [];
@@ -4658,7 +4762,7 @@
     return (firstPart | chordPart) >>> 0;
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/path.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/path.js
   var CHAR_UPPERCASE_A = 65;
   var CHAR_LOWERCASE_A = 97;
   var CHAR_UPPERCASE_Z = 90;
@@ -5753,7 +5857,7 @@
   var extname = platformIsWin32 ? win32.extname : posix.extname;
   var sep = platformIsWin32 ? win32.sep : posix.sep;
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/uri.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/uri.js
   var _schemePattern = /^\w[\w\d+.-]*$/;
   var _singleSlashStart = /^\//;
   var _doubleSlashStart = /^\/\//;
@@ -6235,13 +6339,13 @@
       if (idx !== -1) {
         const userinfo = authority.substr(0, idx);
         authority = authority.substr(idx + 1);
-        idx = userinfo.lastIndexOf(":");
+        idx = userinfo.indexOf(":");
         if (idx === -1) {
           res += encoder(userinfo, false, false);
         } else {
           res += encoder(userinfo.substr(0, idx), false, false);
           res += ":";
-          res += encoder(userinfo.substr(idx + 1), false, true);
+          res += encoder(userinfo.substr(idx + 1), false, false);
         }
         res += "@";
       }
@@ -6298,7 +6402,7 @@
     return str.replace(_rEncodedAsHex, (match) => decodeURIComponentGraceful(match));
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/selection.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/selection.js
   var Selection = class _Selection extends Range {
     constructor(selectionStartLineNumber, selectionStartColumn, positionLineNumber, positionColumn) {
       super(selectionStartLineNumber, selectionStartColumn, positionLineNumber, positionColumn);
@@ -6424,7 +6528,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/codiconsUtil.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/codiconsUtil.js
   var _codiconFontCharacters = /* @__PURE__ */ Object.create(null);
   function register(id, fontCharacter) {
     if (isString(fontCharacter)) {
@@ -6438,7 +6542,7 @@
     return { id };
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/codiconsLibrary.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/codiconsLibrary.js
   var codiconsLibrary = {
     add: register("add", 6e4),
     plus: register("plus", 6e4),
@@ -7201,10 +7305,12 @@
     layoutDensityCompact: register("layout-density-compact", 60660),
     layoutDensityDefault: register("layout-density-default", 60661),
     gripperCorner: register("gripper-corner", 60662),
-    meteredConnection: register("metered-connection", 60663)
+    meteredConnection: register("metered-connection", 60663),
+    reportQuestion: register("report-question", 60664),
+    trophy: register("trophy", 60665)
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/codicons.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/codicons.js
   var codiconsDerived = {
     dialogError: register("dialog-error", "error"),
     dialogWarning: register("dialog-warning", "warning"),
@@ -7236,14 +7342,16 @@
     lightbulbSparkleAutofix: register("lightbulb-sparkle-autofix", 60447),
     debugBreakpointPending: register("debug-breakpoint-pending", 60377),
     chatImport: register("chat-import", 60550),
-    chatExport: register("chat-export", 60551)
+    chatExport: register("chat-export", 60551),
+    compare: register("compare", 60666),
+    gitBranchCheckout: register("git-branch-checkout", 60667)
   };
   var Codicon = {
     ...codiconsLibrary,
     ...codiconsDerived
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/tokenizationRegistry.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/tokenizationRegistry.js
   var TokenizationRegistry = class {
     constructor() {
       this._tokenizationSupports = /* @__PURE__ */ new Map();
@@ -7360,7 +7468,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/languages.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/languages.js
   var Token = class {
     constructor(offset, type, language) {
       this.offset = offset;
@@ -7421,63 +7529,63 @@
     function toLabel(kind) {
       switch (kind) {
         case 0:
-          return localize(778, "Method");
+          return localize(785, "Method");
         case 1:
-          return localize(779, "Function");
+          return localize(786, "Function");
         case 2:
-          return localize(780, "Constructor");
+          return localize(787, "Constructor");
         case 3:
-          return localize(781, "Field");
+          return localize(788, "Field");
         case 4:
-          return localize(782, "Variable");
+          return localize(789, "Variable");
         case 5:
-          return localize(783, "Class");
+          return localize(790, "Class");
         case 6:
-          return localize(784, "Struct");
+          return localize(791, "Struct");
         case 7:
-          return localize(785, "Interface");
+          return localize(792, "Interface");
         case 8:
-          return localize(786, "Module");
+          return localize(793, "Module");
         case 9:
-          return localize(787, "Property");
+          return localize(794, "Property");
         case 10:
-          return localize(788, "Event");
+          return localize(795, "Event");
         case 11:
-          return localize(789, "Operator");
+          return localize(796, "Operator");
         case 12:
-          return localize(790, "Unit");
+          return localize(797, "Unit");
         case 13:
-          return localize(791, "Value");
+          return localize(798, "Value");
         case 14:
-          return localize(792, "Constant");
+          return localize(799, "Constant");
         case 15:
-          return localize(793, "Enum");
+          return localize(800, "Enum");
         case 16:
-          return localize(794, "Enum Member");
+          return localize(801, "Enum Member");
         case 17:
-          return localize(795, "Keyword");
+          return localize(802, "Keyword");
         case 18:
-          return localize(796, "Text");
+          return localize(803, "Text");
         case 19:
-          return localize(797, "Color");
+          return localize(804, "Color");
         case 20:
-          return localize(798, "File");
+          return localize(805, "File");
         case 21:
-          return localize(799, "Reference");
+          return localize(806, "Reference");
         case 22:
-          return localize(800, "Custom Color");
+          return localize(807, "Custom Color");
         case 23:
-          return localize(801, "Folder");
+          return localize(808, "Folder");
         case 24:
-          return localize(802, "Type Parameter");
+          return localize(809, "Type Parameter");
         case 25:
-          return localize(803, "User");
+          return localize(810, "User");
         case 26:
-          return localize(804, "Issue");
+          return localize(811, "Issue");
         case 27:
-          return localize(805, "Tool");
+          return localize(812, "Tool");
         case 28:
-          return localize(806, "Snippet");
+          return localize(813, "Snippet");
         default:
           return "";
       }
@@ -7685,107 +7793,107 @@
     [
       17
       /* SymbolKind.Array */
-    ]: localize(807, "array"),
+    ]: localize(814, "array"),
     [
       16
       /* SymbolKind.Boolean */
-    ]: localize(808, "boolean"),
+    ]: localize(815, "boolean"),
     [
       4
       /* SymbolKind.Class */
-    ]: localize(809, "class"),
+    ]: localize(816, "class"),
     [
       13
       /* SymbolKind.Constant */
-    ]: localize(810, "constant"),
+    ]: localize(817, "constant"),
     [
       8
       /* SymbolKind.Constructor */
-    ]: localize(811, "constructor"),
+    ]: localize(818, "constructor"),
     [
       9
       /* SymbolKind.Enum */
-    ]: localize(812, "enumeration"),
+    ]: localize(819, "enumeration"),
     [
       21
       /* SymbolKind.EnumMember */
-    ]: localize(813, "enumeration member"),
+    ]: localize(820, "enumeration member"),
     [
       23
       /* SymbolKind.Event */
-    ]: localize(814, "event"),
+    ]: localize(821, "event"),
     [
       7
       /* SymbolKind.Field */
-    ]: localize(815, "field"),
+    ]: localize(822, "field"),
     [
       0
       /* SymbolKind.File */
-    ]: localize(816, "file"),
+    ]: localize(823, "file"),
     [
       11
       /* SymbolKind.Function */
-    ]: localize(817, "function"),
+    ]: localize(824, "function"),
     [
       10
       /* SymbolKind.Interface */
-    ]: localize(818, "interface"),
+    ]: localize(825, "interface"),
     [
       19
       /* SymbolKind.Key */
-    ]: localize(819, "key"),
+    ]: localize(826, "key"),
     [
       5
       /* SymbolKind.Method */
-    ]: localize(820, "method"),
+    ]: localize(827, "method"),
     [
       1
       /* SymbolKind.Module */
-    ]: localize(821, "module"),
+    ]: localize(828, "module"),
     [
       2
       /* SymbolKind.Namespace */
-    ]: localize(822, "namespace"),
+    ]: localize(829, "namespace"),
     [
       20
       /* SymbolKind.Null */
-    ]: localize(823, "null"),
+    ]: localize(830, "null"),
     [
       15
       /* SymbolKind.Number */
-    ]: localize(824, "number"),
+    ]: localize(831, "number"),
     [
       18
       /* SymbolKind.Object */
-    ]: localize(825, "object"),
+    ]: localize(832, "object"),
     [
       24
       /* SymbolKind.Operator */
-    ]: localize(826, "operator"),
+    ]: localize(833, "operator"),
     [
       3
       /* SymbolKind.Package */
-    ]: localize(827, "package"),
+    ]: localize(834, "package"),
     [
       6
       /* SymbolKind.Property */
-    ]: localize(828, "property"),
+    ]: localize(835, "property"),
     [
       14
       /* SymbolKind.String */
-    ]: localize(829, "string"),
+    ]: localize(836, "string"),
     [
       22
       /* SymbolKind.Struct */
-    ]: localize(830, "struct"),
+    ]: localize(837, "struct"),
     [
       25
       /* SymbolKind.TypeParameter */
-    ]: localize(831, "type parameter"),
+    ]: localize(838, "type parameter"),
     [
       12
       /* SymbolKind.Variable */
-    ]: localize(832, "variable")
+    ]: localize(839, "variable")
   };
   var SymbolKinds;
   (function(SymbolKinds2) {
@@ -7966,6 +8074,18 @@
     }
     SymbolKinds2.toCompletionKind = toCompletionKind;
   })(SymbolKinds || (SymbolKinds = {}));
+  var StructuralDiffClassification;
+  (function(StructuralDiffClassification2) {
+    StructuralDiffClassification2[StructuralDiffClassification2["Declaration"] = 1] = "Declaration";
+    StructuralDiffClassification2[StructuralDiffClassification2["Header"] = 2] = "Header";
+    StructuralDiffClassification2[StructuralDiffClassification2["Implementation"] = 3] = "Implementation";
+    StructuralDiffClassification2[StructuralDiffClassification2["Dependency"] = 4] = "Dependency";
+    StructuralDiffClassification2[StructuralDiffClassification2["Other"] = 5] = "Other";
+  })(StructuralDiffClassification || (StructuralDiffClassification = {}));
+  var StructuralDiffTag;
+  (function(StructuralDiffTag2) {
+    StructuralDiffTag2[StructuralDiffTag2["Test"] = 1] = "Test";
+  })(StructuralDiffTag || (StructuralDiffTag = {}));
   var FoldingRangeKind = class _FoldingRangeKind {
     static {
       this.Comment = new _FoldingRangeKind("comment");
@@ -8027,7 +8147,7 @@
   })(InlayHintKind || (InlayHintKind = {}));
   var TokenizationRegistry2 = new TokenizationRegistry();
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/standalone/standaloneEnums.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/standalone/standaloneEnums.js
   var AccessibilitySupport;
   (function(AccessibilitySupport2) {
     AccessibilitySupport2[AccessibilitySupport2["Unknown"] = 0] = "Unknown";
@@ -8204,103 +8324,106 @@
     EditorOption2[EditorOption2["lineNumbersMinChars"] = 77] = "lineNumbersMinChars";
     EditorOption2[EditorOption2["linkedEditing"] = 78] = "linkedEditing";
     EditorOption2[EditorOption2["links"] = 79] = "links";
-    EditorOption2[EditorOption2["matchBrackets"] = 80] = "matchBrackets";
-    EditorOption2[EditorOption2["minimap"] = 81] = "minimap";
-    EditorOption2[EditorOption2["mouseStyle"] = 82] = "mouseStyle";
-    EditorOption2[EditorOption2["mouseWheelScrollSensitivity"] = 83] = "mouseWheelScrollSensitivity";
-    EditorOption2[EditorOption2["mouseWheelZoom"] = 84] = "mouseWheelZoom";
-    EditorOption2[EditorOption2["multiCursorMergeOverlapping"] = 85] = "multiCursorMergeOverlapping";
-    EditorOption2[EditorOption2["multiCursorModifier"] = 86] = "multiCursorModifier";
-    EditorOption2[EditorOption2["mouseMiddleClickAction"] = 87] = "mouseMiddleClickAction";
-    EditorOption2[EditorOption2["multiCursorPaste"] = 88] = "multiCursorPaste";
-    EditorOption2[EditorOption2["multiCursorLimit"] = 89] = "multiCursorLimit";
-    EditorOption2[EditorOption2["occurrencesHighlight"] = 90] = "occurrencesHighlight";
-    EditorOption2[EditorOption2["occurrencesHighlightDelay"] = 91] = "occurrencesHighlightDelay";
-    EditorOption2[EditorOption2["overtypeCursorStyle"] = 92] = "overtypeCursorStyle";
-    EditorOption2[EditorOption2["overtypeOnPaste"] = 93] = "overtypeOnPaste";
-    EditorOption2[EditorOption2["overviewRulerBorder"] = 94] = "overviewRulerBorder";
-    EditorOption2[EditorOption2["overviewRulerLanes"] = 95] = "overviewRulerLanes";
-    EditorOption2[EditorOption2["padding"] = 96] = "padding";
-    EditorOption2[EditorOption2["pasteAs"] = 97] = "pasteAs";
-    EditorOption2[EditorOption2["parameterHints"] = 98] = "parameterHints";
-    EditorOption2[EditorOption2["peekWidgetDefaultFocus"] = 99] = "peekWidgetDefaultFocus";
-    EditorOption2[EditorOption2["placeholder"] = 100] = "placeholder";
-    EditorOption2[EditorOption2["definitionLinkOpensInPeek"] = 101] = "definitionLinkOpensInPeek";
-    EditorOption2[EditorOption2["quickSuggestions"] = 102] = "quickSuggestions";
-    EditorOption2[EditorOption2["quickSuggestionsDelay"] = 103] = "quickSuggestionsDelay";
-    EditorOption2[EditorOption2["readOnly"] = 104] = "readOnly";
-    EditorOption2[EditorOption2["readOnlyMessage"] = 105] = "readOnlyMessage";
-    EditorOption2[EditorOption2["renameOnType"] = 106] = "renameOnType";
-    EditorOption2[EditorOption2["renderRichScreenReaderContent"] = 107] = "renderRichScreenReaderContent";
-    EditorOption2[EditorOption2["renderControlCharacters"] = 108] = "renderControlCharacters";
-    EditorOption2[EditorOption2["renderFinalNewline"] = 109] = "renderFinalNewline";
-    EditorOption2[EditorOption2["renderLineHighlight"] = 110] = "renderLineHighlight";
-    EditorOption2[EditorOption2["renderLineHighlightOnlyWhenFocus"] = 111] = "renderLineHighlightOnlyWhenFocus";
-    EditorOption2[EditorOption2["renderValidationDecorations"] = 112] = "renderValidationDecorations";
-    EditorOption2[EditorOption2["renderWhitespace"] = 113] = "renderWhitespace";
-    EditorOption2[EditorOption2["revealHorizontalRightPadding"] = 114] = "revealHorizontalRightPadding";
-    EditorOption2[EditorOption2["roundedSelection"] = 115] = "roundedSelection";
-    EditorOption2[EditorOption2["rulers"] = 116] = "rulers";
-    EditorOption2[EditorOption2["scrollbar"] = 117] = "scrollbar";
-    EditorOption2[EditorOption2["scrollBeyondLastColumn"] = 118] = "scrollBeyondLastColumn";
-    EditorOption2[EditorOption2["scrollBeyondLastLine"] = 119] = "scrollBeyondLastLine";
-    EditorOption2[EditorOption2["scrollPredominantAxis"] = 120] = "scrollPredominantAxis";
-    EditorOption2[EditorOption2["selectionClipboard"] = 121] = "selectionClipboard";
-    EditorOption2[EditorOption2["selectionHighlight"] = 122] = "selectionHighlight";
-    EditorOption2[EditorOption2["selectionHighlightMaxLength"] = 123] = "selectionHighlightMaxLength";
-    EditorOption2[EditorOption2["selectionHighlightMultiline"] = 124] = "selectionHighlightMultiline";
-    EditorOption2[EditorOption2["selectOnLineNumbers"] = 125] = "selectOnLineNumbers";
-    EditorOption2[EditorOption2["showFoldingControls"] = 126] = "showFoldingControls";
-    EditorOption2[EditorOption2["showUnused"] = 127] = "showUnused";
-    EditorOption2[EditorOption2["snippetSuggestions"] = 128] = "snippetSuggestions";
-    EditorOption2[EditorOption2["smartSelect"] = 129] = "smartSelect";
-    EditorOption2[EditorOption2["smoothScrolling"] = 130] = "smoothScrolling";
-    EditorOption2[EditorOption2["stickyScroll"] = 131] = "stickyScroll";
-    EditorOption2[EditorOption2["stickyTabStops"] = 132] = "stickyTabStops";
-    EditorOption2[EditorOption2["stopRenderingLineAfter"] = 133] = "stopRenderingLineAfter";
-    EditorOption2[EditorOption2["suggest"] = 134] = "suggest";
-    EditorOption2[EditorOption2["suggestFontSize"] = 135] = "suggestFontSize";
-    EditorOption2[EditorOption2["suggestLineHeight"] = 136] = "suggestLineHeight";
-    EditorOption2[EditorOption2["suggestOnTriggerCharacters"] = 137] = "suggestOnTriggerCharacters";
-    EditorOption2[EditorOption2["suggestSelection"] = 138] = "suggestSelection";
-    EditorOption2[EditorOption2["tabCompletion"] = 139] = "tabCompletion";
-    EditorOption2[EditorOption2["tabIndex"] = 140] = "tabIndex";
-    EditorOption2[EditorOption2["trimWhitespaceOnDelete"] = 141] = "trimWhitespaceOnDelete";
-    EditorOption2[EditorOption2["unicodeHighlighting"] = 142] = "unicodeHighlighting";
-    EditorOption2[EditorOption2["unusualLineTerminators"] = 143] = "unusualLineTerminators";
-    EditorOption2[EditorOption2["useShadowDOM"] = 144] = "useShadowDOM";
-    EditorOption2[EditorOption2["useTabStops"] = 145] = "useTabStops";
-    EditorOption2[EditorOption2["wordBreak"] = 146] = "wordBreak";
-    EditorOption2[EditorOption2["wordSegmenterLocales"] = 147] = "wordSegmenterLocales";
-    EditorOption2[EditorOption2["wordSeparators"] = 148] = "wordSeparators";
-    EditorOption2[EditorOption2["wordWrap"] = 149] = "wordWrap";
-    EditorOption2[EditorOption2["wordWrapBreakAfterCharacters"] = 150] = "wordWrapBreakAfterCharacters";
-    EditorOption2[EditorOption2["wordWrapBreakBeforeCharacters"] = 151] = "wordWrapBreakBeforeCharacters";
-    EditorOption2[EditorOption2["wordWrapColumn"] = 152] = "wordWrapColumn";
-    EditorOption2[EditorOption2["wordWrapOverride1"] = 153] = "wordWrapOverride1";
-    EditorOption2[EditorOption2["wordWrapOverride2"] = 154] = "wordWrapOverride2";
-    EditorOption2[EditorOption2["wrappingIndent"] = 155] = "wrappingIndent";
-    EditorOption2[EditorOption2["wrappingStrategy"] = 156] = "wrappingStrategy";
-    EditorOption2[EditorOption2["showDeprecated"] = 157] = "showDeprecated";
-    EditorOption2[EditorOption2["inertialScroll"] = 158] = "inertialScroll";
-    EditorOption2[EditorOption2["inlayHints"] = 159] = "inlayHints";
-    EditorOption2[EditorOption2["wrapOnEscapedLineFeeds"] = 160] = "wrapOnEscapedLineFeeds";
-    EditorOption2[EditorOption2["wordWrapIndicator"] = 161] = "wordWrapIndicator";
-    EditorOption2[EditorOption2["effectiveCursorStyle"] = 162] = "effectiveCursorStyle";
-    EditorOption2[EditorOption2["editorClassName"] = 163] = "editorClassName";
-    EditorOption2[EditorOption2["pixelRatio"] = 164] = "pixelRatio";
-    EditorOption2[EditorOption2["tabFocusMode"] = 165] = "tabFocusMode";
-    EditorOption2[EditorOption2["layoutInfo"] = 166] = "layoutInfo";
-    EditorOption2[EditorOption2["wrappingInfo"] = 167] = "wrappingInfo";
-    EditorOption2[EditorOption2["defaultColorDecorators"] = 168] = "defaultColorDecorators";
-    EditorOption2[EditorOption2["colorDecoratorsActivatedOn"] = 169] = "colorDecoratorsActivatedOn";
-    EditorOption2[EditorOption2["inlineCompletionsAccessibilityVerbose"] = 170] = "inlineCompletionsAccessibilityVerbose";
-    EditorOption2[EditorOption2["effectiveEditContext"] = 171] = "effectiveEditContext";
-    EditorOption2[EditorOption2["scrollOnMiddleClick"] = 172] = "scrollOnMiddleClick";
-    EditorOption2[EditorOption2["effectiveAllowVariableFonts"] = 173] = "effectiveAllowVariableFonts";
-    EditorOption2[EditorOption2["doubleClickSelectsBlock"] = 174] = "doubleClickSelectsBlock";
-    EditorOption2[EditorOption2["fullwidthCharacterWidth"] = 175] = "fullwidthCharacterWidth";
-    EditorOption2[EditorOption2["effectiveFullwidthCharacterWidth"] = 176] = "effectiveFullwidthCharacterWidth";
+    EditorOption2[EditorOption2["markdownImages"] = 80] = "markdownImages";
+    EditorOption2[EditorOption2["matchBrackets"] = 81] = "matchBrackets";
+    EditorOption2[EditorOption2["minimap"] = 82] = "minimap";
+    EditorOption2[EditorOption2["mouseStyle"] = 83] = "mouseStyle";
+    EditorOption2[EditorOption2["mouseWheelScrollSensitivity"] = 84] = "mouseWheelScrollSensitivity";
+    EditorOption2[EditorOption2["mouseWheelZoom"] = 85] = "mouseWheelZoom";
+    EditorOption2[EditorOption2["multiCursorMergeOverlapping"] = 86] = "multiCursorMergeOverlapping";
+    EditorOption2[EditorOption2["multiCursorModifier"] = 87] = "multiCursorModifier";
+    EditorOption2[EditorOption2["mouseMiddleClickAction"] = 88] = "mouseMiddleClickAction";
+    EditorOption2[EditorOption2["multiCursorPaste"] = 89] = "multiCursorPaste";
+    EditorOption2[EditorOption2["multiCursorLimit"] = 90] = "multiCursorLimit";
+    EditorOption2[EditorOption2["occurrencesHighlight"] = 91] = "occurrencesHighlight";
+    EditorOption2[EditorOption2["occurrencesHighlightDelay"] = 92] = "occurrencesHighlightDelay";
+    EditorOption2[EditorOption2["occurrencesHighlightFromAllProviders"] = 93] = "occurrencesHighlightFromAllProviders";
+    EditorOption2[EditorOption2["overtypeCursorStyle"] = 94] = "overtypeCursorStyle";
+    EditorOption2[EditorOption2["overtypeOnPaste"] = 95] = "overtypeOnPaste";
+    EditorOption2[EditorOption2["overviewRulerBorder"] = 96] = "overviewRulerBorder";
+    EditorOption2[EditorOption2["overviewRulerLanes"] = 97] = "overviewRulerLanes";
+    EditorOption2[EditorOption2["padding"] = 98] = "padding";
+    EditorOption2[EditorOption2["pasteAs"] = 99] = "pasteAs";
+    EditorOption2[EditorOption2["parameterHints"] = 100] = "parameterHints";
+    EditorOption2[EditorOption2["peekWidgetDefaultFocus"] = 101] = "peekWidgetDefaultFocus";
+    EditorOption2[EditorOption2["placeholder"] = 102] = "placeholder";
+    EditorOption2[EditorOption2["definitionLinkOpensInPeek"] = 103] = "definitionLinkOpensInPeek";
+    EditorOption2[EditorOption2["quickSuggestions"] = 104] = "quickSuggestions";
+    EditorOption2[EditorOption2["quickSuggestionsDelay"] = 105] = "quickSuggestionsDelay";
+    EditorOption2[EditorOption2["readOnly"] = 106] = "readOnly";
+    EditorOption2[EditorOption2["readOnlyMessage"] = 107] = "readOnlyMessage";
+    EditorOption2[EditorOption2["renameOnType"] = 108] = "renameOnType";
+    EditorOption2[EditorOption2["renderRichScreenReaderContent"] = 109] = "renderRichScreenReaderContent";
+    EditorOption2[EditorOption2["renderControlCharacters"] = 110] = "renderControlCharacters";
+    EditorOption2[EditorOption2["renderFinalNewline"] = 111] = "renderFinalNewline";
+    EditorOption2[EditorOption2["renderLineHighlight"] = 112] = "renderLineHighlight";
+    EditorOption2[EditorOption2["renderLineHighlightOnlyWhenFocus"] = 113] = "renderLineHighlightOnlyWhenFocus";
+    EditorOption2[EditorOption2["renderValidationDecorations"] = 114] = "renderValidationDecorations";
+    EditorOption2[EditorOption2["renderWhitespace"] = 115] = "renderWhitespace";
+    EditorOption2[EditorOption2["revealHorizontalRightPadding"] = 116] = "revealHorizontalRightPadding";
+    EditorOption2[EditorOption2["roundedSelection"] = 117] = "roundedSelection";
+    EditorOption2[EditorOption2["rulers"] = 118] = "rulers";
+    EditorOption2[EditorOption2["scrollbar"] = 119] = "scrollbar";
+    EditorOption2[EditorOption2["scrollBeyondLastColumn"] = 120] = "scrollBeyondLastColumn";
+    EditorOption2[EditorOption2["scrollBeyondLastLine"] = 121] = "scrollBeyondLastLine";
+    EditorOption2[EditorOption2["scrollPredominantAxis"] = 122] = "scrollPredominantAxis";
+    EditorOption2[EditorOption2["selectionClipboard"] = 123] = "selectionClipboard";
+    EditorOption2[EditorOption2["selectionHighlight"] = 124] = "selectionHighlight";
+    EditorOption2[EditorOption2["selectionHighlightMaxLength"] = 125] = "selectionHighlightMaxLength";
+    EditorOption2[EditorOption2["selectionHighlightMultiline"] = 126] = "selectionHighlightMultiline";
+    EditorOption2[EditorOption2["selectedTextMatchMode"] = 127] = "selectedTextMatchMode";
+    EditorOption2[EditorOption2["selectOnLineNumbers"] = 128] = "selectOnLineNumbers";
+    EditorOption2[EditorOption2["showFoldingControls"] = 129] = "showFoldingControls";
+    EditorOption2[EditorOption2["showUnused"] = 130] = "showUnused";
+    EditorOption2[EditorOption2["snippetSuggestions"] = 131] = "snippetSuggestions";
+    EditorOption2[EditorOption2["smartSelect"] = 132] = "smartSelect";
+    EditorOption2[EditorOption2["smoothScrolling"] = 133] = "smoothScrolling";
+    EditorOption2[EditorOption2["stickyScroll"] = 134] = "stickyScroll";
+    EditorOption2[EditorOption2["stickyTabStops"] = 135] = "stickyTabStops";
+    EditorOption2[EditorOption2["stopRenderingLineAfter"] = 136] = "stopRenderingLineAfter";
+    EditorOption2[EditorOption2["suggest"] = 137] = "suggest";
+    EditorOption2[EditorOption2["suggestFontSize"] = 138] = "suggestFontSize";
+    EditorOption2[EditorOption2["suggestLineHeight"] = 139] = "suggestLineHeight";
+    EditorOption2[EditorOption2["suggestOnTriggerCharacters"] = 140] = "suggestOnTriggerCharacters";
+    EditorOption2[EditorOption2["suggestSelection"] = 141] = "suggestSelection";
+    EditorOption2[EditorOption2["tabCompletion"] = 142] = "tabCompletion";
+    EditorOption2[EditorOption2["tabIndex"] = 143] = "tabIndex";
+    EditorOption2[EditorOption2["trimWhitespaceOnDelete"] = 144] = "trimWhitespaceOnDelete";
+    EditorOption2[EditorOption2["unicodeHighlighting"] = 145] = "unicodeHighlighting";
+    EditorOption2[EditorOption2["unusualLineTerminators"] = 146] = "unusualLineTerminators";
+    EditorOption2[EditorOption2["useShadowDOM"] = 147] = "useShadowDOM";
+    EditorOption2[EditorOption2["useTabStops"] = 148] = "useTabStops";
+    EditorOption2[EditorOption2["wordBreak"] = 149] = "wordBreak";
+    EditorOption2[EditorOption2["wordSegmenterLocales"] = 150] = "wordSegmenterLocales";
+    EditorOption2[EditorOption2["wordSeparators"] = 151] = "wordSeparators";
+    EditorOption2[EditorOption2["wordWrap"] = 152] = "wordWrap";
+    EditorOption2[EditorOption2["wordWrapBreakAfterCharacters"] = 153] = "wordWrapBreakAfterCharacters";
+    EditorOption2[EditorOption2["wordWrapBreakBeforeCharacters"] = 154] = "wordWrapBreakBeforeCharacters";
+    EditorOption2[EditorOption2["wordWrapColumn"] = 155] = "wordWrapColumn";
+    EditorOption2[EditorOption2["wordWrapOverride1"] = 156] = "wordWrapOverride1";
+    EditorOption2[EditorOption2["wordWrapOverride2"] = 157] = "wordWrapOverride2";
+    EditorOption2[EditorOption2["wrappingIndent"] = 158] = "wrappingIndent";
+    EditorOption2[EditorOption2["wrappingStrategy"] = 159] = "wrappingStrategy";
+    EditorOption2[EditorOption2["showDeprecated"] = 160] = "showDeprecated";
+    EditorOption2[EditorOption2["inertialScroll"] = 161] = "inertialScroll";
+    EditorOption2[EditorOption2["inlayHints"] = 162] = "inlayHints";
+    EditorOption2[EditorOption2["wrapOnEscapedLineFeeds"] = 163] = "wrapOnEscapedLineFeeds";
+    EditorOption2[EditorOption2["wordWrapIndicator"] = 164] = "wordWrapIndicator";
+    EditorOption2[EditorOption2["effectiveCursorStyle"] = 165] = "effectiveCursorStyle";
+    EditorOption2[EditorOption2["editorClassName"] = 166] = "editorClassName";
+    EditorOption2[EditorOption2["pixelRatio"] = 167] = "pixelRatio";
+    EditorOption2[EditorOption2["tabFocusMode"] = 168] = "tabFocusMode";
+    EditorOption2[EditorOption2["layoutInfo"] = 169] = "layoutInfo";
+    EditorOption2[EditorOption2["wrappingInfo"] = 170] = "wrappingInfo";
+    EditorOption2[EditorOption2["defaultColorDecorators"] = 171] = "defaultColorDecorators";
+    EditorOption2[EditorOption2["colorDecoratorsActivatedOn"] = 172] = "colorDecoratorsActivatedOn";
+    EditorOption2[EditorOption2["inlineCompletionsAccessibilityVerbose"] = 173] = "inlineCompletionsAccessibilityVerbose";
+    EditorOption2[EditorOption2["effectiveEditContext"] = 174] = "effectiveEditContext";
+    EditorOption2[EditorOption2["scrollOnMiddleClick"] = 175] = "scrollOnMiddleClick";
+    EditorOption2[EditorOption2["effectiveAllowVariableFonts"] = 176] = "effectiveAllowVariableFonts";
+    EditorOption2[EditorOption2["doubleClickSelectsBlock"] = 177] = "doubleClickSelectsBlock";
+    EditorOption2[EditorOption2["fullwidthCharacterWidth"] = 178] = "fullwidthCharacterWidth";
+    EditorOption2[EditorOption2["effectiveFullwidthCharacterWidth"] = 179] = "effectiveFullwidthCharacterWidth";
   })(EditorOption || (EditorOption = {}));
   var EndOfLinePreference;
   (function(EndOfLinePreference2) {
@@ -8684,7 +8807,7 @@
     WrappingIndent2[WrappingIndent2["DeepIndent"] = 3] = "DeepIndent";
   })(WrappingIndent || (WrappingIndent = {}));
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/services/editorBaseApi.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/services/editorBaseApi.js
   var KeyMod = class {
     static {
       this.CtrlCmd = 2048;
@@ -8723,7 +8846,7 @@
     };
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/map.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/map.js
   var _a;
   var _b;
   var _c;
@@ -8743,8 +8866,15 @@
     constructor(arg, toKey) {
       this[_a] = "ResourceMap";
       if (arg instanceof _ResourceMap) {
-        this.map = new Map(arg.map);
-        this.toKey = toKey ?? _ResourceMap.defaultToKey;
+        this.toKey = toKey ?? arg.toKey;
+        if (this.toKey === arg.toKey) {
+          this.map = new Map(arg.map);
+        } else {
+          this.map = /* @__PURE__ */ new Map();
+          for (const entry of arg.map.values()) {
+            this.set(entry.uri, entry.value);
+          }
+        }
       } else if (isEntries(arg)) {
         this.map = /* @__PURE__ */ new Map();
         this.toKey = toKey ?? _ResourceMap.defaultToKey;
@@ -9272,10 +9402,10 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/wordCharacterClassifier.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/wordCharacterClassifier.js
   var wordClassifierCache = new LRUCache(10);
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/model.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/model.js
   var OverviewRulerLane2;
   (function(OverviewRulerLane3) {
     OverviewRulerLane3[OverviewRulerLane3["Left"] = 1] = "Left";
@@ -9302,7 +9432,7 @@
     InjectedTextCursorStops3[InjectedTextCursorStops3["None"] = 3] = "None";
   })(InjectedTextCursorStops2 || (InjectedTextCursorStops2 = {}));
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/model/textModelSearch.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/model/textModelSearch.js
   function isMultilineRegexSource(searchString) {
     if (!searchString || searchString.length === 0) {
       return false;
@@ -9412,7 +9542,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/wordHelper.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/wordHelper.js
   var USUAL_WORD_SEPARATORS = "`~!@#$%^&*()-=+[{]}\\|;:'\",.<>/?";
   function createWordRegExp(allowInWords = "") {
     let source = "(-?\\d*\\.\\d\\w*)|([^";
@@ -9513,7 +9643,7 @@
     return null;
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/services/unicodeTextModelHighlighter.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/services/unicodeTextModelHighlighter.js
   var UnicodeTextModelHighlighter = class {
     static computeUnicodeHighlights(model, options, range) {
       const startLine = range ? range.startLineNumber : 1;
@@ -9689,7 +9819,7 @@
     return character === " " || character === "\n" || character === "	";
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/diff/linesDiffComputer.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/linesDiffComputer.js
   var LinesDiff = class {
     constructor(changes, moves, hitTimeout) {
       this.changes = changes;
@@ -9704,7 +9834,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/arrays.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/arrays.js
   function equals2(one, other, itemEquals = (a, b) => a === b) {
     if (one === other) {
       return true;
@@ -9830,7 +9960,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/ranges/offsetRange.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/ranges/offsetRange.js
   var OffsetRange = class _OffsetRange {
     static fromTo(start2, endExclusive) {
       return new _OffsetRange(start2, endExclusive);
@@ -10004,7 +10134,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/arraysFind.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/arraysFind.js
   function findLastMonotonous(array, predicate) {
     const idx = findLastIdxMonotonous(array, predicate);
     return idx === -1 ? void 0 : array[idx];
@@ -10068,7 +10198,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/ranges/lineRange.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/ranges/lineRange.js
   var LineRange = class _LineRange {
     static ofLength(startLineNumber, length) {
       return new _LineRange(startLineNumber, startLineNumber + length);
@@ -10345,7 +10475,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/text/textLength.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/text/textLength.js
   var TextLength = class _TextLength {
     static {
       this.zero = new _TextLength(0, 0);
@@ -10371,7 +10501,7 @@
           line++;
           column = 0;
         } else {
-          column++;
+          column += c.length;
         }
       }
       return new _TextLength(line, column);
@@ -10418,7 +10548,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/text/positionToOffsetImpl.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/text/positionToOffsetImpl.js
   var PositionOffsetTransformerBase = class {
     getOffsetRange(range) {
       return new OffsetRange(this.getOffset(range.getStartPosition()), this.getOffset(range.getEndPosition()));
@@ -10521,7 +10651,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/text/abstractText.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/text/abstractText.js
   var AbstractText = class {
     constructor() {
       this._transformer = void 0;
@@ -10600,7 +10730,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/edits/textEdit.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/edits/textEdit.js
   var TextEdit = class _TextEdit {
     static fromStringEdit(edit, initialState) {
       const edits = edit.replacements.map((e) => TextReplacement.fromStringReplacement(e, initialState));
@@ -10613,6 +10743,21 @@
     constructor(replacements) {
       this.replacements = replacements;
       assertFn(() => checkAdjacentItems(replacements, (a, b) => a.range.getEndPosition().isBeforeOrEqual(b.range.getStartPosition())));
+    }
+    /**
+     * Joins touching edits and removes empty edits.
+     */
+    normalize() {
+      const replacements = [];
+      for (const r of this.replacements) {
+        if (replacements.length > 0 && replacements[replacements.length - 1].range.getEndPosition().equals(r.range.getStartPosition())) {
+          const last = replacements[replacements.length - 1];
+          replacements[replacements.length - 1] = new TextReplacement(last.range.plusRange(r.range), last.text + r.text);
+        } else if (!r.isEmpty) {
+          replacements.push(r);
+        }
+      }
+      return new _TextEdit(replacements);
     }
     mapPosition(position) {
       let lineDelta = 0;
@@ -10843,7 +10988,7 @@
     return new Range(start2.lineNumber, start2.column, end.lineNumber, end.column);
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/diff/rangeMapping.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/rangeMapping.js
   var LineRangeMapping = class _LineRangeMapping {
     static inverse(mapping, originalLineCount, modifiedLineCount) {
       const result = [];
@@ -10941,6 +11086,16 @@
     return lineNumber >= 1 && lineNumber <= lines.length;
   }
   var DetailedLineRangeMapping = class _DetailedLineRangeMapping extends LineRangeMapping {
+    static toTextEdit(mapping, modified) {
+      const replacements = [];
+      for (const m of mapping) {
+        for (const r of m.innerChanges ?? []) {
+          const replacement = r.toTextEdit(modified);
+          replacements.push(replacement);
+        }
+      }
+      return new TextEdit(replacements);
+    }
     static fromRangeMappings(rangeMappings) {
       const originalRange = LineRange.join(rangeMappings.map((r) => LineRange.fromRangeInclusive(r.originalRange)));
       const modifiedRange = LineRange.join(rangeMappings.map((r) => LineRange.fromRangeInclusive(r.modifiedRange)));
@@ -11025,7 +11180,7 @@
     return new DetailedLineRangeMapping(originalLineRange, modifiedLineRange, [rangeMapping]);
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/diff/legacyLinesDiffComputer.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/legacyLinesDiffComputer.js
   var MINIMUM_MATCHING_CHARACTER_LENGTH = 3;
   var LegacyLinesDiffComputer = class {
     computeDiff(originalLines, modifiedLines, options) {
@@ -11444,7 +11599,7 @@
     };
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/algorithms/diffAlgorithm.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/algorithms/diffAlgorithm.js
   var DiffAlgorithmResult = class _DiffAlgorithmResult {
     static trivial(seq1, seq2) {
       return new _DiffAlgorithmResult([new SequenceDiff(OffsetRange.ofLength(seq1.length), OffsetRange.ofLength(seq2.length))], false);
@@ -11576,7 +11731,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/utils.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/utils.js
   var Array2D = class {
     constructor(width, height) {
       this.width = width;
@@ -11636,7 +11791,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/algorithms/dynamicProgrammingDiffing.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/algorithms/dynamicProgrammingDiffing.js
   var DynamicProgrammingDiffing = class {
     compute(sequence1, sequence2, timeout = InfiniteTimeout.instance, equalityScore) {
       if (sequence1.length === 0 || sequence2.length === 0) {
@@ -11712,7 +11867,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/algorithms/myersDiffAlgorithm.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/algorithms/myersDiffAlgorithm.js
   var MyersDiffAlgorithm = class {
     compute(seq1, seq2, timeout = InfiniteTimeout.instance) {
       if (seq1.length === 0 || seq2.length === 0) {
@@ -11841,7 +11996,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/linesSliceCharSequence.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/linesSliceCharSequence.js
   var LinesSliceCharSequence = class {
     constructor(lines, range, considerWhitespaceChanges) {
       this.lines = lines;
@@ -12044,7 +12199,7 @@
     }
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/computeMovedLines.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/computeMovedLines.js
   function computeMovedLines(changes, originalLines, modifiedLines, hashedOriginalLines, hashedModifiedLines, timeout) {
     let { moves, excludedChanges } = computeMovesFromSimpleDeletionsToSimpleInsertions(changes, originalLines, modifiedLines, timeout);
     if (!timeout.isValid()) {
@@ -12170,7 +12325,7 @@
       for (extendToTop = 0; extendToTop < linesAbove; extendToTop++) {
         const origLine = move.original.startLineNumber - extendToTop - 1;
         const modLine = move.modified.startLineNumber - extendToTop - 1;
-        if (origLine > originalLines.length || modLine > modifiedLines.length) {
+        if (origLine < 1 || modLine < 1) {
           break;
         }
         if (modifiedSet.contains(modLine) || originalSet.contains(origLine)) {
@@ -12270,7 +12425,7 @@
     return moves;
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/heuristicSequenceOptimizations.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/heuristicSequenceOptimizations.js
   function optimizeSequenceDiffs(sequence1, sequence2, sequenceDiffs) {
     let result = sequenceDiffs;
     result = joinSequenceDiffsByShifting(sequence1, sequence2, result);
@@ -12578,7 +12733,7 @@
     return newDiffs;
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/lineSequence.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/lineSequence.js
   var LineSequence2 = class {
     constructor(trimmedHash, lines) {
       this.trimmedHash = trimmedHash;
@@ -12610,21 +12765,24 @@
     return i;
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js
   var DefaultLinesDiffComputer = class {
     constructor() {
       this.dynamicProgrammingDiffing = new DynamicProgrammingDiffing();
       this.myersDiffingAlgorithm = new MyersDiffAlgorithm();
     }
     computeDiff(originalLines, modifiedLines, options) {
+      return this._computeDiff(originalLines, modifiedLines, options);
+    }
+    _computeDiff(originalLines, modifiedLines, options, rawChanges) {
       if (originalLines.length <= 1 && equals2(originalLines, modifiedLines, (a, b) => a === b)) {
         return new LinesDiff([], [], false);
       }
       if (originalLines.length === 1 && originalLines[0].length === 0 || modifiedLines.length === 1 && modifiedLines[0].length === 0) {
+        const rangeMapping = new RangeMapping(new Range(1, 1, originalLines.length, originalLines[originalLines.length - 1].length + 1), new Range(1, 1, modifiedLines.length, modifiedLines[modifiedLines.length - 1].length + 1));
+        rawChanges?.push(rangeMapping);
         return new LinesDiff([
-          new DetailedLineRangeMapping(new LineRange(1, originalLines.length + 1), new LineRange(1, modifiedLines.length + 1), [
-            new RangeMapping(new Range(1, 1, originalLines.length, originalLines[originalLines.length - 1].length + 1), new Range(1, 1, modifiedLines.length, modifiedLines[modifiedLines.length - 1].length + 1))
-          ])
+          new DetailedLineRangeMapping(new LineRange(1, originalLines.length + 1), new LineRange(1, modifiedLines.length + 1), [rangeMapping])
         ], [], false);
       }
       const timeout = options.maxComputationTimeMs === 0 ? InfiniteTimeout.instance : new DateTimeout(options.maxComputationTimeMs);
@@ -12661,7 +12819,7 @@
           const seq1Offset = seq1LastStart + i;
           const seq2Offset = seq2LastStart + i;
           if (originalLines[seq1Offset] !== modifiedLines[seq2Offset]) {
-            const characterDiffs = this.refineDiff(originalLines, modifiedLines, new SequenceDiff(new OffsetRange(seq1Offset, seq1Offset + 1), new OffsetRange(seq2Offset, seq2Offset + 1)), timeout, considerWhitespaceChanges, options);
+            const characterDiffs = this.refineDiff(originalLines, modifiedLines, new SequenceDiff(new OffsetRange(seq1Offset, seq1Offset + 1), new OffsetRange(seq2Offset, seq2Offset + 1)), timeout, considerWhitespaceChanges, options, rawChanges);
             for (const a of characterDiffs.mappings) {
               alignments.push(a);
             }
@@ -12679,7 +12837,7 @@
         scanForWhitespaceChanges(equalLinesCount);
         seq1LastStart = diff.seq1Range.endExclusive;
         seq2LastStart = diff.seq2Range.endExclusive;
-        const characterDiffs = this.refineDiff(originalLines, modifiedLines, diff, timeout, considerWhitespaceChanges, options);
+        const characterDiffs = this.refineDiff(originalLines, modifiedLines, diff, timeout, considerWhitespaceChanges, options, rawChanges);
         if (characterDiffs.hitTimeout) {
           hitTimeout = true;
         }
@@ -12742,12 +12900,21 @@
       });
       return movesWithDiffs;
     }
-    refineDiff(originalLines, modifiedLines, diff, timeout, considerWhitespaceChanges, options) {
+    refineDiff(originalLines, modifiedLines, diff, timeout, considerWhitespaceChanges, options, rawChanges) {
       const lineRangeMapping = toLineRangeMapping(diff);
       const rangeMapping = lineRangeMapping.toRangeMapping2(originalLines, modifiedLines);
       const slice1 = new LinesSliceCharSequence(originalLines, rangeMapping.originalRange, considerWhitespaceChanges);
       const slice2 = new LinesSliceCharSequence(modifiedLines, rangeMapping.modifiedRange, considerWhitespaceChanges);
-      const diffResult = slice1.length + slice2.length < 500 ? this.dynamicProgrammingDiffing.compute(slice1, slice2, timeout) : this.myersDiffingAlgorithm.compute(slice1, slice2, timeout);
+      const useDynamicProgramming = slice1.length + slice2.length < 500;
+      const diffResult = useDynamicProgramming ? this.dynamicProgrammingDiffing.compute(slice1, slice2, timeout) : this.myersDiffingAlgorithm.compute(slice1, slice2, timeout);
+      let hitTimeout = diffResult.hitTimeout;
+      if (rawChanges) {
+        const rawResult = useDynamicProgramming && !hitTimeout ? this.myersDiffingAlgorithm.compute(slice1, slice2, timeout) : diffResult;
+        hitTimeout ||= rawResult.hitTimeout;
+        for (const change of rawResult.diffs) {
+          rawChanges.push(new RangeMapping(slice1.translateRange(change.seq1Range), slice2.translateRange(change.seq2Range)));
+        }
+      }
       let diffs = diffResult.diffs;
       diffs = optimizeSequenceDiffs(slice1, slice2, diffs);
       diffs = extendDiffsToEntireWordIfAppropriate(slice1, slice2, diffs, (seq, idx) => seq.findWordContaining(idx));
@@ -12759,7 +12926,7 @@
       const result = diffs.map((d) => new RangeMapping(slice1.translateRange(d.seq1Range), slice2.translateRange(d.seq2Range)));
       return {
         mappings: result,
-        hitTimeout: diffResult.hitTimeout
+        hitTimeout
       };
     }
   };
@@ -12767,221 +12934,7 @@
     return new LineRangeMapping(new LineRange(sequenceDiff.seq1Range.start + 1, sequenceDiff.seq1Range.endExclusive + 1), new LineRange(sequenceDiff.seq2Range.start + 1, sequenceDiff.seq2Range.endExclusive + 1));
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/network.js
-  var Schemas;
-  (function(Schemas2) {
-    Schemas2.inMemory = "inmemory";
-    Schemas2.vscode = "vscode";
-    Schemas2.internal = "private";
-    Schemas2.walkThrough = "walkThrough";
-    Schemas2.walkThroughSnippet = "walkThroughSnippet";
-    Schemas2.vscodeOnboardingSample = "vscode-onboarding-sample";
-    Schemas2.http = "http";
-    Schemas2.https = "https";
-    Schemas2.file = "file";
-    Schemas2.mailto = "mailto";
-    Schemas2.untitled = "untitled";
-    Schemas2.data = "data";
-    Schemas2.command = "command";
-    Schemas2.vscodeRemote = "vscode-remote";
-    Schemas2.vscodeRemoteResource = "vscode-remote-resource";
-    Schemas2.vscodeManagedRemoteResource = "vscode-managed-remote-resource";
-    Schemas2.vscodeUserData = "vscode-userdata";
-    Schemas2.vscodeCustomEditor = "vscode-custom-editor";
-    Schemas2.vscodeNotebookCell = "vscode-notebook-cell";
-    Schemas2.vscodeNotebookCellMetadata = "vscode-notebook-cell-metadata";
-    Schemas2.vscodeNotebookCellMetadataDiff = "vscode-notebook-cell-metadata-diff";
-    Schemas2.vscodeNotebookCellOutput = "vscode-notebook-cell-output";
-    Schemas2.vscodeNotebookCellOutputDiff = "vscode-notebook-cell-output-diff";
-    Schemas2.vscodeNotebookMetadata = "vscode-notebook-metadata";
-    Schemas2.vscodeInteractiveInput = "vscode-interactive-input";
-    Schemas2.vscodeSettings = "vscode-settings";
-    Schemas2.vscodeWorkspaceTrust = "vscode-workspace-trust";
-    Schemas2.vscodeTerminal = "vscode-terminal";
-    Schemas2.vscodeImageCarousel = "vscode-image-carousel";
-    Schemas2.vscodeChatCodeBlock = "vscode-chat-code-block";
-    Schemas2.vscodeChatCodeCompareBlock = "vscode-chat-code-compare-block";
-    Schemas2.vscodeChatEditor = "vscode-chat-editor";
-    Schemas2.vscodeChatInput = "chatSessionInput";
-    Schemas2.sessionsChatInput = "sessions-chat";
-    Schemas2.vscodeLocalChatSession = "vscode-chat-session";
-    Schemas2.vscodeChatResponseResource = "vscode-chat-response-resource";
-    Schemas2.agentHostTerminal = "agenthost-terminal";
-    Schemas2.vscodeChatTerminalOutput = "vscode-chat-terminal-output";
-    Schemas2.webviewPanel = "webview-panel";
-    Schemas2.vscodeWebview = "vscode-webview";
-    Schemas2.vscodeBrowser = "vscode-browser";
-    Schemas2.extension = "extension";
-    Schemas2.vscodeFileResource = "vscode-file";
-    Schemas2.tmp = "tmp";
-    Schemas2.vsls = "vsls";
-    Schemas2.vscodeSourceControl = "vscode-scm";
-    Schemas2.commentsInput = "comment";
-    Schemas2.codeSetting = "code-setting";
-    Schemas2.outputChannel = "output";
-    Schemas2.accessibleView = "accessible-view";
-    Schemas2.chatEditingSnapshotScheme = "chat-editing-snapshot-text-model";
-    Schemas2.chatEditingModel = "chat-editing-text-model";
-    Schemas2.copilotPr = "copilot-pr";
-  })(Schemas || (Schemas = {}));
-  var connectionTokenQueryName = "tkn";
-  var RemoteAuthoritiesImpl = class {
-    constructor() {
-      this._hosts = /* @__PURE__ */ Object.create(null);
-      this._ports = /* @__PURE__ */ Object.create(null);
-      this._connectionTokens = /* @__PURE__ */ Object.create(null);
-      this._preferredWebSchema = "http";
-      this._delegate = null;
-      this._serverRootPath = "/";
-    }
-    setPreferredWebSchema(schema) {
-      this._preferredWebSchema = schema;
-    }
-    get _remoteResourcesPath() {
-      return posix.join(this._serverRootPath, Schemas.vscodeRemoteResource);
-    }
-    rewrite(uri) {
-      if (this._delegate) {
-        try {
-          return this._delegate(uri);
-        } catch (err) {
-          onUnexpectedExternalError(err);
-          return uri;
-        }
-      }
-      const authority = uri.authority;
-      let host = this._hosts[authority];
-      if (host && host.indexOf(":") !== -1 && host.indexOf("[") === -1) {
-        host = `[${host}]`;
-      }
-      const port = this._ports[authority];
-      const connectionToken = this._connectionTokens[authority];
-      let query = `path=${encodeURIComponent(uri.path)}`;
-      if (typeof connectionToken === "string") {
-        query += `&${connectionTokenQueryName}=${encodeURIComponent(connectionToken)}`;
-      }
-      return URI.from({
-        scheme: isWeb ? this._preferredWebSchema : Schemas.vscodeRemoteResource,
-        authority: `${host}:${port}`,
-        path: this._remoteResourcesPath,
-        query
-      });
-    }
-  };
-  var RemoteAuthorities = new RemoteAuthoritiesImpl();
-  var nodeModulesPath = "vs/../../node_modules";
-  var nodeModulesAsarPath = "vs/../../node_modules.asar";
-  var VSCODE_AUTHORITY = "vscode-app";
-  var FileAccessImpl = class _FileAccessImpl {
-    static {
-      this.FALLBACK_AUTHORITY = VSCODE_AUTHORITY;
-    }
-    /**
-     * Returns a URI to use in contexts where the browser is responsible
-     * for loading (e.g. fetch()) or when used within the DOM.
-     *
-     * **Note:** use `dom.ts#asCSSUrl` whenever the URL is to be used in CSS context.
-     */
-    asBrowserUri(resourcePath) {
-      const uri = this.toUri(resourcePath);
-      return this.uriToBrowserUri(uri);
-    }
-    /**
-     * Returns a URI to use in contexts where the browser is responsible
-     * for loading (e.g. fetch()) or when used within the DOM.
-     *
-     * **Note:** use `dom.ts#asCSSUrl` whenever the URL is to be used in CSS context.
-     */
-    uriToBrowserUri(uri) {
-      if (uri.scheme === Schemas.vscodeRemote) {
-        return RemoteAuthorities.rewrite(uri);
-      }
-      if (
-        // ...only ever for `file` resources
-        uri.scheme === Schemas.file && // ...and we run in native environments
-        (isNative || // ...or web worker extensions on desktop
-        webWorkerOrigin === `${Schemas.vscodeFileResource}://${_FileAccessImpl.FALLBACK_AUTHORITY}`)
-      ) {
-        return uri.with({
-          scheme: Schemas.vscodeFileResource,
-          // We need to provide an authority here so that it can serve
-          // as origin for network and loading matters in chromium.
-          // If the URI is not coming with an authority already, we
-          // add our own
-          authority: uri.authority || _FileAccessImpl.FALLBACK_AUTHORITY,
-          query: null,
-          fragment: null
-        });
-      }
-      return uri;
-    }
-    toUri(uriOrModule) {
-      if (URI.isUri(uriOrModule)) {
-        return uriOrModule;
-      }
-      if (globalThis._VSCODE_FILE_ROOT) {
-        const rootUriOrPath = globalThis._VSCODE_FILE_ROOT;
-        if (/^\w[\w\d+.-]*:\/\//.test(rootUriOrPath)) {
-          return URI.joinPath(URI.parse(rootUriOrPath, true), uriOrModule);
-        }
-        const modulePath = join(rootUriOrPath, uriOrModule);
-        return URI.file(modulePath);
-      }
-      throw new Error("Cannot determine URI for module id!");
-    }
-  };
-  var FileAccess = new FileAccessImpl();
-  var COI;
-  (function(COI2) {
-    const coiHeaders = /* @__PURE__ */ new Map([
-      ["1", { "Cross-Origin-Opener-Policy": "same-origin" }],
-      ["2", { "Cross-Origin-Embedder-Policy": "require-corp" }],
-      ["3", { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" }]
-    ]);
-    COI2.CoopAndCoep = Object.freeze(coiHeaders.get("3"));
-    const coiSearchParamName = "vscode-coi";
-    function getHeadersFromQuery(url) {
-      let params;
-      if (typeof url === "string") {
-        params = new URL(url).searchParams;
-      } else if (url instanceof URL) {
-        params = url.searchParams;
-      } else if (URI.isUri(url)) {
-        params = new URL(url.toString(true)).searchParams;
-      }
-      const value = params?.get(coiSearchParamName);
-      if (!value) {
-        return void 0;
-      }
-      return coiHeaders.get(value);
-    }
-    COI2.getHeadersFromQuery = getHeadersFromQuery;
-    function addSearchParam(urlOrSearch, coop, coep) {
-      if (!globalThis.crossOriginIsolated) {
-        return;
-      }
-      const value = coop && coep ? "3" : coep ? "2" : "1";
-      if (urlOrSearch instanceof URLSearchParams) {
-        urlOrSearch.set(coiSearchParamName, value);
-      } else {
-        urlOrSearch[coiSearchParamName] = value;
-      }
-    }
-    COI2.addSearchParam = addSearchParam;
-  })(COI || (COI = {}));
-
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/amdX.js
-  function resolveAmdNodeModulePath(nodeModuleName, pathInsideNodeModule) {
-    const product = globalThis._VSCODE_PRODUCT_JSON;
-    const isBuilt = Boolean((product ?? globalThis.vscode?.context?.configuration()?.product)?.commit);
-    const useASAR = isBuilt && (isElectron || isWebWorker && hasElectronUserAgent);
-    const nodeModulePath = `${nodeModuleName}/${pathInsideNodeModule}`;
-    const actualNodeModulesPath = useASAR ? nodeModulesAsarPath : nodeModulesPath;
-    const resourcePath = `${actualNodeModulesPath}/${nodeModulePath}`;
-    return FileAccess.asBrowserUri(resourcePath).toString(true);
-  }
-
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/edits/edit.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/edits/edit.js
   var BaseEdit = class {
     constructor(replacements) {
       this.replacements = replacements;
@@ -13170,7 +13123,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/edits/stringEdit.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/edits/stringEdit.js
   var BaseStringEdit = class extends BaseEdit {
     apply(base) {
       const resultText = [];
@@ -13285,7 +13238,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/core/text/positionToOffset.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/core/text/positionToOffset.js
   _setPositionOffsetTransformerDependencies({
     StringEdit,
     StringReplacement,
@@ -13294,36 +13247,2118 @@
     TextLength
   });
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/diff/externalLinesDiffComputer.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/external/@vscode/diff/dist/defaultLinesDiffComputer.js
+  var OffsetRange2 = class _OffsetRange {
+    start;
+    endExclusive;
+    static ofLength(length) {
+      return new _OffsetRange(0, length);
+    }
+    static ofStartAndLength(start2, length) {
+      return new _OffsetRange(start2, start2 + length);
+    }
+    constructor(start2, endExclusive) {
+      this.start = start2;
+      this.endExclusive = endExclusive;
+      if (start2 > endExclusive) {
+        throw new Error(`Invalid range: [${start2}, ${endExclusive})`);
+      }
+    }
+    get isEmpty() {
+      return this.start === this.endExclusive;
+    }
+    get length() {
+      return this.endExclusive - this.start;
+    }
+    delta(offset) {
+      return new _OffsetRange(this.start + offset, this.endExclusive + offset);
+    }
+    deltaStart(offset) {
+      return new _OffsetRange(this.start + offset, this.endExclusive);
+    }
+    deltaEnd(offset) {
+      return new _OffsetRange(this.start, this.endExclusive + offset);
+    }
+    equals(other) {
+      return this.start === other.start && this.endExclusive === other.endExclusive;
+    }
+    containsRange(other) {
+      return this.start <= other.start && other.endExclusive <= this.endExclusive;
+    }
+    contains(offset) {
+      return this.start <= offset && offset < this.endExclusive;
+    }
+    join(other) {
+      return new _OffsetRange(Math.min(this.start, other.start), Math.max(this.endExclusive, other.endExclusive));
+    }
+    intersect(other) {
+      const start2 = Math.max(this.start, other.start);
+      const end = Math.min(this.endExclusive, other.endExclusive);
+      if (start2 <= end) {
+        return new _OffsetRange(start2, end);
+      }
+      return void 0;
+    }
+    intersects(other) {
+      const start2 = Math.max(this.start, other.start);
+      const end = Math.min(this.endExclusive, other.endExclusive);
+      return start2 < end;
+    }
+    intersectsOrTouches(other) {
+      const start2 = Math.max(this.start, other.start);
+      const end = Math.min(this.endExclusive, other.endExclusive);
+      return start2 <= end;
+    }
+    slice(arr) {
+      return arr.slice(this.start, this.endExclusive);
+    }
+    toString() {
+      return `[${this.start}, ${this.endExclusive})`;
+    }
+  };
+  var InfiniteTimeout2 = class _InfiniteTimeout {
+    static instance = new _InfiniteTimeout();
+    isValid() {
+      return true;
+    }
+  };
+  var DateTimeout2 = class {
+    timeout;
+    startTime = Date.now();
+    valid = true;
+    constructor(timeout) {
+      this.timeout = timeout;
+      if (timeout <= 0) {
+        throw new Error("timeout must be positive");
+      }
+    }
+    isValid() {
+      const valid = Date.now() - this.startTime < this.timeout;
+      if (!valid && this.valid) {
+        this.valid = false;
+      }
+      return this.valid;
+    }
+  };
+  var OffsetPair2 = class _OffsetPair {
+    offset1;
+    offset2;
+    static zero = new _OffsetPair(0, 0);
+    static max = new _OffsetPair(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+    constructor(offset1, offset2) {
+      this.offset1 = offset1;
+      this.offset2 = offset2;
+    }
+    toString() {
+      return `${this.offset1} <-> ${this.offset2}`;
+    }
+    delta(offset) {
+      if (offset === 0) {
+        return this;
+      }
+      return new _OffsetPair(this.offset1 + offset, this.offset2 + offset);
+    }
+    equals(other) {
+      return this.offset1 === other.offset1 && this.offset2 === other.offset2;
+    }
+  };
+  var SequenceDiff2 = class _SequenceDiff {
+    seq1Range;
+    seq2Range;
+    static invert(sequenceDiffs, doc1Length) {
+      const result = [];
+      forEachAdjacent2(sequenceDiffs, (a, b) => {
+        result.push(_SequenceDiff.fromOffsetPairs(a ? a.getEndExclusives() : OffsetPair2.zero, b ? b.getStarts() : new OffsetPair2(doc1Length, (a ? a.seq2Range.endExclusive - a.seq1Range.endExclusive : 0) + doc1Length)));
+      });
+      return result;
+    }
+    static fromOffsetPairs(start2, endExclusive) {
+      return new _SequenceDiff(new OffsetRange2(start2.offset1, endExclusive.offset1), new OffsetRange2(start2.offset2, endExclusive.offset2));
+    }
+    static assertSorted(sequenceDiffs) {
+      let last = void 0;
+      for (const cur of sequenceDiffs) {
+        if (last) {
+          if (!(last.seq1Range.endExclusive <= cur.seq1Range.start && last.seq2Range.endExclusive <= cur.seq2Range.start)) {
+            throw new Error("Sequence diffs must be sorted");
+          }
+        }
+        last = cur;
+      }
+    }
+    constructor(seq1Range, seq2Range) {
+      this.seq1Range = seq1Range;
+      this.seq2Range = seq2Range;
+    }
+    swap() {
+      return new _SequenceDiff(this.seq2Range, this.seq1Range);
+    }
+    toString() {
+      return `${this.seq1Range} <-> ${this.seq2Range}`;
+    }
+    join(other) {
+      return new _SequenceDiff(this.seq1Range.join(other.seq1Range), this.seq2Range.join(other.seq2Range));
+    }
+    delta(offset) {
+      if (offset === 0) {
+        return this;
+      }
+      return new _SequenceDiff(this.seq1Range.delta(offset), this.seq2Range.delta(offset));
+    }
+    deltaStart(offset) {
+      if (offset === 0) {
+        return this;
+      }
+      return new _SequenceDiff(this.seq1Range.deltaStart(offset), this.seq2Range.deltaStart(offset));
+    }
+    deltaEnd(offset) {
+      if (offset === 0) {
+        return this;
+      }
+      return new _SequenceDiff(this.seq1Range.deltaEnd(offset), this.seq2Range.deltaEnd(offset));
+    }
+    intersectsOrTouches(other) {
+      return this.seq1Range.intersectsOrTouches(other.seq1Range) || this.seq2Range.intersectsOrTouches(other.seq2Range);
+    }
+    intersect(other) {
+      const i1 = this.seq1Range.intersect(other.seq1Range);
+      const i2 = this.seq2Range.intersect(other.seq2Range);
+      if (!i1 || !i2) {
+        return void 0;
+      }
+      return new _SequenceDiff(i1, i2);
+    }
+    getStarts() {
+      return new OffsetPair2(this.seq1Range.start, this.seq2Range.start);
+    }
+    getEndExclusives() {
+      return new OffsetPair2(this.seq1Range.endExclusive, this.seq2Range.endExclusive);
+    }
+  };
+  var DiffAlgorithmResult2 = class _DiffAlgorithmResult {
+    diffs;
+    hitTimeout;
+    static trivial(seq1, seq2) {
+      return new _DiffAlgorithmResult([new SequenceDiff2(OffsetRange2.ofLength(seq1.length), OffsetRange2.ofLength(seq2.length))], false);
+    }
+    static trivialTimedOut(seq1, seq2) {
+      return new _DiffAlgorithmResult([new SequenceDiff2(OffsetRange2.ofLength(seq1.length), OffsetRange2.ofLength(seq2.length))], true);
+    }
+    constructor(diffs, hitTimeout) {
+      this.diffs = diffs;
+      this.hitTimeout = hitTimeout;
+    }
+  };
+  function forEachAdjacent2(items, callback) {
+    let prev = void 0;
+    for (const item of items) {
+      callback(prev, item);
+      prev = item;
+    }
+    callback(prev, void 0);
+  }
+  var Array2D2 = class {
+    width;
+    height;
+    array = [];
+    constructor(width, height) {
+      this.width = width;
+      this.height = height;
+      this.array = new Array(width * height);
+    }
+    get(x, y) {
+      return this.array[x + y * this.width];
+    }
+    set(x, y, value) {
+      this.array[x + y * this.width] = value;
+    }
+  };
+  var DynamicProgrammingDiffing2 = class {
+    compute(sequence1, sequence2, timeout = InfiniteTimeout2.instance, equalityScore) {
+      if (sequence1.length === 0 || sequence2.length === 0) {
+        return DiffAlgorithmResult2.trivial(sequence1, sequence2);
+      }
+      const lcsLengths = new Array2D2(sequence1.length, sequence2.length);
+      const directions = new Array2D2(sequence1.length, sequence2.length);
+      const lengths = new Array2D2(sequence1.length, sequence2.length);
+      for (let s12 = 0; s12 < sequence1.length; s12++) {
+        for (let s22 = 0; s22 < sequence2.length; s22++) {
+          if (!timeout.isValid()) {
+            return DiffAlgorithmResult2.trivialTimedOut(sequence1, sequence2);
+          }
+          const horizontalLen = s12 === 0 ? 0 : lcsLengths.get(s12 - 1, s22);
+          const verticalLen = s22 === 0 ? 0 : lcsLengths.get(s12, s22 - 1);
+          let extendedSeqScore;
+          if (sequence1.getElement(s12) === sequence2.getElement(s22)) {
+            if (s12 === 0 || s22 === 0) {
+              extendedSeqScore = 0;
+            } else {
+              extendedSeqScore = lcsLengths.get(s12 - 1, s22 - 1);
+            }
+            if (s12 > 0 && s22 > 0 && directions.get(s12 - 1, s22 - 1) === 3) {
+              extendedSeqScore += lengths.get(s12 - 1, s22 - 1);
+            }
+            extendedSeqScore += equalityScore ? equalityScore(s12, s22) : 1;
+          } else {
+            extendedSeqScore = -1;
+          }
+          const newValue = Math.max(horizontalLen, verticalLen, extendedSeqScore);
+          if (newValue === extendedSeqScore) {
+            const prevLen = s12 > 0 && s22 > 0 ? lengths.get(s12 - 1, s22 - 1) : 0;
+            lengths.set(s12, s22, prevLen + 1);
+            directions.set(s12, s22, 3);
+          } else if (newValue === horizontalLen) {
+            lengths.set(s12, s22, 0);
+            directions.set(s12, s22, 1);
+          } else if (newValue === verticalLen) {
+            lengths.set(s12, s22, 0);
+            directions.set(s12, s22, 2);
+          }
+          lcsLengths.set(s12, s22, newValue);
+        }
+      }
+      const result = [];
+      let lastAligningPosS1 = sequence1.length;
+      let lastAligningPosS2 = sequence2.length;
+      function reportDecreasingAligningPositions(s12, s22) {
+        if (s12 + 1 !== lastAligningPosS1 || s22 + 1 !== lastAligningPosS2) {
+          result.push(new SequenceDiff2(new OffsetRange2(s12 + 1, lastAligningPosS1), new OffsetRange2(s22 + 1, lastAligningPosS2)));
+        }
+        lastAligningPosS1 = s12;
+        lastAligningPosS2 = s22;
+      }
+      let s1 = sequence1.length - 1;
+      let s2 = sequence2.length - 1;
+      while (s1 >= 0 && s2 >= 0) {
+        if (directions.get(s1, s2) === 3) {
+          reportDecreasingAligningPositions(s1, s2);
+          s1--;
+          s2--;
+        } else {
+          if (directions.get(s1, s2) === 1) {
+            s1--;
+          } else {
+            s2--;
+          }
+        }
+      }
+      reportDecreasingAligningPositions(-1, -1);
+      result.reverse();
+      return new DiffAlgorithmResult2(result, false);
+    }
+  };
+  var MyersDiffAlgorithm2 = class {
+    compute(seq1, seq2, timeout = InfiniteTimeout2.instance) {
+      if (seq1.length === 0 || seq2.length === 0) {
+        return DiffAlgorithmResult2.trivial(seq1, seq2);
+      }
+      const seqX = seq1;
+      const seqY = seq2;
+      function getXAfterSnake(x, y) {
+        while (x < seqX.length && y < seqY.length && seqX.getElement(x) === seqY.getElement(y)) {
+          x++;
+          y++;
+        }
+        return x;
+      }
+      let d = 0;
+      const V = new FastInt32Array2();
+      V.set(0, getXAfterSnake(0, 0));
+      const paths = new FastArrayNegativeIndices2();
+      paths.set(0, V.get(0) === 0 ? null : new SnakePath2(null, 0, 0, V.get(0)));
+      let k = 0;
+      loop: while (true) {
+        d++;
+        if (!timeout.isValid()) {
+          return DiffAlgorithmResult2.trivialTimedOut(seqX, seqY);
+        }
+        const lowerBound = -Math.min(d, seqY.length + d % 2);
+        const upperBound = Math.min(d, seqX.length + d % 2);
+        for (k = lowerBound; k <= upperBound; k += 2) {
+          const maxXofDLineTop = k === upperBound ? -1 : V.get(k + 1);
+          const maxXofDLineLeft = k === lowerBound ? -1 : V.get(k - 1) + 1;
+          const x = Math.min(Math.max(maxXofDLineTop, maxXofDLineLeft), seqX.length);
+          const y = x - k;
+          if (x > seqX.length || y > seqY.length) {
+            continue;
+          }
+          const newMaxX = getXAfterSnake(x, y);
+          V.set(k, newMaxX);
+          const lastPath = x === maxXofDLineTop ? paths.get(k + 1) : paths.get(k - 1);
+          paths.set(k, newMaxX !== x ? new SnakePath2(lastPath, x, y, newMaxX - x) : lastPath);
+          if (V.get(k) === seqX.length && V.get(k) - k === seqY.length) {
+            break loop;
+          }
+        }
+      }
+      let path = paths.get(k);
+      const result = [];
+      let lastAligningPosS1 = seqX.length;
+      let lastAligningPosS2 = seqY.length;
+      while (true) {
+        const endX = path ? path.x + path.length : 0;
+        const endY = path ? path.y + path.length : 0;
+        if (endX !== lastAligningPosS1 || endY !== lastAligningPosS2) {
+          result.push(new SequenceDiff2(new OffsetRange2(endX, lastAligningPosS1), new OffsetRange2(endY, lastAligningPosS2)));
+        }
+        if (!path) {
+          break;
+        }
+        lastAligningPosS1 = path.x;
+        lastAligningPosS2 = path.y;
+        path = path.prev;
+      }
+      result.reverse();
+      return new DiffAlgorithmResult2(result, false);
+    }
+  };
+  var SnakePath2 = class {
+    prev;
+    x;
+    y;
+    length;
+    constructor(prev, x, y, length) {
+      this.prev = prev;
+      this.x = x;
+      this.y = y;
+      this.length = length;
+    }
+  };
+  var FastInt32Array2 = class {
+    positiveArr = new Int32Array(10);
+    negativeArr = new Int32Array(10);
+    get(idx) {
+      if (idx < 0) {
+        idx = -idx - 1;
+        return this.negativeArr[idx];
+      } else {
+        return this.positiveArr[idx];
+      }
+    }
+    set(idx, value) {
+      if (idx < 0) {
+        idx = -idx - 1;
+        if (idx >= this.negativeArr.length) {
+          const arr = this.negativeArr;
+          this.negativeArr = new Int32Array(arr.length * 2);
+          this.negativeArr.set(arr);
+        }
+        this.negativeArr[idx] = value;
+      } else {
+        if (idx >= this.positiveArr.length) {
+          const arr = this.positiveArr;
+          this.positiveArr = new Int32Array(arr.length * 2);
+          this.positiveArr.set(arr);
+        }
+        this.positiveArr[idx] = value;
+      }
+    }
+  };
+  var FastArrayNegativeIndices2 = class {
+    positiveArr = [];
+    negativeArr = [];
+    get(idx) {
+      if (idx < 0) {
+        idx = -idx - 1;
+        return this.negativeArr[idx];
+      } else {
+        return this.positiveArr[idx];
+      }
+    }
+    set(idx, value) {
+      if (idx < 0) {
+        idx = -idx - 1;
+        this.negativeArr[idx] = value;
+      } else {
+        this.positiveArr[idx] = value;
+      }
+    }
+  };
+  function optimizeSequenceDiffs2(sequence1, sequence2, sequenceDiffs) {
+    let result = sequenceDiffs;
+    result = joinSequenceDiffsByShifting2(sequence1, sequence2, result);
+    result = joinSequenceDiffsByShifting2(sequence1, sequence2, result);
+    result = shiftSequenceDiffs2(sequence1, sequence2, result);
+    return result;
+  }
+  function joinSequenceDiffsByShifting2(sequence1, sequence2, sequenceDiffs) {
+    if (sequenceDiffs.length === 0) {
+      return sequenceDiffs;
+    }
+    const result = [];
+    result.push(sequenceDiffs[0]);
+    for (let i = 1; i < sequenceDiffs.length; i++) {
+      const prevResult = result[result.length - 1];
+      let cur = sequenceDiffs[i];
+      if (cur.seq1Range.isEmpty || cur.seq2Range.isEmpty) {
+        const length = cur.seq1Range.start - prevResult.seq1Range.endExclusive;
+        let d;
+        for (d = 1; d <= length; d++) {
+          if (sequence1.getElement(cur.seq1Range.start - d) !== sequence1.getElement(cur.seq1Range.endExclusive - d) || sequence2.getElement(cur.seq2Range.start - d) !== sequence2.getElement(cur.seq2Range.endExclusive - d)) {
+            break;
+          }
+        }
+        d--;
+        if (d === length) {
+          result[result.length - 1] = new SequenceDiff2(new OffsetRange2(prevResult.seq1Range.start, cur.seq1Range.endExclusive - length), new OffsetRange2(prevResult.seq2Range.start, cur.seq2Range.endExclusive - length));
+          continue;
+        }
+        cur = cur.delta(-d);
+      }
+      result.push(cur);
+    }
+    const result2 = [];
+    for (let i = 0; i < result.length - 1; i++) {
+      const nextResult = result[i + 1];
+      let cur = result[i];
+      if (cur.seq1Range.isEmpty || cur.seq2Range.isEmpty) {
+        const length = nextResult.seq1Range.start - cur.seq1Range.endExclusive;
+        let d;
+        for (d = 0; d < length; d++) {
+          if (!sequence1.isStronglyEqual(cur.seq1Range.start + d, cur.seq1Range.endExclusive + d) || !sequence2.isStronglyEqual(cur.seq2Range.start + d, cur.seq2Range.endExclusive + d)) {
+            break;
+          }
+        }
+        if (d === length) {
+          result[i + 1] = new SequenceDiff2(new OffsetRange2(cur.seq1Range.start + length, nextResult.seq1Range.endExclusive), new OffsetRange2(cur.seq2Range.start + length, nextResult.seq2Range.endExclusive));
+          continue;
+        }
+        if (d > 0) {
+          cur = cur.delta(d);
+        }
+      }
+      result2.push(cur);
+    }
+    if (result.length > 0) {
+      result2.push(result[result.length - 1]);
+    }
+    return result2;
+  }
+  function shiftSequenceDiffs2(sequence1, sequence2, sequenceDiffs) {
+    if (!sequence1.getBoundaryScore || !sequence2.getBoundaryScore) {
+      return sequenceDiffs;
+    }
+    for (let i = 0; i < sequenceDiffs.length; i++) {
+      const prevDiff = i > 0 ? sequenceDiffs[i - 1] : void 0;
+      const diff = sequenceDiffs[i];
+      const nextDiff = i + 1 < sequenceDiffs.length ? sequenceDiffs[i + 1] : void 0;
+      const seq1ValidRange = new OffsetRange2(prevDiff ? prevDiff.seq1Range.endExclusive + 1 : 0, nextDiff ? nextDiff.seq1Range.start - 1 : sequence1.length);
+      const seq2ValidRange = new OffsetRange2(prevDiff ? prevDiff.seq2Range.endExclusive + 1 : 0, nextDiff ? nextDiff.seq2Range.start - 1 : sequence2.length);
+      if (diff.seq1Range.isEmpty) {
+        sequenceDiffs[i] = shiftDiffToBetterPosition2(diff, sequence1, sequence2, seq1ValidRange, seq2ValidRange);
+      } else if (diff.seq2Range.isEmpty) {
+        sequenceDiffs[i] = shiftDiffToBetterPosition2(diff.swap(), sequence2, sequence1, seq2ValidRange, seq1ValidRange).swap();
+      }
+    }
+    return sequenceDiffs;
+  }
+  function shiftDiffToBetterPosition2(diff, sequence1, sequence2, seq1ValidRange, seq2ValidRange) {
+    const maxShiftLimit = 100;
+    let deltaBefore = 1;
+    while (diff.seq1Range.start - deltaBefore >= seq1ValidRange.start && diff.seq2Range.start - deltaBefore >= seq2ValidRange.start && sequence2.isStronglyEqual(diff.seq2Range.start - deltaBefore, diff.seq2Range.endExclusive - deltaBefore) && deltaBefore < maxShiftLimit) {
+      deltaBefore++;
+    }
+    deltaBefore--;
+    let deltaAfter = 0;
+    while (diff.seq1Range.start + deltaAfter < seq1ValidRange.endExclusive && diff.seq2Range.endExclusive + deltaAfter < seq2ValidRange.endExclusive && sequence2.isStronglyEqual(diff.seq2Range.start + deltaAfter, diff.seq2Range.endExclusive + deltaAfter) && deltaAfter < maxShiftLimit) {
+      deltaAfter++;
+    }
+    if (deltaBefore === 0 && deltaAfter === 0) {
+      return diff;
+    }
+    let bestDelta = 0;
+    let bestScore = -1;
+    for (let delta = -deltaBefore; delta <= deltaAfter; delta++) {
+      const seq2OffsetStart = diff.seq2Range.start + delta;
+      const seq2OffsetEndExclusive = diff.seq2Range.endExclusive + delta;
+      const seq1Offset = diff.seq1Range.start + delta;
+      const score2 = sequence1.getBoundaryScore(seq1Offset) + sequence2.getBoundaryScore(seq2OffsetStart) + sequence2.getBoundaryScore(seq2OffsetEndExclusive);
+      if (score2 > bestScore) {
+        bestScore = score2;
+        bestDelta = delta;
+      }
+    }
+    return diff.delta(bestDelta);
+  }
+  function removeShortMatches2(sequence1, sequence2, sequenceDiffs) {
+    const result = [];
+    for (const s of sequenceDiffs) {
+      const last = result[result.length - 1];
+      if (!last) {
+        result.push(s);
+        continue;
+      }
+      if (s.seq1Range.start - last.seq1Range.endExclusive <= 2 || s.seq2Range.start - last.seq2Range.endExclusive <= 2) {
+        result[result.length - 1] = new SequenceDiff2(last.seq1Range.join(s.seq1Range), last.seq2Range.join(s.seq2Range));
+      } else {
+        result.push(s);
+      }
+    }
+    return result;
+  }
+  function extendDiffsToEntireWordIfAppropriate2(sequence1, sequence2, sequenceDiffs, findParent, force = false) {
+    const equalMappings = SequenceDiff2.invert(sequenceDiffs, sequence1.length);
+    const additional = [];
+    let lastPoint = new OffsetPair2(0, 0);
+    function scanWord(pair, equalMapping) {
+      if (pair.offset1 < lastPoint.offset1 || pair.offset2 < lastPoint.offset2) {
+        return;
+      }
+      const w1 = findParent(sequence1, pair.offset1);
+      const w2 = findParent(sequence2, pair.offset2);
+      if (!w1 || !w2) {
+        return;
+      }
+      let w = new SequenceDiff2(w1, w2);
+      const equalPart = w.intersect(equalMapping);
+      let equalChars1 = equalPart.seq1Range.length;
+      let equalChars2 = equalPart.seq2Range.length;
+      while (equalMappings.length > 0) {
+        const next = equalMappings[0];
+        const intersects = next.seq1Range.intersects(w.seq1Range) || next.seq2Range.intersects(w.seq2Range);
+        if (!intersects) {
+          break;
+        }
+        const v1 = findParent(sequence1, next.seq1Range.start);
+        const v2 = findParent(sequence2, next.seq2Range.start);
+        const v = new SequenceDiff2(v1, v2);
+        const equalPartV = v.intersect(next);
+        equalChars1 += equalPartV.seq1Range.length;
+        equalChars2 += equalPartV.seq2Range.length;
+        w = w.join(v);
+        if (w.seq1Range.endExclusive >= next.seq1Range.endExclusive) {
+          equalMappings.shift();
+        } else {
+          break;
+        }
+      }
+      if (force && equalChars1 + equalChars2 < w.seq1Range.length + w.seq2Range.length || equalChars1 + equalChars2 < (w.seq1Range.length + w.seq2Range.length) * 2 / 3) {
+        additional.push(w);
+      }
+      lastPoint = w.getEndExclusives();
+    }
+    while (equalMappings.length > 0) {
+      const next = equalMappings.shift();
+      if (next.seq1Range.isEmpty) {
+        continue;
+      }
+      scanWord(next.getStarts(), next);
+      scanWord(next.getEndExclusives().delta(-1), next);
+    }
+    const merged = mergeSequenceDiffs2(sequenceDiffs, additional);
+    return merged;
+  }
+  function mergeSequenceDiffs2(sequenceDiffs1, sequenceDiffs2) {
+    const result = [];
+    while (sequenceDiffs1.length > 0 || sequenceDiffs2.length > 0) {
+      const sd1 = sequenceDiffs1[0];
+      const sd2 = sequenceDiffs2[0];
+      let next;
+      if (sd1 && (!sd2 || sd1.seq1Range.start < sd2.seq1Range.start)) {
+        next = sequenceDiffs1.shift();
+      } else {
+        next = sequenceDiffs2.shift();
+      }
+      if (result.length > 0 && result[result.length - 1].seq1Range.endExclusive >= next.seq1Range.start) {
+        result[result.length - 1] = result[result.length - 1].join(next);
+      } else {
+        result.push(next);
+      }
+    }
+    return result;
+  }
+  function removeVeryShortMatchingLinesBetweenDiffs2(sequence1, _sequence2, sequenceDiffs) {
+    let diffs = sequenceDiffs;
+    if (diffs.length === 0) {
+      return diffs;
+    }
+    let counter = 0;
+    let shouldRepeat;
+    do {
+      shouldRepeat = false;
+      const result = [diffs[0]];
+      for (let i = 1; i < diffs.length; i++) {
+        let shouldJoinDiffs = function(before, after) {
+          const unchangedRange = new OffsetRange2(lastResult.seq1Range.endExclusive, cur.seq1Range.start);
+          const unchangedText = sequence1.getText(unchangedRange);
+          const unchangedTextWithoutWs = unchangedText.replace(/\s/g, "");
+          if (unchangedTextWithoutWs.length <= 4 && (before.seq1Range.length + before.seq2Range.length > 5 || after.seq1Range.length + after.seq2Range.length > 5)) {
+            return true;
+          }
+          return false;
+        };
+        const cur = diffs[i];
+        const lastResult = result[result.length - 1];
+        const shouldJoin = shouldJoinDiffs(lastResult, cur);
+        if (shouldJoin) {
+          shouldRepeat = true;
+          result[result.length - 1] = result[result.length - 1].join(cur);
+        } else {
+          result.push(cur);
+        }
+      }
+      diffs = result;
+    } while (counter++ < 10 && shouldRepeat);
+    return diffs;
+  }
+  function removeVeryShortMatchingTextBetweenLongDiffs2(sequence1, sequence2, sequenceDiffs) {
+    let diffs = sequenceDiffs;
+    if (diffs.length === 0) {
+      return diffs;
+    }
+    let counter = 0;
+    let shouldRepeat;
+    do {
+      shouldRepeat = false;
+      const result = [diffs[0]];
+      for (let i = 1; i < diffs.length; i++) {
+        let shouldJoinDiffs = function(before, after) {
+          const unchangedRange = new OffsetRange2(lastResult.seq1Range.endExclusive, cur.seq1Range.start);
+          const unchangedLineCount = sequence1.countLinesIn(unchangedRange);
+          if (unchangedLineCount > 5 || unchangedRange.length > 500) {
+            return false;
+          }
+          const unchangedText = sequence1.getText(unchangedRange).trim();
+          if (unchangedText.length > 20 || unchangedText.split(/\r\n|\r|\n/).length > 1) {
+            return false;
+          }
+          const beforeLineCount1 = sequence1.countLinesIn(before.seq1Range);
+          const beforeSeq1Length = before.seq1Range.length;
+          const beforeLineCount2 = sequence2.countLinesIn(before.seq2Range);
+          const beforeSeq2Length = before.seq2Range.length;
+          const afterLineCount1 = sequence1.countLinesIn(after.seq1Range);
+          const afterSeq1Length = after.seq1Range.length;
+          const afterLineCount2 = sequence2.countLinesIn(after.seq2Range);
+          const afterSeq2Length = after.seq2Range.length;
+          const max = 2 * 40 + 50;
+          function cap(v) {
+            return Math.min(v, max);
+          }
+          if (Math.pow(Math.pow(cap(beforeLineCount1 * 40 + beforeSeq1Length), 1.5) + Math.pow(cap(beforeLineCount2 * 40 + beforeSeq2Length), 1.5), 1.5) + Math.pow(Math.pow(cap(afterLineCount1 * 40 + afterSeq1Length), 1.5) + Math.pow(cap(afterLineCount2 * 40 + afterSeq2Length), 1.5), 1.5) > (max ** 1.5) ** 1.5 * 1.3) {
+            return true;
+          }
+          return false;
+        };
+        const cur = diffs[i];
+        const lastResult = result[result.length - 1];
+        const shouldJoin = shouldJoinDiffs(lastResult, cur);
+        if (shouldJoin) {
+          shouldRepeat = true;
+          result[result.length - 1] = result[result.length - 1].join(cur);
+        } else {
+          result.push(cur);
+        }
+      }
+      diffs = result;
+    } while (counter++ < 10 && shouldRepeat);
+    const newDiffs = [];
+    forEachWithNeighbors2(diffs, (prev, cur, next) => {
+      let newDiff = cur;
+      function shouldMarkAsChanged(text) {
+        return text.length > 0 && text.trim().length <= 3 && cur.seq1Range.length + cur.seq2Range.length > 100;
+      }
+      const fullRange1 = sequence1.extendToFullLines(cur.seq1Range);
+      const prefix = sequence1.getText(new OffsetRange2(fullRange1.start, cur.seq1Range.start));
+      if (shouldMarkAsChanged(prefix)) {
+        newDiff = newDiff.deltaStart(-prefix.length);
+      }
+      const suffix = sequence1.getText(new OffsetRange2(cur.seq1Range.endExclusive, fullRange1.endExclusive));
+      if (shouldMarkAsChanged(suffix)) {
+        newDiff = newDiff.deltaEnd(suffix.length);
+      }
+      const availableSpace = SequenceDiff2.fromOffsetPairs(prev ? prev.getEndExclusives() : OffsetPair2.zero, next ? next.getStarts() : OffsetPair2.max);
+      const intersected = newDiff.intersect(availableSpace);
+      if (newDiffs.length > 0 && intersected.getStarts().equals(newDiffs[newDiffs.length - 1].getEndExclusives())) {
+        newDiffs[newDiffs.length - 1] = newDiffs[newDiffs.length - 1].join(intersected);
+      } else {
+        newDiffs.push(intersected);
+      }
+    });
+    return newDiffs;
+  }
+  function forEachWithNeighbors2(items, callback) {
+    for (let i = 0; i < items.length; i++) {
+      callback(items[i - 1], items[i], items[i + 1]);
+    }
+  }
+  var CharCode$1 = {
+    Space: 32,
+    Tab: 9
+  };
+  var LineSequence3 = class {
+    trimmedHash;
+    lines;
+    constructor(trimmedHash, lines) {
+      this.trimmedHash = trimmedHash;
+      this.lines = lines;
+    }
+    getElement(offset) {
+      return this.trimmedHash[offset];
+    }
+    get length() {
+      return this.trimmedHash.length;
+    }
+    getBoundaryScore(length) {
+      const indentationBefore = length === 0 ? 0 : getIndentation2(this.lines[length - 1]);
+      const indentationAfter = length === this.lines.length ? 0 : getIndentation2(this.lines[length]);
+      return 1e3 - (indentationBefore + indentationAfter);
+    }
+    getText(range) {
+      return this.lines.slice(range.start, range.endExclusive).join("\n");
+    }
+    isStronglyEqual(offset1, offset2) {
+      return this.lines[offset1] === this.lines[offset2];
+    }
+  };
+  function getIndentation2(str) {
+    let i = 0;
+    while (i < str.length && (str.charCodeAt(i) === CharCode$1.Space || str.charCodeAt(i) === CharCode$1.Tab)) {
+      i++;
+    }
+    return i;
+  }
+  function findLastIdxMonotonous2(array, predicate) {
+    let low = 0;
+    let high = array.length - 1;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      if (predicate(array[mid])) {
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return high;
+  }
+  function findLastMonotonous2(array, predicate) {
+    const idx = findLastIdxMonotonous2(array, predicate);
+    return idx >= 0 ? array[idx] : void 0;
+  }
+  function findFirstIdxMonotonousOrArrLen2(array, predicate) {
+    let low = 0;
+    let high = array.length - 1;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      if (predicate(array[mid])) {
+        high = mid - 1;
+      } else {
+        low = mid + 1;
+      }
+    }
+    return low;
+  }
+  function findFirstMonotonous2(array, predicate) {
+    const idx = findFirstIdxMonotonousOrArrLen2(array, predicate);
+    return idx < array.length ? array[idx] : void 0;
+  }
+  var CharCode = {
+    LineFeed: 10,
+    CarriageReturn: 13,
+    Space: 32,
+    Tab: 9,
+    a: 97,
+    z: 122,
+    A: 65,
+    Z: 90,
+    Digit0: 48,
+    Digit9: 57,
+    Comma: 44,
+    Semicolon: 59
+  };
+  function isSpace$1(charCode) {
+    return charCode === CharCode.Space || charCode === CharCode.Tab;
+  }
+  var Range2 = class _Range {
+    startLineNumber;
+    startColumn;
+    endLineNumber;
+    endColumn;
+    constructor(startLineNumber, startColumn, endLineNumber, endColumn) {
+      this.startLineNumber = startLineNumber;
+      this.startColumn = startColumn;
+      this.endLineNumber = endLineNumber;
+      this.endColumn = endColumn;
+    }
+    static fromPositions(start2, end) {
+      return new _Range(start2.lineNumber, start2.column, end.lineNumber, end.column);
+    }
+  };
+  var Position2 = class {
+    lineNumber;
+    column;
+    constructor(lineNumber, column) {
+      this.lineNumber = lineNumber;
+      this.column = column;
+    }
+    isBefore(other) {
+      if (this.lineNumber < other.lineNumber) {
+        return true;
+      }
+      if (other.lineNumber < this.lineNumber) {
+        return false;
+      }
+      return this.column < other.column;
+    }
+  };
+  var LinesSliceCharSequence2 = class {
+    lines;
+    elements = [];
+    firstElementOffsetByLineIdx = [];
+    lineStartOffsets = [];
+    _range;
+    constructor(lines, range) {
+      this.lines = lines;
+      this._range = range;
+      this.firstElementOffsetByLineIdx.push(0);
+      for (let lineNumber = this._range.startLineNumber; lineNumber <= this._range.endLineNumber; lineNumber++) {
+        let line = lines[lineNumber - 1];
+        let lineStartOffset = 0;
+        if (lineNumber === this._range.startLineNumber && this._range.startColumn > 1) {
+          lineStartOffset = this._range.startColumn - 1;
+          line = line.substring(lineStartOffset);
+        }
+        this.lineStartOffsets.push(lineStartOffset);
+        const lineLength = lineNumber === this._range.endLineNumber ? Math.min(this._range.endColumn - 1 - lineStartOffset, line.length) : line.length;
+        for (let i = 0; i < lineLength; i++) {
+          this.elements.push(line.charCodeAt(i));
+        }
+        if (lineNumber < this._range.endLineNumber) {
+          this.elements.push("\n".charCodeAt(0));
+          this.firstElementOffsetByLineIdx.push(this.elements.length);
+        }
+      }
+    }
+    toString() {
+      return `Slice: "${this.text}"`;
+    }
+    get text() {
+      return this.getText(new OffsetRange2(0, this.length));
+    }
+    getText(range) {
+      return this.elements.slice(range.start, range.endExclusive).map((e) => String.fromCharCode(e)).join("");
+    }
+    getElement(offset) {
+      return this.elements[offset];
+    }
+    get length() {
+      return this.elements.length;
+    }
+    getBoundaryScore(length) {
+      const prevCategory = getCategory2(length > 0 ? this.elements[length - 1] : -1);
+      const nextCategory = getCategory2(length < this.elements.length ? this.elements[length] : -1);
+      if (prevCategory === 7 && nextCategory === 8) {
+        return 0;
+      }
+      if (prevCategory === 8) {
+        return 150;
+      }
+      let score2 = 0;
+      if (prevCategory !== nextCategory) {
+        score2 += 10;
+        if (prevCategory === 0 && nextCategory === 1) {
+          score2 += 1;
+        }
+      }
+      score2 += getCategoryBoundaryScore2(prevCategory);
+      score2 += getCategoryBoundaryScore2(nextCategory);
+      return score2;
+    }
+    translateOffset(offset) {
+      const i = findLastIdxMonotonous2(this.firstElementOffsetByLineIdx, (value) => value <= offset);
+      const lineOffset = offset - this.firstElementOffsetByLineIdx[i];
+      return new Position2(this._range.startLineNumber + i, 1 + this.lineStartOffsets[i] + lineOffset);
+    }
+    translateRange(range) {
+      return Range2.fromPositions(this.translateOffset(range.start), this.translateOffset(range.endExclusive));
+    }
+    /**
+     * Finds the word that contains the character at the given offset
+     */
+    findWordContaining(offset) {
+      if (offset < 0 || offset >= this.elements.length) {
+        return void 0;
+      }
+      if (!isWordChar2(this.elements[offset])) {
+        return void 0;
+      }
+      let start2 = offset;
+      while (start2 > 0 && isWordChar2(this.elements[start2 - 1])) {
+        start2--;
+      }
+      let end = offset;
+      while (end < this.elements.length && isWordChar2(this.elements[end])) {
+        end++;
+      }
+      return new OffsetRange2(start2, end);
+    }
+    /** fooBar has the two sub-words foo and bar */
+    findSubWordContaining(offset) {
+      if (offset < 0 || offset >= this.elements.length) {
+        return void 0;
+      }
+      if (!isWordChar2(this.elements[offset])) {
+        return void 0;
+      }
+      let start2 = offset;
+      while (start2 > 0 && isWordChar2(this.elements[start2 - 1]) && !isUpperCase2(this.elements[start2])) {
+        start2--;
+      }
+      let end = offset;
+      while (end < this.elements.length && isWordChar2(this.elements[end]) && !isUpperCase2(this.elements[end])) {
+        end++;
+      }
+      return new OffsetRange2(start2, end);
+    }
+    countLinesIn(range) {
+      return this.translateOffset(range.endExclusive).lineNumber - this.translateOffset(range.start).lineNumber;
+    }
+    isStronglyEqual(offset1, offset2) {
+      return this.elements[offset1] === this.elements[offset2];
+    }
+    extendToFullLines(range) {
+      const start2 = findLastMonotonous2(this.firstElementOffsetByLineIdx, (x) => x <= range.start) ?? 0;
+      const end = findFirstMonotonous2(this.firstElementOffsetByLineIdx, (x) => range.endExclusive <= x) ?? this.elements.length;
+      return new OffsetRange2(start2, end);
+    }
+  };
+  function isWordChar2(charCode) {
+    return charCode >= CharCode.a && charCode <= CharCode.z || charCode >= CharCode.A && charCode <= CharCode.Z || charCode >= CharCode.Digit0 && charCode <= CharCode.Digit9;
+  }
+  function isUpperCase2(charCode) {
+    return charCode >= CharCode.A && charCode <= CharCode.Z;
+  }
+  var categoryScore = {
+    [
+      0
+      /* CharBoundaryCategory.WordLower */
+    ]: 0,
+    [
+      1
+      /* CharBoundaryCategory.WordUpper */
+    ]: 0,
+    [
+      2
+      /* CharBoundaryCategory.WordNumber */
+    ]: 0,
+    [
+      3
+      /* CharBoundaryCategory.End */
+    ]: 10,
+    [
+      4
+      /* CharBoundaryCategory.Other */
+    ]: 2,
+    [
+      5
+      /* CharBoundaryCategory.Separator */
+    ]: 30,
+    [
+      6
+      /* CharBoundaryCategory.Space */
+    ]: 3,
+    [
+      7
+      /* CharBoundaryCategory.LineBreakCR */
+    ]: 10,
+    [
+      8
+      /* CharBoundaryCategory.LineBreakLF */
+    ]: 10
+  };
+  function getCategoryBoundaryScore2(category) {
+    return categoryScore[category];
+  }
+  function getCategory2(charCode) {
+    if (charCode === CharCode.LineFeed) {
+      return 8;
+    } else if (charCode === CharCode.CarriageReturn) {
+      return 7;
+    } else if (isSpace$1(charCode)) {
+      return 6;
+    } else if (charCode >= CharCode.a && charCode <= CharCode.z) {
+      return 0;
+    } else if (charCode >= CharCode.A && charCode <= CharCode.Z) {
+      return 1;
+    } else if (charCode >= CharCode.Digit0 && charCode <= CharCode.Digit9) {
+      return 2;
+    } else if (charCode === -1) {
+      return 3;
+    } else if (charCode === CharCode.Comma || charCode === CharCode.Semicolon) {
+      return 5;
+    } else {
+      return 4;
+    }
+  }
+  var LineRange2 = class _LineRange {
+    startLineNumber;
+    endLineNumberExclusive;
+    constructor(startLineNumber, endLineNumberExclusive) {
+      this.startLineNumber = startLineNumber;
+      this.endLineNumberExclusive = endLineNumberExclusive;
+      if (startLineNumber > endLineNumberExclusive) {
+        throw new Error(`Invalid range: ${startLineNumber} > ${endLineNumberExclusive}`);
+      }
+    }
+    get isEmpty() {
+      return this.startLineNumber === this.endLineNumberExclusive;
+    }
+    get length() {
+      return this.endLineNumberExclusive - this.startLineNumber;
+    }
+    join(other) {
+      return new _LineRange(Math.min(this.startLineNumber, other.startLineNumber), Math.max(this.endLineNumberExclusive, other.endLineNumberExclusive));
+    }
+    contains(lineNumber) {
+      return this.startLineNumber <= lineNumber && lineNumber < this.endLineNumberExclusive;
+    }
+    /**
+     * Moves this line range by the given number of lines.
+     */
+    delta(offset) {
+      return new _LineRange(this.startLineNumber + offset, this.endLineNumberExclusive + offset);
+    }
+    /**
+     * The result is empty if the ranges only touch, and undefined if they don't even touch.
+     */
+    intersect(other) {
+      const startLineNumber = Math.max(this.startLineNumber, other.startLineNumber);
+      const endLineNumberExclusive = Math.min(this.endLineNumberExclusive, other.endLineNumberExclusive);
+      if (startLineNumber <= endLineNumberExclusive) {
+        return new _LineRange(startLineNumber, endLineNumberExclusive);
+      }
+      return void 0;
+    }
+    intersectsOrTouches(other) {
+      return this.startLineNumber <= other.endLineNumberExclusive && other.startLineNumber <= this.endLineNumberExclusive;
+    }
+    toOffsetRange() {
+      return new OffsetRange2(this.startLineNumber - 1, this.endLineNumberExclusive - 1);
+    }
+    toString() {
+      return `[${this.startLineNumber}, ${this.endLineNumberExclusive})`;
+    }
+  };
+  var RangeMapping2 = class {
+    originalRange;
+    modifiedRange;
+    constructor(originalRange, modifiedRange) {
+      this.originalRange = originalRange;
+      this.modifiedRange = modifiedRange;
+    }
+    toString() {
+      return `${rangeToString(this.originalRange)} <-> ${rangeToString(this.modifiedRange)}`;
+    }
+    static assertSorted(rangeMappings) {
+      for (let i = 1; i < rangeMappings.length; i++) {
+        const prev = rangeMappings[i - 1];
+        const cur = rangeMappings[i];
+        if (!(prev.originalRange.endLineNumber <= cur.originalRange.startLineNumber || prev.originalRange.endLineNumber === cur.originalRange.startLineNumber && prev.originalRange.endColumn <= cur.originalRange.startColumn)) {
+          throw new Error("RangeMappings must be sorted");
+        }
+      }
+    }
+  };
+  function rangeToString(range) {
+    return `(${range.startLineNumber}:${range.startColumn})-(${range.endLineNumber}:${range.endColumn})`;
+  }
+  var LineRangeMapping2 = class _LineRangeMapping {
+    original;
+    modified;
+    constructor(original, modified) {
+      this.original = original;
+      this.modified = modified;
+    }
+    toString() {
+      return `${this.original} <-> ${this.modified}`;
+    }
+    join(other) {
+      return new _LineRangeMapping(this.original.join(other.original), this.modified.join(other.modified));
+    }
+    /**
+     * This method assumes that the LineRangeMapping describes a valid diff!
+     * I.e. if one range is empty, the other range cannot be the entire document.
+     * It avoids various problems when the line range points to non-existing line-numbers.
+    */
+    toRangeMapping2(originalLines, modifiedLines) {
+      const isValidLineNumber2 = (lineNumber, lines) => {
+        return lineNumber >= 1 && lineNumber <= lines.length;
+      };
+      const normalizePosition2 = (lineNumber, column, lines) => {
+        if (lineNumber < 1) {
+          return new Position2(1, 1);
+        }
+        if (lineNumber > lines.length) {
+          return new Position2(lines.length, lines[lines.length - 1].length + 1);
+        }
+        const line = lines[lineNumber - 1];
+        if (column > line.length + 1) {
+          return new Position2(lineNumber, line.length + 1);
+        }
+        return new Position2(lineNumber, column);
+      };
+      if (isValidLineNumber2(this.original.endLineNumberExclusive, originalLines) && isValidLineNumber2(this.modified.endLineNumberExclusive, modifiedLines)) {
+        return new RangeMapping2(new Range2(this.original.startLineNumber, 1, this.original.endLineNumberExclusive, 1), new Range2(this.modified.startLineNumber, 1, this.modified.endLineNumberExclusive, 1));
+      }
+      if (!this.original.isEmpty && !this.modified.isEmpty) {
+        return new RangeMapping2(Range2.fromPositions(new Position2(this.original.startLineNumber, 1), normalizePosition2(this.original.endLineNumberExclusive - 1, Number.MAX_SAFE_INTEGER, originalLines)), Range2.fromPositions(new Position2(this.modified.startLineNumber, 1), normalizePosition2(this.modified.endLineNumberExclusive - 1, Number.MAX_SAFE_INTEGER, modifiedLines)));
+      }
+      if (this.original.startLineNumber > 1 && this.modified.startLineNumber > 1) {
+        return new RangeMapping2(Range2.fromPositions(normalizePosition2(this.original.startLineNumber - 1, Number.MAX_SAFE_INTEGER, originalLines), normalizePosition2(this.original.endLineNumberExclusive - 1, Number.MAX_SAFE_INTEGER, originalLines)), Range2.fromPositions(normalizePosition2(this.modified.startLineNumber - 1, Number.MAX_SAFE_INTEGER, modifiedLines), normalizePosition2(this.modified.endLineNumberExclusive - 1, Number.MAX_SAFE_INTEGER, modifiedLines)));
+      }
+      throw new Error("Invalid diff: cannot convert to range mapping");
+    }
+  };
+  var DetailedLineRangeMapping2 = class extends LineRangeMapping2 {
+    innerChanges;
+    constructor(original, modified, innerChanges) {
+      super(original, modified);
+      this.innerChanges = innerChanges;
+    }
+  };
+  var LinesDiff2 = class {
+    changes;
+    moves;
+    hitTimeout;
+    constructor(changes, moves, hitTimeout) {
+      this.changes = changes;
+      this.moves = moves;
+      this.hitTimeout = hitTimeout;
+    }
+  };
+  var MovedText2 = class {
+    lineRangeMapping;
+    changes;
+    constructor(lineRangeMapping, changes) {
+      this.lineRangeMapping = lineRangeMapping;
+      this.changes = changes;
+    }
+  };
+  function lineRangeMappingFromRangeMappings2(alignments, originalLines, modifiedLines, dontAssertStartLine = false) {
+    const changes = [];
+    for (const g of groupAdjacentBy2(alignments.map((a) => getLineRangeMapping2(a, originalLines, modifiedLines)), (a1, a2) => a1.original.intersectsOrTouches(a2.original) || a1.modified.intersectsOrTouches(a2.modified))) {
+      const first = g[0];
+      const last = g[g.length - 1];
+      changes.push(new DetailedLineRangeMapping2(first.original.join(last.original), first.modified.join(last.modified), g.map((a) => a.innerChanges[0])));
+    }
+    if (!dontAssertStartLine) {
+      for (let i = 1; i < changes.length; i++) {
+        const prev = changes[i - 1];
+        const cur = changes[i];
+        if (prev.original.endLineNumberExclusive > cur.original.startLineNumber || prev.modified.endLineNumberExclusive > cur.modified.startLineNumber) {
+          break;
+        }
+      }
+    }
+    return changes;
+  }
+  function getLineRangeMapping2(rangeMapping, originalLines, modifiedLines) {
+    let lineStartDelta = 0;
+    let lineEndDelta = 0;
+    if (rangeMapping.modifiedRange.endColumn === 1 && rangeMapping.originalRange.endColumn === 1 && rangeMapping.originalRange.startLineNumber + lineStartDelta <= rangeMapping.originalRange.endLineNumber && rangeMapping.modifiedRange.startLineNumber + lineStartDelta <= rangeMapping.modifiedRange.endLineNumber) {
+      lineEndDelta = -1;
+    }
+    if (rangeMapping.modifiedRange.startColumn - 1 >= (modifiedLines[rangeMapping.modifiedRange.startLineNumber - 1]?.length ?? 0) && rangeMapping.originalRange.startColumn - 1 >= (originalLines[rangeMapping.originalRange.startLineNumber - 1]?.length ?? 0) && rangeMapping.originalRange.startLineNumber <= rangeMapping.originalRange.endLineNumber + lineEndDelta && rangeMapping.modifiedRange.startLineNumber <= rangeMapping.modifiedRange.endLineNumber + lineEndDelta) {
+      lineStartDelta = 1;
+    }
+    const originalLineRange = new LineRange2(rangeMapping.originalRange.startLineNumber + lineStartDelta, rangeMapping.originalRange.endLineNumber + 1 + lineEndDelta);
+    const modifiedLineRange = new LineRange2(rangeMapping.modifiedRange.startLineNumber + lineStartDelta, rangeMapping.modifiedRange.endLineNumber + 1 + lineEndDelta);
+    return new DetailedLineRangeMapping2(originalLineRange, modifiedLineRange, [rangeMapping]);
+  }
+  function* groupAdjacentBy2(items, shouldBeGrouped) {
+    let currentGroup;
+    let last;
+    for (const item of items) {
+      if (last !== void 0 && shouldBeGrouped(last, item)) {
+        currentGroup.push(item);
+      } else {
+        if (currentGroup) {
+          yield currentGroup;
+        }
+        currentGroup = [item];
+      }
+      last = item;
+    }
+    if (currentGroup) {
+      yield currentGroup;
+    }
+  }
+  var ArrayText2 = class {
+    lines;
+    constructor(lines) {
+      this.lines = lines;
+    }
+    get lineCount() {
+      return this.lines.length;
+    }
+    getLineContent(lineNumber) {
+      return this.lines[lineNumber - 1];
+    }
+  };
+  var LineRangeSet2 = class _LineRangeSet {
+    _normalizedRanges;
+    constructor(_normalizedRanges = []) {
+      this._normalizedRanges = _normalizedRanges;
+    }
+    get ranges() {
+      return this._normalizedRanges;
+    }
+    addRange(range) {
+      if (range.length === 0) {
+        return;
+      }
+      const joinRangeStartIdx = findFirstIdxMonotonousOrArrLen2(this._normalizedRanges, (r) => r.endLineNumberExclusive >= range.startLineNumber);
+      const joinRangeEndIdxExclusive = findLastIdxMonotonous2(this._normalizedRanges, (r) => r.startLineNumber <= range.endLineNumberExclusive) + 1;
+      if (joinRangeStartIdx === joinRangeEndIdxExclusive) {
+        this._normalizedRanges.splice(joinRangeStartIdx, 0, range);
+      } else if (joinRangeStartIdx === joinRangeEndIdxExclusive - 1) {
+        this._normalizedRanges[joinRangeStartIdx] = this._normalizedRanges[joinRangeStartIdx].join(range);
+      } else {
+        const joinRange = this._normalizedRanges[joinRangeStartIdx].join(this._normalizedRanges[joinRangeEndIdxExclusive - 1]).join(range);
+        this._normalizedRanges.splice(joinRangeStartIdx, joinRangeEndIdxExclusive - joinRangeStartIdx, joinRange);
+      }
+    }
+    contains(lineNumber) {
+      const rangeThatStartsBeforeEnd = findLastMonotonous2(this._normalizedRanges, (r) => r.startLineNumber <= lineNumber);
+      return !!rangeThatStartsBeforeEnd && rangeThatStartsBeforeEnd.endLineNumberExclusive > lineNumber;
+    }
+    /**
+     * Subtracts all ranges in this set from `range` and returns the result.
+     */
+    subtractFrom(range) {
+      const joinRangeStartIdx = findFirstIdxMonotonousOrArrLen2(this._normalizedRanges, (r) => r.endLineNumberExclusive >= range.startLineNumber);
+      const joinRangeEndIdxExclusive = findLastIdxMonotonous2(this._normalizedRanges, (r) => r.startLineNumber <= range.endLineNumberExclusive) + 1;
+      if (joinRangeStartIdx === joinRangeEndIdxExclusive) {
+        return new _LineRangeSet([range]);
+      }
+      const result = [];
+      let startLineNumber = range.startLineNumber;
+      for (let i = joinRangeStartIdx; i < joinRangeEndIdxExclusive; i++) {
+        const r = this._normalizedRanges[i];
+        if (r.startLineNumber > startLineNumber) {
+          result.push(new LineRange2(startLineNumber, r.startLineNumber));
+        }
+        startLineNumber = r.endLineNumberExclusive;
+      }
+      if (startLineNumber < range.endLineNumberExclusive) {
+        result.push(new LineRange2(startLineNumber, range.endLineNumberExclusive));
+      }
+      return new _LineRangeSet(result);
+    }
+    getIntersection(other) {
+      const result = [];
+      let i1 = 0;
+      let i2 = 0;
+      while (i1 < this._normalizedRanges.length && i2 < other._normalizedRanges.length) {
+        const r1 = this._normalizedRanges[i1];
+        const r2 = other._normalizedRanges[i2];
+        const i = r1.intersect(r2);
+        if (i && !i.isEmpty) {
+          result.push(i);
+        }
+        if (r1.endLineNumberExclusive < r2.endLineNumberExclusive) {
+          i1++;
+        } else {
+          i2++;
+        }
+      }
+      return new _LineRangeSet(result);
+    }
+    getWithDelta(value) {
+      return new _LineRangeSet(this._normalizedRanges.map((r) => r.delta(value)));
+    }
+    toString() {
+      return this._normalizedRanges.map((r) => r.toString()).join(", ");
+    }
+  };
+  function computeMovedLines2(changes, originalLines, modifiedLines, hashedOriginalLines, hashedModifiedLines, timeout) {
+    let { moves, excludedChanges } = computeMovesFromSimpleDeletionsToSimpleInsertions2(changes, originalLines, modifiedLines, timeout);
+    if (!timeout.isValid()) {
+      return [];
+    }
+    const filteredChanges = changes.filter((c) => !excludedChanges.has(c));
+    const unchangedMoves = computeUnchangedMoves2(filteredChanges, hashedOriginalLines, hashedModifiedLines, originalLines, modifiedLines, timeout);
+    moves.push(...unchangedMoves);
+    moves = joinCloseConsecutiveMoves2(moves);
+    moves = moves.filter((current) => {
+      const lines = originalLines.slice(current.original.startLineNumber - 1, current.original.endLineNumberExclusive - 1).map((l) => l.trim());
+      const originalText = lines.join("\n");
+      return originalText.length >= 15 && lines.filter((l) => l.length >= 2).length >= 2;
+    });
+    moves = removeMovesInSameDiff2(changes, moves);
+    return moves;
+  }
+  function computeMovesFromSimpleDeletionsToSimpleInsertions2(changes, originalLines, modifiedLines, timeout) {
+    const moves = [];
+    const deletions = changes.filter((c) => c.modified.isEmpty && c.original.length >= 3).map((d) => new LineRangeFragment2(d.original, originalLines, d));
+    const insertions = new Set(changes.filter((c) => c.original.isEmpty && c.modified.length >= 3).map((d) => new LineRangeFragment2(d.modified, modifiedLines, d)));
+    const excludedChanges = /* @__PURE__ */ new Set();
+    for (const deletion of deletions) {
+      let highestSimilarity = -1;
+      let best;
+      for (const insertion of insertions) {
+        const similarity = deletion.computeSimilarity(insertion);
+        if (similarity > highestSimilarity) {
+          highestSimilarity = similarity;
+          best = insertion;
+        }
+      }
+      if (highestSimilarity > 0.9 && best) {
+        insertions.delete(best);
+        moves.push(new LineRangeMapping2(deletion.range, best.range));
+        excludedChanges.add(deletion.source);
+        excludedChanges.add(best.source);
+      }
+      if (!timeout.isValid()) {
+        return { moves, excludedChanges };
+      }
+    }
+    return { moves, excludedChanges };
+  }
+  function computeUnchangedMoves2(changes, hashedOriginalLines, hashedModifiedLines, originalLines, modifiedLines, timeout) {
+    const moves = [];
+    const original3LineHashes = /* @__PURE__ */ new Map();
+    for (const change of changes) {
+      for (let i = change.original.startLineNumber; i < change.original.endLineNumberExclusive - 2; i++) {
+        const key = `${hashedOriginalLines[i - 1]}:${hashedOriginalLines[i + 1 - 1]}:${hashedOriginalLines[i + 2 - 1]}`;
+        let ranges = original3LineHashes.get(key);
+        if (!ranges) {
+          ranges = [];
+          original3LineHashes.set(key, ranges);
+        }
+        ranges.push(new LineRange2(i, i + 3));
+      }
+    }
+    const possibleMappings = [];
+    changes.sort((a, b) => a.modified.startLineNumber - b.modified.startLineNumber);
+    for (const change of changes) {
+      let lastMappings = [];
+      for (let i = change.modified.startLineNumber; i < change.modified.endLineNumberExclusive - 2; i++) {
+        const key = `${hashedModifiedLines[i - 1]}:${hashedModifiedLines[i + 1 - 1]}:${hashedModifiedLines[i + 2 - 1]}`;
+        const currentModifiedRange = new LineRange2(i, i + 3);
+        const nextMappings = [];
+        for (const range of original3LineHashes.get(key) ?? []) {
+          const extended = lastMappings.find((lastMapping) => lastMapping.originalLineRange.endLineNumberExclusive + 1 === range.endLineNumberExclusive && lastMapping.modifiedLineRange.endLineNumberExclusive + 1 === currentModifiedRange.endLineNumberExclusive);
+          if (extended) {
+            extended.originalLineRange = new LineRange2(extended.originalLineRange.startLineNumber, range.endLineNumberExclusive);
+            extended.modifiedLineRange = new LineRange2(extended.modifiedLineRange.startLineNumber, currentModifiedRange.endLineNumberExclusive);
+            nextMappings.push(extended);
+            continue;
+          }
+          const mapping = {
+            modifiedLineRange: currentModifiedRange,
+            originalLineRange: range
+          };
+          possibleMappings.push(mapping);
+          nextMappings.push(mapping);
+        }
+        lastMappings = nextMappings;
+      }
+      if (!timeout.isValid()) {
+        return [];
+      }
+    }
+    possibleMappings.sort((a, b) => b.modifiedLineRange.length - a.modifiedLineRange.length);
+    const modifiedSet = new LineRangeSet2();
+    const originalSet = new LineRangeSet2();
+    for (const mapping of possibleMappings) {
+      const diffOrigToMod = mapping.modifiedLineRange.startLineNumber - mapping.originalLineRange.startLineNumber;
+      const modifiedSections = modifiedSet.subtractFrom(mapping.modifiedLineRange);
+      const originalTranslatedSections = originalSet.subtractFrom(mapping.originalLineRange).getWithDelta(diffOrigToMod);
+      const modifiedIntersectedSections = modifiedSections.getIntersection(originalTranslatedSections);
+      for (const s of modifiedIntersectedSections.ranges) {
+        if (s.length < 3) {
+          continue;
+        }
+        const modifiedLineRange = s;
+        const originalLineRange = s.delta(-diffOrigToMod);
+        moves.push(new LineRangeMapping2(originalLineRange, modifiedLineRange));
+        modifiedSet.addRange(modifiedLineRange);
+        originalSet.addRange(originalLineRange);
+      }
+    }
+    moves.sort((a, b) => a.original.startLineNumber - b.original.startLineNumber);
+    for (let i = 0; i < moves.length; i++) {
+      const move = moves[i];
+      const firstTouchingChangeOrig = findLastMonotonous2(changes, (c) => c.original.startLineNumber <= move.original.startLineNumber);
+      const firstTouchingChangeMod = findLastMonotonous2(changes, (c) => c.modified.startLineNumber <= move.modified.startLineNumber);
+      const linesAbove = Math.max(move.original.startLineNumber - firstTouchingChangeOrig.original.startLineNumber, move.modified.startLineNumber - firstTouchingChangeMod.modified.startLineNumber);
+      const lastTouchingChangeOrig = findLastMonotonous2(changes, (c) => c.original.startLineNumber < move.original.endLineNumberExclusive);
+      const lastTouchingChangeMod = findLastMonotonous2(changes, (c) => c.modified.startLineNumber < move.modified.endLineNumberExclusive);
+      const linesBelow = Math.max(lastTouchingChangeOrig.original.endLineNumberExclusive - move.original.endLineNumberExclusive, lastTouchingChangeMod.modified.endLineNumberExclusive - move.modified.endLineNumberExclusive);
+      let extendToTop;
+      for (extendToTop = 0; extendToTop < linesAbove; extendToTop++) {
+        const origLine = move.original.startLineNumber - extendToTop - 1;
+        const modLine = move.modified.startLineNumber - extendToTop - 1;
+        if (origLine < 1 || modLine < 1) {
+          break;
+        }
+        if (modifiedSet.contains(modLine) || originalSet.contains(origLine)) {
+          break;
+        }
+        if (!areLinesSimilar2(originalLines[origLine - 1], modifiedLines[modLine - 1], timeout)) {
+          break;
+        }
+      }
+      if (extendToTop > 0) {
+        originalSet.addRange(new LineRange2(move.original.startLineNumber - extendToTop, move.original.startLineNumber));
+        modifiedSet.addRange(new LineRange2(move.modified.startLineNumber - extendToTop, move.modified.startLineNumber));
+      }
+      let extendToBottom;
+      for (extendToBottom = 0; extendToBottom < linesBelow; extendToBottom++) {
+        const origLine = move.original.endLineNumberExclusive + extendToBottom;
+        const modLine = move.modified.endLineNumberExclusive + extendToBottom;
+        if (origLine > originalLines.length || modLine > modifiedLines.length) {
+          break;
+        }
+        if (modifiedSet.contains(modLine) || originalSet.contains(origLine)) {
+          break;
+        }
+        if (!areLinesSimilar2(originalLines[origLine - 1], modifiedLines[modLine - 1], timeout)) {
+          break;
+        }
+      }
+      if (extendToBottom > 0) {
+        originalSet.addRange(new LineRange2(move.original.endLineNumberExclusive, move.original.endLineNumberExclusive + extendToBottom));
+        modifiedSet.addRange(new LineRange2(move.modified.endLineNumberExclusive, move.modified.endLineNumberExclusive + extendToBottom));
+      }
+      if (extendToTop > 0 || extendToBottom > 0) {
+        moves[i] = new LineRangeMapping2(new LineRange2(move.original.startLineNumber - extendToTop, move.original.endLineNumberExclusive + extendToBottom), new LineRange2(move.modified.startLineNumber - extendToTop, move.modified.endLineNumberExclusive + extendToBottom));
+      }
+    }
+    return moves;
+  }
+  function areLinesSimilar2(line1, line2, timeout) {
+    if (line1.trim() === line2.trim()) {
+      return true;
+    }
+    if (line1.length > 300 && line2.length > 300) {
+      return false;
+    }
+    const myersDiffingAlgorithm = new MyersDiffAlgorithm2();
+    const result = myersDiffingAlgorithm.compute(new TrimmedLineCharSequence(line1), new TrimmedLineCharSequence(line2), timeout);
+    let commonNonSpaceCharCount = 0;
+    const inverted = SequenceDiff2.invert(result.diffs, line1.length);
+    for (const seq of inverted) {
+      for (let idx = seq.seq1Range.start; idx < seq.seq1Range.endExclusive; idx++) {
+        if (!isSpace2(line1.charCodeAt(idx))) {
+          commonNonSpaceCharCount++;
+        }
+      }
+    }
+    function countNonWsChars(str) {
+      let count = 0;
+      for (let i = 0; i < line1.length; i++) {
+        if (!isSpace2(str.charCodeAt(i))) {
+          count++;
+        }
+      }
+      return count;
+    }
+    const longerLineLength = countNonWsChars(line1.length > line2.length ? line1 : line2);
+    return commonNonSpaceCharCount / longerLineLength > 0.6 && longerLineLength > 10;
+  }
+  var TrimmedLineCharSequence = class {
+    _text;
+    constructor(line) {
+      const trimmedStart = line.trimStart();
+      const leadingWhitespace = line.length - trimmedStart.length;
+      const trimmed = trimmedStart.trimEnd();
+      this._text = trimmed.substring(0, Math.max(0, Math.min(line.length - 1 - leadingWhitespace, trimmed.length)));
+    }
+    get length() {
+      return this._text.length;
+    }
+    getElement(offset) {
+      return this._text.charCodeAt(offset);
+    }
+    isStronglyEqual(offset1, offset2) {
+      return this.getElement(offset1) === this.getElement(offset2);
+    }
+  };
+  function joinCloseConsecutiveMoves2(moves) {
+    if (moves.length === 0) {
+      return moves;
+    }
+    moves.sort((a, b) => a.original.startLineNumber - b.original.startLineNumber);
+    const result = [moves[0]];
+    for (let i = 1; i < moves.length; i++) {
+      const last = result[result.length - 1];
+      const current = moves[i];
+      const originalDist = current.original.startLineNumber - last.original.endLineNumberExclusive;
+      const modifiedDist = current.modified.startLineNumber - last.modified.endLineNumberExclusive;
+      const currentMoveAfterLast = originalDist >= 0 && modifiedDist >= 0;
+      if (currentMoveAfterLast && originalDist + modifiedDist <= 2) {
+        result[result.length - 1] = last.join(current);
+        continue;
+      }
+      result.push(current);
+    }
+    return result;
+  }
+  function removeMovesInSameDiff2(changes, moves) {
+    return moves.filter((m) => {
+      const diffBeforeEndOfMoveOriginal = findLastMonotonous2(changes, (c) => c.original.startLineNumber < m.original.endLineNumberExclusive) || new LineRangeMapping2(new LineRange2(1, 1), new LineRange2(1, 1));
+      const diffBeforeEndOfMoveModified = findLastMonotonous2(changes, (c) => c.modified.startLineNumber < m.modified.endLineNumberExclusive);
+      return diffBeforeEndOfMoveOriginal !== diffBeforeEndOfMoveModified;
+    });
+  }
+  function isSpace2(charCode) {
+    return charCode === 32 || charCode === 9;
+  }
+  var LineRangeFragment2 = class _LineRangeFragment {
+    range;
+    source;
+    static _chrKeys = /* @__PURE__ */ new Map();
+    static _getKey(chr) {
+      let key = this._chrKeys.get(chr);
+      if (key === void 0) {
+        key = this._chrKeys.size;
+        this._chrKeys.set(chr, key);
+      }
+      return key;
+    }
+    _totalCount;
+    _histogram = [];
+    constructor(range, lines, source) {
+      this.range = range;
+      this.source = source;
+      let counter = 0;
+      for (let i = range.startLineNumber - 1; i < range.endLineNumberExclusive - 1; i++) {
+        const line = lines[i];
+        for (let j = 0; j < line.length; j++) {
+          counter++;
+          const key2 = _LineRangeFragment._getKey(line[j]);
+          this._histogram[key2] = (this._histogram[key2] || 0) + 1;
+        }
+        counter++;
+        const key = _LineRangeFragment._getKey("\n");
+        this._histogram[key] = (this._histogram[key] || 0) + 1;
+      }
+      this._totalCount = counter;
+    }
+    computeSimilarity(other) {
+      let sumDifferences = 0;
+      const maxLength = Math.max(this._histogram.length, other._histogram.length);
+      for (let i = 0; i < maxLength; i++) {
+        sumDifferences += Math.abs((this._histogram[i] ?? 0) - (other._histogram[i] ?? 0));
+      }
+      return 1 - sumDifferences / (this._totalCount + other._totalCount);
+    }
+  };
+  var DefaultLinesDiffComputer2 = class {
+    _dynamicProgrammingDiffing = new DynamicProgrammingDiffing2();
+    _myersDiffingAlgorithm = new MyersDiffAlgorithm2();
+    computeDiff(originalLines, modifiedLines, options) {
+      if (originalLines.length <= 1 && arraysEqual(originalLines, modifiedLines)) {
+        return new LinesDiff2([], [], false);
+      }
+      if (originalLines.length === 1 && originalLines[0].length === 0 || modifiedLines.length === 1 && modifiedLines[0].length === 0) {
+        return new LinesDiff2([
+          new DetailedLineRangeMapping2(new LineRange2(1, originalLines.length + 1), new LineRange2(1, modifiedLines.length + 1), [
+            new RangeMapping2(new Range2(1, 1, originalLines.length, originalLines[originalLines.length - 1].length + 1), new Range2(1, 1, modifiedLines.length, modifiedLines[modifiedLines.length - 1].length + 1))
+          ])
+        ], [], false);
+      }
+      const timeout = options.maxComputationTimeMs === 0 ? InfiniteTimeout2.instance : new DateTimeout2(options.maxComputationTimeMs);
+      const perfectHashes = /* @__PURE__ */ new Map();
+      function getOrCreateHash(text) {
+        let hash = perfectHashes.get(text);
+        if (hash === void 0) {
+          hash = perfectHashes.size;
+          perfectHashes.set(text, hash);
+        }
+        return hash;
+      }
+      const originalLinesHashes = originalLines.map((l) => getOrCreateHash(l.trim()));
+      const modifiedLinesHashes = modifiedLines.map((l) => getOrCreateHash(l.trim()));
+      const sequence1 = new LineSequence3(originalLinesHashes, originalLines);
+      const sequence2 = new LineSequence3(modifiedLinesHashes, modifiedLines);
+      const lineAlignmentResult = (() => {
+        if (sequence1.length + sequence2.length < 1700) {
+          return this._dynamicProgrammingDiffing.compute(sequence1, sequence2, timeout, (offset1, offset2) => originalLines[offset1] === modifiedLines[offset2] ? modifiedLines[offset2].length === 0 ? 0.1 : 1 + Math.log(1 + modifiedLines[offset2].length) : 0.99);
+        }
+        return this._myersDiffingAlgorithm.compute(sequence1, sequence2, timeout);
+      })();
+      let lineAlignments = lineAlignmentResult.diffs;
+      let hitTimeout = lineAlignmentResult.hitTimeout;
+      lineAlignments = optimizeSequenceDiffs2(sequence1, sequence2, lineAlignments);
+      lineAlignments = removeVeryShortMatchingLinesBetweenDiffs2(sequence1, sequence2, lineAlignments);
+      const alignments = [];
+      const scanForWhitespaceChanges = (equalLinesCount) => {
+        for (let i = 0; i < equalLinesCount; i++) {
+          const seq1Offset = seq1LastStart + i;
+          const seq2Offset = seq2LastStart + i;
+          if (originalLines[seq1Offset] !== modifiedLines[seq2Offset]) {
+            const characterDiffs = this._refineDiff(originalLines, modifiedLines, new SequenceDiff2(new OffsetRange2(seq1Offset, seq1Offset + 1), new OffsetRange2(seq2Offset, seq2Offset + 1)), timeout, options);
+            for (const a of characterDiffs.mappings) {
+              alignments.push(a);
+            }
+            if (characterDiffs.hitTimeout) {
+              hitTimeout = true;
+            }
+          }
+        }
+      };
+      let seq1LastStart = 0;
+      let seq2LastStart = 0;
+      for (const diff of lineAlignments) {
+        const equalLinesCount = diff.seq1Range.start - seq1LastStart;
+        scanForWhitespaceChanges(equalLinesCount);
+        seq1LastStart = diff.seq1Range.endExclusive;
+        seq2LastStart = diff.seq2Range.endExclusive;
+        const characterDiffs = this._refineDiff(originalLines, modifiedLines, diff, timeout, options);
+        if (characterDiffs.hitTimeout) {
+          hitTimeout = true;
+        }
+        for (const a of characterDiffs.mappings) {
+          alignments.push(a);
+        }
+      }
+      scanForWhitespaceChanges(originalLines.length - seq1LastStart);
+      const original = new ArrayText2(originalLines);
+      const modified = new ArrayText2(modifiedLines);
+      const changes = lineRangeMappingFromRangeMappings2(alignments, original.lines, modified.lines);
+      const moves = options.computeMoves ? this._computeMoves(changes, originalLines, modifiedLines, originalLinesHashes, modifiedLinesHashes, timeout, options) : [];
+      return new LinesDiff2(changes, moves, hitTimeout);
+    }
+    _computeMoves(changes, originalLines, modifiedLines, hashedOriginalLines, hashedModifiedLines, timeout, options) {
+      const moves = computeMovedLines2(changes, originalLines, modifiedLines, hashedOriginalLines, hashedModifiedLines, timeout);
+      return moves.map((m) => {
+        const moveChanges = this._refineDiff(originalLines, modifiedLines, new SequenceDiff2(m.original.toOffsetRange(), m.modified.toOffsetRange()), timeout, options);
+        const mappings = lineRangeMappingFromRangeMappings2(moveChanges.mappings, originalLines, modifiedLines, true);
+        return new MovedText2(m, mappings);
+      });
+    }
+    _refineDiff(originalLines, modifiedLines, diff, timeout, options) {
+      const lineRangeMapping = toLineRangeMapping2(diff);
+      const rangeMapping = lineRangeMapping.toRangeMapping2(originalLines, modifiedLines);
+      const slice1 = new LinesSliceCharSequence2(originalLines, rangeMapping.originalRange);
+      const slice2 = new LinesSliceCharSequence2(modifiedLines, rangeMapping.modifiedRange);
+      const diffResult = slice1.length + slice2.length < 500 ? this._dynamicProgrammingDiffing.compute(slice1, slice2, timeout) : this._myersDiffingAlgorithm.compute(slice1, slice2, timeout);
+      let diffs = diffResult.diffs;
+      diffs = optimizeSequenceDiffs2(slice1, slice2, diffs);
+      diffs = extendDiffsToEntireWordIfAppropriate2(slice1, slice2, diffs, (seq, idx) => seq.findWordContaining(idx));
+      if (options.extendToSubwords) {
+        diffs = extendDiffsToEntireWordIfAppropriate2(slice1, slice2, diffs, (seq, idx) => seq.findSubWordContaining(idx), true);
+      }
+      diffs = removeShortMatches2(slice1, slice2, diffs);
+      diffs = removeVeryShortMatchingTextBetweenLongDiffs2(slice1, slice2, diffs);
+      const result = diffs.map((d) => new RangeMapping2(slice1.translateRange(d.seq1Range), slice2.translateRange(d.seq2Range)));
+      return {
+        mappings: result,
+        hitTimeout: diffResult.hitTimeout
+      };
+    }
+  };
+  function toLineRangeMapping2(sequenceDiff) {
+    return new LineRangeMapping2(new LineRange2(sequenceDiff.seq1Range.start + 1, sequenceDiff.seq1Range.endExclusive + 1), new LineRange2(sequenceDiff.seq2Range.start + 1, sequenceDiff.seq2Range.endExclusive + 1));
+  }
+  function arraysEqual(a, b) {
+    if (a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/external/@vscode/diff/dist/api.js
+  var OffsetRangeMapping = class {
+    original;
+    modified;
+    constructor(original, modified) {
+      this.original = original;
+      this.modified = modified;
+    }
+    toString() {
+      return `${this.original} <-> ${this.modified}`;
+    }
+  };
+  var StringReplacement2 = class {
+    range;
+    newText;
+    constructor(range, newText) {
+      this.range = range;
+      this.newText = newText;
+    }
+    get isEmpty() {
+      return this.range.isEmpty && this.newText.length === 0;
+    }
+    toString() {
+      return `${this.range}->${JSON.stringify(this.newText)}`;
+    }
+  };
+  var StringEdit2 = class _StringEdit {
+    replacements;
+    static empty = new _StringEdit([]);
+    static single(replacement) {
+      return new _StringEdit([replacement]);
+    }
+    /**
+     * Validates that replacements are sorted and non-overlapping.
+     */
+    static of(replacements) {
+      for (let i = 1; i < replacements.length; i++) {
+        const prev = replacements[i - 1];
+        const cur = replacements[i];
+        if (prev.range.endExclusive > cur.range.start) {
+          throw new Error(`StringEdit.of: replacements must be sorted and non-overlapping (${prev.range} vs ${cur.range})`);
+        }
+      }
+      return new _StringEdit(replacements);
+    }
+    constructor(replacements) {
+      this.replacements = replacements;
+    }
+    get isEmpty() {
+      return this.replacements.length === 0;
+    }
+    apply(text) {
+      if (this.replacements.length === 0) {
+        return text;
+      }
+      const parts = [];
+      let cursor = 0;
+      for (const r of this.replacements) {
+        parts.push(text.substring(cursor, r.range.start));
+        parts.push(r.newText);
+        cursor = r.range.endExclusive;
+      }
+      parts.push(text.substring(cursor));
+      return parts.join("");
+    }
+    /**
+     * Returns an edit `E` such that `E.apply(this.apply(input)) === input`.
+     */
+    inverse(input) {
+      const out = [];
+      let delta = 0;
+      for (const r of this.replacements) {
+        const newStart = r.range.start + delta;
+        const newEnd = newStart + r.newText.length;
+        const oldText = input.substring(r.range.start, r.range.endExclusive);
+        out.push(new StringReplacement2(new OffsetRange2(newStart, newEnd), oldText));
+        delta += r.newText.length - r.range.length;
+      }
+      return new _StringEdit(out);
+    }
+    /**
+     * Joins touching replacements and drops no-ops.
+     */
+    normalize() {
+      const out = [];
+      for (const r of this.replacements) {
+        if (r.isEmpty) {
+          continue;
+        }
+        const prev = out[out.length - 1];
+        if (prev && prev.range.endExclusive === r.range.start) {
+          out[out.length - 1] = new StringReplacement2(new OffsetRange2(prev.range.start, r.range.endExclusive), prev.newText + r.newText);
+        } else {
+          out.push(r);
+        }
+      }
+      return new _StringEdit(out);
+    }
+    toString() {
+      return `StringEdit[${this.replacements.map((r) => r.toString()).join(", ")}]`;
+    }
+  };
+  var AnnotatedStringReplacement = class {
+    range;
+    newText;
+    data;
+    constructor(range, newText, data) {
+      this.range = range;
+      this.newText = newText;
+      this.data = data;
+    }
+    get isEmpty() {
+      return this.range.isEmpty && this.newText.length === 0;
+    }
+    toString() {
+      return `${this.range}->${JSON.stringify(this.newText)}#${this.data}`;
+    }
+  };
+  var AnnotatedStringEdit = class _AnnotatedStringEdit {
+    replacements;
+    static empty() {
+      return new _AnnotatedStringEdit([]);
+    }
+    static single(replacement) {
+      return new _AnnotatedStringEdit([replacement]);
+    }
+    static of(replacements) {
+      for (let i = 1; i < replacements.length; i++) {
+        const prev = replacements[i - 1];
+        const cur = replacements[i];
+        if (prev.range.endExclusive > cur.range.start) {
+          throw new Error(`AnnotatedStringEdit.of: replacements must be sorted and non-overlapping (${prev.range} vs ${cur.range})`);
+        }
+      }
+      return new _AnnotatedStringEdit(replacements);
+    }
+    constructor(replacements) {
+      this.replacements = replacements;
+    }
+    get isEmpty() {
+      return this.replacements.length === 0;
+    }
+    apply(text) {
+      if (this.replacements.length === 0) {
+        return text;
+      }
+      const parts = [];
+      let cursor = 0;
+      for (const r of this.replacements) {
+        parts.push(text.substring(cursor, r.range.start));
+        parts.push(r.newText);
+        cursor = r.range.endExclusive;
+      }
+      parts.push(text.substring(cursor));
+      return parts.join("");
+    }
+    inverse(input, invertData) {
+      const out = [];
+      let delta = 0;
+      for (const r of this.replacements) {
+        const newStart = r.range.start + delta;
+        const newEnd = newStart + r.newText.length;
+        const oldText = input.substring(r.range.start, r.range.endExclusive);
+        out.push(new AnnotatedStringReplacement(new OffsetRange2(newStart, newEnd), oldText, invertData(r.data)));
+        delta += r.newText.length - r.range.length;
+      }
+      return new _AnnotatedStringEdit(out);
+    }
+    /**
+     * Joins touching replacements when their annotations join. Drops no-ops.
+     */
+    normalize() {
+      const out = [];
+      for (const r of this.replacements) {
+        if (r.isEmpty) {
+          continue;
+        }
+        const prev = out[out.length - 1];
+        if (prev && prev.range.endExclusive === r.range.start) {
+          const joined = prev.data.join(r.data);
+          if (joined !== void 0) {
+            out[out.length - 1] = new AnnotatedStringReplacement(new OffsetRange2(prev.range.start, r.range.endExclusive), prev.newText + r.newText, joined);
+            continue;
+          }
+        }
+        out.push(r);
+      }
+      return new _AnnotatedStringEdit(out);
+    }
+    mapData(f) {
+      return new _AnnotatedStringEdit(this.replacements.map((r) => new AnnotatedStringReplacement(r.range, r.newText, f(r.data))));
+    }
+    stripData() {
+      return StringEdit2.of(this.replacements.map((r) => new StringReplacement2(r.range, r.newText)));
+    }
+    toString() {
+      return `AnnotatedStringEdit[${this.replacements.map((r) => r.toString()).join(", ")}]`;
+    }
+  };
+  var DiffAnnotation = class _DiffAnnotation {
+    isTrimWhitespaceChange;
+    static change = new _DiffAnnotation(false);
+    static trimWhitespace = new _DiffAnnotation(true);
+    constructor(isTrimWhitespaceChange) {
+      this.isTrimWhitespaceChange = isTrimWhitespaceChange;
+    }
+    join(other) {
+      if (this.isTrimWhitespaceChange !== other.isTrimWhitespaceChange) {
+        return void 0;
+      }
+      return this;
+    }
+    toString() {
+      return this.isTrimWhitespaceChange ? "trimWhitespace" : "change";
+    }
+  };
+  var Move = class {
+    range;
+    innerEdit;
+    constructor(range, innerEdit) {
+      this.range = range;
+      this.innerEdit = innerEdit;
+    }
+    toString() {
+      return `Move ${this.range}` + (this.innerEdit.isEmpty ? "" : ` (${this.innerEdit})`);
+    }
+  };
+  var DiffResult = class {
+    edits;
+    moves;
+    hitTimeout;
+    constructor(edits, moves, hitTimeout) {
+      this.edits = edits;
+      this.moves = moves;
+      this.hitTimeout = hitTimeout;
+    }
+  };
+  function _adaptLinesDiff(linesDiff, original, modified, originalLines, modifiedLines) {
+    const originalLineStarts = _computeLineStarts(originalLines);
+    const modifiedLineStarts = _computeLineStarts(modifiedLines);
+    const replacements = [];
+    for (const change of linesDiff.changes) {
+      _appendChangeReplacements(change, original, modified, originalLines, modifiedLines, originalLineStarts, modifiedLineStarts, replacements);
+    }
+    const edits = AnnotatedStringEdit.of(replacements);
+    const moves = linesDiff.moves.map((m) => _adaptMove(m, original, modified, originalLines, modifiedLines, originalLineStarts, modifiedLineStarts));
+    return new DiffResult(edits, moves, linesDiff.hitTimeout);
+  }
+  function _appendChangeReplacements(change, original, modified, originalLines, modifiedLines, originalLineStarts, modifiedLineStarts, out) {
+    if (change.innerChanges && change.innerChanges.length > 0) {
+      for (const ic of change.innerChanges) {
+        const origRange2 = _rangeToOffsetRange(ic.originalRange, original, originalLines, originalLineStarts);
+        const modRange2 = _rangeToOffsetRange(ic.modifiedRange, modified, modifiedLines, modifiedLineStarts);
+        const newText2 = modified.substring(modRange2.start, modRange2.endExclusive);
+        out.push(new AnnotatedStringReplacement(origRange2, newText2, _annotate(original, origRange2, modified, modRange2)));
+      }
+      return;
+    }
+    const origRange = _lineRangeToOffsetRange(change.original.startLineNumber, change.original.endLineNumberExclusive, original, originalLineStarts);
+    const modRange = _lineRangeToOffsetRange(change.modified.startLineNumber, change.modified.endLineNumberExclusive, modified, modifiedLineStarts);
+    const newText = modified.substring(modRange.start, modRange.endExclusive);
+    out.push(new AnnotatedStringReplacement(origRange, newText, _annotate(original, origRange, modified, modRange)));
+  }
+  function _annotate(original, origRange, modified, modRange) {
+    return _isInTrimWhitespace(original, origRange) && _isInTrimWhitespace(modified, modRange) ? DiffAnnotation.trimWhitespace : DiffAnnotation.change;
+  }
+  var _whitespaceOnlyLine = /^[^\S\n]*$/;
+  function _isInTrimWhitespace(text, range) {
+    if (!_whitespaceOnlyLine.test(text.substring(range.start, range.endExclusive))) {
+      return false;
+    }
+    const lineStart = text.lastIndexOf("\n", range.start - 1) + 1;
+    const nextLineBreak = text.indexOf("\n", range.endExclusive);
+    const lineEnd = nextLineBreak === -1 ? text.length : nextLineBreak;
+    return _whitespaceOnlyLine.test(text.substring(lineStart, range.start)) || _whitespaceOnlyLine.test(text.substring(range.endExclusive, lineEnd));
+  }
+  function _adaptMove(move, original, modified, originalLines, modifiedLines, originalLineStarts, modifiedLineStarts) {
+    const origRange = _lineRangeToOffsetRange(move.lineRangeMapping.original.startLineNumber, move.lineRangeMapping.original.endLineNumberExclusive, original, originalLineStarts);
+    const modRange = _lineRangeToOffsetRange(move.lineRangeMapping.modified.startLineNumber, move.lineRangeMapping.modified.endLineNumberExclusive, modified, modifiedLineStarts);
+    const inner = [];
+    for (const change of move.changes) {
+      if (change.innerChanges && change.innerChanges.length > 0) {
+        for (const ic of change.innerChanges) {
+          const globalOrig = _rangeToOffsetRange(ic.originalRange, original, originalLines, originalLineStarts);
+          const globalMod = _rangeToOffsetRange(ic.modifiedRange, modified, modifiedLines, modifiedLineStarts);
+          inner.push(new StringReplacement2(new OffsetRange2(globalOrig.start - origRange.start, globalOrig.endExclusive - origRange.start), modified.substring(globalMod.start, globalMod.endExclusive)));
+        }
+      } else {
+        const globalOrig = _lineRangeToOffsetRange(change.original.startLineNumber, change.original.endLineNumberExclusive, original, originalLineStarts);
+        const globalMod = _lineRangeToOffsetRange(change.modified.startLineNumber, change.modified.endLineNumberExclusive, modified, modifiedLineStarts);
+        inner.push(new StringReplacement2(new OffsetRange2(globalOrig.start - origRange.start, globalOrig.endExclusive - origRange.start), modified.substring(globalMod.start, globalMod.endExclusive)));
+      }
+    }
+    const innerEdit = _ensureInnerEditTransformsSlice(StringEdit2.of(inner), original.substring(origRange.start, origRange.endExclusive), modified.substring(modRange.start, modRange.endExclusive));
+    return new Move(new OffsetRangeMapping(origRange, modRange), innerEdit);
+  }
+  function _ensureInnerEditTransformsSlice(edit, originalSlice, modifiedSlice) {
+    const result = edit.apply(originalSlice);
+    if (result === modifiedSlice) {
+      return edit;
+    }
+    const replacements = [...edit.replacements];
+    const last = replacements[replacements.length - 1];
+    const lastCoversEnd = last !== void 0 && last.range.endExclusive === originalSlice.length;
+    if (result + "\n" === modifiedSlice) {
+      if (lastCoversEnd) {
+        replacements[replacements.length - 1] = new StringReplacement2(last.range, last.newText + "\n");
+      } else {
+        replacements.push(new StringReplacement2(OffsetRange2.ofStartAndLength(originalSlice.length, 0), "\n"));
+      }
+    } else if (result === modifiedSlice + "\n") {
+      if (lastCoversEnd && last.newText.endsWith("\n")) {
+        replacements[replacements.length - 1] = new StringReplacement2(last.range, last.newText.slice(0, -1));
+      } else if (!lastCoversEnd) {
+        replacements.push(new StringReplacement2(new OffsetRange2(originalSlice.length - 1, originalSlice.length), ""));
+      }
+    }
+    const fixed = StringEdit2.of(StringEdit2.of(replacements).normalize().replacements.filter((r) => originalSlice.substring(r.range.start, r.range.endExclusive) !== r.newText));
+    if (fixed.apply(originalSlice) === modifiedSlice) {
+      return fixed;
+    }
+    return StringEdit2.single(new StringReplacement2(OffsetRange2.ofLength(originalSlice.length), modifiedSlice));
+  }
+  function _computeLineStarts(lines) {
+    const starts = new Array(lines.length + 1);
+    starts[0] = 0;
+    for (let i = 0; i < lines.length; i++) {
+      starts[i + 1] = starts[i] + lines[i].length + 1;
+    }
+    return starts;
+  }
+  function _lineRangeToOffsetRange(startLineNumber, endLineNumberExclusive, text, lineStarts) {
+    const start2 = _lineColToOffset(startLineNumber, 1, text, lineStarts);
+    const end = _lineColToOffset(endLineNumberExclusive, 1, text, lineStarts);
+    return new OffsetRange2(start2, end);
+  }
+  function _rangeToOffsetRange(range, text, lines, lineStarts) {
+    const start2 = _lineColToOffset(range.startLineNumber, range.startColumn, text, lineStarts);
+    const end = _lineColToOffset(range.endLineNumber, range.endColumn, text, lineStarts);
+    return new OffsetRange2(start2, end);
+  }
+  function _lineColToOffset(lineNumber, column, text, lineStarts) {
+    if (lineNumber <= 0) {
+      return 0;
+    }
+    if (lineNumber > lineStarts.length) {
+      return text.length;
+    }
+    const base = lineStarts[lineNumber - 1];
+    const offset = base + (column - 1);
+    return Math.min(Math.max(offset, 0), text.length);
+  }
+  function createTsDiffComputer(options = {}) {
+    return new _TsDiffComputer(options.algorithm);
+  }
+  var _TsDiffComputer = class {
+    _algorithm;
+    _impl = new DefaultLinesDiffComputer2();
+    constructor(_algorithm) {
+      this._algorithm = _algorithm;
+    }
+    computeDiff(original, modified, options) {
+      const originalLines = original.split("\n");
+      const modifiedLines = modified.split("\n");
+      const internal = {
+        maxComputationTimeMs: options?.maxComputationTimeMs ?? 0,
+        computeMoves: options?.computeMoves ?? false,
+        extendToSubwords: options?.extendToSubwords ?? false
+      };
+      const linesDiff = this._impl.computeDiff(originalLines, modifiedLines, internal);
+      void this._algorithm;
+      return _adaptLinesDiff(linesDiff, original, modified, originalLines, modifiedLines);
+    }
+  };
+
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/externalLinesDiffComputer.js
   var externalModulePromise;
-  var externalDiffComputerPromise;
-  var externalWasmDiffComputerPromise;
   function loadExternalModule() {
     if (!externalModulePromise) {
-      const url = resolveAmdNodeModulePath("@vscode/diff", "dist/index.js");
-      externalModulePromise = import(
-        /* webpackIgnore: true */
-        /* @vite-ignore */
-        `${url}`
-      );
+      externalModulePromise = Promise.resolve({ createDiffComputer: async () => createTsDiffComputer() });
     }
     return externalModulePromise;
   }
-  function loadExternalComputer(useWasm) {
-    if (useWasm) {
-      if (!externalWasmDiffComputerPromise) {
-        externalWasmDiffComputerPromise = loadExternalModule().then((m) => m.createDiffComputer({ useWasm: true }));
-      }
-      return externalWasmDiffComputerPromise;
+  var externalComputers = /* @__PURE__ */ new Map();
+  function getExternalLinesDiffComputer(useWasm) {
+    let computer = externalComputers.get(useWasm);
+    if (!computer) {
+      computer = loadExternalModule().then((m) => createExternalLinesDiffComputer(m, useWasm));
+      externalComputers.set(useWasm, computer);
     }
-    if (!externalDiffComputerPromise) {
-      externalDiffComputerPromise = loadExternalModule().then((m) => m.createDiffComputer({ useWasm: false }));
-    }
-    return externalDiffComputerPromise;
+    return computer;
   }
-  async function getExternalLinesDiffComputer(useWasm) {
-    const computer = await loadExternalComputer(useWasm);
-    return new ExternalLinesDiffComputer(computer);
+  async function createExternalLinesDiffComputer(externalModule, useWasm) {
+    return new ExternalLinesDiffComputer(await externalModule.createDiffComputer({ useWasm }));
   }
   var ExternalLinesDiffComputer = class {
     constructor(_computer) {
@@ -13333,11 +15368,7 @@
       const originalText = new StringText(originalLines.join("\n"));
       const modifiedText = new StringText(modifiedLines.join("\n"));
       const result = this._computer.computeDiff(originalText.value, modifiedText.value, {
-        // TODO: this currently throws
-        ignoreTrimWhitespace: true,
-        // ignoreTrimWhitespace: options.ignoreTrimWhitespace,
-        // TODO: support this. Currently throws with "Time is not implemented in this environment."
-        // maxComputationTimeMs: options.maxComputationTimeMs,
+        maxComputationTimeMs: options.maxComputationTimeMs,
         computeMoves: options.computeMoves,
         extendToSubwords: options.extendToSubwords
       });
@@ -13346,31 +15377,41 @@
       const rangeMappings = [];
       let delta = 0;
       for (const r of result.edits.replacements) {
-        const modifiedStart = r.range.start + delta;
-        const modifiedEndExclusive = modifiedStart + r.newText.length;
-        const originalRange = originalTransformer.getRange(new OffsetRange(r.range.start, r.range.endExclusive));
-        const modifiedRange = modifiedTransformer.getRange(new OffsetRange(modifiedStart, modifiedEndExclusive));
-        rangeMappings.push(new RangeMapping(originalRange, modifiedRange));
-        delta += r.newText.length - (r.range.endExclusive - r.range.start);
+        const originalRange = new OffsetRange(r.range.start, r.range.endExclusive);
+        const modifiedRange = new OffsetRange(r.range.start + delta, r.range.start + delta + r.newText.length);
+        delta += r.newText.length - originalRange.length;
+        if (options.ignoreTrimWhitespace && r.data.isTrimWhitespaceChange) {
+          continue;
+        }
+        rangeMappings.push(new RangeMapping(originalTransformer.getRange(originalRange), modifiedTransformer.getRange(modifiedRange)));
       }
       const changes = lineRangeMappingFromRangeMappings(rangeMappings, originalText, modifiedText);
       const moves = [];
       if (options.computeMoves) {
         for (const move of result.moves) {
-          const originalStartPos = originalTransformer.getPosition(move.range.original.start);
-          const originalEndPos = originalTransformer.getPosition(move.range.original.endExclusive);
-          const modifiedStartPos = modifiedTransformer.getPosition(move.range.modified.start);
-          const modifiedEndPos = modifiedTransformer.getPosition(move.range.modified.endExclusive);
-          const originalLineRange = new LineRange(originalStartPos.lineNumber, originalEndPos.lineNumber);
-          const modifiedLineRange = new LineRange(modifiedStartPos.lineNumber, modifiedEndPos.lineNumber);
-          moves.push(new MovedText(new LineRangeMapping(originalLineRange, modifiedLineRange), []));
+          const original = move.range.original;
+          const modified = move.range.modified;
+          const innerMappings = [];
+          let innerDelta = 0;
+          for (const r of move.innerEdit.replacements) {
+            const innerOriginal = new OffsetRange(original.start + r.range.start, original.start + r.range.endExclusive);
+            const innerModified = new OffsetRange(modified.start + r.range.start + innerDelta, modified.start + r.range.start + innerDelta + r.newText.length);
+            innerDelta += r.newText.length - innerOriginal.length;
+            innerMappings.push(new RangeMapping(originalTransformer.getRange(innerOriginal), modifiedTransformer.getRange(innerModified)));
+          }
+          moves.push(new MovedText(new LineRangeMapping(toLineRange(originalTransformer, original), toLineRange(modifiedTransformer, modified)), lineRangeMappingFromRangeMappings(innerMappings, originalText, modifiedText, true)));
         }
       }
       return new LinesDiff(changes, moves, result.hitTimeout);
     }
   };
+  function toLineRange(transformer, range) {
+    const start2 = transformer.getPosition(range.start);
+    const end = transformer.getPosition(range.endExclusive);
+    return new LineRange(start2.lineNumber, end.column === 1 ? end.lineNumber : end.lineNumber + 1);
+  }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/diff/linesDiffComputers.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/linesDiffComputers.js
   var linesDiffComputers = {
     getLegacy: () => new LegacyLinesDiffComputer(),
     getDefault: () => new DefaultLinesDiffComputer(),
@@ -13378,7 +15419,64 @@
     getAdvancedWasm: () => getExternalLinesDiffComputer(true)
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/color.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/verifyLinesDiff.js
+  function verifyLinesDiff(diff, originalLines, modifiedLines, ignoreTrimWhitespace) {
+    if (diff.changes.some((c) => !c.innerChanges)) {
+      return "unverified";
+    }
+    try {
+      const edit = DetailedLineRangeMapping.toTextEdit(diff.changes, new ArrayText(modifiedLines));
+      const actual = edit.normalize().apply(new ArrayText(originalLines));
+      if (!ignoreTrimWhitespace) {
+        return actual === modifiedLines.join("\n") ? "valid" : "invalid";
+      }
+      const actualLines = actual.split("\n");
+      return actualLines.length === modifiedLines.length && actualLines.every((line, i) => line.trim() === modifiedLines[i].trim()) ? "valid" : "invalid";
+    } catch {
+      return "invalid";
+    }
+  }
+
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/diff/linesDiffWithFallback.js
+  async function resolveLinesDiffComputerWithFallback(algorithm, resolve2) {
+    const isPackage = algorithm === "advanced-external" || algorithm === "advanced-wasm";
+    let computer;
+    try {
+      computer = await resolve2(algorithm);
+    } catch (e) {
+      if (!isPackage) {
+        throw e;
+      }
+      onUnexpectedError(e);
+    }
+    return (originalLines, modifiedLines, options, verify) => {
+      const verifyDiff = (diff) => verify ? verifyLinesDiff(diff, originalLines, modifiedLines, options.ignoreTrimWhitespace) : void 0;
+      const computeBuiltin = (fallback) => {
+        const result2 = linesDiffComputers.getDefault().computeDiff(originalLines, modifiedLines, options);
+        return { result: result2, validity: verifyDiff(result2), fallback };
+      };
+      if (!computer) {
+        return computeBuiltin("error");
+      }
+      let result;
+      try {
+        result = computer.computeDiff(originalLines, modifiedLines, options);
+      } catch (e) {
+        if (!isPackage) {
+          throw e;
+        }
+        onUnexpectedError(e);
+        return computeBuiltin("error");
+      }
+      const validity = verifyDiff(result);
+      if (isPackage && validity === "invalid") {
+        return computeBuiltin("invalid");
+      }
+      return { result, validity, fallback: void 0 };
+    };
+  }
+
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/color.js
   function roundFloat(number, decimalPoints) {
     const decimal = Math.pow(10, decimalPoints);
     return Math.round(number * decimal) / decimal;
@@ -14191,7 +16289,7 @@
     })(Color2.Format || (Color2.Format = {}));
   })(Color || (Color = {}));
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/languages/defaultDocumentColorsComputer.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/languages/defaultDocumentColorsComputer.js
   function _parseCaptureGroups(captureGroups) {
     const values = [];
     for (const captureGroup of captureGroups) {
@@ -14272,7 +16370,7 @@
   }
   function computeColors(model) {
     const result = [];
-    const initialValidationRegex = /\b(rgb|rgba|hsl|hsla)(\([0-9\s,.\%\/]*\))|^(#)([A-Fa-f0-9]{3})\b|^(#)([A-Fa-f0-9]{4})\b|^(#)([A-Fa-f0-9]{6})\b|^(#)([A-Fa-f0-9]{8})\b|(?<=['"\s])(#)([A-Fa-f0-9]{3})\b|(?<=['"\s])(#)([A-Fa-f0-9]{4})\b|(?<=['"\s])(#)([A-Fa-f0-9]{6})\b|(?<=['"\s])(#)([A-Fa-f0-9]{8})\b/gm;
+    const initialValidationRegex = /\b(rgb|rgba|hsl|hsla)(\([0-9\s,.\%\/]*\))|^(#)([A-Fa-f0-9]{3})(?=[\s'";,)]|$)|^(#)([A-Fa-f0-9]{4})(?=[\s'";,)]|$)|^(#)([A-Fa-f0-9]{6})(?=[\s'";,)]|$)|^(#)([A-Fa-f0-9]{8})(?=[\s'";,)]|$)|(?<=['"\s])(#)([A-Fa-f0-9]{3})(?=[\s'";,)]|$)|(?<=['"\s])(#)([A-Fa-f0-9]{4})(?=[\s'";,)]|$)|(?<=['"\s])(#)([A-Fa-f0-9]{6})(?=[\s'";,)]|$)|(?<=['"\s])(#)([A-Fa-f0-9]{8})(?=[\s'";,)]|$)/gm;
     const initialValidationMatches = _findMatches(model, initialValidationRegex);
     if (initialValidationMatches.length > 0) {
       for (const initialMatch of initialValidationMatches) {
@@ -14312,7 +16410,7 @@
     return computeColors(model);
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/services/findSectionHeaders.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/services/findSectionHeaders.js
   var trimDashesRegex = /^-+|-+$/g;
   var CHUNK_SIZE = 100;
   var MAX_SECTION_LINES = 5;
@@ -14331,15 +16429,19 @@
   function collectRegionHeaders(model, options) {
     const regionHeaders = [];
     const endLineNumber = model.getLineCount();
+    const startMarker = options.foldingRules.markers.start;
+    const regex = new RegExp(startMarker.source, startMarker.flags.replace(/[dgy]/g, "") + "d");
     for (let lineNumber = 1; lineNumber <= endLineNumber; lineNumber++) {
       const lineContent = model.getLineContent(lineNumber);
-      const match = lineContent.match(options.foldingRules.markers.start);
+      const match = regex.exec(lineContent);
       if (match) {
-        const range = { startLineNumber: lineNumber, startColumn: match[0].length + 1, endLineNumber: lineNumber, endColumn: lineContent.length + 1 };
+        const labelIndices = match.indices?.groups?.["label"];
+        const [labelStart, labelEnd] = labelIndices ?? [match.index + match[0].length, lineContent.length];
+        const range = { startLineNumber: lineNumber, startColumn: labelStart + 1, endLineNumber: lineNumber, endColumn: labelEnd + 1 };
         if (range.endColumn > range.startColumn) {
           const sectionHeader = {
             range,
-            ...getHeaderText(lineContent.substring(match[0].length)),
+            ...getHeaderText(lineContent.substring(labelStart, labelEnd)),
             shouldBeInComments: false
           };
           if (sectionHeader.text || sectionHeader.hasSeparatorLine) {
@@ -14387,8 +16489,21 @@
           endLineNumber: matchEndLine,
           endColumn
         };
-        const text2 = (match.groups ?? {})["label"] ?? "";
-        const hasSeparatorLine = ((match.groups ?? {})["separator"] ?? "") !== "";
+        let label = (match.groups ?? {})["label"] ?? "";
+        let separator = (match.groups ?? {})["separator"] ?? "";
+        const { blockCommentStartToken, blockCommentEndToken } = options;
+        if (blockCommentStartToken && blockCommentEndToken) {
+          const separatorIndices = match.indices?.groups?.["separator"];
+          const labelIndices = match.indices?.groups?.["label"];
+          const capturesStart = Math.min(separatorIndices?.[0] ?? Number.MAX_SAFE_INTEGER, labelIndices?.[0] ?? Number.MAX_SAFE_INTEGER, match.index + match[0].length);
+          const capturesLineStart = capturesStart === 0 ? 0 : text.lastIndexOf("\n", capturesStart - 1) + 1;
+          if (isInsideBlockComment(text.substring(capturesLineStart, capturesStart), blockCommentStartToken, blockCommentEndToken)) {
+            const capturesAreContiguous = !!separatorIndices && !!labelIndices && separatorIndices[1] === labelIndices[0];
+            ({ label, separator } = stripBlockCommentEnd(label, separator, blockCommentEndToken, capturesAreContiguous));
+          }
+        }
+        const text2 = label;
+        const hasSeparatorLine = separator !== "";
         const sectionHeader = {
           range,
           text: text2,
@@ -14405,6 +16520,31 @@
     }
     return markHeaders;
   }
+  function isInsideBlockComment(linePrefix, blockCommentStartToken, blockCommentEndToken) {
+    let isOpen = false;
+    for (let offset = 0; offset < linePrefix.length; ) {
+      const token = isOpen ? blockCommentEndToken : blockCommentStartToken;
+      const index = linePrefix.indexOf(token, offset);
+      if (index === -1) {
+        break;
+      }
+      isOpen = !isOpen;
+      offset = index + token.length;
+    }
+    return isOpen;
+  }
+  function stripBlockCommentEnd(label, separator, blockCommentEndToken, capturesAreContiguous) {
+    const trimmedLabel = label.trimEnd();
+    if (trimmedLabel.endsWith(blockCommentEndToken)) {
+      return { label: trimmedLabel.substring(0, trimmedLabel.length - blockCommentEndToken.length).trimEnd(), separator };
+    }
+    const combined = separator + trimmedLabel;
+    if (capturesAreContiguous && trimmedLabel.length < blockCommentEndToken.length && combined.endsWith(blockCommentEndToken)) {
+      const remainingSeparator = combined.substring(0, combined.length - blockCommentEndToken.length);
+      return { label: "", separator: remainingSeparator.trim() ? remainingSeparator : "" };
+    }
+    return { label, separator };
+  }
   function getHeaderText(text) {
     text = text.trim();
     const hasSeparatorLine = text.startsWith("-");
@@ -14412,10 +16552,10 @@
     return { text, hasSeparatorLine };
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/symbols.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/symbols.js
   var MicrotaskDelay = Symbol("MicrotaskDelay");
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/base/common/async.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/base/common/async.js
   var runWhenGlobalIdle;
   var _runWhenIdle;
   (function() {
@@ -14715,7 +16855,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/model/prefixSumComputer.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/model/prefixSumComputer.js
   var PrefixSumComputer = class {
     constructor(values) {
       this.values = values;
@@ -14851,7 +16991,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/model/mirrorTextModel.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/model/mirrorTextModel.js
   var MirrorTextModel = class {
     constructor(uri, lines, eol, versionId) {
       this._uri = uri;
@@ -14942,7 +17082,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/services/textModelSync/textModelSync.impl.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/services/textModelSync/textModelSync.impl.js
   var STOP_SYNC_MODEL_DELTA_TIME_MS = 60 * 1e3;
   var WorkerTextModelSyncServer = class {
     constructor() {
@@ -15144,7 +17284,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/services/editorWebWorker.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/services/editorWebWorker.js
   var EditorWorker = class _EditorWorker {
     constructor(_foreignModule = null) {
       this._foreignModule = _foreignModule;
@@ -15186,20 +17326,22 @@
       return findSectionHeaders(model, options);
     }
     // ---- BEGIN diff --------------------------------------------------------------------------
-    async $computeDiff(originalUrl, modifiedUrl, options, algorithm) {
+    async $computeDiff(originalUrl, modifiedUrl, options, algorithm, verify = false) {
       const original = this._getModel(originalUrl);
       const modified = this._getModel(modifiedUrl);
       if (!original || !modified) {
         return null;
       }
-      const diffAlgorithm = await resolveLinesDiffComputer(algorithm);
-      const result = _EditorWorker.computeDiff(original, modified, options, diffAlgorithm);
-      return result;
+      const computeDiff2 = await resolveLinesDiffComputerWithFallback(algorithm, (a) => this._resolveLinesDiffComputer(a));
+      const computed = computeDiff2(original.getLinesContent(), modified.getLinesContent(), options, verify);
+      return _EditorWorker.toDiffComputationResult(original, modified, computed);
     }
-    static computeDiff(originalTextModel, modifiedTextModel, options, diffAlgorithm) {
-      const originalLines = originalTextModel.getLinesContent();
-      const modifiedLines = modifiedTextModel.getLinesContent();
-      const result = diffAlgorithm.computeDiff(originalLines, modifiedLines, options);
+    /** Overridden in tests. */
+    _resolveLinesDiffComputer(algorithm) {
+      return resolveLinesDiffComputer(algorithm);
+    }
+    static toDiffComputationResult(originalTextModel, modifiedTextModel, computed) {
+      const { result, validity, fallback } = computed;
       const identical = result.changes.length > 0 ? false : this._modelsAreIdentical(originalTextModel, modifiedTextModel);
       function getLineChanges(changes) {
         return changes.map((m) => [m.original.startLineNumber, m.original.endLineNumberExclusive, m.modified.startLineNumber, m.modified.endLineNumberExclusive, m.innerChanges?.map((m2) => [
@@ -15216,6 +17358,8 @@
       return {
         identical,
         quitEarly: result.hitTimeout,
+        validity,
+        fallback,
         changes: getLineChanges(result.changes),
         moves: result.moves.map((m) => [
           m.lineRangeMapping.original.startLineNumber,
@@ -15288,16 +17432,32 @@
         }
         const changes = stringDiff(original, text, pretty);
         const editOffset = model.offsetAt(Range.lift(range).getStartPosition());
+        const newEdits = [];
+        let useOriginalEdit = false;
         for (const change of changes) {
+          const originalEnd = change.originalStart + change.originalLength;
           const start2 = model.positionAt(editOffset + change.originalStart);
-          const end = model.positionAt(editOffset + change.originalStart + change.originalLength);
+          const end = model.positionAt(editOffset + originalEnd);
+          const startLineContent = model.getLineContent(start2.lineNumber);
+          const endLineContent = model.getLineContent(end.lineNumber);
+          const startFollowsHighSurrogate = start2.column > 1 && isHighSurrogate(startLineContent.charCodeAt(start2.column - 2));
+          const endFollowsHighSurrogate = end.column > 1 && end.column <= endLineContent.length && isHighSurrogate(endLineContent.charCodeAt(end.column - 2));
+          if (startFollowsHighSurrogate || endFollowsHighSurrogate) {
+            useOriginalEdit = true;
+            break;
+          }
           const newEdit = {
-            text: text.substr(change.modifiedStart, change.modifiedLength),
+            text: text.slice(change.modifiedStart, change.modifiedStart + change.modifiedLength),
             range: { startLineNumber: start2.lineNumber, startColumn: start2.column, endLineNumber: end.lineNumber, endColumn: end.column }
           };
           if (model.getValueInRange(newEdit.range) !== newEdit.text) {
-            result.push(newEdit);
+            newEdits.push(newEdit);
           }
+        }
+        if (useOriginalEdit) {
+          result.push({ range, text });
+        } else {
+          result.push(...newEdits);
         }
       }
       if (typeof lastEol === "number") {
@@ -15428,7 +17588,7 @@
     }
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/common/services/editorWorkerHost.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/common/services/editorWorkerHost.js
   var EditorWorkerHost = class _EditorWorkerHost {
     static {
       this.CHANNEL_NAME = "editorWorkerHost";
@@ -15441,7 +17601,7 @@
     }
   };
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/editor/editor.worker.start.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/editor/editor.worker.start.js
   function start(createClient) {
     let client;
     const webWorkerServer = initialize((workerServer) => {
@@ -15471,7 +17631,7 @@
     return client;
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/internal/common/initialize.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/internal/common/initialize.js
   var initialized2 = false;
   function initialize2(callback) {
     initialized2 = true;
@@ -15482,7 +17642,7 @@
     };
   }
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/languages/features/typescript/lib/typescriptServices.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/languages/features/typescript/lib/typescriptServices.js
   var typescriptServices_exports = {};
   __export(typescriptServices_exports, {
     EndOfLineState: () => EndOfLineState,
@@ -166404,14 +168564,14 @@ ${lanes.join("\n")}
               packageName = unmangleScopedPackageName(getPackageNameFromTypesPackageName(moduleFile.fileName.substring(topLevelPackageNameIndex + 1, packageRootIndex)));
               if (startsWith(importingFile, moduleFile.path.substring(0, topLevelNodeModulesIndex))) {
                 const prevDeepestNodeModulesPath = packages.get(packageName);
-                const nodeModulesPath2 = moduleFile.fileName.substring(0, topLevelPackageNameIndex + 1);
+                const nodeModulesPath = moduleFile.fileName.substring(0, topLevelPackageNameIndex + 1);
                 if (prevDeepestNodeModulesPath) {
                   const prevDeepestNodeModulesIndex = prevDeepestNodeModulesPath.indexOf(nodeModulesPathPart);
                   if (topLevelNodeModulesIndex > prevDeepestNodeModulesIndex) {
-                    packages.set(packageName, nodeModulesPath2);
+                    packages.set(packageName, nodeModulesPath);
                   }
                 } else {
-                  packages.set(packageName, nodeModulesPath2);
+                  packages.set(packageName, nodeModulesPath);
                 }
               }
             }
@@ -168928,7 +171088,7 @@ ${lanes.join("\n")}
     function isDigit2(ch) {
       return ch >= 48 && ch <= 57;
     }
-    function isWordChar2(ch) {
+    function isWordChar3(ch) {
       return isUpperCaseLetter(ch) || isLowerCaseLetter(ch) || isDigit2(ch) || ch === 95 || ch === 36;
     }
     function breakPatternIntoTextChunks(pattern) {
@@ -168937,7 +171097,7 @@ ${lanes.join("\n")}
       let wordLength = 0;
       for (let i = 0; i < pattern.length; i++) {
         const ch = pattern.charCodeAt(i);
-        if (isWordChar2(ch)) {
+        if (isWordChar3(ch)) {
           if (wordLength === 0) {
             wordStart = i;
           }
@@ -209368,7 +211528,7 @@ ${options.prefix}` : "\n" : options.prefix
       ((Value2) => {
         Value2[Value2["Unknown"] = -1] = "Unknown";
       })(Value || (Value = {}));
-      function getIndentation2(position, sourceFile, options, assumeNewLineBeforeCloseBrace = false) {
+      function getIndentation3(position, sourceFile, options, assumeNewLineBeforeCloseBrace = false) {
         if (position > sourceFile.text.length) {
           return getBaseIndentation(options);
         }
@@ -209418,7 +211578,7 @@ ${options.prefix}` : "\n" : options.prefix
         }
         return getSmartIndent(sourceFile, position, precedingToken, lineAtPosition, assumeNewLineBeforeCloseBrace, options);
       }
-      SmartIndenter2.getIndentation = getIndentation2;
+      SmartIndenter2.getIndentation = getIndentation3;
       function getCommentIndent(sourceFile, position, options, enclosingCommentRange) {
         const previousLine = getLineAndCharacterOfPosition(sourceFile, position).line - 1;
         const commentStartLine = getLineAndCharacterOfPosition(sourceFile, enclosingCommentRange.pos).line;
@@ -220172,12 +222332,12 @@ Dynamic files must always be opened with service's current directory or service 
           if (moduleSpecifiers2) {
             for (const p of modulePaths) {
               if (p.isInNodeModules) {
-                const nodeModulesPath2 = p.path.substring(0, p.path.indexOf(nodeModulesPathPart) + nodeModulesPathPart.length - 1);
-                const key2 = host.toPath(nodeModulesPath2);
+                const nodeModulesPath = p.path.substring(0, p.path.indexOf(nodeModulesPathPart) + nodeModulesPathPart.length - 1);
+                const key2 = host.toPath(nodeModulesPath);
                 if (!(containedNodeModulesWatchers == null ? void 0 : containedNodeModulesWatchers.has(key2))) {
                   (containedNodeModulesWatchers || (containedNodeModulesWatchers = /* @__PURE__ */ new Map())).set(
                     key2,
-                    host.watchNodeModulesForPackageJsonChanges(nodeModulesPath2)
+                    host.watchNodeModulesForPackageJsonChanges(nodeModulesPath)
                   );
                 }
               }
@@ -225244,7 +227404,7 @@ Additional information: BADCLIENT: Bad error code, ${badCode} not found in range
   var TokenClass = ts.TokenClass;
   var typescript = ts;
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/languages/features/typescript/lib/lib.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/languages/features/typescript/lib/lib.js
   var libFileMap = {};
   libFileMap["lib.d.ts"] = '/*! *****************************************************************************\nCopyright (c) Microsoft Corporation. All rights reserved.\nLicensed under the Apache License, Version 2.0 (the "License"); you may not use\nthis file except in compliance with the License. You may obtain a copy of the\nLicense at http://www.apache.org/licenses/LICENSE-2.0\n\nTHIS CODE IS PROVIDED ON AN *AS IS* BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY\nKIND, EITHER EXPRESS OR IMPLIED, INCLUDING WITHOUT LIMITATION ANY IMPLIED\nWARRANTIES OR CONDITIONS OF TITLE, FITNESS FOR A PARTICULAR PURPOSE,\nMERCHANTABLITY OR NON-INFRINGEMENT.\n\nSee the Apache Version 2.0 License for specific language governing permissions\nand limitations under the License.\n***************************************************************************** */\n\n\n/// <reference no-default-lib="true"/>\n\n/// <reference lib="es5" />\n/// <reference lib="dom" />\n/// <reference lib="webworker.importscripts" />\n/// <reference lib="scripthost" />\n';
   libFileMap["lib.decorators.d.ts"] = '/*! *****************************************************************************\nCopyright (c) Microsoft Corporation. All rights reserved.\nLicensed under the Apache License, Version 2.0 (the "License"); you may not use\nthis file except in compliance with the License. You may obtain a copy of the\nLicense at http://www.apache.org/licenses/LICENSE-2.0\n\nTHIS CODE IS PROVIDED ON AN *AS IS* BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY\nKIND, EITHER EXPRESS OR IMPLIED, INCLUDING WITHOUT LIMITATION ANY IMPLIED\nWARRANTIES OR CONDITIONS OF TITLE, FITNESS FOR A PARTICULAR PURPOSE,\nMERCHANTABLITY OR NON-INFRINGEMENT.\n\nSee the Apache Version 2.0 License for specific language governing permissions\nand limitations under the License.\n***************************************************************************** */\n\n\n/// <reference no-default-lib="true"/>\n\n/**\n * The decorator context types provided to class element decorators.\n */\ntype ClassMemberDecoratorContext =\n    | ClassMethodDecoratorContext\n    | ClassGetterDecoratorContext\n    | ClassSetterDecoratorContext\n    | ClassFieldDecoratorContext\n    | ClassAccessorDecoratorContext;\n\n/**\n * The decorator context types provided to any decorator.\n */\ntype DecoratorContext =\n    | ClassDecoratorContext\n    | ClassMemberDecoratorContext;\n\ntype DecoratorMetadataObject = Record<PropertyKey, unknown> & object;\n\ntype DecoratorMetadata = typeof globalThis extends { Symbol: { readonly metadata: symbol; }; } ? DecoratorMetadataObject : DecoratorMetadataObject | undefined;\n\n/**\n * Context provided to a class decorator.\n * @template Class The type of the decorated class associated with this context.\n */\ninterface ClassDecoratorContext<\n    Class extends abstract new (...args: any) => any = abstract new (...args: any) => any,\n> {\n    /** The kind of element that was decorated. */\n    readonly kind: "class";\n\n    /** The name of the decorated class. */\n    readonly name: string | undefined;\n\n    /**\n     * Adds a callback to be invoked after the class definition has been finalized.\n     *\n     * @example\n     * ```ts\n     * function customElement(name: string): ClassDecoratorFunction {\n     *   return (target, context) => {\n     *     context.addInitializer(function () {\n     *       customElements.define(name, this);\n     *     });\n     *   }\n     * }\n     *\n     * @customElement("my-element")\n     * class MyElement {}\n     * ```\n     */\n    addInitializer(initializer: (this: Class) => void): void;\n\n    readonly metadata: DecoratorMetadata;\n}\n\n/**\n * Context provided to a class method decorator.\n * @template This The type on which the class element will be defined. For a static class element, this will be\n * the type of the constructor. For a non-static class element, this will be the type of the instance.\n * @template Value The type of the decorated class method.\n */\ninterface ClassMethodDecoratorContext<\n    This = unknown,\n    Value extends (this: This, ...args: any) => any = (this: This, ...args: any) => any,\n> {\n    /** The kind of class element that was decorated. */\n    readonly kind: "method";\n\n    /** The name of the decorated class element. */\n    readonly name: string | symbol;\n\n    /** A value indicating whether the class element is a static (`true`) or instance (`false`) element. */\n    readonly static: boolean;\n\n    /** A value indicating whether the class element has a private name. */\n    readonly private: boolean;\n\n    /** An object that can be used to access the current value of the class element at runtime. */\n    readonly access: {\n        /**\n         * Determines whether an object has a property with the same name as the decorated element.\n         */\n        has(object: This): boolean;\n        /**\n         * Gets the current value of the method from the provided object.\n         *\n         * @example\n         * let fn = context.access.get(instance);\n         */\n        get(object: This): Value;\n    };\n\n    /**\n     * Adds a callback to be invoked either after static methods are defined but before\n     * static initializers are run (when decorating a `static` element), or before instance\n     * initializers are run (when decorating a non-`static` element).\n     *\n     * @example\n     * ```ts\n     * const bound: ClassMethodDecoratorFunction = (value, context) {\n     *   if (context.private) throw new TypeError("Not supported on private methods.");\n     *   context.addInitializer(function () {\n     *     this[context.name] = this[context.name].bind(this);\n     *   });\n     * }\n     *\n     * class C {\n     *   message = "Hello";\n     *\n     *   @bound\n     *   m() {\n     *     console.log(this.message);\n     *   }\n     * }\n     * ```\n     */\n    addInitializer(initializer: (this: This) => void): void;\n\n    readonly metadata: DecoratorMetadata;\n}\n\n/**\n * Context provided to a class getter decorator.\n * @template This The type on which the class element will be defined. For a static class element, this will be\n * the type of the constructor. For a non-static class element, this will be the type of the instance.\n * @template Value The property type of the decorated class getter.\n */\ninterface ClassGetterDecoratorContext<\n    This = unknown,\n    Value = unknown,\n> {\n    /** The kind of class element that was decorated. */\n    readonly kind: "getter";\n\n    /** The name of the decorated class element. */\n    readonly name: string | symbol;\n\n    /** A value indicating whether the class element is a static (`true`) or instance (`false`) element. */\n    readonly static: boolean;\n\n    /** A value indicating whether the class element has a private name. */\n    readonly private: boolean;\n\n    /** An object that can be used to access the current value of the class element at runtime. */\n    readonly access: {\n        /**\n         * Determines whether an object has a property with the same name as the decorated element.\n         */\n        has(object: This): boolean;\n        /**\n         * Invokes the getter on the provided object.\n         *\n         * @example\n         * let value = context.access.get(instance);\n         */\n        get(object: This): Value;\n    };\n\n    /**\n     * Adds a callback to be invoked either after static methods are defined but before\n     * static initializers are run (when decorating a `static` element), or before instance\n     * initializers are run (when decorating a non-`static` element).\n     */\n    addInitializer(initializer: (this: This) => void): void;\n\n    readonly metadata: DecoratorMetadata;\n}\n\n/**\n * Context provided to a class setter decorator.\n * @template This The type on which the class element will be defined. For a static class element, this will be\n * the type of the constructor. For a non-static class element, this will be the type of the instance.\n * @template Value The type of the decorated class setter.\n */\ninterface ClassSetterDecoratorContext<\n    This = unknown,\n    Value = unknown,\n> {\n    /** The kind of class element that was decorated. */\n    readonly kind: "setter";\n\n    /** The name of the decorated class element. */\n    readonly name: string | symbol;\n\n    /** A value indicating whether the class element is a static (`true`) or instance (`false`) element. */\n    readonly static: boolean;\n\n    /** A value indicating whether the class element has a private name. */\n    readonly private: boolean;\n\n    /** An object that can be used to access the current value of the class element at runtime. */\n    readonly access: {\n        /**\n         * Determines whether an object has a property with the same name as the decorated element.\n         */\n        has(object: This): boolean;\n        /**\n         * Invokes the setter on the provided object.\n         *\n         * @example\n         * context.access.set(instance, value);\n         */\n        set(object: This, value: Value): void;\n    };\n\n    /**\n     * Adds a callback to be invoked either after static methods are defined but before\n     * static initializers are run (when decorating a `static` element), or before instance\n     * initializers are run (when decorating a non-`static` element).\n     */\n    addInitializer(initializer: (this: This) => void): void;\n\n    readonly metadata: DecoratorMetadata;\n}\n\n/**\n * Context provided to a class `accessor` field decorator.\n * @template This The type on which the class element will be defined. For a static class element, this will be\n * the type of the constructor. For a non-static class element, this will be the type of the instance.\n * @template Value The type of decorated class field.\n */\ninterface ClassAccessorDecoratorContext<\n    This = unknown,\n    Value = unknown,\n> {\n    /** The kind of class element that was decorated. */\n    readonly kind: "accessor";\n\n    /** The name of the decorated class element. */\n    readonly name: string | symbol;\n\n    /** A value indicating whether the class element is a static (`true`) or instance (`false`) element. */\n    readonly static: boolean;\n\n    /** A value indicating whether the class element has a private name. */\n    readonly private: boolean;\n\n    /** An object that can be used to access the current value of the class element at runtime. */\n    readonly access: {\n        /**\n         * Determines whether an object has a property with the same name as the decorated element.\n         */\n        has(object: This): boolean;\n\n        /**\n         * Invokes the getter on the provided object.\n         *\n         * @example\n         * let value = context.access.get(instance);\n         */\n        get(object: This): Value;\n\n        /**\n         * Invokes the setter on the provided object.\n         *\n         * @example\n         * context.access.set(instance, value);\n         */\n        set(object: This, value: Value): void;\n    };\n\n    /**\n     * Adds a callback to be invoked immediately after the auto `accessor` being\n     * decorated is initialized (regardless if the `accessor` is `static` or not).\n     */\n    addInitializer(initializer: (this: This) => void): void;\n\n    readonly metadata: DecoratorMetadata;\n}\n\n/**\n * Describes the target provided to class `accessor` field decorators.\n * @template This The `this` type to which the target applies.\n * @template Value The property type for the class `accessor` field.\n */\ninterface ClassAccessorDecoratorTarget<This, Value> {\n    /**\n     * Invokes the getter that was defined prior to decorator application.\n     *\n     * @example\n     * let value = target.get.call(instance);\n     */\n    get(this: This): Value;\n\n    /**\n     * Invokes the setter that was defined prior to decorator application.\n     *\n     * @example\n     * target.set.call(instance, value);\n     */\n    set(this: This, value: Value): void;\n}\n\n/**\n * Describes the allowed return value from a class `accessor` field decorator.\n * @template This The `this` type to which the target applies.\n * @template Value The property type for the class `accessor` field.\n */\ninterface ClassAccessorDecoratorResult<This, Value> {\n    /**\n     * An optional replacement getter function. If not provided, the existing getter function is used instead.\n     */\n    get?(this: This): Value;\n\n    /**\n     * An optional replacement setter function. If not provided, the existing setter function is used instead.\n     */\n    set?(this: This, value: Value): void;\n\n    /**\n     * An optional initializer mutator that is invoked when the underlying field initializer is evaluated.\n     * @param value The incoming initializer value.\n     * @returns The replacement initializer value.\n     */\n    init?(this: This, value: Value): Value;\n}\n\n/**\n * Context provided to a class field decorator.\n * @template This The type on which the class element will be defined. For a static class element, this will be\n * the type of the constructor. For a non-static class element, this will be the type of the instance.\n * @template Value The type of the decorated class field.\n */\ninterface ClassFieldDecoratorContext<\n    This = unknown,\n    Value = unknown,\n> {\n    /** The kind of class element that was decorated. */\n    readonly kind: "field";\n\n    /** The name of the decorated class element. */\n    readonly name: string | symbol;\n\n    /** A value indicating whether the class element is a static (`true`) or instance (`false`) element. */\n    readonly static: boolean;\n\n    /** A value indicating whether the class element has a private name. */\n    readonly private: boolean;\n\n    /** An object that can be used to access the current value of the class element at runtime. */\n    readonly access: {\n        /**\n         * Determines whether an object has a property with the same name as the decorated element.\n         */\n        has(object: This): boolean;\n\n        /**\n         * Gets the value of the field on the provided object.\n         */\n        get(object: This): Value;\n\n        /**\n         * Sets the value of the field on the provided object.\n         */\n        set(object: This, value: Value): void;\n    };\n\n    /**\n     * Adds a callback to be invoked immediately after the field being decorated\n     * is initialized (regardless if the field is `static` or not).\n     */\n    addInitializer(initializer: (this: This) => void): void;\n\n    readonly metadata: DecoratorMetadata;\n}\n';
@@ -226351,7 +228511,7 @@ interface Date {
   libFileMap["lib.webworker.importscripts.d.ts"] = '/*! *****************************************************************************\nCopyright (c) Microsoft Corporation. All rights reserved.\nLicensed under the Apache License, Version 2.0 (the "License"); you may not use\nthis file except in compliance with the License. You may obtain a copy of the\nLicense at http://www.apache.org/licenses/LICENSE-2.0\n\nTHIS CODE IS PROVIDED ON AN *AS IS* BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY\nKIND, EITHER EXPRESS OR IMPLIED, INCLUDING WITHOUT LIMITATION ANY IMPLIED\nWARRANTIES OR CONDITIONS OF TITLE, FITNESS FOR A PARTICULAR PURPOSE,\nMERCHANTABLITY OR NON-INFRINGEMENT.\n\nSee the Apache Version 2.0 License for specific language governing permissions\nand limitations under the License.\n***************************************************************************** */\n\n\n/// <reference no-default-lib="true"/>\n\n/////////////////////////////\n/// WorkerGlobalScope APIs\n/////////////////////////////\n// These are only available in a Web Worker\ndeclare function importScripts(...urls: string[]): void;\n';
   libFileMap["lib.webworker.iterable.d.ts"] = '/*! *****************************************************************************\nCopyright (c) Microsoft Corporation. All rights reserved.\nLicensed under the Apache License, Version 2.0 (the "License"); you may not use\nthis file except in compliance with the License. You may obtain a copy of the\nLicense at http://www.apache.org/licenses/LICENSE-2.0\n\nTHIS CODE IS PROVIDED ON AN *AS IS* BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY\nKIND, EITHER EXPRESS OR IMPLIED, INCLUDING WITHOUT LIMITATION ANY IMPLIED\nWARRANTIES OR CONDITIONS OF TITLE, FITNESS FOR A PARTICULAR PURPOSE,\nMERCHANTABLITY OR NON-INFRINGEMENT.\n\nSee the Apache Version 2.0 License for specific language governing permissions\nand limitations under the License.\n***************************************************************************** */\n\n\n/// <reference no-default-lib="true"/>\n\n/////////////////////////////\n/// Worker Iterable APIs\n/////////////////////////////\n\ninterface CSSNumericArray {\n    [Symbol.iterator](): ArrayIterator<CSSNumericValue>;\n    entries(): ArrayIterator<[number, CSSNumericValue]>;\n    keys(): ArrayIterator<number>;\n    values(): ArrayIterator<CSSNumericValue>;\n}\n\ninterface CSSTransformValue {\n    [Symbol.iterator](): ArrayIterator<CSSTransformComponent>;\n    entries(): ArrayIterator<[number, CSSTransformComponent]>;\n    keys(): ArrayIterator<number>;\n    values(): ArrayIterator<CSSTransformComponent>;\n}\n\ninterface CSSUnparsedValue {\n    [Symbol.iterator](): ArrayIterator<CSSUnparsedSegment>;\n    entries(): ArrayIterator<[number, CSSUnparsedSegment]>;\n    keys(): ArrayIterator<number>;\n    values(): ArrayIterator<CSSUnparsedSegment>;\n}\n\ninterface Cache {\n    /**\n     * The **`addAll()`** method of the Cache interface takes an array of URLs, retrieves them, and adds the resulting response objects to the given cache.\n     *\n     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Cache/addAll)\n     */\n    addAll(requests: Iterable<RequestInfo>): Promise<void>;\n}\n\ninterface CanvasPath {\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasRenderingContext2D/roundRect) */\n    roundRect(x: number, y: number, w: number, h: number, radii?: number | DOMPointInit | Iterable<number | DOMPointInit>): void;\n}\n\ninterface CanvasPathDrawingStyles {\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/CanvasRenderingContext2D/setLineDash) */\n    setLineDash(segments: Iterable<number>): void;\n}\n\ninterface CookieStoreManager {\n    /**\n     * The **`subscribe()`** method of the CookieStoreManager interface subscribes a ServiceWorkerRegistration to cookie change events.\n     *\n     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CookieStoreManager/subscribe)\n     */\n    subscribe(subscriptions: Iterable<CookieStoreGetOptions>): Promise<void>;\n    /**\n     * The **`unsubscribe()`** method of the CookieStoreManager interface stops the ServiceWorkerRegistration from receiving previously subscribed events.\n     *\n     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/CookieStoreManager/unsubscribe)\n     */\n    unsubscribe(subscriptions: Iterable<CookieStoreGetOptions>): Promise<void>;\n}\n\ninterface DOMStringList {\n    [Symbol.iterator](): ArrayIterator<string>;\n}\n\ninterface FileList {\n    [Symbol.iterator](): ArrayIterator<File>;\n}\n\ninterface FontFaceSet extends Set<FontFace> {\n}\n\ninterface FormDataIterator<T> extends IteratorObject<T, BuiltinIteratorReturn, unknown> {\n    [Symbol.iterator](): FormDataIterator<T>;\n}\n\ninterface FormData {\n    [Symbol.iterator](): FormDataIterator<[string, FormDataEntryValue]>;\n    /** Returns an array of key, value pairs for every entry in the list. */\n    entries(): FormDataIterator<[string, FormDataEntryValue]>;\n    /** Returns a list of keys in the list. */\n    keys(): FormDataIterator<string>;\n    /** Returns a list of values in the list. */\n    values(): FormDataIterator<FormDataEntryValue>;\n}\n\ninterface HeadersIterator<T> extends IteratorObject<T, BuiltinIteratorReturn, unknown> {\n    [Symbol.iterator](): HeadersIterator<T>;\n}\n\ninterface Headers {\n    [Symbol.iterator](): HeadersIterator<[string, string]>;\n    /** Returns an iterator allowing to go through all key/value pairs contained in this object. */\n    entries(): HeadersIterator<[string, string]>;\n    /** Returns an iterator allowing to go through all keys of the key/value pairs contained in this object. */\n    keys(): HeadersIterator<string>;\n    /** Returns an iterator allowing to go through all values of the key/value pairs contained in this object. */\n    values(): HeadersIterator<string>;\n}\n\ninterface IDBDatabase {\n    /**\n     * The **`transaction`** method of the IDBDatabase interface immediately returns a transaction object (IDBTransaction) containing the IDBTransaction.objectStore method, which you can use to access your object store.\n     *\n     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/IDBDatabase/transaction)\n     */\n    transaction(storeNames: string | Iterable<string>, mode?: IDBTransactionMode, options?: IDBTransactionOptions): IDBTransaction;\n}\n\ninterface IDBObjectStore {\n    /**\n     * The **`createIndex()`** method of the field/column defining a new data point for each database record to contain.\n     *\n     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/IDBObjectStore/createIndex)\n     */\n    createIndex(name: string, keyPath: string | Iterable<string>, options?: IDBIndexParameters): IDBIndex;\n}\n\ninterface ImageTrackList {\n    [Symbol.iterator](): ArrayIterator<ImageTrack>;\n}\n\ninterface MessageEvent<T = any> {\n    /** @deprecated */\n    initMessageEvent(type: string, bubbles?: boolean, cancelable?: boolean, data?: any, origin?: string, lastEventId?: string, source?: MessageEventSource | null, ports?: Iterable<MessagePort>): void;\n}\n\ninterface StylePropertyMapReadOnlyIterator<T> extends IteratorObject<T, BuiltinIteratorReturn, unknown> {\n    [Symbol.iterator](): StylePropertyMapReadOnlyIterator<T>;\n}\n\ninterface StylePropertyMapReadOnly {\n    [Symbol.iterator](): StylePropertyMapReadOnlyIterator<[string, Iterable<CSSStyleValue>]>;\n    entries(): StylePropertyMapReadOnlyIterator<[string, Iterable<CSSStyleValue>]>;\n    keys(): StylePropertyMapReadOnlyIterator<string>;\n    values(): StylePropertyMapReadOnlyIterator<Iterable<CSSStyleValue>>;\n}\n\ninterface SubtleCrypto {\n    /**\n     * The **`deriveKey()`** method of the SubtleCrypto interface can be used to derive a secret key from a master key.\n     *\n     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/SubtleCrypto/deriveKey)\n     */\n    deriveKey(algorithm: AlgorithmIdentifier | EcdhKeyDeriveParams | HkdfParams | Pbkdf2Params, baseKey: CryptoKey, derivedKeyType: AlgorithmIdentifier | AesDerivedKeyParams | HmacImportParams | HkdfParams | Pbkdf2Params, extractable: boolean, keyUsages: Iterable<KeyUsage>): Promise<CryptoKey>;\n    /**\n     * The **`generateKey()`** method of the SubtleCrypto interface is used to generate a new key (for symmetric algorithms) or key pair (for public-key algorithms).\n     *\n     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/SubtleCrypto/generateKey)\n     */\n    generateKey(algorithm: "Ed25519" | { name: "Ed25519" }, extractable: boolean, keyUsages: ReadonlyArray<"sign" | "verify">): Promise<CryptoKeyPair>;\n    generateKey(algorithm: RsaHashedKeyGenParams | EcKeyGenParams, extractable: boolean, keyUsages: ReadonlyArray<KeyUsage>): Promise<CryptoKeyPair>;\n    generateKey(algorithm: AesKeyGenParams | HmacKeyGenParams | Pbkdf2Params, extractable: boolean, keyUsages: ReadonlyArray<KeyUsage>): Promise<CryptoKey>;\n    generateKey(algorithm: AlgorithmIdentifier, extractable: boolean, keyUsages: Iterable<KeyUsage>): Promise<CryptoKeyPair | CryptoKey>;\n    /**\n     * The **`importKey()`** method of the SubtleCrypto interface imports a key: that is, it takes as input a key in an external, portable format and gives you a CryptoKey object that you can use in the Web Crypto API.\n     *\n     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/SubtleCrypto/importKey)\n     */\n    importKey(format: "jwk", keyData: JsonWebKey, algorithm: AlgorithmIdentifier | RsaHashedImportParams | EcKeyImportParams | HmacImportParams | AesKeyAlgorithm, extractable: boolean, keyUsages: ReadonlyArray<KeyUsage>): Promise<CryptoKey>;\n    importKey(format: Exclude<KeyFormat, "jwk">, keyData: BufferSource, algorithm: AlgorithmIdentifier | RsaHashedImportParams | EcKeyImportParams | HmacImportParams | AesKeyAlgorithm, extractable: boolean, keyUsages: Iterable<KeyUsage>): Promise<CryptoKey>;\n    /**\n     * The **`unwrapKey()`** method of the SubtleCrypto interface \'unwraps\' a key.\n     *\n     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/SubtleCrypto/unwrapKey)\n     */\n    unwrapKey(format: KeyFormat, wrappedKey: BufferSource, unwrappingKey: CryptoKey, unwrapAlgorithm: AlgorithmIdentifier | RsaOaepParams | AesCtrParams | AesCbcParams | AesGcmParams, unwrappedKeyAlgorithm: AlgorithmIdentifier | RsaHashedImportParams | EcKeyImportParams | HmacImportParams | AesKeyAlgorithm, extractable: boolean, keyUsages: Iterable<KeyUsage>): Promise<CryptoKey>;\n}\n\ninterface URLSearchParamsIterator<T> extends IteratorObject<T, BuiltinIteratorReturn, unknown> {\n    [Symbol.iterator](): URLSearchParamsIterator<T>;\n}\n\ninterface URLSearchParams {\n    [Symbol.iterator](): URLSearchParamsIterator<[string, string]>;\n    /** Returns an array of key, value pairs for every entry in the search params. */\n    entries(): URLSearchParamsIterator<[string, string]>;\n    /** Returns a list of keys in the search params. */\n    keys(): URLSearchParamsIterator<string>;\n    /** Returns a list of values in the search params. */\n    values(): URLSearchParamsIterator<string>;\n}\n\ninterface WEBGL_draw_buffers {\n    /**\n     * The **`WEBGL_draw_buffers.drawBuffersWEBGL()`** method is part of the WebGL API and allows you to define the draw buffers to which all fragment colors are written.\n     *\n     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_draw_buffers/drawBuffersWEBGL)\n     */\n    drawBuffersWEBGL(buffers: Iterable<GLenum>): void;\n}\n\ninterface WEBGL_multi_draw {\n    /**\n     * The **`WEBGL_multi_draw.multiDrawArraysInstancedWEBGL()`** method of the WebGL API renders multiple primitives from array data.\n     *\n     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawArraysInstancedWEBGL)\n     */\n    multiDrawArraysInstancedWEBGL(mode: GLenum, firstsList: Int32Array<ArrayBufferLike> | Iterable<GLint>, firstsOffset: number, countsList: Int32Array<ArrayBufferLike> | Iterable<GLsizei>, countsOffset: number, instanceCountsList: Int32Array<ArrayBufferLike> | Iterable<GLsizei>, instanceCountsOffset: number, drawcount: GLsizei): void;\n    /**\n     * The **`WEBGL_multi_draw.multiDrawArraysWEBGL()`** method of the WebGL API renders multiple primitives from array data.\n     *\n     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawArraysWEBGL)\n     */\n    multiDrawArraysWEBGL(mode: GLenum, firstsList: Int32Array<ArrayBufferLike> | Iterable<GLint>, firstsOffset: number, countsList: Int32Array<ArrayBufferLike> | Iterable<GLsizei>, countsOffset: number, drawcount: GLsizei): void;\n    /**\n     * The **`WEBGL_multi_draw.multiDrawElementsInstancedWEBGL()`** method of the WebGL API renders multiple primitives from array data.\n     *\n     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawElementsInstancedWEBGL)\n     */\n    multiDrawElementsInstancedWEBGL(mode: GLenum, countsList: Int32Array<ArrayBufferLike> | Iterable<GLsizei>, countsOffset: number, type: GLenum, offsetsList: Int32Array<ArrayBufferLike> | Iterable<GLsizei>, offsetsOffset: number, instanceCountsList: Int32Array<ArrayBufferLike> | Iterable<GLsizei>, instanceCountsOffset: number, drawcount: GLsizei): void;\n    /**\n     * The **`WEBGL_multi_draw.multiDrawElementsWEBGL()`** method of the WebGL API renders multiple primitives from array data.\n     *\n     * [MDN Reference](https://developer.mozilla.org/docs/Web/API/WEBGL_multi_draw/multiDrawElementsWEBGL)\n     */\n    multiDrawElementsWEBGL(mode: GLenum, countsList: Int32Array<ArrayBufferLike> | Iterable<GLsizei>, countsOffset: number, type: GLenum, offsetsList: Int32Array<ArrayBufferLike> | Iterable<GLsizei>, offsetsOffset: number, drawcount: GLsizei): void;\n}\n\ninterface WebGL2RenderingContextBase {\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/clearBuffer) */\n    clearBufferfv(buffer: GLenum, drawbuffer: GLint, values: Iterable<GLfloat>, srcOffset?: number): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/clearBuffer) */\n    clearBufferiv(buffer: GLenum, drawbuffer: GLint, values: Iterable<GLint>, srcOffset?: number): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/clearBuffer) */\n    clearBufferuiv(buffer: GLenum, drawbuffer: GLint, values: Iterable<GLuint>, srcOffset?: number): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/drawBuffers) */\n    drawBuffers(buffers: Iterable<GLenum>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getActiveUniforms) */\n    getActiveUniforms(program: WebGLProgram, uniformIndices: Iterable<GLuint>, pname: GLenum): any;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/getUniformIndices) */\n    getUniformIndices(program: WebGLProgram, uniformNames: Iterable<string>): GLuint[] | null;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/invalidateFramebuffer) */\n    invalidateFramebuffer(target: GLenum, attachments: Iterable<GLenum>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/invalidateSubFramebuffer) */\n    invalidateSubFramebuffer(target: GLenum, attachments: Iterable<GLenum>, x: GLint, y: GLint, width: GLsizei, height: GLsizei): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/transformFeedbackVaryings) */\n    transformFeedbackVaryings(program: WebGLProgram, varyings: Iterable<string>, bufferMode: GLenum): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform) */\n    uniform1uiv(location: WebGLUniformLocation | null, data: Iterable<GLuint>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform) */\n    uniform2uiv(location: WebGLUniformLocation | null, data: Iterable<GLuint>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform) */\n    uniform3uiv(location: WebGLUniformLocation | null, data: Iterable<GLuint>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniform) */\n    uniform4uiv(location: WebGLUniformLocation | null, data: Iterable<GLuint>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix) */\n    uniformMatrix2x3fv(location: WebGLUniformLocation | null, transpose: GLboolean, data: Iterable<GLfloat>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix) */\n    uniformMatrix2x4fv(location: WebGLUniformLocation | null, transpose: GLboolean, data: Iterable<GLfloat>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix) */\n    uniformMatrix3x2fv(location: WebGLUniformLocation | null, transpose: GLboolean, data: Iterable<GLfloat>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix) */\n    uniformMatrix3x4fv(location: WebGLUniformLocation | null, transpose: GLboolean, data: Iterable<GLfloat>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix) */\n    uniformMatrix4x2fv(location: WebGLUniformLocation | null, transpose: GLboolean, data: Iterable<GLfloat>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix) */\n    uniformMatrix4x3fv(location: WebGLUniformLocation | null, transpose: GLboolean, data: Iterable<GLfloat>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/vertexAttribI) */\n    vertexAttribI4iv(index: GLuint, values: Iterable<GLint>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/vertexAttribI) */\n    vertexAttribI4uiv(index: GLuint, values: Iterable<GLuint>): void;\n}\n\ninterface WebGL2RenderingContextOverloads {\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform1fv(location: WebGLUniformLocation | null, data: Iterable<GLfloat>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform1iv(location: WebGLUniformLocation | null, data: Iterable<GLint>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform2fv(location: WebGLUniformLocation | null, data: Iterable<GLfloat>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform2iv(location: WebGLUniformLocation | null, data: Iterable<GLint>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform3fv(location: WebGLUniformLocation | null, data: Iterable<GLfloat>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform3iv(location: WebGLUniformLocation | null, data: Iterable<GLint>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform4fv(location: WebGLUniformLocation | null, data: Iterable<GLfloat>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform4iv(location: WebGLUniformLocation | null, data: Iterable<GLint>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGL2RenderingContext/uniformMatrix) */\n    uniformMatrix2fv(location: WebGLUniformLocation | null, transpose: GLboolean, data: Iterable<GLfloat>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniformMatrix) */\n    uniformMatrix3fv(location: WebGLUniformLocation | null, transpose: GLboolean, data: Iterable<GLfloat>, srcOffset?: number, srcLength?: GLuint): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniformMatrix) */\n    uniformMatrix4fv(location: WebGLUniformLocation | null, transpose: GLboolean, data: Iterable<GLfloat>, srcOffset?: number, srcLength?: GLuint): void;\n}\n\ninterface WebGLRenderingContextBase {\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttrib) */\n    vertexAttrib1fv(index: GLuint, values: Iterable<GLfloat>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttrib) */\n    vertexAttrib2fv(index: GLuint, values: Iterable<GLfloat>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttrib) */\n    vertexAttrib3fv(index: GLuint, values: Iterable<GLfloat>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/vertexAttrib) */\n    vertexAttrib4fv(index: GLuint, values: Iterable<GLfloat>): void;\n}\n\ninterface WebGLRenderingContextOverloads {\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform1fv(location: WebGLUniformLocation | null, v: Iterable<GLfloat>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform1iv(location: WebGLUniformLocation | null, v: Iterable<GLint>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform2fv(location: WebGLUniformLocation | null, v: Iterable<GLfloat>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform2iv(location: WebGLUniformLocation | null, v: Iterable<GLint>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform3fv(location: WebGLUniformLocation | null, v: Iterable<GLfloat>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform3iv(location: WebGLUniformLocation | null, v: Iterable<GLint>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform4fv(location: WebGLUniformLocation | null, v: Iterable<GLfloat>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniform) */\n    uniform4iv(location: WebGLUniformLocation | null, v: Iterable<GLint>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniformMatrix) */\n    uniformMatrix2fv(location: WebGLUniformLocation | null, transpose: GLboolean, value: Iterable<GLfloat>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniformMatrix) */\n    uniformMatrix3fv(location: WebGLUniformLocation | null, transpose: GLboolean, value: Iterable<GLfloat>): void;\n    /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/WebGLRenderingContext/uniformMatrix) */\n    uniformMatrix4fv(location: WebGLUniformLocation | null, transpose: GLboolean, value: Iterable<GLfloat>): void;\n}\n';
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/languages/features/typescript/tsWorker.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/languages/features/typescript/tsWorker.js
   function fileNameIsLib(resource) {
     if (typeof resource === "string") {
       if (/^file:\/\/\//.test(resource)) {
@@ -226698,7 +228858,7 @@ interface Date {
   }
   globalThis.ts = typescript;
 
-  // ../../node_modules/.pnpm/monaco-editor@0.57.0/node_modules/monaco-editor/esm/vs/languages/features/typescript/ts.worker.js
+  // ../../node_modules/.pnpm/monaco-editor@0.58.0/node_modules/monaco-editor/esm/vs/languages/features/typescript/ts.worker.js
   self.onmessage = () => {
     initialize2((ctx, createData) => {
       return create(ctx, createData);
