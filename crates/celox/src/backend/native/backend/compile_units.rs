@@ -46,6 +46,7 @@ pub(super) fn prepare_merged_sir(
     cancel: Option<&CompileCancel>,
     baseline: bool,
     calls_functions: bool,
+    scheduler_calls: Option<&[u32]>,
 ) -> Result<crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>, SimulatorError> {
     let verify_enabled = cfg!(debug_assertions) || diagnostics.verify_boundaries;
     let mut phase_start = diagnostics.pass_timing.then(crate::timing::now);
@@ -72,6 +73,15 @@ pub(super) fn prepare_merged_sir(
     }
 
     let (mut sir_eu, merge_provenance) = celox_sir::merge_sir_eu_refs_with_provenance(units);
+    // The compiled scheduler's calls are bound in the merged copy: a copy
+    // of the scheduler bound beforehand would be a second one.
+    if let Some(calls) = scheduler_calls {
+        super::compile_program::bind_scheduler_callees(
+            &mut sir_eu,
+            crate::scheduler::CALLEE_PLACEHOLDER,
+            calls,
+        )?;
+    }
     let boundaries = merge_provenance.unit_entries[1..].to_vec();
     let verify = |eu: &crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>,
                   phase: &'static str| {
@@ -212,6 +222,7 @@ pub(in crate::backend::native) fn compile_unit_refs(
         diagnostics,
         cancel,
         false,
+        None,
         &mut |_| {},
     )
 }
@@ -231,6 +242,7 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
     diagnostics: &crate::optimizer::SirDiagnostics,
     cancel: Option<&CompileCancel>,
     region_entry: bool,
+    scheduler_calls: Option<&[u32]>,
     inspect_prepared: &mut dyn FnMut(&crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>),
 ) -> Result<CompiledNativeFunction, SimulatorError> {
     if cancelled(cancel) {
@@ -336,6 +348,7 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
                         .any(|instruction| matches!(instruction, SIRInstruction::Call { .. }))
                 })
             }),
+        scheduler_calls,
     )?;
     inspect_prepared(&sir_eu);
     if cancelled(cancel) {
