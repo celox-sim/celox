@@ -3,6 +3,51 @@
 use super::*;
 
 impl Plan {
+    /// Whether a ready process runs before the domains an NBA
+    /// publication triggered evaluate: one that waited on a domain
+    /// event, or whose wait is reactive (IEEE 1800-2023 4.4-4.5, 9.4.2).
+    /// A process a combinational change woke does not split a wave set
+    /// whose domains publish together.
+    pub(super) fn event_wait_resume(
+        &self,
+        g: &mut Generator<'_>,
+        checks: &[WaitCheck<'_>],
+        event_only: bool,
+    ) -> celox_sir::RegisterId {
+        let shared = g.shared.clone();
+        let storage = |address: AbsoluteAddr| shared.get(&address).copied().unwrap_or(address);
+        let signals: HashSet<_> = self
+            .events
+            .iter()
+            .map(|event| storage(event.signal))
+            .collect();
+        let mut mask = g.constant(0, g.ready_bits);
+        for check in checks.iter().filter(|check| {
+            let on_event = check.wait.terms.iter().any(|(signal, kind)| {
+                signals.contains(&storage(*signal))
+                    && (!event_only || *kind != celox_design::CounterKind::Changes)
+            });
+            // An edge wait on any signal also runs first: its occurrence
+            // is counted where the signal is written, and a later wave
+            // would judge it from the settled level. An any-change wait
+            // on a combinational signal does not: it counts the wave
+            // set's settled changes once it publishes.
+            let edge = check
+                .wait
+                .terms
+                .iter()
+                .any(|(_, kind)| *kind != celox_design::CounterKind::Changes);
+            on_event || (!event_only && check.wait.reactive) || (event_only && edge)
+        }) {
+            let bit = g.single(check.ordinal, g.ready_bits);
+            mask = g.binary(g.ready_bits, mask, BinaryOp::Or, bit);
+        }
+        let ready = g.load(g.slots.ready, g.ready_bits);
+        let waiting = g.binary(g.ready_bits, ready, BinaryOp::And, mask);
+        let zero = g.constant(0, g.ready_bits);
+        g.binary(1, waiting, BinaryOp::Ne, zero)
+    }
+
     /// The domains of a slot of a design with derived clocks, as the
     /// reference loop's waves run them: combinational logic settles; the
     /// domains of the events with an active edge evaluate together with
@@ -59,7 +104,7 @@ impl Plan {
         let active = g.load(slots.exit_arg, self.event_bits);
         let levels = g.load_levels();
         let stable = self.stable_edges(g, tracked, levels);
-        let counted = self.counted_edges(g);
+        let counted = self.counted_edges(g, true);
         let active = g.binary(self.event_bits, active, BinaryOp::Or, counted);
         let stable = g.binary(self.event_bits, stable, BinaryOp::Or, counted);
         let zero = g.constant(0, self.event_bits);
@@ -96,20 +141,29 @@ impl Plan {
             .kernels
             .iter()
             .flatten()
-            .filter_map(|kernel| kernel.wait.as_ref())
-            .any(|wait| wait.reactive)
+            .any(|kernel| kernel.wait.is_some())
         {
             // A later derived domain can restore an expression's old value.
             // Match the reference round: remember the occurrence at this
             // settle and drain its ready processes after the domain waves.
+            // Before this batch publishes its deferred domains, every
+            // ready process runs first; after the publication, only a
+            // process that waited on an edge of a domain event does:
+            // processes the NBA region woke run in the Active region of
+            // the next iteration, before the domains that same update
+            // triggers publish their own nonblocking assignments (IEEE
+            // 1800-2023 4.4-4.5, 9.4.2), while an any-change wait on a
+            // counted signal counts the wave set's settled changes.
             g.check_waits(checks);
             let ready = g.load(slots.ready, g.ready_bits);
             let pending = g.load_at(slots.exit_arg, self.event_bits, self.event_bits);
             let zero = g.constant(0, self.event_bits);
             let before_nba = g.binary(1, pending, BinaryOp::Ne, zero);
             let zero = g.constant(0, g.ready_bits);
-            let ready = g.binary(1, ready, BinaryOp::Ne, zero);
-            let resume = g.binary(1, before_nba, BinaryOp::And, ready);
+            let any_ready = g.binary(1, ready, BinaryOp::Ne, zero);
+            let before_nba = g.binary(1, before_nba, BinaryOp::And, any_ready);
+            let on_event = self.event_wait_resume(g, checks, true);
+            let resume = g.binary(1, before_nba, BinaryOp::Or, on_event);
             let drain = g.b.new_block();
             let next = g.b.new_block();
             g.b.seal_block(SIRTerminator::Branch {
@@ -132,7 +186,7 @@ impl Plan {
         let fired = g.load(slots.exit_arg, self.event_bits);
         let levels = g.load_levels();
         let stable = self.stable_edges(g, tracked, levels);
-        let counted = self.counted_edges(g);
+        let counted = self.counted_edges(g, true);
         let stable = g.binary(self.event_bits, stable, BinaryOp::Or, counted);
         let all = g.ones(self.event_bits);
         let unfired = g.binary(self.event_bits, fired, BinaryOp::Xor, all);
@@ -156,10 +210,24 @@ impl Plan {
         let pending = g.load_at(slots.exit_arg, self.event_bits, self.event_bits);
         let zero = g.constant(0, self.event_bits);
         let empty = g.binary(1, pending, BinaryOp::Eq, zero);
+        // A process resumed after the last publication may have queued a
+        // nonblocking assignment that fires no domain: publish it through
+        // the flush instead of ending the slot with it still staged. The
+        // flush clears the resume bit, so the next drained wave ends it.
+        let resumed = g.load_at(
+            slots.defer_limit_settle,
+            celox_design::SCHEDULER_ACTIVE_RESUME_BIT,
+            SCHEDULER_FLAG_WIDTH,
+        );
+        let no_resume = g.constant(0, SCHEDULER_FLAG_WIDTH);
+        let resumed = g.binary(1, resumed, BinaryOp::Ne, no_resume);
+        let zero_bit = g.constant(0, 1);
+        let pending_left = g.binary(1, empty, BinaryOp::Eq, zero_bit);
+        let publish_first = g.binary(1, pending_left, BinaryOp::Or, resumed);
         g.b.seal_block(SIRTerminator::Branch {
-            cond: empty,
-            true_block: (slot_end, Vec::new()),
-            false_block: (flush, Vec::new()),
+            cond: publish_first,
+            true_block: (flush, Vec::new()),
+            false_block: (slot_end, Vec::new()),
         });
 
         // Evaluation commits blocking results immediately, while every NBA
@@ -246,6 +314,8 @@ impl Plan {
         slot_end: celox_sir::BlockId,
         finish_exit: celox_sir::BlockId,
         checks: &[WaitCheck<'_>],
+        pick: celox_sir::BlockId,
+        resume: Option<celox_sir::BlockId>,
     ) {
         let slots = g.slots;
         let wave = g.b.new_block();
@@ -265,7 +335,7 @@ impl Plan {
         let active = g.load(slots.exit_arg, self.event_bits);
         let levels = g.load_levels();
         let stable = self.stable_edges(g, tracked, levels);
-        let counted = self.counted_edges(g);
+        let counted = self.counted_edges(g, true);
         let active = g.binary(self.event_bits, active, BinaryOp::Or, counted);
         let stable = g.binary(self.event_bits, stable, BinaryOp::Or, counted);
         let zero = g.constant(0, self.event_bits);
@@ -313,19 +383,42 @@ impl Plan {
             .kernels
             .iter()
             .flatten()
-            .filter_map(|kernel| kernel.wait.as_ref())
-            .any(|wait| wait.reactive)
+            .any(|kernel| kernel.wait.is_some())
         {
             // A later derived domain can restore an expression's old value.
             // Match the reference round: remember the occurrence at this
             // settle and drain its ready processes after the domain waves.
+            // Processes the NBA region woke run in the Active region of
+            // the next iteration, before the domains that same update
+            // triggers publish their own nonblocking assignments (IEEE
+            // 1800-2023 4.4-4.5, 9.4.2).
             g.check_waits(checks);
+            if resume.is_some() {
+                let more = self.event_wait_resume(g, checks, true);
+                let drain = g.b.new_block();
+                let next = g.b.new_block();
+                g.b.seal_block(SIRTerminator::Branch {
+                    cond: more,
+                    true_block: (drain, Vec::new()),
+                    false_block: (next, Vec::new()),
+                });
+                g.b.switch_to_block(drain);
+                let flag = g.constant(1, SCHEDULER_FLAG_WIDTH);
+                g.store_at(
+                    slots.defer_limit_settle,
+                    celox_design::SCHEDULER_ACTIVE_RESUME_BIT,
+                    SCHEDULER_FLAG_WIDTH,
+                    flag,
+                );
+                g.b.seal_block(SIRTerminator::Jump(pick, Vec::new()));
+                g.b.switch_to_block(next);
+            }
         }
 
         let fired = g.load(slots.exit_arg, self.event_bits);
         let levels = g.load_levels();
         let stable = self.stable_edges(g, tracked, levels);
-        let counted = self.counted_edges(g);
+        let counted = self.counted_edges(g, true);
         let stable = g.binary(self.event_bits, stable, BinaryOp::Or, counted);
         let all = g.ones(self.event_bits);
         let unfired = g.binary(self.event_bits, fired, BinaryOp::Xor, all);
@@ -334,11 +427,44 @@ impl Plan {
         let quiet = g.binary(1, ready, BinaryOp::Eq, zero);
         g.count_judgment("waves: later", quiet);
         let next = g.b.new_block();
+        // A process resumed after the last wave may have queued a
+        // nonblocking assignment that fires no domain: publish it at the
+        // wave's commit instead of ending the slot with it still staged.
+        let quiet_block = g.b.new_block();
         g.b.seal_block(SIRTerminator::Branch {
             cond: quiet,
-            true_block: (slot_end, Vec::new()),
+            true_block: (quiet_block, Vec::new()),
             false_block: (next, Vec::new()),
         });
+        g.b.switch_to_block(quiet_block);
+        let resumed = g.load_at(
+            slots.defer_limit_settle,
+            celox_design::SCHEDULER_ACTIVE_RESUME_BIT,
+            SCHEDULER_FLAG_WIDTH,
+        );
+        let no_resume = g.constant(0, SCHEDULER_FLAG_WIDTH);
+        let resumed = g.binary(1, resumed, BinaryOp::Ne, no_resume);
+        let publish = g.b.new_block();
+        g.b.seal_block(SIRTerminator::Branch {
+            cond: resumed,
+            true_block: (publish, Vec::new()),
+            false_block: (slot_end, Vec::new()),
+        });
+        g.b.switch_to_block(publish);
+        let clear = g.constant(0, SCHEDULER_FLAG_WIDTH);
+        g.store_at(
+            slots.defer_limit_settle,
+            celox_design::SCHEDULER_ACTIVE_RESUME_BIT,
+            SCHEDULER_FLAG_WIDTH,
+            clear,
+        );
+        g.publish(&staged);
+        g.publish_service(
+            self.service_function
+                .filter(|_| !self.nba_processes.is_empty()),
+            checks,
+        );
+        g.settle_then("waves: after a resumed process's publication", wave);
         g.b.switch_to_block(next);
         let fired = g.binary(self.event_bits, fired, BinaryOp::Or, ready);
         g.store(slots.exit_arg, self.event_bits, fired);
@@ -417,17 +543,23 @@ impl Plan {
             checks,
         );
         g.settle_then("waves: after a wave", wave);
+        if let Some(resume_block) = resume {
+            g.b.switch_to_block(resume_block);
+            g.b.seal_block(SIRTerminator::Jump(wave, Vec::new()));
+        }
     }
 
     /// Consume counted occurrences at the same settle boundaries as the
     /// reference work list. A pulse remains an event after its level returns.
-    pub(super) fn counted_edges(&self, g: &mut Generator<'_>) -> RegisterId {
+    pub(super) fn counted_edges(&self, g: &mut Generator<'_>, consume: bool) -> RegisterId {
         let mut edges = g.constant(0, self.event_bits);
         for counted in &self.counted {
             let seen = g.load_at(g.slots.levels, counted.baseline_offset, 32);
             let current = g.load(counted.counter, 32);
             let changed = g.binary(1, seen, BinaryOp::Ne, current);
-            g.store_at(g.slots.levels, counted.baseline_offset, 32, current);
+            if consume {
+                g.store_at(g.slots.levels, counted.baseline_offset, 32, current);
+            }
             for &event in &counted.events {
                 let bit = g.event_bit(changed, event);
                 edges = g.binary(self.event_bits, edges, BinaryOp::Or, bit);

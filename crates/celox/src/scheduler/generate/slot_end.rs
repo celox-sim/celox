@@ -131,7 +131,11 @@ impl Plan {
         // kernels run in another pass.
         g.b.switch_to_block(settled);
         if !self.counted.is_empty() {
-            let counted = self.counted_edges(g);
+            // Peek unless the ordered waves judge from this plane: the
+            // domains' waves consume the occurrences they judge, and
+            // consuming here would hide them from a wave a drained
+            // process resumes into.
+            let counted = self.counted_edges(g, self.ordered.is_some());
             if !self.gating.is_empty() {
                 let edged = self.source_edged(g, counted);
                 g.store_at(
@@ -187,8 +191,12 @@ impl Plan {
         let zero = g.constant(0, g.ready_bits);
         let more = g.binary(1, ready, BinaryOp::Ne, zero);
         let domains = g.b.new_block();
-        let resume_domains =
-            (!self.active.is_empty() || self.ordered.is_some()).then(|| g.b.new_block());
+        let resume_domains = (!self.active.is_empty()
+            || self.ordered.is_some()
+            || !self.derived.is_empty()
+            || !self.counted.is_empty()
+            || self.events.iter().any(|event| event.any_settled))
+        .then(|| g.b.new_block());
         let route_domains = resume_domains.map(|_| g.b.new_block()).unwrap_or(domains);
         let another = if wait_observers {
             g.b.new_block()

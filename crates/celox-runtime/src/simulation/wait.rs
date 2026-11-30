@@ -763,6 +763,12 @@ impl Waiters {
         self.register(process, driven, |slot| *slot = waiter);
     }
 
+    /// The site process `process` last waited at, also after it woke:
+    /// its slot keeps the site until it waits again.
+    pub fn last_site(&self, process: usize) -> Option<usize> {
+        self.slots.get(process).map(|waiter| waiter.site)
+    }
+
     /// The wait of process `process`, if it waits.
     pub fn get(&self, process: usize) -> Option<&Waiter> {
         self.waiting
