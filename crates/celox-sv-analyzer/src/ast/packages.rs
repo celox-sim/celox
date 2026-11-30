@@ -389,7 +389,7 @@ fn publish_state(
         .into_iter()
         .next()
         .expect("the source has the module")
-        .with_pruned_subroutines(pruned))
+        .with_pruned(pruned.subroutines, pruned.locals))
 }
 
 impl Package {
@@ -1873,6 +1873,24 @@ mod tests {
                 .iter()
                 .any(|local| local.source_name == "count"),
             "the static variable of `unused` is not the state's"
+        );
+        // Nor are the locals of the subroutines left out, such as the result
+        // of `unused`: a lowering that names one stops (see
+        // `crate::ir::Module::pruned_local`).
+        assert!(
+            state
+                .pruned_locals()
+                .iter()
+                .any(|local| state.pruned_local(local) && local.starts_with("unused%")),
+            "{:?}",
+            state.pruned_locals()
+        );
+        assert!(
+            !state
+                .locals()
+                .iter()
+                .any(|local| local.name.starts_with("unused%")),
+            "the result of `unused` is not the state's"
         );
         let symbols = &packages.get("p").expect("the package").symbols;
         assert!(

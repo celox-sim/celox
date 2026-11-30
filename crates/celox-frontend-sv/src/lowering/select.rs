@@ -163,7 +163,7 @@ pub(super) fn runtime_select_window(
 pub(super) fn dynamic_packed_write(
     lvalue: &sv::ir::LValue,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Option<DynamicPackedWrite> {
@@ -655,7 +655,7 @@ pub(super) fn enumerated_select(
     lsb: &sv::ir::ConstExpr,
     at: Option<&sv::ir::ConstExpr>,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     four_state: bool,
@@ -770,7 +770,7 @@ pub(super) fn keep_element_window(
     original: &sv::ir::LValue,
     folded: sv::ir::LValue,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> sv::ir::LValue {
@@ -851,7 +851,7 @@ pub(super) fn packed_expr_select_offsets(
     msb: i128,
     lsb: i128,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
 ) -> Option<(usize, usize)> {
     if let sv::ir::Expr::Ident(name) = expr {
         if let Some(variable) = name_to_id.get(name).and_then(|id| variables.get(id)) {
@@ -869,7 +869,7 @@ pub(super) fn packed_expr_select_offsets(
 pub(super) fn runtime_select_width(
     msb: &sv::ir::ConstExpr,
     lsb: &sv::ir::ConstExpr,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Option<usize> {
@@ -956,7 +956,7 @@ fn bound_environment<'a>(
 /// zero.
 fn zero_variable_selects(
     bound: &sv::ir::ConstExpr,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
 ) -> sv::ir::ConstExpr {
     use sv::ir::ConstExpr;
@@ -1061,7 +1061,7 @@ fn runtime_select_position(
     msb: &sv::ir::ConstExpr,
     lsb: &sv::ir::ConstExpr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     flat_arrays: bool,
@@ -1153,7 +1153,7 @@ fn runtime_select_position_in_range(
     msb: &sv::ir::ConstExpr,
     lsb: &sv::ir::ConstExpr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Option<RuntimePosition> {
@@ -1225,7 +1225,7 @@ pub(super) fn runtime_select_as_shift(
     lsb: &sv::ir::ConstExpr,
     signed: bool,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     flat_arrays: bool,
@@ -1292,7 +1292,7 @@ pub(super) fn runtime_select_as_shift(
     fn four_state(
         expr: &sv::ir::Expr,
         variables: &HashMap<SourceVarId, SvVariable>,
-        name_to_id: &HashMap<String, SourceVarId>,
+        name_to_id: &VariableNames,
     ) -> bool {
         match expr {
             sv::ir::Expr::Ident(name) => name_to_id
@@ -1494,7 +1494,7 @@ pub(super) fn dynamic_array_element_subselection(
     msb: &sv::ir::ConstExpr,
     lsb: &sv::ir::ConstExpr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Option<(SourceVarId, usize, BitAccess)> {
@@ -1636,7 +1636,7 @@ fn dynamic_array_base_has_stride(
 pub(super) fn dynamic_array_element_lvalue(
     lvalue: &sv::ir::LValue,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Option<(SourceVarId, usize, sv::ir::ConstExpr, BitAccess)> {
@@ -1692,7 +1692,7 @@ pub(super) fn dynamic_array_element_lvalue(
 pub(super) fn dynamic_array_bit_lvalue(
     lvalue: &sv::ir::LValue,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Option<(SourceVarId, usize, sv::ir::ConstExpr)> {
@@ -1794,7 +1794,7 @@ pub(super) fn element_index_position(
 pub(super) fn lower_dynamic_array_element_index_slt(
     offset: &sv::ir::ConstExpr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     arena: &mut SLTNodeArena<SourceVarId>,
@@ -1924,7 +1924,7 @@ pub(super) fn guard_dynamic_array_read_slt<A: std::hash::Hash + Eq + Clone>(
 pub(super) fn out_of_range_constant_selects(
     expr: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     four_state: bool,
@@ -2221,7 +2221,7 @@ fn assembled(parts: Vec<sv::ir::Expr>, width: i128, signed: bool) -> sv::ir::Exp
 fn out_of_range_index_selects(
     expr: &sv::ir::ConstExpr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     four_state: bool,
@@ -2411,7 +2411,7 @@ fn out_of_range_index_selects(
 fn base_is_four_state(
     expr: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
 ) -> bool {
     use sv::ir::Expr;
     let any = |exprs: &[&Expr]| {

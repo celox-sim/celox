@@ -45,7 +45,7 @@ pub(super) struct ProcModule<'a> {
     pub variables: &'a mut HashMap<SourceVarId, SvVariable>,
     /// The variable each name denotes. Rebind a name through
     /// [`Self::bind_name`], which keeps the storage index up to date.
-    pub name_to_id: &'a mut HashMap<String, SourceVarId>,
+    pub name_to_id: &'a mut VariableNames,
     /// The storage of the subroutines by variable (see
     /// [`Self::is_static_storage`]), once a query asks for it.
     pub(super) storage: Option<out_of_line::StorageIndex>,
@@ -275,7 +275,7 @@ impl<'a> ProcModule<'a> {
         module: &sv::ir::Module,
         tables: &ModuleTables,
         variables: &'a mut HashMap<SourceVarId, SvVariable>,
-        name_to_id: &'a mut HashMap<String, SourceVarId>,
+        name_to_id: &'a mut VariableNames,
         constants: &'a HashMap<String, i128>,
         parameter_types: &'a HashMap<String, (usize, bool)>,
         four_state: bool,

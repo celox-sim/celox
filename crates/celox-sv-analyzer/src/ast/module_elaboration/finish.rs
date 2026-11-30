@@ -727,22 +727,29 @@ pub(super) fn subroutine_locals(subroutine: &Subroutine) -> Vec<String> {
 /// Add to `names` every name the body of `subroutine` reads, writes or
 /// calls.
 pub(super) fn subroutine_names(subroutine: &Subroutine, names: &mut HashSet<String>) {
-    fn expr_names(expr: &Expr, names: &mut HashSet<String>) {
-        match expr {
-            Expr::Ident(name)
-            | Expr::Call {
-                callee: Callee::Subroutine(name),
-                ..
-            } => {
-                names.insert(name.clone());
-            }
-            _ => {}
+    body_names(&subroutine.body, names);
+}
+
+/// Add to `names` every name `expr` reads or calls.
+pub(super) fn expression_names(expr: &Expr, names: &mut HashSet<String>) {
+    match expr {
+        Expr::Ident(name)
+        | Expr::Call {
+            callee: Callee::Subroutine(name),
+            ..
+        } => {
+            names.insert(name.clone());
         }
-        for child in virtual_interfaces::children(expr) {
-            expr_names(child, names);
-        }
+        _ => {}
     }
-    for stmt in &subroutine.body {
+    for child in virtual_interfaces::children(expr) {
+        expression_names(child, names);
+    }
+}
+
+/// Add to `names` every name the statements `body` read, write or call.
+pub(super) fn body_names(body: &[Stmt], names: &mut HashSet<String>) {
+    for stmt in body {
         let mut exprs = Vec::new();
         let mut written = Vec::new();
         let mut called = Vec::new();
@@ -756,7 +763,7 @@ pub(super) fn subroutine_names(subroutine: &Subroutine, names: &mut HashSet<Stri
             &mut |name| called.push(name),
         );
         for expr in exprs {
-            expr_names(expr, names);
+            expression_names(expr, names);
         }
         names.extend(written.into_iter().cloned());
         names.extend(called.into_iter().map(str::to_owned));
