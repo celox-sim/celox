@@ -50,6 +50,7 @@ mod hotspot;
 mod lazy_functions;
 mod program_image;
 mod sim_backend;
+mod split_units;
 mod trace;
 use comb_split::*;
 use compile_program::*;
@@ -59,6 +60,7 @@ pub(crate) use hotspot::*;
 #[cfg(lazy_native_functions)]
 pub(crate) use lazy_functions::LazyFunctions;
 pub use program_image::*;
+use split_units::*;
 use trace::*;
 
 /// The kernel offset of a function unit slot whose unit compiles at its
@@ -358,6 +360,7 @@ impl SharedNativeCode {
             Some(cancel),
             32_768,
             true,
+            UNIT_SPLIT_INSTRUCTIONS,
         )?;
         let functions =
             match functions.filter(|functions| functions.attach(image.native_memory_size)) {
@@ -835,8 +838,30 @@ impl NativeBackend {
         program: &LaidOutProgram,
         options: &SimulatorOptions,
     ) -> Result<NativeProgramImage, SimulatorError> {
-        compile_program_with_outlining_threshold(program, options, false, None, 0, false)
-            .map(|(image, _)| image)
+        compile_program_with_outlining_threshold(
+            program,
+            options,
+            false,
+            None,
+            0,
+            false,
+            UNIT_SPLIT_INSTRUCTIONS,
+        )
+        .map(|(image, _)| image)
+    }
+
+    /// An image whose FF tasks above `limit` SIR instructions compile as
+    /// chunks (`split_units`).
+    #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    pub(crate) fn compile_split_image_for_test(
+        program: &LaidOutProgram,
+        options: &SimulatorOptions,
+        limit: usize,
+    ) -> Result<NativeProgramImage, SimulatorError> {
+        compile_program_with_outlining_threshold(
+            program, options, false, None, 32_768, false, limit,
+        )
+        .map(|(image, _)| image)
     }
 
     #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
