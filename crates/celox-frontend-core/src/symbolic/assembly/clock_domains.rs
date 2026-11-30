@@ -7,6 +7,7 @@ pub(super) fn unify_clock_domains(
     expanded: &HashMap<InstancePath, InstanceId>,
     instance_modules: &HashMap<InstanceId, ModuleId>,
     modules: &HashMap<ModuleId, SimModule>,
+    four_state: bool,
 ) -> HashMap<AbsoluteAddr, AbsoluteAddr> {
     let mut drive_graph: HashMap<AbsoluteAddr, Vec<AbsoluteAddr>> = HashMap::default();
     // The edge each clock is sensed at: `true` rising, `false` falling.
@@ -52,7 +53,9 @@ pub(super) fn unify_clock_domains(
             // such as `let divided = counter[0];` are clocks of their own: the
             // runtime edge-senses the canonical variable as a whole.
             if let Some((target, source)) =
-                whole_variable_copy(&sim_module.arena, logic_path, width, width)
+                whole_variable_copy(&sim_module.arena, logic_path, width, width, |var| {
+                    metadata(var).is_some_and(|m| !(four_state && m.is_4state))
+                })
             {
                 for var in [target, source] {
                     if let Some(polarity) =
@@ -88,8 +91,13 @@ pub(super) fn unify_clock_domains(
             .iter()
             .find(|wire| wire.access.lsb <= bit && bit <= wire.access.msb)?;
         let bit = bit - wire.access.lsb;
-        wired_bit(wire.arena, wire.expr, bit)
-            .map(|(var, bit)| (bindings.locate(wire.instance, var), bit))
+        wired_bit(wire.arena, wire.expr, bit, |var| {
+            modules[&instance_modules[&wire.instance]]
+                .variables
+                .get(&var)
+                .is_some_and(|variable| !(four_state && variable.metadata.is_4state))
+        })
+        .map(|(var, bit)| (bindings.locate(wire.instance, var), bit))
     };
     let mut targets = wires
         .keys()
@@ -304,12 +312,17 @@ pub(super) struct Wire<'a> {
 
 /// The variable bit that bit `bit` of `node` is wired to: a read of a
 /// variable, through bit selects and concatenations (replications are
-/// concatenations), with no operator in between.
+/// concatenations), with no operator in between. A two-state conversion
+/// is wiring only when `two_state` says the variable it reads cannot
+/// retain unknowns: a `logic` source's 0-to-x transition is an edge the
+/// converted copy does not have.
 pub(super) fn wired_bit<A: Copy + std::hash::Hash + Eq>(
     arena: &SLTNodeArena<A>,
     mut node: NodeId,
     mut bit: usize,
+    two_state: impl Fn(A) -> bool,
 ) -> Option<(A, usize)> {
+    let mut converted = false;
     loop {
         match arena.get(node) {
             celox_slt::SLTNode::Input {
@@ -318,7 +331,17 @@ pub(super) fn wired_bit<A: Copy + std::hash::Hash + Eq>(
                 access,
                 ..
             } if index.is_empty() => {
+                if converted && !two_state(*variable) {
+                    return None;
+                }
                 return (bit <= access.msb - access.lsb).then_some((*variable, access.lsb + bit));
+            }
+            celox_slt::SLTNode::Unary(celox_design::UnaryOp::ToTwoState, inner) => {
+                converted = true;
+                node = *inner;
+            }
+            celox_slt::SLTNode::Unary(celox_design::UnaryOp::Ident, inner) => {
+                node = *inner;
             }
             celox_slt::SLTNode::Slice { expr, access } => {
                 if bit > access.msb - access.lsb {
@@ -349,12 +372,17 @@ pub(super) fn wired_bit<A: Copy + std::hash::Hash + Eq>(
 /// Only such a copy is the same signal as its source, so only it may share the
 /// source's clock domain. A part-select, an element of an array, a resized
 /// read, or an assignment to part of the target is a different value, whose
-/// edges are not the edges of the source variable as a whole.
+/// edges are not the edges of the source variable as a whole. A two-state
+/// conversion (`bit` target) or identity wrapper around the read keeps the
+/// copy only when `two_state` says the source cannot retain unknowns: a
+/// `logic` source's 0-to-x transition is an edge the converted copy does
+/// not have, so the copy keeps its own domain then.
 pub(super) fn whole_variable_copy<A: Copy + std::hash::Hash + Eq>(
     arena: &SLTNodeArena<A>,
     path: &LogicPath<A>,
     target_width: impl Fn(A) -> Option<usize>,
     source_width: impl Fn(A) -> Option<usize>,
+    two_state: impl Fn(A) -> bool,
 ) -> Option<(A, A)> {
     let target = path.target.var()?;
     let [source] = path.sources.iter().collect::<Vec<_>>()[..] else {
@@ -362,16 +390,31 @@ pub(super) fn whole_variable_copy<A: Copy + std::hash::Hash + Eq>(
     };
     let width = source_width(source.id).filter(|&width| width > 0)?;
     let whole = |access: &BitAccess| access.lsb == 0 && access.msb + 1 == width;
-    let reads_whole_source = |mut node: NodeId| loop {
-        match arena.get(node) {
-            celox_slt::SLTNode::Input {
-                variable,
-                index,
-                access,
-                ..
-            } => break *variable == source.id && index.is_empty() && whole(access),
-            celox_slt::SLTNode::Slice { expr, access } if whole(access) => node = *expr,
-            _ => break false,
+    let reads_whole_source = |mut node: NodeId| {
+        let mut converted = false;
+        loop {
+            match arena.get(node) {
+                celox_slt::SLTNode::Input {
+                    variable,
+                    index,
+                    access,
+                    ..
+                } => {
+                    break *variable == source.id
+                        && index.is_empty()
+                        && whole(access)
+                        && (!converted || two_state(*variable));
+                }
+                celox_slt::SLTNode::Unary(celox_design::UnaryOp::ToTwoState, inner) => {
+                    converted = true;
+                    node = *inner;
+                }
+                celox_slt::SLTNode::Unary(celox_design::UnaryOp::Ident, inner) => {
+                    node = *inner;
+                }
+                celox_slt::SLTNode::Slice { expr, access } if whole(access) => node = *expr,
+                _ => break false,
+            }
         }
     };
     (target_width(target.id) == Some(width)
