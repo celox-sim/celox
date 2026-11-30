@@ -20,7 +20,8 @@ use crate::ir::*;
 use crate::{HashMap, HashSet};
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -635,8 +636,16 @@ struct CorrelatedFacts {
     equalities: Arc<HashMap<RegisterId, ExactCaseConstant>>,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    #[allow(clippy::disallowed_types, reason = "test-local count of fact intersections")]
+    static INTERSECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl CorrelatedFacts {
     fn intersection(left: &Arc<Self>, right: &Arc<Self>) -> Arc<Self> {
+        #[cfg(test)]
+        INTERSECTIONS.with(|count| count.set(count.get() + 1));
         if Arc::ptr_eq(left, right) {
             return Arc::clone(left);
         }
@@ -1175,12 +1184,38 @@ fn analyze_correlated_facts(
         .iter()
         .map(|outgoing| vec![None; outgoing.len()])
         .collect::<Vec<_>>();
-    let mut worklist = VecDeque::from([0usize]);
+    // `SirCfg` numbers the blocks in reverse postorder. Taking the lowest
+    // queued block first visits a block after all its predecessors outside
+    // loops, and a block's entry, the intersection of its incoming edges, is
+    // formed when the block is visited: once per change of the block, not
+    // once per change of each incoming edge, which made a join of k edges
+    // cost k intersections of k edges. The facts only shrink from
+    // "unreached", so the order reaches the same fixed point.
+    let mut worklist = BinaryHeap::from([Reverse(0usize)]);
     let mut queued = vec![false; cfg.block_ids.len()];
+    let mut visited = vec![false; cfg.block_ids.len()];
     queued[0] = true;
 
-    while let Some(source) = worklist.pop_front() {
+    while let Some(Reverse(source)) = worklist.pop() {
         queued[source] = false;
+        if source != 0 {
+            let mut entry = None::<Arc<CorrelatedFacts>>;
+            for &(predecessor, incoming_edge) in &incoming[source] {
+                let Some(facts) = edge_facts[predecessor][incoming_edge].as_ref() else {
+                    continue;
+                };
+                if let Some(intersection) = entry.as_mut() {
+                    *intersection = CorrelatedFacts::intersection(intersection, facts);
+                } else {
+                    entry = Some(Arc::clone(facts));
+                }
+            }
+            if visited[source] && entries[source] == entry {
+                continue;
+            }
+            entries[source] = entry;
+        }
+        visited[source] = true;
         for (edge, outgoing) in edges[source].iter().enumerate() {
             let contribution = entries[source].as_ref().and_then(|facts| {
                 facts_on_correlated_edge(
@@ -1197,26 +1232,9 @@ fn analyze_correlated_facts(
             }
             edge_facts[source][edge] = contribution;
             let target = outgoing.target;
-            if target == 0 {
-                continue;
-            }
-            let mut next_entry = None::<Arc<CorrelatedFacts>>;
-            for &(predecessor, incoming_edge) in &incoming[target] {
-                let Some(facts) = edge_facts[predecessor][incoming_edge].as_ref() else {
-                    continue;
-                };
-                if let Some(intersection) = next_entry.as_mut() {
-                    *intersection = CorrelatedFacts::intersection(intersection, facts);
-                } else {
-                    next_entry = Some(Arc::clone(facts));
-                }
-            }
-            if entries[target] != next_entry {
-                entries[target] = next_entry;
-                if !queued[target] {
-                    queued[target] = true;
-                    worklist.push_back(target);
-                }
+            if target != 0 && !queued[target] {
+                queued[target] = true;
+                worklist.push(Reverse(target));
             }
         }
     }
