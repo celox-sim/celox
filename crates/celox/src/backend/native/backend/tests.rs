@@ -275,3 +275,13 @@ fn unit_classes_match_deep_comparison() {
     // The pool has equal units with differently ordered maps.
     assert!(classes.count < pool.len());
 }
+
+/// A scheduler callee ends an internal error with its own status, which
+/// must stay an internal error of the run.
+#[test]
+fn scheduler_callee_internal_status_is_an_internal_error() {
+    assert_eq!(
+        super::native_status(crate::scheduler::CALLEE_INTERNAL_STATUS),
+        Err(SimulatorErrorCode::InternalError)
+    );
+}

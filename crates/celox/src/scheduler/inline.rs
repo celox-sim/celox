@@ -379,21 +379,38 @@ impl Generator<'_> {
     /// call it. The generator must have callees ([`Self::outlined`]).
     pub(super) fn call_outlined(&mut self, unit: &Unit) {
         let outlines = self.outlined.as_deref_mut().expect("callees");
-        let outlined = &mut outlines.callees;
-        let index = match outlined.iter().position(|previous| previous == unit) {
-            Some(index) => index,
-            None => {
-                outlined.push(unit.clone());
-                outlines.roles.push(self.role.clone());
-                outlined.len() - 1
-            }
+        let index = match outlines
+            .callees
+            .iter()
+            .position(|previous| previous == unit)
+        {
+            Some(index) => index as u32,
+            None => self.add_callee(unit.clone()),
         };
+        self.call_callee(index);
+    }
+
+    /// Add `unit` to the callees, without looking for an equal one, and
+    /// return its index. The generator must have callees ([`Self::outlined`]).
+    pub(super) fn add_callee(&mut self, unit: Unit) -> u32 {
+        let outlines = self.outlined.as_deref_mut().expect("callees");
+        outlines.callees.push(unit);
+        outlines.roles.push(self.role.clone());
+        (outlines.callees.len() - 1) as u32
+    }
+
+    /// Call the callee `index` ([`Self::add_callee`]).
+    pub(super) fn call_callee(&mut self, index: u32) {
         self.b.emit(SIRInstruction::ExternCall {
             dst: None,
-            func: celox_sir::extern_abi::NATIVE_KERNEL_CALL_TAG
-                | (self.outline_base + index as u32),
+            func: celox_sir::extern_abi::NATIVE_KERNEL_CALL_TAG | (self.outline_base + index),
             args: Vec::new(),
         });
+    }
+
+    /// The callee `index` ([`Self::add_callee`]).
+    pub(super) fn callee(&self, index: u32) -> &Unit {
+        &self.outlined.as_deref().expect("callees").callees[index as usize]
     }
 
     /// A copy of `unit` that sets the finish slot after every `$finish`

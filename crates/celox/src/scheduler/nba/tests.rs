@@ -900,3 +900,109 @@ fn large_wait_scans_are_one_callee() {
         "one callee per kind of scan: {scans:?}"
     );
 }
+
+/// The loads of `signal` in the scheduler of `source` with callees: in its
+/// main unit, and in each callee that loads it.
+fn scheduler_loads(source: &str, signal: &str) -> (usize, Vec<usize>) {
+    let options = crate::SimulatorOptions {
+        emit_triggers: true,
+        scheduler: crate::SchedulerMode::Compiled,
+        ..Default::default()
+    };
+    let (program, _) = crate::compile_sv_to_sir(
+        &[(source, std::path::Path::new("observations.sv"))],
+        "Top",
+        &[],
+        &[],
+        false,
+        &Default::default(),
+        None,
+        None,
+        None,
+        None,
+        &[],
+        &options.optimize_options,
+    )
+    .unwrap();
+    let signal = program.get_addr(&[], &[signal]).unwrap();
+    let mut program = program.into_laid_out(false);
+    crate::scheduler::enable_native_services(&mut program);
+    let schema = program.runtime.runtime_schema.scheduler.clone().unwrap();
+    let plan = crate::scheduler::Plan::new(&program, &schema.slots, false).unwrap();
+    let mut callees = Vec::new();
+    let mut roles = Vec::new();
+    let generated = crate::scheduler::generate_unit(
+        &plan,
+        &program,
+        &schema.slots,
+        true,
+        &mut callees,
+        &mut roles,
+    );
+    let loads = |unit: &crate::scheduler::Unit| {
+        unit.blocks
+            .values()
+            .flat_map(|block| &block.instructions)
+            .filter(|instruction| {
+                matches!(instruction, SIRInstruction::Load(_, address, ..) if address.absolute_addr() == signal)
+            })
+            .count()
+    };
+    (
+        loads(&generated.unit),
+        callees.iter().map(loads).filter(|&n| n > 0).collect(),
+    )
+}
+
+/// Eight toggling signals and a process of `top`, which waits for edges of
+/// them (`s0` to `s7`).
+fn toggled_signals(process: &str) -> String {
+    let mut source = String::from("`timescale 1ns/1ns\nmodule Top;\n    int n = 0;\n");
+    for index in 0..8 {
+        source += &format!(
+            "    bit s{index} = 0;\n    always #{} s{index} = !s{index};\n",
+            index + 1
+        );
+    }
+    source + process + "\nendmodule\n"
+}
+
+/// The observation of a wait of many edges is a callee of its own, compiled
+/// once for every place that checks the wait, instead of a copy after each
+/// kernel that can change its signals.
+#[test]
+fn large_wait_observations_are_one_callee() {
+    let edges: Vec<String> = (0..8).map(|index| format!("posedge s{index}")).collect();
+    let source = toggled_signals(&format!(
+        "    initial forever begin @({}); n++; end",
+        edges.join(" or ")
+    ));
+    let (main, observations) = scheduler_loads(&source, "s0");
+    // The three copies of the observation, which loads every edge's signal,
+    // left the unit for calls; what loads the signal there is its own kernel,
+    // the wait's registration and the scans.
+    assert_eq!(main, 20, "the scheduler observes the wait in a callee");
+    assert_eq!(observations, [1], "one callee observes the wait");
+}
+
+/// So is the observation of a process that waits at several sites, though
+/// it ends the run on a site it does not know: a callee ends with an
+/// internal error instead.
+#[test]
+fn observations_of_several_wait_sites_are_one_callee() {
+    let rises: Vec<String> = (0..8).map(|index| format!("posedge s{index}")).collect();
+    let falls: Vec<String> = (0..8).map(|index| format!("negedge s{index}")).collect();
+    let source = toggled_signals(&format!(
+        "    initial forever begin @({}); n++; @({}); n--; end",
+        rises.join(" or "),
+        falls.join(" or ")
+    ));
+    let (main, observations) = scheduler_loads(&source, "s0");
+    // Without the callee the unit loads the signal 37 times.
+    assert_eq!(main, 31, "the scheduler observes the wait in a callee");
+    assert_eq!(
+        observations,
+        [2],
+        "one callee observes the wait at both sites"
+    );
+}
