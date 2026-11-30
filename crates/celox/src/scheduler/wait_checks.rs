@@ -2,6 +2,16 @@
 use super::*;
 use celox_design::schedule::{CompiledWaitLayout, CompiledWaitTerm};
 
+/// The instructions of a scan of the waits from which it is a callee of its
+/// own ([`Generator::check_waits_at`]): a call and its return cost a few
+/// instructions where the scan runs, and the scan is compiled once instead of
+/// at each of the places it runs.
+const OUTLINED_SCAN_INSTRUCTIONS: usize = 1024;
+
+/// Fewer waits than this always scan where they run: their scan cannot reach
+/// [`OUTLINED_SCAN_INSTRUCTIONS`].
+const OUTLINED_SCAN_MIN_WAITS: usize = 16;
+
 /// A scalar on its own can use a narrower encoding than the same scalar in
 /// an event list. Only share samples with the same representation.
 type WaitSamples = HashMap<(AbsoluteAddr, usize, bool), RegisterId>;
@@ -181,7 +191,84 @@ impl Generator<'_> {
         self.check_waits_at(waits, true);
     }
 
+    /// Test the waits of `waits` as [`Self::check_waits`] does, `settled`
+    /// telling whether the settle ran since they changed. A scan of at least
+    /// [`OUTLINED_SCAN_INSTRUCTIONS`] instructions is a callee of its own,
+    /// compiled once for every place that scans the same waits; a smaller one
+    /// stays where it runs, which the call would cost more than it saves.
     pub(super) fn check_waits_at(&mut self, waits: &[WaitCheck], settled: bool) {
+        // A generator without an inline budget inlines every body.
+        let callees = self
+            .outlined
+            .as_ref()
+            .is_some_and(|outlines| outlines.inline_budget.is_some());
+        if waits.len() < OUTLINED_SCAN_MIN_WAITS || !callees {
+            self.check_waits_inline(waits, settled);
+            return;
+        }
+        // A wait among alternatives sites exits the scheduler on a site it
+        // does not know, which a callee cannot: such waits, and those that
+        // share their flag word, whose flags their word's check clears, stay
+        // here. The others are independent of them: a scan writes only the
+        // waiting and ready slots of the waits it wakes and their flags.
+        let word = |check: &WaitCheck| self.wait_word(check);
+        let kept_words: HashSet<Option<usize>> = waits
+            .iter()
+            .filter(|check| !check.wait.alternatives.is_empty())
+            .map(word)
+            .filter(Option::is_some)
+            .collect();
+        let (kept, outlined): (Vec<WaitCheck>, Vec<WaitCheck>) =
+            waits.iter().copied().partition(|check| {
+                !check.wait.alternatives.is_empty() || kept_words.contains(&word(check))
+            });
+        if outlined.is_empty() {
+            self.check_waits_inline(waits, settled);
+            return;
+        }
+        let Some(unit) = self.unit_of(|g| g.check_waits_inline(&outlined, settled)) else {
+            self.check_waits_inline(waits, settled);
+            return;
+        };
+        if instructions(&unit).take(OUTLINED_SCAN_INSTRUCTIONS).count() < OUTLINED_SCAN_INSTRUCTIONS
+        {
+            self.check_waits_inline(waits, settled);
+            return;
+        }
+        self.call_outlined(&unit);
+        self.check_waits_inline(&kept, settled);
+    }
+
+    /// The flag word holding the wait flag of `check`, when a word's check
+    /// gates it ([`Self::check_waits_inline`]).
+    fn wait_word(&self, check: &WaitCheck) -> Option<usize> {
+        self.program
+            .runtime()
+            .runtime_schema
+            .settle_partitions
+            .as_ref()
+            .filter(|settle| check.index < settle.waits as usize)
+            .map(|_| check.index / 8)
+    }
+
+    /// The code `emit` generates, as a unit of its own: a builder of its
+    /// own receives it, with no constants shared with the current block.
+    /// `None` when it would exit the scheduler, which a callee cannot.
+    fn unit_of(&mut self, emit: impl FnOnce(&mut Self)) -> Option<Unit> {
+        let builder = std::mem::replace(&mut self.b, Builder::new());
+        let constant_block = self.constant_block.take();
+        let constants = std::mem::take(&mut self.constants);
+        let exits = self.exits.len();
+        emit(self);
+        let exited = self.exits.len() != exits;
+        self.exits.truncate(exits);
+        let unit = std::mem::replace(&mut self.b, builder).flush_eu();
+        self.constant_block = constant_block;
+        self.constants = constants;
+        unit.filter(|_| !exited)
+    }
+
+    fn check_waits_inline(&mut self, waits: &[WaitCheck], settled: bool) {
         if waits.is_empty() {
             return;
         }

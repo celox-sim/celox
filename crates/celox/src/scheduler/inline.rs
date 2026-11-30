@@ -364,22 +364,8 @@ impl Generator<'_> {
             }
             None => None,
         };
-        if let Some(outlines) = outline {
-            let outlined = &mut outlines.callees;
-            let index = match outlined.iter().position(|previous| previous == unit) {
-                Some(index) => index,
-                None => {
-                    outlined.push(unit.clone());
-                    outlines.roles.push(self.role.clone());
-                    outlined.len() - 1
-                }
-            };
-            self.b.emit(SIRInstruction::ExternCall {
-                dst: None,
-                func: celox_sir::extern_abi::NATIVE_KERNEL_CALL_TAG
-                    | (self.outline_base + index as u32),
-                args: Vec::new(),
-            });
+        if outline.is_some() {
+            self.call_outlined(unit);
         } else {
             self.inlined_instructions += size;
             let start = self.b.next_block_id();
@@ -387,6 +373,27 @@ impl Generator<'_> {
             let end = self.b.next_block_id();
             self.block_roles.push((start, end, self.role.clone()));
         }
+    }
+
+    /// Call `unit` as a callee of its own, compiled once however many places
+    /// call it. The generator must have callees ([`Self::outlined`]).
+    pub(super) fn call_outlined(&mut self, unit: &Unit) {
+        let outlines = self.outlined.as_deref_mut().expect("callees");
+        let outlined = &mut outlines.callees;
+        let index = match outlined.iter().position(|previous| previous == unit) {
+            Some(index) => index,
+            None => {
+                outlined.push(unit.clone());
+                outlines.roles.push(self.role.clone());
+                outlined.len() - 1
+            }
+        };
+        self.b.emit(SIRInstruction::ExternCall {
+            dst: None,
+            func: celox_sir::extern_abi::NATIVE_KERNEL_CALL_TAG
+                | (self.outline_base + index as u32),
+            args: Vec::new(),
+        });
     }
 
     /// A copy of `unit` that sets the finish slot after every `$finish`
