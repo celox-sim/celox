@@ -1036,26 +1036,34 @@ pub(super) fn scope_classes(
         .collect::<Vec<_>>();
     names
         .into_iter()
-        .filter_map(|name| {
-            let mut class = Class::clone(&*laid_out(session, &name)?);
-            // The types are fixed in the scope that declares the class,
-            // whose names another scope does not see.
-            let (env, _) = specializations::scope(session, &name, env, &TypeAliases::default());
-            let resolve = |ty: &mut Type| {
-                if let Some(resolved) = type_parameters::resolve(&tree.functions, ty.clone(), &env)
-                {
-                    *ty = resolved;
-                }
-            };
-            for property in &mut class.properties {
-                resolve(&mut property.r#type);
-            }
-            for property in &mut class.statics {
-                resolve(&mut property.r#type);
-            }
-            Some(class)
-        })
+        .filter_map(|name| exported_class(tree, session, &name, env))
         .collect()
+}
+
+/// Class `name`, as it was laid out, as the scope that declares it exports
+/// it (see [`scope_classes`]), in the constants `env` of the scope.
+pub(super) fn exported_class(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    name: &str,
+    env: &ConstEnv,
+) -> Option<Class> {
+    let mut class = Class::clone(&*laid_out(session, name)?);
+    // The types are fixed in the scope that declares the class, whose
+    // names another scope does not see.
+    let (env, _) = specializations::scope(session, name, env, &TypeAliases::default());
+    let resolve = |ty: &mut Type| {
+        if let Some(resolved) = type_parameters::resolve(&tree.functions, ty.clone(), &env) {
+            *ty = resolved;
+        }
+    };
+    for property in &mut class.properties {
+        resolve(&mut property.r#type);
+    }
+    for property in &mut class.statics {
+        resolve(&mut property.r#type);
+    }
+    Some(class)
 }
 
 /// The classes the current scope declares as types of the scope, by the

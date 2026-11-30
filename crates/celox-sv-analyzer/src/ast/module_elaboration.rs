@@ -166,7 +166,9 @@ impl Module {
             // A round of package analyses only collects the requests, and
             // keeps what the scope would hand over (see
             // `Packages::analyze_packages`).
-            if session.foreign_batch {
+            // A pass that made the declarations of specializations it asked
+            // for is made again with them (see `classes::foreign::declare`).
+            if session.foreign_batch && session.foreign.revision() == revision {
                 if let Ok(module) = &result
                     && !declarations_only
                     && let Some(symbols) = &module.symbols
@@ -177,7 +179,7 @@ impl Module {
             }
             // Unless the scope saw no names of those, and is analyzed again
             // with them.
-            if !classes::foreign::build_requested(session) {
+            if !session.foreign_batch && !classes::foreign::build_requested(session) {
                 if let Ok(module) = &result
                     && !declarations_only
                     && let Some(symbols) = &module.symbols
