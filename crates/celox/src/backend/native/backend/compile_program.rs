@@ -33,6 +33,7 @@ pub(super) fn compile_program(
         cancel,
         32_768,
         false,
+        UNIT_SPLIT_INSTRUCTIONS,
     )
 }
 
@@ -44,8 +45,15 @@ pub(super) fn compile_program_without_functions(
     laid_out: &LaidOutProgram,
     options: &SimulatorOptions,
 ) -> Result<NativeProgramImage, SimulatorError> {
-    let (image, trace) =
-        compile_program_with_outlining_threshold(laid_out, options, false, None, 32_768, true)?;
+    let (image, trace) = compile_program_with_outlining_threshold(
+        laid_out,
+        options,
+        false,
+        None,
+        32_768,
+        true,
+        UNIT_SPLIT_INSTRUCTIONS,
+    )?;
     debug_assert!(trace.is_none());
     Ok(image)
 }
@@ -83,6 +91,7 @@ pub(super) fn compile_program_with_outlining_threshold(
     cancel: Option<&CompileCancel>,
     outline_threshold: usize,
     lazy_functions: bool,
+    split_limit: usize,
 ) -> Result<(NativeProgramImage, Option<NativeCodegenTrace>), SimulatorError> {
     laid_out.reject_unsupported_callee_stores("native", true)?;
     let sir = laid_out;
@@ -225,6 +234,41 @@ pub(super) fn compile_program_with_outlining_threshold(
     } else {
         None
     };
+    // An FF task too large for one native function compiles as chunks its
+    // function calls in order (`split_units`), at the slots after the
+    // settle's chunks.
+    let splits_tasks = NATIVE_REGIONS && !capture_trace;
+    let mut next_split_slot = kernel_slots
+        + usize::from(outline_comb || split_comb || settle_called)
+        + if split_comb {
+            sir.sir.updates.observe.len()
+        } else {
+            0
+        };
+    let task_splits = compile_tasks
+        .iter()
+        .map(|task| {
+            if !splits_tasks || task.merge_kind == NativeMergeKind::FromInputs {
+                return None;
+            }
+            let count = split_units(&task.units, split_limit)?.len();
+            if options.x86_options.diagnostics.phase_timing {
+                tracing::debug!(
+                    "[native-timing] split task label={} units={} chunks={count}",
+                    task.label,
+                    task.units.len()
+                );
+            }
+            let first_slot = next_split_slot;
+            next_split_slot += count;
+            Some(TaskSplit {
+                first_slot,
+                count,
+                limit: split_limit,
+            })
+        })
+        .collect::<Vec<_>>();
+    let split_chunks = SplitChunks::default();
     let derived_model = (!sir.deferred_derived_edges.is_empty()).then(|| {
         celox_design::schedule::ScheduleModel::derive(&sir.design, &sir.runtime().runtime_schema)
     });
@@ -357,6 +401,8 @@ pub(super) fn compile_program_with_outlining_threshold(
             &size,
             kernel_slots,
             &mut comb_chunk_jits,
+            &task_splits,
+            &split_chunks,
         )?
     } else if serial {
         let comb_jit = compile_units(
@@ -376,12 +422,13 @@ pub(super) fn compile_program_with_outlining_threshold(
                 release_pages();
             }
             previous_large = large(task_sizes[task_id]);
-            let code = compile_unit_refs(
-                &task.units,
+            let code = compile_ff_task(
+                task_id,
+                task,
+                task_splits[task_id],
+                &split_chunks,
                 layout,
                 options.four_state,
-                task.label,
-                task.merge_kind,
                 &options.x86_options,
                 capture_trace,
                 &options.optimize_options.diagnostics,
@@ -405,6 +452,8 @@ pub(super) fn compile_program_with_outlining_threshold(
             &compile_process,
             &next_task,
             &mut pooled_process_jits,
+            &task_splits,
+            &split_chunks,
         )?
     };
     release_pages();
@@ -429,6 +478,12 @@ pub(super) fn compile_program_with_outlining_threshold(
             &compile_process,
         )?,
     };
+    let split_chunk_jits = split_chunks
+        .into_inner()
+        .map_err(|_| codegen_message("native FF chunk collection poisoned"))?
+        .into_values()
+        .flatten()
+        .collect::<Vec<_>>();
     let lane_kernels = super::super::lanes::compile_lane_kernels(sir, options, cancel)?;
     let clock_alias_jits = compile_clock_aliases(sir, layout, options, cancel, &force_bindings)?;
     assemble_program_image(
@@ -446,6 +501,7 @@ pub(super) fn compile_program_with_outlining_threshold(
         callee_jits,
         callee_names,
         comb_chunk_jits,
+        split_chunk_jits,
         comb_unit_jits,
         process_jits,
         clock_alias_jits,
@@ -738,6 +794,113 @@ fn outlined_comb_caller(
     }])
 }
 
+/// The chunks of the split FF tasks, by task (see [`compile_ff_task`]): the
+/// compile workers hand them to the image assembly.
+#[expect(
+    clippy::disallowed_types,
+    reason = "cross-thread: the compile workers of the FF tasks hand the chunks of split tasks to the image assembly"
+)]
+type SplitChunks = std::sync::Mutex<std::collections::BTreeMap<usize, Vec<CompiledNativeFunction>>>;
+
+/// How an FF task compiles as chunks (`split_units` with `limit`): `count`
+/// of them, at the slots from `first_slot`.
+#[derive(Clone, Copy)]
+pub(super) struct TaskSplit {
+    first_slot: usize,
+    count: usize,
+    limit: usize,
+}
+
+/// Compile FF task `task_id` as one function, or, with `split`, its chunks
+/// into `chunks`, under the task, and a function that calls them in order.
+#[allow(clippy::too_many_arguments)]
+fn compile_ff_task(
+    task_id: usize,
+    task: &NativeCompileTask<'_>,
+    split: Option<TaskSplit>,
+    chunks: &SplitChunks,
+    layout: &MemoryLayout,
+    four_state: bool,
+    x86_options: &crate::backend::X86BackendOptions,
+    capture_trace: bool,
+    diagnostics: &crate::optimizer::SirDiagnostics,
+    cancel: Option<&CompileCancel>,
+) -> Result<CompiledNativeFunction, SimulatorError> {
+    let Some(TaskSplit {
+        first_slot,
+        count,
+        limit,
+    }) = split
+    else {
+        return compile_unit_refs(
+            &task.units,
+            layout,
+            four_state,
+            task.label,
+            task.merge_kind,
+            x86_options,
+            capture_trace,
+            diagnostics,
+            cancel,
+        );
+    };
+    let units = split_units(&task.units, limit)
+        .filter(|units| units.len() == count)
+        .ok_or_else(|| codegen_message("an FF task planned as split did not split the same way"))?;
+    let label = format!("{}_chunk", task.label);
+    let mut compiled = Vec::with_capacity(count);
+    for unit in units {
+        compiled.push(compile_unit_refs_inspected(
+            &[&unit],
+            layout,
+            four_state,
+            &label,
+            task.merge_kind,
+            x86_options,
+            false,
+            diagnostics,
+            cancel,
+            NATIVE_REGIONS,
+            None,
+            &mut |_| {},
+        )?);
+    }
+    let mut builder = celox_sir::SIRBuilder::new();
+    for index in 0..count {
+        builder.emit(SIRInstruction::ExternCall {
+            dst: None,
+            func: kernel_call(first_slot + index, true)?,
+            args: Vec::new(),
+        });
+    }
+    builder.seal_block(SIRTerminator::Return);
+    let (blocks, register_map, _) = builder.drain();
+    let caller = ExecutionUnit {
+        entry_block_id: BlockId(0),
+        blocks,
+        register_map,
+    };
+    let caller_options = x86_options
+        .clone()
+        .with_native_callees(compiled.iter().map(|code| code.required_state_size));
+    let code = compile_unit_refs(
+        &[&caller],
+        layout,
+        four_state,
+        task.label,
+        NativeMergeKind::Complete,
+        &caller_options,
+        false,
+        diagnostics,
+        cancel,
+    )?;
+    chunks
+        .lock()
+        .map_err(|_| codegen_message("native FF chunk collection poisoned"))?
+        .insert(task_id, compiled);
+    Ok(code)
+}
+
 /// Blocks and instructions of each process unit as it is compiled: a
 /// deferred derived edge counts expanded.
 fn expanded_process_sizes(
@@ -793,6 +956,8 @@ fn compile_split_comb(
     size: &impl Fn(&[&ExecutionUnit<RegionedAbsoluteAddr>]) -> (usize, usize),
     kernel_slots: usize,
     comb_chunk_jits: &mut Vec<CompiledNativeFunction>,
+    task_splits: &[Option<TaskSplit>],
+    split_chunks: &SplitChunks,
 ) -> Result<
     (
         CompiledNativeFunction,
@@ -825,13 +990,13 @@ fn compile_split_comb(
             return Err(cancelled_error());
         }
         if index < ff_count {
-            let task = &compile_tasks[index];
-            compile_unit_refs(
-                &task.units,
+            compile_ff_task(
+                index,
+                &compile_tasks[index],
+                task_splits[index],
+                split_chunks,
                 layout,
                 options.four_state,
-                task.label,
-                task.merge_kind,
                 &options.x86_options,
                 false,
                 &options.optimize_options.diagnostics,
@@ -924,6 +1089,8 @@ fn compile_comb_and_tasks_threaded(
      ),
     next_task: &AtomicUsize,
     pooled_process_jits: &mut Option<Vec<CompiledNativeFunction>>,
+    task_splits: &[Option<TaskSplit>],
+    split_chunks: &SplitChunks,
 ) -> Result<
     (
         CompiledNativeFunction,
@@ -971,13 +1138,13 @@ fn compile_comb_and_tasks_threaded(
                             compiled.push((task_id, code));
                             continue;
                         }
-                        let task = &compile_tasks[task_id];
-                        let code = compile_unit_refs(
-                            &task.units,
+                        let code = compile_ff_task(
+                            task_id,
+                            &compile_tasks[task_id],
+                            task_splits[task_id],
+                            split_chunks,
                             layout,
                             four_state,
-                            task.label,
-                            task.merge_kind,
                             x86_options,
                             capture_trace,
                             &options.optimize_options.diagnostics,
@@ -1162,6 +1329,7 @@ fn assemble_program_image(
     callee_jits: Vec<CompiledNativeFunction>,
     callee_names: Vec<String>,
     comb_chunk_jits: Vec<CompiledNativeFunction>,
+    split_chunk_jits: Vec<CompiledNativeFunction>,
     comb_unit_jits: Vec<CompiledNativeFunction>,
     process_jits: Vec<CompiledNativeFunction>,
     clock_alias_jits: Vec<(String, CompiledNativeFunction)>,
@@ -1189,7 +1357,12 @@ fn assemble_program_image(
                 .iter()
                 .map(|(_, code)| code.required_state_size),
         )
-        .chain(comb_chunk_jits.iter().map(|code| code.required_state_size))
+        .chain(
+            comb_chunk_jits
+                .iter()
+                .chain(&split_chunk_jits)
+                .map(|code| code.required_state_size),
+        )
         .chain(
             compiled_ff_codes
                 .values()
@@ -1223,6 +1396,7 @@ fn assemble_program_image(
         .chain(
             comb_chunk_jits
                 .iter()
+                .chain(&split_chunk_jits)
                 .map(|code| code.required_native_features),
         )
         .chain(
@@ -1283,6 +1457,16 @@ fn assemble_program_image(
             &mut code_entries,
             &mut image_symbols,
             format!("eval_comb_chunk[{index}]"),
+            code,
+        )?);
+    }
+    // The chunks of split FF tasks, at the slots `compile_ff_task` calls.
+    for (index, code) in split_chunk_jits.iter().enumerate() {
+        native_kernel_offsets.push(append_native_code(
+            &mut packed_image,
+            &mut code_entries,
+            &mut image_symbols,
+            format!("ff_chunk[{index}]"),
             code,
         )?);
     }

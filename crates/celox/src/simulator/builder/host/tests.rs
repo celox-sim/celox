@@ -4031,3 +4031,76 @@ endmodule"#;
         "{error:?}"
     );
 }
+
+/// An FF task above the split limit compiles as chunks its function calls
+/// in order (`split_units`): the image runs as the unsplit one does. Two
+/// clocks with a shared edge take the split path (sample, then publish),
+/// whose sample task holds the units of all sixteen registers.
+#[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn split_ff_tasks_run_as_the_whole_task() {
+    let source = r#"module Top(input bit clk, input bit clk2, input bit [7:0] d,
+                       output bit [7:0] q, output bit [7:0] p);
+            bit [7:0] t;
+            for (genvar i = 0; i < 16; i++) begin : g
+                bit [7:0] r;
+                always_ff @(posedge clk) r <= d + 8'(i) + g[(i + 1) % 16].r;
+            end
+            always_ff @(posedge clk2) t <= d ^ g[5].r;
+            assign q = g[0].r ^ g[3].r ^ g[7].r ^ g[15].r;
+            assign p = g[1].r + g[8].r + t;
+        endmodule"#;
+    let (program, _, options, _, _) =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("split.sv"))], "Top")
+            .into_laid_out_program(crate::MemoryLayoutMode::ElementStrided, false, false)
+            .unwrap();
+    let whole = crate::backend::native::NativeBackend::compile_image(&program, &options).unwrap();
+    let split =
+        crate::backend::native::NativeBackend::compile_split_image_for_test(&program, &options, 8)
+            .unwrap();
+    let names = split
+        .code_entries()
+        .iter()
+        .map(|entry| entry.name.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        names
+            .iter()
+            .filter(|name| name.starts_with("ff_chunk["))
+            .count()
+            > 1,
+        "{names:?}"
+    );
+    let mut simulations = [whole, split].map(|image| {
+        let image =
+            crate::NativeProgramImage::from_container_bytes(&image.to_container_bytes().unwrap())
+                .unwrap();
+        let runtime = image.runtime_program();
+        // SAFETY: these images were compiled from this fixture.
+        let backend = unsafe { crate::NativeBackend::from_image(image) }.unwrap();
+        let mut sim =
+            crate::Simulator::with_backend_and_program_for_simulation(backend, runtime, Vec::new());
+        sim.apply_initial_values();
+        sim.modify(|_| {}).unwrap();
+        sim
+    });
+    for step in 0..40u8 {
+        for sim in &mut simulations {
+            let d = sim.signal("d");
+            sim.modify(|io| io.set(d, step.wrapping_mul(29))).unwrap();
+            let clocks = [sim.event("clk"), sim.event("clk2")];
+            if step % 3 == 0 {
+                sim.tick(clocks[0]).unwrap();
+            } else {
+                sim.tick_events(&clocks).unwrap();
+            }
+        }
+        for name in ["q", "p"] {
+            assert_eq!(
+                simulations[0].get(simulations[0].signal(name)),
+                simulations[1].get(simulations[1].signal(name)),
+                "step={step}, signal={name}"
+            );
+        }
+    }
+}
