@@ -22,19 +22,11 @@ pub(crate) struct Session {
     pub(super) foreign_arguments: Vec<(String, classes::specializations::BoundArguments)>,
     pub(super) foreign_names: Vec<(String, classes::specializations::BoundArguments, String)>,
     pub(super) foreign_error: Option<AnalyzerError>,
-    /// Whether a scope analysis that makes the specializations requested of
-    /// package class templates once it ends is running, so that a request
-    /// waits for it rather than analyzing the package at once (see
-    /// [`classes::foreign::build_requested`]).
-    pub(super) foreign_requests_wait: bool,
-    /// Whether a request of the scope analysis waited for the
-    /// specializations to be made (see [`Self::foreign_requests_wait`]):
-    /// what names the specialization was left unbound.
-    pub(super) foreign_waited: bool,
-    /// Whether the packages are analyzed in rounds that only collect the
-    /// specializations they request (see `Packages::analyze_packages`): a
-    /// scope analysis ends after one pass, keeping what it would hand over
-    /// to the specializations (see [`classes::foreign::keep_finish`]).
+    /// Whether the packages are analyzed all at once, before the full
+    /// analyses of the specializations they request (see
+    /// `Packages::analyze_packages`): a scope analysis keeps what it would
+    /// hand over to the specializations (see
+    /// [`classes::foreign::keep_finish`]).
     pub(super) foreign_batch: bool,
     /// The facts of the bodies of the imported subroutines that classifying
     /// processes reads (see `procedural::timed_tasks::classify`), kept
