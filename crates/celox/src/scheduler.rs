@@ -61,6 +61,8 @@ mod waves;
 use slice::{CombSlicer, CompletedControl};
 
 use units::*;
+#[cfg(test)]
+pub(crate) use wait_checks::CALLEE_INTERNAL_STATUS;
 use wait_checks::*;
 
 use celox_design::{
@@ -922,6 +924,11 @@ struct Generator<'a> {
     /// The roles of the blocks made so far, as ranges of block ids
     /// ([`GeneratedUnit::block_roles`]).
     block_roles: Vec<(usize, usize, String)>,
+    /// The callee observing each wait, by its kernel and whether the settle
+    /// ran, once decided ([`Self::wait_body`]): `None` where the wait is
+    /// observed inline. `None` while emitting a unit of its own, whose waits
+    /// are observed inline.
+    wait_bodies: Option<HashMap<(usize, bool), Option<u32>>>,
 }
 
 /// A generated scheduler unit and what names its parts.

@@ -12,6 +12,20 @@ const OUTLINED_SCAN_INSTRUCTIONS: usize = 1024;
 /// [`OUTLINED_SCAN_INSTRUCTIONS`].
 const OUTLINED_SCAN_MIN_WAITS: usize = 16;
 
+/// The instructions of the observation of a wait from which it is a callee
+/// of its own ([`Generator::wait_body`]), compiled once for every place that
+/// checks the wait: after each kernel that can change its signals, at host
+/// inputs and in the scans. The test whether its kernel waits stays where the
+/// check runs, so the call costs only when the kernel waits and its signals
+/// changed.
+const OUTLINED_WAIT_INSTRUCTIONS: usize = 64;
+
+/// The status with which a scheduler callee ends on an internal error, where
+/// the scheduler exits with [`SchedulerExit::Internal`]: negative and outside
+/// the statuses of fatal assertions and of failed lazy compiles, it is an
+/// internal error of the run that calls it.
+pub(crate) const CALLEE_INTERNAL_STATUS: i64 = i64::MIN;
+
 /// A scalar on its own can use a narrower encoding than the same scalar in
 /// an event list. Only share samples with the same representation.
 type WaitSamples = HashMap<(AbsoluteAddr, usize, bool), RegisterId>;
@@ -206,27 +220,7 @@ impl Generator<'_> {
             self.check_waits_inline(waits, settled);
             return;
         }
-        // A wait among alternatives sites exits the scheduler on a site it
-        // does not know, which a callee cannot: such waits, and those that
-        // share their flag word, whose flags their word's check clears, stay
-        // here. The others are independent of them: a scan writes only the
-        // waiting and ready slots of the waits it wakes and their flags.
-        let word = |check: &WaitCheck| self.wait_word(check);
-        let kept_words: HashSet<Option<usize>> = waits
-            .iter()
-            .filter(|check| !check.wait.alternatives.is_empty())
-            .map(word)
-            .filter(Option::is_some)
-            .collect();
-        let (kept, outlined): (Vec<WaitCheck>, Vec<WaitCheck>) =
-            waits.iter().copied().partition(|check| {
-                !check.wait.alternatives.is_empty() || kept_words.contains(&word(check))
-            });
-        if outlined.is_empty() {
-            self.check_waits_inline(waits, settled);
-            return;
-        }
-        let Some(unit) = self.unit_of(|g| g.check_waits_inline(&outlined, settled)) else {
+        let Some(unit) = self.unit_of(|g| g.check_waits_inline(waits, settled)) else {
             self.check_waits_inline(waits, settled);
             return;
         };
@@ -236,36 +230,92 @@ impl Generator<'_> {
             return;
         }
         self.call_outlined(&unit);
-        self.check_waits_inline(&kept, settled);
-    }
-
-    /// The flag word holding the wait flag of `check`, when a word's check
-    /// gates it ([`Self::check_waits_inline`]).
-    fn wait_word(&self, check: &WaitCheck) -> Option<usize> {
-        self.program
-            .runtime()
-            .runtime_schema
-            .settle_partitions
-            .as_ref()
-            .filter(|settle| check.index < settle.waits as usize)
-            .map(|_| check.index / 8)
     }
 
     /// The code `emit` generates, as a unit of its own: a builder of its
     /// own receives it, with no constants shared with the current block.
-    /// `None` when it would exit the scheduler, which a callee cannot.
+    /// A callee cannot exit the scheduler: an internal error ends it with
+    /// the status [`CALLEE_INTERNAL_STATUS`], which its caller returns, and
+    /// the unit is `None` when it would exit for another reason.
     fn unit_of(&mut self, emit: impl FnOnce(&mut Self)) -> Option<Unit> {
         let builder = std::mem::replace(&mut self.b, Builder::new());
         let constant_block = self.constant_block.take();
         let constants = std::mem::take(&mut self.constants);
         let exits = self.exits.len();
+        let wait_bodies = self.wait_bodies.take();
         emit(self);
-        let exited = self.exits.len() != exits;
-        self.exits.truncate(exits);
+        self.wait_bodies = wait_bodies;
+        let exits = self.exits.split_off(exits);
+        let internal = exits
+            .iter()
+            .all(|&(_, exit)| exit == SchedulerExit::Internal);
+        if internal && !exits.is_empty() {
+            if self.b.has_open_block() {
+                self.b.seal_block(SIRTerminator::Return);
+            }
+            for (block, _) in exits {
+                self.b.switch_to_block(block);
+                self.b
+                    .seal_block(SIRTerminator::Error(CALLEE_INTERNAL_STATUS));
+            }
+        }
         let unit = std::mem::replace(&mut self.b, builder).flush_eu();
         self.constant_block = constant_block;
         self.constants = constants;
-        unit.filter(|_| !exited)
+        unit.filter(|_| internal)
+    }
+
+    /// The callee observing the wait of `check` and waking its kernel when
+    /// the wait's edge occurred, when its observation has at least
+    /// [`OUTLINED_WAIT_INSTRUCTIONS`] instructions; a smaller one stays where
+    /// it is checked. Decided once per wait and `settled`.
+    fn wait_body(&mut self, check: &WaitCheck, settled: bool) -> Option<u32> {
+        // A generator without an inline budget inlines every body.
+        if !self
+            .outlined
+            .as_ref()
+            .is_some_and(|outlines| outlines.inline_budget.is_some())
+        {
+            return None;
+        }
+        let key = (check.index, settled);
+        if let Some(&body) = self.wait_bodies.as_ref()?.get(&key) {
+            return body;
+        }
+        let body = self
+            .unit_of(|g| g.observe_and_wake(check, settled))
+            .filter(|unit| {
+                instructions(unit).take(OUTLINED_WAIT_INSTRUCTIONS).count()
+                    == OUTLINED_WAIT_INSTRUCTIONS
+            })
+            .map(|unit| {
+                // The observation often does not depend on the settle.
+                let other = self
+                    .wait_bodies
+                    .as_ref()
+                    .and_then(|bodies| bodies.get(&(check.index, !settled)).copied().flatten())
+                    .filter(|&other| *self.callee(other) == unit);
+                other.unwrap_or_else(|| self.add_callee(unit))
+            });
+        self.wait_bodies.as_mut()?.insert(key, body);
+        body
+    }
+
+    /// Observe the wait of `check` (`observe_wait`) and wake its kernel when
+    /// its edge occurred.
+    fn observe_and_wake(&mut self, check: &WaitCheck, settled: bool) {
+        let wake = self.observe_wait(check, settled);
+        self.wake(check, wake);
+    }
+
+    /// Wake the kernel of `check` when `wake` is set.
+    fn wake(&mut self, check: &WaitCheck, wake: RegisterId) {
+        self.if_bit(wake, 0, |g| {
+            let idle = g.constant(0, SCHEDULER_FLAG_WIDTH);
+            g.store(g.slots.waiting[check.index], SCHEDULER_FLAG_WIDTH, idle);
+            let one = g.constant(1, 1);
+            g.store_at(g.slots.ready, check.ordinal, 1, one);
+        });
     }
 
     fn check_waits_inline(&mut self, waits: &[WaitCheck], settled: bool) {
@@ -409,17 +459,14 @@ impl Generator<'_> {
             self.waiting_for_edge(check)
         };
         self.if_bit(test, 0, |g| {
-            let wake = if short.is_some() {
-                g.waiting_for_edge(check)
+            if short.is_some() {
+                let wake = g.waiting_for_edge(check);
+                g.wake(check, wake);
+            } else if let Some(body) = g.wait_body(check, settled) {
+                g.call_callee(body);
             } else {
-                g.observe_wait(check, settled)
-            };
-            g.if_bit(wake, 0, |g| {
-                let idle = g.constant(0, SCHEDULER_FLAG_WIDTH);
-                g.store(g.slots.waiting[check.index], SCHEDULER_FLAG_WIDTH, idle);
-                let one = g.constant(1, 1);
-                g.store_at(g.slots.ready, check.ordinal, 1, one);
-            });
+                g.observe_and_wake(check, settled);
+            }
         });
     }
 
