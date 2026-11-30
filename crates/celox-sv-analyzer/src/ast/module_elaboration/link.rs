@@ -16,7 +16,7 @@
 //! instead of analyzing the package again.
 
 use super::design_dispatch::{Classes, Helper, helper};
-use super::finish::{subroutine_locals, subroutine_names};
+use super::finish::{body_names, expression_names, subroutine_locals, subroutine_names};
 use super::reachable_imports::{
     const_calls, expr_calls, lvalue_calls, stmt_calls, subroutine_calls,
 };
@@ -27,6 +27,12 @@ use crate::procedural::{CaseItemBase, CaseLabel};
 /// is analyzed again instead.
 #[derive(Debug)]
 pub(in crate::ast) struct Unlinkable(pub(in crate::ast) &'static str);
+
+/// What [`Module::keep_reached_state`] dropped of a package's state.
+pub(in crate::ast) struct Pruned {
+    pub subroutines: Vec<String>,
+    pub locals: Vec<String>,
+}
 
 impl Module {
     /// Link the module of a package's state, which a round of package
@@ -69,15 +75,16 @@ impl Module {
 
     /// Keep of the subroutines of a package's state only those its processes
     /// and initializers reach, through any chain of calls, and of the locals
-    /// those that the subroutines dropped declare and no kept one declares
-    /// or names. A package has no hierarchical references (IEEE 1800-2023
-    /// 26.2), so no other code names a subroutine's locals. Nothing but the
-    /// lowering of the state reads its subroutines: the modules that call
-    /// a package's subroutines carry copies of their own, and a state
-    /// module's call may only name a unit of the root (see
-    /// `out_of_line::home` in the frontend). Returns the names of the
-    /// subroutines dropped (see `crate::ir::Module::pruned`).
-    pub(in crate::ast) fn keep_reached_state(&mut self) -> Vec<String> {
+    /// only those the kept subroutines declare or name and those its
+    /// processes and assignments name. A package has no hierarchical
+    /// references (IEEE 1800-2023 26.2), so no other code names a
+    /// subroutine's locals. Nothing but the lowering of the state reads its
+    /// subroutines: the modules that call a package's subroutines carry
+    /// copies of their own, and a state module's call may only name a unit
+    /// of the root (see `out_of_line::home` in the frontend). Returns the
+    /// names of the subroutines and locals dropped (see
+    /// `crate::ir::Module::pruned` and `crate::ir::Module::pruned_local`).
+    pub(in crate::ast) fn keep_reached_state(&mut self) -> Pruned {
         // The roots: what the module runs, without its subroutines.
         let subroutines = std::mem::take(&mut self.subroutines);
         let mut pending = self
@@ -109,9 +116,6 @@ impl Module {
             );
         }
         drop(by_name);
-        if reached.len() == self.subroutines.len() {
-            return Vec::new();
-        }
         let own_subroutines = self.subroutines[..self.imported_from.1]
             .iter()
             .filter(|subroutine| reached.contains(&subroutine.name))
@@ -119,27 +123,61 @@ impl Module {
         let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut self.subroutines)
             .into_iter()
             .partition(|subroutine| reached.contains(&subroutine.name));
-        let mut used: HashSet<String> = HashSet::default();
+        // The locals the kept subroutines declare or name, and those the
+        // processes and assignments name, as the variables of a block of
+        // theirs.
+        let mut used = self.root_names();
         for subroutine in &kept {
             used.extend(subroutine_locals(subroutine));
             subroutine_names(subroutine, &mut used);
         }
-        let unused: HashSet<String> = dropped
-            .iter()
-            .flat_map(|subroutine| subroutine_locals(subroutine))
-            .filter(|name| !used.contains(name))
-            .collect();
         let own_locals = self.locals[..self.imported_from.0]
             .iter()
-            .filter(|local| !unused.contains(&local.name))
+            .filter(|local| used.contains(&local.name))
             .count();
-        self.locals.retain(|local| !unused.contains(&local.name));
+        let (locals, unused): (Vec<_>, Vec<_>) = std::mem::take(&mut self.locals)
+            .into_iter()
+            .partition(|local| used.contains(&local.name));
+        self.locals = locals;
         self.subroutines = kept;
         self.imported_from = (own_locals, own_subroutines);
-        dropped
-            .into_iter()
-            .map(|subroutine| subroutine.name.clone())
-            .collect()
+        Pruned {
+            subroutines: dropped
+                .into_iter()
+                .map(|subroutine| subroutine.name.clone())
+                .collect(),
+            locals: unused.into_iter().map(|local| local.name.clone()).collect(),
+        }
+    }
+
+    /// The names the module's processes and assignments read, write or
+    /// call, besides its subroutines.
+    fn root_names(&self) -> HashSet<String> {
+        let mut names = HashSet::default();
+        let assignment = |lhs: &LValue, rhs: &Expr, names: &mut HashSet<String>| {
+            if let LValue::Ident(name) | LValue::Select { name, .. } = lhs {
+                names.insert(name.clone());
+            }
+            expression_names(rhs, names);
+        };
+        for process in &self.comb_processes {
+            body_names(&process.body, &mut names);
+            body_names(&process.sensitivity_body, &mut names);
+            for each in &process.assignments {
+                assignment(&each.lhs, &each.rhs, &mut names);
+            }
+        }
+        for process in &self.ff_processes {
+            body_names(&process.body, &mut names);
+        }
+        for process in &self.initial_processes {
+            body_names(&process.body, &mut names);
+            body_names(&process.validation_body, &mut names);
+        }
+        for each in &self.assignments {
+            assignment(&each.lhs, &each.rhs, &mut names);
+        }
+        names
     }
 
     /// Add the subroutines of other scopes the package's code reaches, with

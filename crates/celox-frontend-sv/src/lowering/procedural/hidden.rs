@@ -277,7 +277,7 @@ impl ProcModule<'_> {
 pub(in crate::lowering) fn register_locals(
     module: &sv::ir::Module,
     variables: &mut HashMap<SourceVarId, SvVariable>,
-    name_to_id: &mut HashMap<String, SourceVarId>,
+    name_to_id: &mut VariableNames,
     next_id: &mut SourceVarId,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,

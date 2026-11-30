@@ -680,7 +680,7 @@ fn join_interconnect_drivers(
     port_paths: std::ops::Range<usize>,
     lowered: &LoweredSvModule,
     parent_variables: &mut HashMap<SourceVarId, SvVariable>,
-    signal_names: &HashMap<String, SourceVarId>,
+    signal_names: &VariableNames,
     four_state: bool,
 ) -> Result<(), ParserError> {
     if lowered.interconnect_resolutions.is_empty() {
@@ -818,7 +818,7 @@ fn join_interconnect_drivers(
 fn ensure_parent_output_signals(
     parent: &mut SimModule,
     parent_variables: &mut HashMap<SourceVarId, SvVariable>,
-    parent_signal_names: &mut HashMap<String, SourceVarId>,
+    parent_signal_names: &mut VariableNames,
     implicit_output_signals: &mut HashSet<String>,
     implicit_nets_allowed: bool,
     parent_source: &sv::ir::Module,
@@ -933,7 +933,7 @@ fn ensure_parent_output_signals(
 fn check_inout_port_actual(
     connection: &LoweredSvPortConnection,
     parent_variables: &HashMap<SourceVarId, SvVariable>,
-    parent_signal_names: &HashMap<String, SourceVarId>,
+    parent_signal_names: &VariableNames,
     implicit_nets: &HashSet<String>,
     parent_source: &sv::ir::Module,
     parent_constants: &HashMap<String, i128>,
@@ -1011,7 +1011,7 @@ fn check_unpacked_port_connection(
     connection: &LoweredSvPortConnection,
     child: &LoweredSvModule,
     parent_variables: &HashMap<SourceVarId, SvVariable>,
-    parent_signal_names: &HashMap<String, SourceVarId>,
+    parent_signal_names: &VariableNames,
 ) -> Result<(), ParserError> {
     let Some(sv::ir::Expr::Ident(actual)) = connection.actual_expr.as_ref() else {
         return Ok(());
@@ -1054,7 +1054,7 @@ fn note_packed_to_unpacked_port(
     connection: &LoweredSvPortConnection,
     child: &LoweredSvModule,
     parent_variables: &HashMap<SourceVarId, SvVariable>,
-    parent_signal_names: &HashMap<String, SourceVarId>,
+    parent_signal_names: &VariableNames,
     warnings: &mut Vec<crate::warning::PendingWarning>,
 ) {
     let Some(port) = child
@@ -1099,7 +1099,7 @@ fn note_packed_to_unpacked_port(
 /// port connected through it exchanges raw bits, not a converted value.
 fn reads_interconnect(
     expr: &sv::ir::Expr,
-    parent_signal_names: &HashMap<String, SourceVarId>,
+    parent_signal_names: &VariableNames,
     interconnect_ids: &HashSet<SourceVarId>,
 ) -> bool {
     match expr {
@@ -1126,7 +1126,7 @@ fn lower_port_connections(
     instance_index: usize,
     ref_port_bindings: &mut Vec<RefPortBinding>,
     parent_variables: &HashMap<SourceVarId, SvVariable>,
-    parent_signal_names: &HashMap<String, SourceVarId>,
+    parent_signal_names: &VariableNames,
     parent_constants: &HashMap<String, i128>,
     parent_parameter_types: &HashMap<String, (usize, bool)>,
     child: &LoweredSvModule,
@@ -1712,7 +1712,7 @@ fn simple_output_lvalue_ident(expr: &sv::ir::Expr) -> Option<&str> {
 fn output_lvalue_access(
     expr: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Option<(SourceVarId, BitAccess)> {
@@ -1771,7 +1771,7 @@ pub(super) struct OutputLvalueAccess {
 pub(super) fn output_lvalue_accesses(
     expr: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Option<Vec<OutputLvalueAccess>> {

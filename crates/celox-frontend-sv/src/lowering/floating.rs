@@ -7,7 +7,7 @@ type Value = (NodeId, HashSet<VarAtomBase<SourceVarId>>);
 pub(super) fn precision(
     expr: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    names: &HashMap<String, SourceVarId>,
+    names: &VariableNames,
 ) -> Option<FP> {
     use sv::ir::{Expr as E, SystemFunction as F};
     match expr {
@@ -137,7 +137,7 @@ fn binary(op: sv::ir::BinaryOp) -> Option<(FB, bool)> {
 pub(super) fn handles(
     expr: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    names: &HashMap<String, SourceVarId>,
+    names: &VariableNames,
 ) -> bool {
     use sv::ir::{Expr as E, SystemFunction as F};
     precision(expr, variables, names).is_some()
@@ -205,7 +205,7 @@ pub(super) fn convert<A: std::hash::Hash + Eq + Clone>(
 pub(super) fn lower(
     expr: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    names: &HashMap<String, SourceVarId>,
+    names: &VariableNames,
     constants: &HashMap<String, i128>,
     types: &HashMap<String, (usize, bool)>,
     arena: &mut SLTNodeArena<SourceVarId>,
@@ -489,7 +489,7 @@ pub(super) fn lower(
 pub(super) fn condition(
     expr: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    names: &HashMap<String, SourceVarId>,
+    names: &VariableNames,
 ) -> sv::ir::Expr {
     if precision(expr, variables, names).is_none() {
         return expr.clone();

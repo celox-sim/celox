@@ -192,7 +192,7 @@ pub(super) fn lower_initial_processes(
     module: &sv::ir::Module,
     tables: &procedural::ModuleTables,
     variables: &mut HashMap<SourceVarId, SvVariable>,
-    name_to_id: &mut HashMap<String, SourceVarId>,
+    name_to_id: &mut VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     four_state: bool,
