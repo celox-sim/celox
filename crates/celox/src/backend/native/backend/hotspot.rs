@@ -62,6 +62,7 @@ impl PreparedHotspotScheduler {
             Some(cancel),
             native.baseline,
             native.function.is_some(),
+            None,
         )?;
         #[cfg(target_arch = "x86_64")]
         let allocated = emit::allocate_owned_prepared_eu(
@@ -169,6 +170,7 @@ impl HotspotCode {
             &options.optimize_options.diagnostics,
             Some(cancel),
             region_entry,
+            None,
             &mut |_| {},
         )?;
         Self::from_compiled(compiled, native.diagnostics.perf_map)

@@ -170,27 +170,19 @@ pub(super) fn compile_program_with_outlining_threshold(
         })
         .collect::<Result<_, _>>()?;
     // The compiled scheduler calls them, and so does a testbench unit that
-    // inlines it.
-    let bound_callers: HashMap<usize, ExecutionUnit<RegionedAbsoluteAddr>> =
-        if callee_calls.is_empty() {
-            HashMap::default()
-        } else {
-            sir.sir
-                .processes
-                .iter()
-                .enumerate()
-                .filter(|(_, unit)| calls_scheduler_callees(unit))
-                .map(|(index, unit)| {
-                    let mut unit = unit.clone();
-                    bind_scheduler_callees(
-                        &mut unit,
-                        crate::scheduler::CALLEE_PLACEHOLDER,
-                        &callee_calls,
-                    )?;
-                    Ok((index, unit))
-                })
-                .collect::<Result<_, SimulatorError>>()?
-        };
+    // inlines it. Their calls are bound in the copy that compiling a unit
+    // makes (see `prepare_merged_sir`).
+    let bound_callers: HashSet<usize> = if callee_calls.is_empty() {
+        HashSet::default()
+    } else {
+        sir.sir
+            .processes
+            .iter()
+            .enumerate()
+            .filter(|(_, unit)| calls_scheduler_callees(unit))
+            .map(|(index, _)| index)
+            .collect()
+    };
     let callee_sizes: Vec<usize> = callee_jits
         .iter()
         .map(|code| code.required_state_size)
@@ -269,16 +261,19 @@ pub(super) fn compile_program_with_outlining_threshold(
         let unit = generated.as_ref().unwrap_or(unit);
         // The compiled scheduler calls its callees, compiled before it.
         let scheduler_options;
-        let (unit, process_options) = match bound_callers.get(&index) {
-            Some(bound) => {
-                scheduler_options = process_options
-                    .clone()
-                    .with_native_callees(callee_sizes.iter().copied());
-                (bound, &scheduler_options)
-            }
-            None => (unit, process_options),
+        let (unit, process_options, scheduler_calls) = if bound_callers.contains(&index) {
+            scheduler_options = process_options
+                .clone()
+                .with_native_callees(callee_sizes.iter().copied());
+            (
+                &sir.sir.processes[index],
+                &scheduler_options,
+                Some(&callee_calls[..]),
+            )
+        } else {
+            (unit, process_options, None)
         };
-        compile_unit_refs(
+        compile_unit_refs_inspected(
             &[unit],
             layout,
             options.four_state,
@@ -288,6 +283,9 @@ pub(super) fn compile_program_with_outlining_threshold(
             capture_trace,
             &options.optimize_options.diagnostics,
             cancel,
+            false,
+            scheduler_calls,
+            &mut |_| {},
         )
     };
     release_pages();
@@ -571,6 +569,7 @@ fn compile_scheduler_callees(
                 &options.optimize_options.diagnostics,
                 cancel,
                 NATIVE_REGIONS,
+                None,
                 &mut |_| {},
             )
         },
@@ -850,6 +849,7 @@ fn compile_split_comb(
                 &options.optimize_options.diagnostics,
                 cancel,
                 NATIVE_REGIONS,
+                None,
                 &mut |_| {},
             )
         }
