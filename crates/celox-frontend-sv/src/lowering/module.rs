@@ -64,6 +64,7 @@ fn needs_host_request(
             sv::ir::Callee::Subroutine(name) => {
                 let Some(subroutine) = module.subroutines().iter().find(|sub| sub.name == name)
                 else {
+                    module.check_carried(&name);
                     continue;
                 };
                 // Different calls can select different defaults, even when the
