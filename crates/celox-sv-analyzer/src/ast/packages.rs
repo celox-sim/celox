@@ -1661,6 +1661,11 @@ pub(super) fn analyze_package_with_symbols(
         },
         Arc::new(imported),
     )?;
+    // What the analysis made of the package's classes, which the
+    // specializations of its class templates are made from.
+    if let Some(symbols) = &module.symbols {
+        classes::foreign::record_facts(session, name, symbols);
+    }
     // The static locals of its subroutines are variables of the package.
     // Those of the subroutines of other packages that its code reaches are
     // those packages' variables: they give it no state of its own.

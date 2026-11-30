@@ -299,164 +299,226 @@ pub(in crate::ast) fn subroutine_argument_names(
             }
         }
         for class in classes::item_classes(item.id, tree, session) {
-            let tree = &item.enter(tree);
-            let aliases = item.type_aliases(type_aliases);
-            // A specialization's methods see its parameters (8.25).
-            let (env, aliases) =
-                classes::specializations::scope(session, &class, &item.env, &aliases);
-            let handle = classes::handle_type(tree, session, &class)
-                .ok_or_else(|| unsupported(format!("class `{class}`")))?;
-            let mut constructor = false;
-            let this = (
-                classes::THIS.to_owned(),
-                ParamDirection::Input,
-                handle.clone(),
-                None,
+            class_argument_names(
+                tree,
+                session,
+                &item,
+                &class,
+                type_aliases,
+                (&mut names, &mut shapes, &mut directions),
+            )?;
+        }
+    }
+    Ok((names, shapes, directions))
+}
+
+/// The argument names, shapes and directions of the methods of `class`,
+/// declared in body item `item`, into `out`: its declared methods and
+/// dispatchers, the subroutines of its embedded covergroups, its
+/// randomization methods, its constructor and its `$cast` helper.
+fn class_argument_names(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    item: &generate::Item,
+    class: &str,
+    type_aliases: &SharedAliases,
+    (names, shapes, directions): (
+        &mut HashMap<String, Vec<String>>,
+        &mut HashMap<String, Vec<VariableDimensions>>,
+        &mut lifetimes::Directions,
+    ),
+) -> Converted<()> {
+    let class = class.to_owned();
+    let tree = &item.enter(tree);
+    let aliases = item.type_aliases(type_aliases);
+    // A specialization's methods see its parameters (8.25).
+    let (env, aliases) = classes::specializations::scope(session, &class, &item.env, &aliases);
+    let handle = classes::handle_type(tree, session, &class)
+        .ok_or_else(|| unsupported(format!("class `{class}`")))?;
+    let mut constructor = false;
+    let this = (
+        classes::THIS.to_owned(),
+        ParamDirection::Input,
+        handle.clone(),
+        None,
+    );
+    let mut methods = classes::declared_methods(tree, session, &class)?
+        .into_iter()
+        .map(|(native_id, is_static)| {
+            let name = instances::normalize_identifier(
+                &tree.declarations().subroutine(native_id).name.spelling,
             );
-            let mut methods = classes::declared_methods(tree, session, &class)?
-                .into_iter()
-                .map(|(native_id, is_static)| {
-                    let name = instances::normalize_identifier(
-                        &tree.declarations().subroutine(native_id).name.spelling,
-                    );
-                    (
-                        classes::Class::subroutine_name(&class, &name),
-                        native_id,
-                        is_static,
-                    )
-                })
-                .collect::<Vec<_>>();
-            // A class that cannot be laid out reports why where it is
-            // lowered.
-            let layout = classes::class(tree, session, &class, &env, &aliases).ok();
-            if let Some(layout) = &layout {
-                methods.extend(layout.dispatched_methods().map(|method| {
-                    (
-                        classes::Class::dispatcher_name(&class, &method.name),
-                        method.native,
-                        false,
-                    )
-                }));
-            }
-            // The methods bind their formals in one context of the class.
-            let context = PackedDimensions::new(HashMap::default(), &env, &aliases);
-            for (name, native_id, is_static) in methods {
-                let native = tree.declarations().subroutine(native_id);
-                let mut params = type_binding::subroutine_formals(native, tree, session, &context)?;
-                constructor |= native.kind == celox_sv_syntax::SubroutineKind::Constructor;
-                if !is_static {
-                    params.insert(0, this.clone());
-                }
-                let qualified = item.name(&name);
-                directions.insert(
-                    qualified.clone(),
-                    params.iter().map(|(_, direction, ..)| *direction).collect(),
-                );
-                shapes.insert(
-                    qualified.clone(),
-                    params
-                        .iter()
-                        .map(|(_, _, r#type, _)| {
-                            bound_dimensions_from_type(
-                                &scoped_type(r#type.clone(), &env),
-                                &tree.functions,
-                                &mut session.types,
-                                &env,
-                            )
-                        })
-                        .collect(),
-                );
-                names.insert(
-                    qualified,
-                    params.into_iter().map(|(name, ..)| name).collect(),
-                );
-            }
-            // The subroutines of the covergroups embedded in the class (IEEE
-            // 1800-2023 19.4) take its object first.
-            for model in layout
+            (
+                classes::Class::subroutine_name(&class, &name),
+                native_id,
+                is_static,
+            )
+        })
+        .collect::<Vec<_>>();
+    // A class that cannot be laid out reports why where it is
+    // lowered.
+    let layout = classes::class(tree, session, &class, &env, &aliases).ok();
+    if let Some(layout) = &layout {
+        methods.extend(layout.dispatched_methods().map(|method| {
+            (
+                classes::Class::dispatcher_name(&class, &method.name),
+                method.native,
+                false,
+            )
+        }));
+    }
+    // The methods bind their formals in one context of the class.
+    let context = PackedDimensions::new(HashMap::default(), &env, &aliases);
+    for (name, native_id, is_static) in methods {
+        let native = tree.declarations().subroutine(native_id);
+        let mut params = type_binding::subroutine_formals(native, tree, session, &context)?;
+        constructor |= native.kind == celox_sv_syntax::SubroutineKind::Constructor;
+        if !is_static {
+            params.insert(0, this.clone());
+        }
+        let qualified = item.name(&name);
+        directions.insert(
+            qualified.clone(),
+            params.iter().map(|(_, direction, ..)| *direction).collect(),
+        );
+        shapes.insert(
+            qualified.clone(),
+            params
                 .iter()
-                .flat_map(|layout| &layout.covergroups)
-                .filter(|model| {
-                    model.owner.as_deref() == Some(class.as_str()) && model.rejection.is_none()
-                })
-            {
-                let own = classes::handle(&mut session.types, &model.name);
-                for (name, formals) in crate::ast::covergroups::signatures(model, &handle, &own) {
-                    directions.insert(
-                        name.clone(),
-                        formals.iter().map(|(_, direction, _)| *direction).collect(),
-                    );
-                    shapes.insert(
-                        name.clone(),
-                        formals
-                            .iter()
-                            .map(|(_, _, r#type)| {
-                                bound_dimensions_from_type(
-                                    &scoped_type(r#type.clone(), &env),
-                                    &tree.functions,
-                                    &mut session.types,
-                                    &env,
-                                )
-                            })
-                            .collect(),
-                    );
-                    names.insert(name, formals.into_iter().map(|(name, ..)| name).collect());
-                }
-            }
-            for method in super::randomization::RANDOMIZATION_METHODS {
-                let qualified = item.name(&classes::Class::subroutine_name(&class, method));
-                let mut param_names = vec![classes::THIS.to_owned()];
-                let mut param_shapes = vec![bound_dimensions_from_type(
-                    &handle,
-                    &tree.functions,
-                    &mut session.types,
-                    &env,
-                )];
-                if let Some((argument, ty)) =
-                    super::randomization::randomization_method_argument(method, || {
-                        layout.as_ref().map_or_else(
-                            || classes::unsigned_type(1),
-                            |layout| layout.selection_type(),
-                        )
-                    })
-                {
-                    param_names.push(argument.into());
-                    param_shapes.push(bound_dimensions_from_type(
-                        &ty,
+                .map(|(_, _, r#type, _)| {
+                    bound_dimensions_from_type(
+                        &scoped_type(r#type.clone(), &env),
                         &tree.functions,
                         &mut session.types,
                         &env,
-                    ));
-                }
-                directions.insert(
-                    qualified.clone(),
-                    vec![ParamDirection::Input; param_names.len()],
-                );
-                shapes.insert(qualified.clone(), param_shapes);
-                names.insert(qualified, param_names);
-            }
-            let handle = bound_dimensions_from_type(
-                &scoped_type(handle, &env),
+                    )
+                })
+                .collect(),
+        );
+        names.insert(
+            qualified,
+            params.into_iter().map(|(name, ..)| name).collect(),
+        );
+    }
+    // The subroutines of the covergroups embedded in the class (IEEE
+    // 1800-2023 19.4) take its object first.
+    for model in layout
+        .iter()
+        .flat_map(|layout| &layout.covergroups)
+        .filter(|model| model.owner.as_deref() == Some(class.as_str()) && model.rejection.is_none())
+    {
+        let own = classes::handle(&mut session.types, &model.name);
+        for (name, formals) in crate::ast::covergroups::signatures(model, &handle, &own) {
+            directions.insert(
+                name.clone(),
+                formals.iter().map(|(_, direction, _)| *direction).collect(),
+            );
+            shapes.insert(
+                name.clone(),
+                formals
+                    .iter()
+                    .map(|(_, _, r#type)| {
+                        bound_dimensions_from_type(
+                            &scoped_type(r#type.clone(), &env),
+                            &tree.functions,
+                            &mut session.types,
+                            &env,
+                        )
+                    })
+                    .collect(),
+            );
+            names.insert(name, formals.into_iter().map(|(name, ..)| name).collect());
+        }
+    }
+    for method in super::randomization::RANDOMIZATION_METHODS {
+        let qualified = item.name(&classes::Class::subroutine_name(&class, method));
+        let mut param_names = vec![classes::THIS.to_owned()];
+        let mut param_shapes = vec![bound_dimensions_from_type(
+            &handle,
+            &tree.functions,
+            &mut session.types,
+            &env,
+        )];
+        if let Some((argument, ty)) =
+            super::randomization::randomization_method_argument(method, || {
+                layout.as_ref().map_or_else(
+                    || classes::unsigned_type(1),
+                    |layout| layout.selection_type(),
+                )
+            })
+        {
+            param_names.push(argument.into());
+            param_shapes.push(bound_dimensions_from_type(
+                &ty,
                 &tree.functions,
                 &mut session.types,
                 &env,
-            );
-            if !constructor && !layout.is_some_and(|layout| layout.is_interface) {
-                let qualified = item.name(&classes::Class::subroutine_name(&class, "new"));
-                directions.insert(qualified.clone(), vec![ParamDirection::Input]);
-                shapes.insert(qualified.clone(), vec![handle.clone()]);
-                names.insert(qualified, vec![classes::THIS.to_owned()]);
+            ));
+        }
+        directions.insert(
+            qualified.clone(),
+            vec![ParamDirection::Input; param_names.len()],
+        );
+        shapes.insert(qualified.clone(), param_shapes);
+        names.insert(qualified, param_names);
+    }
+    let handle = bound_dimensions_from_type(
+        &scoped_type(handle, &env),
+        &tree.functions,
+        &mut session.types,
+        &env,
+    );
+    if !constructor && !layout.is_some_and(|layout| layout.is_interface) {
+        let qualified = item.name(&classes::Class::subroutine_name(&class, "new"));
+        directions.insert(qualified.clone(), vec![ParamDirection::Input]);
+        shapes.insert(qualified.clone(), vec![handle.clone()]);
+        names.insert(qualified, vec![classes::THIS.to_owned()]);
+    }
+    let qualified = item.name(&classes::Class::cast_name(&class));
+    directions.insert(
+        qualified.clone(),
+        vec![ParamDirection::Inout, ParamDirection::Input],
+    );
+    shapes.insert(qualified.clone(), vec![handle.clone(), handle]);
+    names.insert(
+        qualified,
+        vec![CAST_DESTINATION.to_owned(), CAST_SOURCE.to_owned()],
+    );
+    Ok(())
+}
+
+/// [`subroutine_argument_names`] of the methods of `specializations` only,
+/// classes that the scope of `tree` declares the templates of.
+pub(in crate::ast) fn specialization_argument_names(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    specializations: &HashSet<String>,
+) -> Result<
+    (
+        HashMap<String, Vec<String>>,
+        HashMap<String, Vec<VariableDimensions>>,
+        lifetimes::Directions,
+    ),
+    AnalyzerError,
+> {
+    let mut names = HashMap::default();
+    let mut shapes = HashMap::default();
+    let mut directions = HashMap::default();
+    let const_env = ConstEnv::default();
+    let type_aliases = SharedAliases::default();
+    for item in generate::subroutine_items(tree, session, &const_env, &type_aliases)? {
+        let tree = &item.scoped(tree);
+        for class in classes::item_classes(item.id, tree, session) {
+            if specializations.contains(&class) {
+                class_argument_names(
+                    tree,
+                    session,
+                    &item,
+                    &class,
+                    &type_aliases,
+                    (&mut names, &mut shapes, &mut directions),
+                )?;
             }
-            let qualified = item.name(&classes::Class::cast_name(&class));
-            directions.insert(
-                qualified.clone(),
-                vec![ParamDirection::Inout, ParamDirection::Input],
-            );
-            shapes.insert(qualified.clone(), vec![handle.clone(), handle]);
-            names.insert(
-                qualified,
-                vec![CAST_DESTINATION.to_owned(), CAST_SOURCE.to_owned()],
-            );
         }
     }
     Ok((names, shapes, directions))

@@ -605,6 +605,39 @@ fn return_type(
 /// not static takes the handle `this` before its formals, and the
 /// constructor, declared or implicit, returns `this` once it has
 /// initialized it (IEEE 1800-2023 8.6, 8.7, 8.10).
+/// The return types of the methods of the specializations `names`, made of
+/// class templates that the scope of `tree` declares, as
+/// [`all_class_signatures`] publishes them in the scope: those of their
+/// declared methods and dispatchers, their built-in methods and their
+/// constructors.
+pub(in crate::ast) fn specialization_return_types(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    names: &[String],
+) -> Converted<HashMap<String, FunctionReturnMetadata>> {
+    let mut context = PackedDimensions::default();
+    let mut scopes =
+        classes::specializations::ClassScopes::new(&context.const_env, &context.type_aliases);
+    for name in names {
+        let Some(class) = classes::declaration(tree, session, name) else {
+            return Err(crate::ast::unsupported(format!("class `{name}`")));
+        };
+        class_signatures(class, name, tree, session, &mut context, &mut scopes)?;
+    }
+    Ok(context
+        .function_return_types
+        .iter()
+        .filter(|(method, _)| {
+            names.iter().any(|name| {
+                method
+                    .strip_prefix(name.as_str())
+                    .is_some_and(|rest| rest.starts_with("::"))
+            })
+        })
+        .map(|(method, metadata)| (method.clone(), metadata.clone()))
+        .collect())
+}
+
 fn class_signatures(
     class: &celox_sv_syntax::ClassDeclaration,
     class_name: &str,

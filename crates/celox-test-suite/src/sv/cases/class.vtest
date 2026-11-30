@@ -7960,3 +7960,41 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq done 1)
   (expect_output "ok=1 hooks=1\nok=1 hooks=2\n"))
+
+; A specialization of a package class template that extends its type
+; parameter inherits the members of the specialization it is given, which
+; the scope asking for both named first (IEEE 1800-2023 8.25).
+(case package_specializations_extending_their_type_parameter_inherit_its_parameters
+  (source "class.sv" #"
+package t;
+    class If #(type T1 = int, type T2 = int);
+        T1 first;
+    endclass
+    class Port #(type IF = int) extends IF;
+        int ports = 1;
+    endclass
+endpackage
+package a;
+    import t::*;
+    class A;
+        int x = 5;
+    endclass
+    class P;
+        typedef Port#(If#(A, A)) port_t;
+    endclass
+endpackage
+module Top(output bit done);
+    typedef a::P::port_t port_t;
+    initial begin
+        port_t p;
+        a::A e;
+        p = new;
+        e = new;
+        p.first = e;
+        $display("x=%0d ports=%0d", p.first.x, p.ports);
+        done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1)
+  (expect_output "x=5 ports=1\n"))
