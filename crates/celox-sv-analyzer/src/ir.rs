@@ -109,6 +109,23 @@ impl Ir {
     }
 }
 
+/// Stop with an internal error if `name`, which a lookup of the subroutines
+/// of module `module` missed, is one of `pruned`, those the module does not
+/// carry (see [`Module::pruned`]): the lowering found a call the analysis
+/// did not, and inlining or skipping it would change what the call does.
+pub fn check_carried(module: &str, pruned: &[String], name: &str) {
+    if pruned
+        .binary_search_by(|known| known.as_str().cmp(name))
+        .is_ok()
+    {
+        panic!(
+            "internal error: the lowering of `{module}` calls `{name}`, which its state module \
+             does not carry: the analysis found no call of it from the module's processes and \
+             initializers"
+        );
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
     id: ModuleId,
@@ -134,6 +151,10 @@ pub struct Module {
     /// The overrides of the module's classes that other scopes call.
     exported_overrides: Vec<ExportedOverride>,
     program: bool,
+    /// The subroutines a package's state module does not carry, as its
+    /// processes and initializers reach none of them, in name order (see
+    /// [`Self::pruned`]).
+    pruned_subroutines: Arc<[String]>,
 }
 
 /// An interface instance or interface port of a module that a virtual
@@ -409,6 +430,7 @@ impl Module {
             interface_handles: Vec::new(),
             home_handles: Vec::new(),
             exported_overrides: Vec::new(),
+            pruned_subroutines: Arc::default(),
         }
     }
 
@@ -514,6 +536,38 @@ impl Module {
     /// by qualified name `p::x` and by the names its imports bind.
     pub fn imported_parameters(&self) -> &[Parameter] {
         &self.imported_parameters
+    }
+
+    /// The module without the subroutines `names`, which its processes and
+    /// initializers do not reach (see [`Self::pruned`]).
+    pub(crate) fn with_pruned_subroutines(mut self, mut names: Vec<String>) -> Self {
+        names.sort_unstable();
+        self.pruned_subroutines = names.into();
+        self
+    }
+
+    /// Whether subroutine `name` is one the module does not carry because
+    /// nothing it runs reaches it: a package's state module carries only the
+    /// subroutines its processes and initializers reach, through any chain
+    /// of calls. A lowering that resolves a call to one of them has found a
+    /// call the analysis did not, which is an internal error, not a call
+    /// to inline from elsewhere.
+    pub fn pruned(&self, name: &str) -> bool {
+        self.pruned_subroutines
+            .binary_search_by(|known| known.as_str().cmp(name))
+            .is_ok()
+    }
+
+    /// The names [`Self::pruned`] tells, in name order.
+    pub fn pruned_subroutines(&self) -> &Arc<[String]> {
+        &self.pruned_subroutines
+    }
+
+    /// Stop with an internal error if `name`, which a lookup of the
+    /// module's subroutines missed, is one the module does not carry (see
+    /// [`Self::pruned`]).
+    pub fn check_carried(&self, name: &str) {
+        check_carried(&self.name, &self.pruned_subroutines, name);
     }
 
     pub(crate) fn with_dpi_imports(mut self, dpi_imports: Vec<DpiImport>) -> Self {
@@ -4074,5 +4128,20 @@ impl Module {
         self.signals
             .retain(|signal| !crate::ast::virtual_interfaces::is_placeholder_signal(&signal.name));
         self.signals.extend(members);
+    }
+}
+
+#[cfg(test)]
+mod pruned_tests {
+    #[test]
+    #[should_panic(expected = "internal error: the lowering of `p` calls `p::f`")]
+    fn a_call_of_a_subroutine_the_module_does_not_carry_is_an_internal_error() {
+        super::check_carried("p", &["p::f".to_owned(), "p::g".to_owned()], "p::f");
+    }
+
+    #[test]
+    fn a_name_the_module_never_had_is_no_error() {
+        // A DPI-C import, which no module carries as a subroutine.
+        super::check_carried("p", &["p::f".to_owned()], "c_function");
     }
 }

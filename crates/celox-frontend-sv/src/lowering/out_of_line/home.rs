@@ -336,11 +336,7 @@ impl HomeLink {
     /// subroutines being `subroutines`. A callee the module does not have is
     /// a DPI-C import, which a unit calls as the inlined body does, or
     /// nothing the lowering would find either.
-    fn reaches_same(
-        &mut self,
-        root: &str,
-        subroutines: &HashMap<String, Arc<sv::ir::Subroutine>>,
-    ) -> bool {
+    fn reaches_same(&mut self, root: &str, subroutines: &procedural::Subroutines) -> bool {
         if self.differ.is_none() {
             // The subroutines that differ, and everything that calls them.
             let mut callers: HashMap<&str, Vec<&str>> = HashMap::default();

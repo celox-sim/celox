@@ -52,7 +52,7 @@ pub(super) struct ProcModule<'a> {
     pub next_id: SourceVarId,
     pub constants: &'a HashMap<String, i128>,
     pub parameter_types: &'a HashMap<String, (usize, bool)>,
-    pub subroutines: Arc<HashMap<String, Arc<sv::ir::Subroutine>>>,
+    pub subroutines: Arc<Subroutines>,
     /// The names the subroutines write (see [`super::WrittenNames`]).
     pub(super) written_names: Arc<super::WrittenNames>,
     pub constant_functions: sv::RuntimeConstantFunctions<'a>,
@@ -150,11 +150,78 @@ pub(super) struct FunctionSites {
     pub flush: Option<u32>,
 }
 
+/// The subroutines of a module by name. A lookup that misses one the module
+/// does not carry, as its processes and initializers reach none of them,
+/// stops with an internal error (see `sv::ir::Module::pruned`): it found a
+/// call the analysis did not, and inlining or skipping it would change what
+/// the call does.
+pub(super) struct Subroutines {
+    module: String,
+    by_name: HashMap<String, Arc<sv::ir::Subroutine>>,
+    pruned: Arc<[String]>,
+}
+
+impl Subroutines {
+    pub fn of(module: &sv::ir::Module) -> Self {
+        Self {
+            module: module.name().to_string(),
+            by_name: module
+                .subroutines()
+                .iter()
+                .map(|subroutine| (subroutine.name.clone(), subroutine.clone()))
+                .collect(),
+            pruned: module.pruned_subroutines().clone(),
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Arc<sv::ir::Subroutine>> {
+        self.get_key_value(name).map(|(_, subroutine)| subroutine)
+    }
+
+    pub fn get_key_value(&self, name: &str) -> Option<(&String, &Arc<sv::ir::Subroutine>)> {
+        let found = self.by_name.get_key_value(name);
+        if found.is_none() {
+            sv::ir::check_carried(&self.module, &self.pruned, name);
+        }
+        found
+    }
+
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.by_name.keys()
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Arc<sv::ir::Subroutine>> {
+        self.by_name.values()
+    }
+}
+
+impl std::ops::Index<&str> for Subroutines {
+    type Output = Arc<sv::ir::Subroutine>;
+
+    fn index(&self, name: &str) -> &Self::Output {
+        self.get(name)
+            .unwrap_or_else(|| panic!("the module has subroutine `{name}`"))
+    }
+}
+
+impl<'a> IntoIterator for &'a Subroutines {
+    type Item = (&'a String, &'a Arc<sv::ir::Subroutine>);
+    type IntoIter = std::collections::hash_map::Iter<'a, String, Arc<sv::ir::Subroutine>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.by_name.iter()
+    }
+}
+
 /// What every lowering of a module reads of its subroutines, made once for
 /// the module: its subroutines by name, and the functions a lowering may
 /// evaluate.
 pub(super) struct ModuleTables {
-    subroutines: Arc<HashMap<String, Arc<sv::ir::Subroutine>>>,
+    subroutines: Arc<Subroutines>,
     written_names: Arc<super::WrittenNames>,
     constant_functions: sv::RuntimeConstantTable,
     /// See [`ProcModule::no_covergroups`].
@@ -163,11 +230,7 @@ pub(super) struct ModuleTables {
 
 impl ModuleTables {
     pub fn new(module: &sv::ir::Module, no_covergroups: bool) -> Self {
-        let subroutines: HashMap<String, Arc<sv::ir::Subroutine>> = module
-            .subroutines()
-            .iter()
-            .map(|subroutine| (subroutine.name.clone(), subroutine.clone()))
-            .collect();
+        let subroutines = Subroutines::of(module);
         // The names the subroutines write, found as a lowering finds the
         // callees: by these tables.
         let calls = TableCalls {
@@ -191,7 +254,7 @@ impl ModuleTables {
 /// The subroutines and DPI-C imports of [`ModuleTables`], as a
 /// [`ProcModule`] finds them by name.
 struct TableCalls<'a> {
-    subroutines: &'a HashMap<String, Arc<sv::ir::Subroutine>>,
+    subroutines: &'a Subroutines,
     dpi_imports: HashMap<&'a str, &'a sv::ir::DpiImport>,
 }
 
@@ -559,5 +622,31 @@ pub(super) fn expr_idents(expr: &sv::ir::Expr, names: &mut HashSet<String>) {
                     .for_each(|operand| expr_idents(operand, names));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod subroutines_tests {
+    use super::*;
+
+    fn table() -> Subroutines {
+        Subroutines {
+            module: "p".to_owned(),
+            by_name: HashMap::default(),
+            pruned: vec!["p::unreached".to_owned()].into(),
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "internal error: the lowering of `p` calls `p::unreached`")]
+    fn a_lookup_of_a_subroutine_the_module_does_not_carry_stops() {
+        table().contains_key("p::unreached");
+    }
+
+    #[test]
+    fn a_lookup_of_a_name_the_module_never_had_misses() {
+        // A DPI-C import, which the lowering looks up among the imports
+        // next.
+        assert!(table().get("c_function").is_none());
     }
 }

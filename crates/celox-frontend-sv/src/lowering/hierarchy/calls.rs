@@ -44,11 +44,16 @@ impl HierarchicalCall {
 
 impl CallTarget<'_> {
     fn subroutine(&self, name: &str) -> Option<&sv::ir::Subroutine> {
-        self.module
+        let found = self
+            .module
             .subroutines()
             .iter()
             .map(|subroutine| &**subroutine)
-            .find(|subroutine| subroutine.name == name)
+            .find(|subroutine| subroutine.name == name);
+        if found.is_none() {
+            self.module.check_carried(name);
+        }
+        found
     }
 
     fn target(&self) -> Result<&sv::ir::Subroutine, sv::AnalyzerError> {
