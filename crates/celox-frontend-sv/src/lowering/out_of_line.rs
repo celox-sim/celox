@@ -109,7 +109,6 @@ use super::*;
 use celox_frontend_core::symbolic::artifact::EdgeEvaluation;
 use celox_sir::{FrameLayout, FrameSlot, FunctionUnit, RegisterId};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 type Addr = RegionedVarAddr;
 
@@ -800,7 +799,7 @@ pub(super) struct StorageIndex {
 
 impl StorageIndex {
     pub(super) fn new(
-        subroutines: &HashMap<String, Arc<sv::ir::Subroutine>>,
+        subroutines: &procedural::Subroutines,
         name_to_id: &HashMap<String, SourceVarId>,
     ) -> Self {
         let automatic_names: HashSet<String> = subroutines
@@ -859,7 +858,7 @@ impl StorageIndex {
     /// Whether the index is what [`Self::new`] builds now.
     pub(super) fn is_current(
         &self,
-        subroutines: &HashMap<String, Arc<sv::ir::Subroutine>>,
+        subroutines: &procedural::Subroutines,
         name_to_id: &HashMap<String, SourceVarId>,
     ) -> bool {
         *self == Self::new(subroutines, name_to_id)

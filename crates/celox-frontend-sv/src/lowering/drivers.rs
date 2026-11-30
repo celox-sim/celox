@@ -19,7 +19,6 @@ pub(super) fn kernel_window_writes(
     module: &sv::ir::Module,
     foreign_writes: &HashMap<String, hierarchy::ForeignWrites>,
 ) -> HashSet<String> {
-    let subroutines = module.subroutines();
     let scan = DriverScan::of(module);
     let mut names = HashSet::default();
     for process in module
@@ -32,7 +31,7 @@ pub(super) fn kernel_window_writes(
             0
         } else {
             body.iter()
-                .position(|stmt| stmt_may_suspend(subroutines, stmt))
+                .position(|stmt| stmt_may_suspend(module, stmt))
                 .unwrap_or(body.len())
         };
         kernel_written_names(
@@ -50,10 +49,7 @@ pub(super) fn kernel_window_writes(
 
 /// Whether `stmt` may suspend its process: a timing control, or a call of a
 /// task, in it or in a subroutine it calls.
-pub(super) fn stmt_may_suspend(
-    subroutines: &[Arc<sv::ir::Subroutine>],
-    stmt: &sv::ir::Stmt,
-) -> bool {
+pub(super) fn stmt_may_suspend(module: &sv::ir::Module, stmt: &sv::ir::Stmt) -> bool {
     let mut found = false;
     let mut calls = Vec::new();
     stmt.walk(&mut |stmt| {
@@ -69,10 +65,12 @@ pub(super) fn stmt_may_suspend(
         let sv::ir::Callee::Subroutine(name) = callee else {
             continue;
         };
-        let Some(subroutine) = subroutines
+        let Some(subroutine) = module
+            .subroutines()
             .iter()
             .find(|subroutine| subroutine.name == name)
         else {
+            module.check_carried(&name);
             continue;
         };
         found |= subroutine.is_task;
@@ -433,7 +431,11 @@ pub(super) trait CallDefinitions {
 
 impl CallDefinitions for DriverScan<'_> {
     fn subroutine(&self, name: &str) -> Option<&sv::ir::Subroutine> {
-        self.subroutines.get(name).copied()
+        let found = self.subroutines.get(name).copied();
+        if found.is_none() {
+            self.module.check_carried(name);
+        }
+        found
     }
 
     fn dpi_import(&self, name: &str) -> Option<&sv::ir::DpiImport> {
@@ -467,6 +469,9 @@ pub(super) struct DriverScan<'a> {
     /// scans of calls look up for each call they reach.
     subroutines: HashMap<&'a str, &'a sv::ir::Subroutine>,
     dpi_imports: HashMap<&'a str, &'a sv::ir::DpiImport>,
+    /// The module, whose subroutines a lookup that misses one checks (see
+    /// `sv::ir::Module::check_carried`).
+    module: &'a sv::ir::Module,
     /// The names the subroutines write, when a scan of many bodies gathered
     /// them first (see [`Self::with_written_names`]).
     written: WrittenNames,
@@ -488,6 +493,7 @@ impl<'a> DriverScan<'a> {
         Self {
             subroutines,
             dpi_imports,
+            module,
             written: WrittenNames::default(),
         }
     }

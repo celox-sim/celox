@@ -1,7 +1,6 @@
 //! Lowering of declaration initializers and of `initial` and `final` procedures.
 
 use super::*;
-use std::sync::Arc;
 
 /// Process kind and index identify a thread without merging the lowering paths.
 /// Each instance owns an initialization RNG seeded with the same default
@@ -133,7 +132,7 @@ pub(super) fn delayed_publication_process(
     }
 }
 
-fn waits_after_startup(body: &[sv::ir::Stmt], subroutines: &[Arc<sv::ir::Subroutine>]) -> bool {
+fn waits_after_startup(body: &[sv::ir::Stmt], module: &sv::ir::Module) -> bool {
     use sv::ir::{Expr, LoopKind, Stmt};
     let [
         Stmt::Delay {
@@ -160,7 +159,7 @@ fn waits_after_startup(body: &[sv::ir::Stmt], subroutines: &[Arc<sv::ir::Subrout
         && step.is_empty()
         && statements
             .iter()
-            .all(|stmt| !stmt_may_suspend(subroutines, stmt))
+            .all(|stmt| !stmt_may_suspend(module, stmt))
 }
 
 fn process_origin(process: &sv::ir::InitialProcess) -> celox_design::ProcessOrigin {
@@ -453,7 +452,7 @@ pub(super) fn lower_initial_processes(
             let startup_inactive = !four_state
                 && process.repeats()
                 && !module.is_program()
-                && waits_after_startup(body, module.subroutines());
+                && waits_after_startup(body, module);
             let mut kernel = ff::Ff::new(&mut pm, random_seed).lower_initial_kernel(
                 body,
                 slots,

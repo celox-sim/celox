@@ -67,6 +67,81 @@ impl Module {
         Ok(())
     }
 
+    /// Keep of the subroutines of a package's state only those its processes
+    /// and initializers reach, through any chain of calls, and of the locals
+    /// those that the subroutines dropped declare and no kept one declares
+    /// or names. A package has no hierarchical references (IEEE 1800-2023
+    /// 26.2), so no other code names a subroutine's locals. Nothing but the
+    /// lowering of the state reads its subroutines: the modules that call
+    /// a package's subroutines carry copies of their own, and a state
+    /// module's call may only name a unit of the root (see
+    /// `out_of_line::home` in the frontend). Returns the names of the
+    /// subroutines dropped (see `crate::ir::Module::pruned`).
+    pub(in crate::ast) fn keep_reached_state(&mut self) -> Vec<String> {
+        // The roots: what the module runs, without its subroutines.
+        let subroutines = std::mem::take(&mut self.subroutines);
+        let mut pending = self
+            .own_calls()
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        self.subroutines = subroutines;
+        let by_name: HashMap<&str, &Arc<Subroutine>> = self
+            .subroutines
+            .iter()
+            .map(|subroutine| (subroutine.name.as_str(), subroutine))
+            .collect();
+        let mut reached: HashSet<String> = HashSet::default();
+        while let Some(name) = pending.pop() {
+            let Some(subroutine) = by_name.get(name.as_str()) else {
+                continue;
+            };
+            if !reached.insert(name) {
+                continue;
+            }
+            let mut calls = Vec::new();
+            subroutine_calls(subroutine, &mut calls);
+            pending.extend(
+                calls
+                    .into_iter()
+                    .filter(|call| !reached.contains(*call))
+                    .map(str::to_owned),
+            );
+        }
+        drop(by_name);
+        if reached.len() == self.subroutines.len() {
+            return Vec::new();
+        }
+        let own_subroutines = self.subroutines[..self.imported_from.1]
+            .iter()
+            .filter(|subroutine| reached.contains(&subroutine.name))
+            .count();
+        let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut self.subroutines)
+            .into_iter()
+            .partition(|subroutine| reached.contains(&subroutine.name));
+        let mut used: HashSet<String> = HashSet::default();
+        for subroutine in &kept {
+            used.extend(subroutine_locals(subroutine));
+            subroutine_names(subroutine, &mut used);
+        }
+        let unused: HashSet<String> = dropped
+            .iter()
+            .flat_map(|subroutine| subroutine_locals(subroutine))
+            .filter(|name| !used.contains(name))
+            .collect();
+        let own_locals = self.locals[..self.imported_from.0]
+            .iter()
+            .filter(|local| !unused.contains(&local.name))
+            .count();
+        self.locals.retain(|local| !unused.contains(&local.name));
+        self.subroutines = kept;
+        self.imported_from = (own_locals, own_subroutines);
+        dropped
+            .into_iter()
+            .map(|subroutine| subroutine.name.clone())
+            .collect()
+    }
+
     /// Add the subroutines of other scopes the package's code reaches, with
     /// their locals, and the locals of those it imports (see
     /// `ScopeElaboration::lower_imported`).

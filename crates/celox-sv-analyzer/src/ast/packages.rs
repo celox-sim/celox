@@ -369,11 +369,13 @@ impl Package {
     }
 }
 
-/// The IR of the module of a package's state.
+/// The IR of the module of a package's state, with only the subroutines
+/// its processes and initializers reach (see [`Module::keep_reached_state`]).
 fn publish_state(
-    module: Module,
+    mut module: Module,
     session: &mut Session,
 ) -> Result<crate::ir::Module, AnalyzerError> {
+    let pruned = module.keep_reached_state();
     let (ir, publication) = crate::analyze::analyze_source_keeping(Source {
         modules: vec![module],
         diagnostics: Vec::new(),
@@ -386,7 +388,8 @@ fn publish_state(
         .into_modules()
         .into_iter()
         .next()
-        .expect("the source has the module"))
+        .expect("the source has the module")
+        .with_pruned_subroutines(pruned))
 }
 
 impl Package {
@@ -1822,6 +1825,58 @@ fn subroutine_local_names(subroutine: &Subroutine) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_states_carry_only_the_subroutines_their_initializers_reach() {
+        // The state of a package lowers what its initializers run: `init`
+        // and what it calls, through a chain of calls. `unused` and its
+        // static variable are left out, as is `helper_of_unused`; the
+        // package's symbols keep them for the scopes that call them.
+        let source = "package p;
+                function automatic int helper(); return 3; endfunction
+                function automatic int init(); return helper() + 1; endfunction
+                function int unused(); static int count; count++; return helper_of_unused(); endfunction
+                function automatic int helper_of_unused(); return 5; endfunction
+                int x = init();
+            endpackage";
+        let path = std::path::Path::new("reached.sv");
+        let tree = crate::source_tree::parse_source(source, path).expect("the source parses");
+        let packages = Packages::analyze(&[(&tree, path)]).expect("the package analyzes");
+        let state = packages
+            .state_modules()
+            .find(|module| module.name() == "p")
+            .expect("the state of `p`");
+        let names: Vec<&str> = state
+            .subroutines()
+            .iter()
+            .map(|subroutine| subroutine.name.as_str())
+            .collect();
+        // The state module names the package's own items unqualified.
+        assert!(
+            names.contains(&"init") && names.contains(&"helper"),
+            "{names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name.contains("unused")),
+            "{names:?}"
+        );
+        assert!(state.pruned("unused") && state.pruned("helper_of_unused"));
+        assert!(!state.pruned("init"));
+        assert!(
+            !state
+                .locals()
+                .iter()
+                .any(|local| local.source_name == "count"),
+            "the static variable of `unused` is not the state's"
+        );
+        let symbols = &packages.get("p").expect("the package").symbols;
+        assert!(
+            symbols
+                .subroutines
+                .iter()
+                .any(|subroutine| subroutine.name == "p::unused")
+        );
+    }
 
     /// How many times the scopes of the packages of `source` are analyzed.
     fn scope_analyses(source: &str) -> usize {
