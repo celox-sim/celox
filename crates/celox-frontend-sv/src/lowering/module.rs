@@ -238,7 +238,7 @@ fn lower_module_with_overrides(
     let name = module.name().to_string();
     let mut next_id = SourceVarId::default();
     let mut variables = HashMap::default();
-    let mut name_to_id = HashMap::default();
+    let mut name_to_id = VariableNames::of(module);
     let mut port_order = Vec::new();
     let mut initial_memory_values = Vec::new();
 

@@ -109,6 +109,22 @@ impl Ir {
     }
 }
 
+/// Stop with an internal error if `name`, which a lookup of the variables of
+/// module `module` missed, is one of `pruned`, the locals the module does
+/// not carry (see [`Module::pruned_local`]): the lowering found a reference
+/// the analysis did not.
+pub fn check_local_carried(module: &str, pruned: &[String], name: &str) {
+    if pruned
+        .binary_search_by(|known| known.as_str().cmp(name))
+        .is_ok()
+    {
+        panic!(
+            "internal error: the lowering of `{module}` names `{name}`, a local its state module \
+             does not carry: the analysis found no reference of it in the module's code"
+        );
+    }
+}
+
 /// Stop with an internal error if `name`, which a lookup of the subroutines
 /// of module `module` missed, is one of `pruned`, those the module does not
 /// carry (see [`Module::pruned`]): the lowering found a call the analysis
@@ -155,6 +171,10 @@ pub struct Module {
     /// processes and initializers reach none of them, in name order (see
     /// [`Self::pruned`]).
     pruned_subroutines: Arc<[String]>,
+    /// The locals a package's state module does not carry, as nothing it
+    /// carries declares or names them, in name order (see
+    /// [`Self::pruned_local`]).
+    pruned_locals: Arc<[String]>,
 }
 
 /// An interface instance or interface port of a module that a virtual
@@ -431,6 +451,7 @@ impl Module {
             home_handles: Vec::new(),
             exported_overrides: Vec::new(),
             pruned_subroutines: Arc::default(),
+            pruned_locals: Arc::default(),
         }
     }
 
@@ -540,10 +561,31 @@ impl Module {
 
     /// The module without the subroutines `names`, which its processes and
     /// initializers do not reach (see [`Self::pruned`]).
-    pub(crate) fn with_pruned_subroutines(mut self, mut names: Vec<String>) -> Self {
-        names.sort_unstable();
-        self.pruned_subroutines = names.into();
+    pub(crate) fn with_pruned(
+        mut self,
+        mut subroutines: Vec<String>,
+        mut locals: Vec<String>,
+    ) -> Self {
+        subroutines.sort_unstable();
+        self.pruned_subroutines = subroutines.into();
+        locals.sort_unstable();
+        self.pruned_locals = locals.into();
         self
+    }
+
+    /// Whether local `name` is one the module does not carry because
+    /// nothing it carries declares or names it (see [`Self::pruned`]). A
+    /// lowering that resolves a name to one of them has found a reference
+    /// the analysis did not, which is an internal error.
+    pub fn pruned_local(&self, name: &str) -> bool {
+        self.pruned_locals
+            .binary_search_by(|known| known.as_str().cmp(name))
+            .is_ok()
+    }
+
+    /// The names [`Self::pruned_local`] tells, in name order.
+    pub fn pruned_locals(&self) -> &Arc<[String]> {
+        &self.pruned_locals
     }
 
     /// Whether subroutine `name` is one the module does not carry because

@@ -158,7 +158,7 @@ pub(super) fn signal_type_from_sv(
 pub(super) fn sv_expr_is_signed_with_parameters(
     expr: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> bool {
     match expr {
@@ -290,7 +290,7 @@ pub(super) fn lower_unbased_fill_literal_slt<A: std::hash::Hash + Eq + Clone>(
 pub(super) fn sv_expr_natural_width(
     expr: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Option<usize> {
@@ -431,7 +431,7 @@ pub(super) fn sv_comparison_operand_width(
     left: &sv::ir::Expr,
     right: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Option<usize> {

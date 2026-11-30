@@ -798,10 +798,7 @@ pub(super) struct StorageIndex {
 }
 
 impl StorageIndex {
-    pub(super) fn new(
-        subroutines: &procedural::Subroutines,
-        name_to_id: &HashMap<String, SourceVarId>,
-    ) -> Self {
+    pub(super) fn new(subroutines: &procedural::Subroutines, name_to_id: &VariableNames) -> Self {
         let automatic_names: HashSet<String> = subroutines
             .values()
             .flat_map(|subroutine| automatic_names(subroutine))
@@ -859,7 +856,7 @@ impl StorageIndex {
     pub(super) fn is_current(
         &self,
         subroutines: &procedural::Subroutines,
-        name_to_id: &HashMap<String, SourceVarId>,
+        name_to_id: &VariableNames,
     ) -> bool {
         *self == Self::new(subroutines, name_to_id)
     }

@@ -200,7 +200,7 @@ fn bit_select_width_does_not_evaluate_a_runtime_zero_sample() {
         op: sv::ir::BinaryOp::Div,
         right: Box::new(index.clone()),
     };
-    let names = HashMap::from_iter([("index".into(), SourceVarId(0))]);
+    let names = VariableNames::from_iter([("index".into(), SourceVarId(0))]);
     let constants = HashMap::default();
     let types = HashMap::default();
     assert_eq!(
@@ -880,7 +880,7 @@ fn discovery_reuse_keeps_hierarchical_resolution_separate() {
 #[test]
 fn power_signedness_follows_base_with_self_determined_exponent() {
     let variables = HashMap::default();
-    let names = HashMap::default();
+    let names = VariableNames::default();
     let parameters = HashMap::default();
     for (base, exponent, signed) in [
         ("2", "4'd2", true),
@@ -986,4 +986,25 @@ fn written_names_of_a_call_chain_grow_with_the_chain() {
     );
     // One written name and at most one call for each subroutine.
     assert!(names.entries() <= 2 * LENGTH, "{} entries", names.entries());
+}
+
+#[test]
+#[should_panic(expected = "internal error: the lowering of `p` names `count%1%ab@0`")]
+fn a_lookup_of_a_local_the_state_module_does_not_carry_stops() {
+    let names = VariableNames {
+        names: HashMap::default(),
+        module: "p".into(),
+        pruned: vec!["count%1%ab@0".to_owned()].into(),
+    };
+    names.get("count%1%ab@0");
+}
+
+#[test]
+fn a_lookup_of_a_name_no_module_carries_misses() {
+    let names = VariableNames {
+        names: HashMap::default(),
+        module: "p".into(),
+        pruned: vec!["count%1%ab@0".to_owned()].into(),
+    };
+    assert!(names.get("other").is_none());
 }

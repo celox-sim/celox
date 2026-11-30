@@ -136,6 +136,96 @@ const FORCE_VALUE: &str = "@force-value:";
 /// expression, and of their copies of process-local operands.
 const EVENT_PREFIX: &str = "$event[";
 
+/// The variables of a module being lowered, by name. A lookup that misses a
+/// local the module does not carry, as nothing the module carries declares
+/// or names it, stops with an internal error (see
+/// `sv::ir::Module::pruned_local`): it found a reference the analysis did
+/// not.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct VariableNames {
+    names: HashMap<String, SourceVarId>,
+    module: std::sync::Arc<str>,
+    pruned: std::sync::Arc<[String]>,
+}
+
+impl VariableNames {
+    /// The names of the variables of `module`, none yet.
+    pub(crate) fn of(module: &sv::ir::Module) -> Self {
+        Self {
+            names: HashMap::default(),
+            module: module.name().into(),
+            pruned: module.pruned_locals().clone(),
+        }
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&SourceVarId> {
+        let found = self.names.get(name);
+        if found.is_none() && !self.pruned.is_empty() {
+            sv::ir::check_local_carried(&self.module, &self.pruned, name);
+        }
+        found
+    }
+
+    pub(crate) fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+}
+
+impl std::ops::Deref for VariableNames {
+    type Target = HashMap<String, SourceVarId>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.names
+    }
+}
+
+impl std::ops::DerefMut for VariableNames {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.names
+    }
+}
+
+impl std::ops::Index<&str> for VariableNames {
+    type Output = SourceVarId;
+
+    fn index(&self, name: &str) -> &SourceVarId {
+        self.get(name)
+            .unwrap_or_else(|| panic!("the module has variable `{name}`"))
+    }
+}
+
+impl std::ops::Index<&String> for VariableNames {
+    type Output = SourceVarId;
+
+    fn index(&self, name: &String) -> &SourceVarId {
+        &self[name.as_str()]
+    }
+}
+
+impl FromIterator<(String, SourceVarId)> for VariableNames {
+    fn from_iter<I: IntoIterator<Item = (String, SourceVarId)>>(names: I) -> Self {
+        HashMap::from_iter(names).into()
+    }
+}
+
+impl<'a> IntoIterator for &'a VariableNames {
+    type Item = (&'a String, &'a SourceVarId);
+    type IntoIter = std::collections::hash_map::Iter<'a, String, SourceVarId>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.names.iter()
+    }
+}
+
+impl From<HashMap<String, SourceVarId>> for VariableNames {
+    fn from(names: HashMap<String, SourceVarId>) -> Self {
+        Self {
+            names,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Clone)]
 struct SvVariable {
     float: Option<celox_sir::FloatPrecision>,
@@ -243,7 +333,7 @@ pub(crate) struct LoweredSvModule {
     pub sim_module: SimModule,
     variables: HashMap<SourceVarId, SvVariable>,
     pub port_order: Vec<SourceVarId>,
-    pub signal_names: HashMap<String, SourceVarId>,
+    pub signal_names: VariableNames,
     constants: HashMap<String, i128>,
     parameter_types: HashMap<String, (usize, bool)>,
     pub instances: Vec<LoweredSvInstance>,

@@ -303,7 +303,7 @@ pub(super) fn array_element_connections(
     position: usize,
     count: usize,
     parent_variables: &HashMap<SourceVarId, SvVariable>,
-    parent_signal_names: &HashMap<String, SourceVarId>,
+    parent_signal_names: &VariableNames,
     parent_constants: &HashMap<String, i128>,
     parent_parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Result<Vec<LoweredSvPortConnection>, ParserError> {

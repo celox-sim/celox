@@ -5,7 +5,7 @@ use super::*;
 fn lower_expr(
     expr: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     arena: &mut SLTNodeArena<SourceVarId>,
@@ -70,7 +70,7 @@ fn known_truth(arena: &SLTNodeArena<SourceVarId>, node: celox_slt::NodeId) -> Op
 pub(super) fn lower_expr_with_context(
     expr: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     arena: &mut SLTNodeArena<SourceVarId>,
@@ -104,7 +104,7 @@ pub(super) fn lower_expr_with_context(
 pub(super) fn lower_bits_with_context(
     expr: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
-    name_to_id: &HashMap<String, SourceVarId>,
+    name_to_id: &VariableNames,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     arena: &mut SLTNodeArena<SourceVarId>,
