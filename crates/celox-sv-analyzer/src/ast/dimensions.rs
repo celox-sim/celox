@@ -7,6 +7,7 @@ pub(super) use discovery::all_class_signatures;
 pub(super) use discovery::hides_scope_item;
 pub(super) use discovery::local_constants;
 pub(super) use discovery::same_tables;
+pub(super) use discovery::specialization_return_types;
 mod query_binding;
 pub(super) use discovery::query_operand_dimensions_id;
 #[cfg(test)]

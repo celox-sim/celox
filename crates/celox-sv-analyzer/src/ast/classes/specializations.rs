@@ -470,41 +470,71 @@ pub(in crate::ast) fn export_declarations(
         .iter()
         .filter(|(_, specialization)| own.contains(&specialization.generic))
         .map(|(name, _)| {
-            let mut scope = super::foreign::DeclarationScope::default();
-            for specialization in lineage(session, name) {
-                for base in &specialization.bases {
-                    if lookup(session, base).is_none()
-                        && let Some(parent) = session.foreign.declarations(base)
-                    {
-                        scope.env.extend(parent.env.clone());
-                        scope.literals.extend(parent.literals.clone());
-                        scope
-                            .nonconstant_members
-                            .extend(parent.nonconstant_members.iter().cloned());
-                        extend_constant_types(
-                            &mut scope.constant_types,
-                            &parent.env,
-                            parent.types.keys().map(String::as_str),
-                            &parent.constant_types,
-                            &parent.nonconstant_members,
-                        );
-                    }
-                }
-                extend_constant_types(
-                    &mut scope.constant_types,
-                    &specialization.declared_env,
-                    specialization.declared_aliases.keys().map(String::as_str),
-                    &specialization.constant_types,
-                    &specialization.nonconstant_members,
-                );
+            (
+                name.clone(),
+                Arc::new(declaration_scope_of(session, name, members)),
+            )
+        })
+        .collect()
+}
+
+/// The declarations [`export_declarations`] exports of specialization
+/// `name`, whose member types `members` holds.
+fn declaration_scope_of(
+    session: &Session,
+    name: &str,
+    members: &HashMap<String, HashMap<String, Type>>,
+) -> super::foreign::DeclarationScope {
+    let mut scope = super::foreign::DeclarationScope::default();
+    for specialization in lineage(session, name) {
+        for base in &specialization.bases {
+            if lookup(session, base).is_none()
+                && let Some(parent) = session.foreign.declarations(base)
+            {
+                scope.env.extend(parent.env.clone());
+                scope.literals.extend(parent.literals.clone());
                 scope
                     .nonconstant_members
-                    .extend(specialization.nonconstant_members.iter().cloned());
-                scope.env.extend(specialization.declared_env.clone());
-                scope.literals.extend(specialization.literals.clone());
+                    .extend(parent.nonconstant_members.iter().cloned());
+                extend_constant_types(
+                    &mut scope.constant_types,
+                    &parent.env,
+                    parent.types.keys().map(String::as_str),
+                    &parent.constant_types,
+                    &parent.nonconstant_members,
+                );
             }
-            scope.types = members.get(name).cloned().unwrap_or_default();
-            (name.clone(), Arc::new(scope))
+        }
+        extend_constant_types(
+            &mut scope.constant_types,
+            &specialization.declared_env,
+            specialization.declared_aliases.keys().map(String::as_str),
+            &specialization.constant_types,
+            &specialization.nonconstant_members,
+        );
+        scope
+            .nonconstant_members
+            .extend(specialization.nonconstant_members.iter().cloned());
+        scope.env.extend(specialization.declared_env.clone());
+        scope.literals.extend(specialization.literals.clone());
+    }
+    scope.types = members.get(name).cloned().unwrap_or_default();
+    scope
+}
+
+/// [`export_declarations`] of the specializations `names` only.
+pub(in crate::ast) fn export_declarations_of(
+    session: &Session,
+    members: &HashMap<String, HashMap<String, Type>>,
+    names: &[String],
+) -> HashMap<String, Arc<super::foreign::DeclarationScope>> {
+    names
+        .iter()
+        .map(|name| {
+            (
+                name.clone(),
+                Arc::new(declaration_scope_of(session, name, members)),
+            )
         })
         .collect()
 }
@@ -551,27 +581,38 @@ pub(in crate::ast) fn export_member_types(
     let mut result = imported.class_member_types.clone();
     for declaration in super::scope_declarations(tree) {
         for name in super::specializations_of(tree, session, declaration) {
-            let mut members = HashMap::default();
-            for specialization in lineage(session, &name) {
-                for base in &specialization.bases {
-                    if lookup(session, base).is_none()
-                        && let Some(inherited) = imported.class_member_types.get(base)
-                    {
-                        members.extend(inherited.clone());
-                    }
-                }
-                for (member, ty) in &specialization.declared_aliases {
-                    if let Some(ty) =
-                        type_parameters::resolve(&tree.functions, ty.clone(), &specialization.env)
-                    {
-                        members.insert(member.clone(), ty);
-                    }
-                }
-            }
+            let members = export_member_types_of(tree, session, &name);
             result.insert(name, members);
         }
     }
     result
+}
+
+/// The member types [`export_member_types`] gives specialization `name`.
+pub(in crate::ast) fn export_member_types_of(
+    tree: &AnalysisContext<'_>,
+    session: &Session,
+    name: &str,
+) -> HashMap<String, Type> {
+    let imported = scope::imported(tree);
+    let mut members = HashMap::default();
+    for specialization in lineage(session, name) {
+        for base in &specialization.bases {
+            if lookup(session, base).is_none()
+                && let Some(inherited) = imported.class_member_types.get(base)
+            {
+                members.extend(inherited.clone());
+            }
+        }
+        for (member, ty) in &specialization.declared_aliases {
+            if let Some(ty) =
+                type_parameters::resolve(&tree.functions, ty.clone(), &specialization.env)
+            {
+                members.insert(member.clone(), ty);
+            }
+        }
+    }
+    members
 }
 
 /// The specialization of class `generic` that `arguments`, bound in
@@ -670,6 +711,41 @@ fn bind_nested_specialization(
     }
     session.class_specializations_building.pop();
     name.map(Binding::Ready)
+}
+
+/// The specialization of class `generic` that the bound `arguments` assign
+/// its parameters, made in the tables of `tree`, the scope that declares
+/// the class, as one the scope names is (see [`bind_nested_specialization`]).
+/// A scope that uses the class's package asks for it (see
+/// `foreign::declare`).
+pub(in crate::ast) fn make_bound(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    generic: &str,
+    arguments: BoundArguments,
+) -> Converted<String> {
+    let pending = match prepare_bound(
+        tree,
+        session,
+        generic,
+        arguments,
+        &PackedDimensions::default(),
+    )? {
+        Preparation::Existing(name) => return Ok(name),
+        Preparation::Deferred(error) => return Err(error),
+        Preparation::Pending(pending) => pending,
+    };
+    session
+        .class_specializations_building
+        .push(pending.name.clone());
+    let scoped = push_class_scope(tree, session, generic, &pending.name);
+    let name = bind_bases(tree, session, generic, &pending.env, &pending.aliases)
+        .and_then(|bases| finish_specialization(tree, session, generic, pending, bases));
+    if scoped {
+        session.class_scopes.pop();
+    }
+    session.class_specializations_building.pop();
+    name
 }
 
 /// Record that specialization `name` of class `generic` is being made, so
@@ -2451,12 +2527,22 @@ pub(in crate::ast) fn export_constant_types(
     let mut result = HashMap::default();
     for declaration in super::scope_declarations(tree) {
         for class in super::specializations_of(tree, session, declaration) {
-            for (member, binding) in constant_types(tree, session, &class) {
-                result.insert(format!("{class}::{member}"), binding);
-            }
+            result.extend(export_constant_types_of(tree, session, &class));
         }
     }
     result
+}
+
+/// The constant types [`export_constant_types`] gives class `class`.
+pub(in crate::ast) fn export_constant_types_of(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    class: &str,
+) -> HashMap<String, semantic_types::ConstantType> {
+    constant_types(tree, session, class)
+        .into_iter()
+        .map(|(member, binding)| (format!("{class}::{member}"), binding))
+        .collect()
 }
 
 #[cfg(test)]
