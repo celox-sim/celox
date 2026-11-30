@@ -1027,6 +1027,50 @@ fn same_slot_write_keeps_the_reload_and_prevents_correlated_threading() {
 }
 
 #[test]
+fn a_join_forms_its_correlated_facts_once_per_change() {
+    // 2048 case arms jump to one final block. Its facts, the intersection
+    // of 2048 edges, are formed when it is visited, after all the arms, not
+    // again for each arm: the intersections are linear in the edges.
+    let arms = 2048;
+    let mut ladder = case_ladder(&(0..arms).collect::<Vec<_>>(), None);
+    for arm in &ladder.arms {
+        let block = ladder.eu.blocks.get_mut(arm).unwrap();
+        block.terminator = SIRTerminator::Jump(ladder.final_block, Vec::new());
+    }
+    let last_miss = BlockId(arms * 3 - 1);
+    ladder.eu.blocks.get_mut(&last_miss).unwrap().terminator =
+        SIRTerminator::Jump(ladder.final_block, Vec::new());
+    for index in 0..arms - 1 {
+        // Each miss block goes on to the next decision; drop it so the
+        // decisions chain directly and the arms are the join's edges.
+        let miss = BlockId(index * 3 + 2);
+        ladder.eu.blocks.remove(&miss);
+        let decision = ladder.eu.blocks.get_mut(&ladder.decisions[index]).unwrap();
+        let SIRTerminator::Branch { false_block, .. } = &mut decision.terminator else {
+            unreachable!("a case decision branches");
+        };
+        false_block.0 = ladder.decisions[index + 1];
+    }
+    ladder.eu.verify_result().unwrap();
+    let cfg = SirCfg::analyze_forward_structure(&ladder.eu).unwrap();
+    let definitions = instruction_definition_locations(&ladder.eu);
+    let repeated = repeated_branch_predicates(&ladder.eu, &definitions);
+    let edges = correlated_edges(&ladder.eu, &cfg);
+    INTERSECTIONS.with(|count| count.set(0));
+    let facts = analyze_correlated_facts(&ladder.eu, &cfg, &definitions, &repeated, &edges);
+    let intersections = INTERSECTIONS.with(|count| count.get());
+    assert!(intersections <= 2 * arms, "{intersections} intersections");
+    // The arms' facts know the selector; the final block's do not.
+    let first_arm = cfg.block_index(ladder.arms[0]).unwrap();
+    assert_eq!(
+        facts[first_arm][0]
+            .as_ref()
+            .map(|facts| facts.equalities.len()),
+        Some(1)
+    );
+}
+
+#[test]
 fn threads_a_4096_case_spine_without_path_enumeration_or_recursion() {
     let values = (0..4096).collect::<Vec<_>>();
     let mut ladder = case_ladder(&values, None);
