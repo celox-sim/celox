@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796080586359,
+  "lastUpdate": 1796080798625,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -474026,6 +474026,32 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-celox-tiered/heliodor_suite_66_linux_boot_end_to_end",
             "unit": "ms",
             "value": 189366.139753
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "92c0f14b03a08031820cda871f8dfc2505a807e0",
+          "message": "perf(sv): make the declarations of a requested package specialization at once (#4948)",
+          "timestamp": "2026-11-30T11:31:31Z",
+          "url": "https://github.com/celox-sim/celox/commit/92c0f14b03a08031820cda871f8dfc2505a807e0"
+        },
+        "date": 1796080798625,
+        "cpu": "Intel Xeon 6975P-C",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-veryl-tiered-x86_64/heliodor_suite_66_linux_boot_end_to_end",
+            "unit": "ms",
+            "value": 190755.589702
           }
         ]
       }
