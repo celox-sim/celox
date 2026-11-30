@@ -213,7 +213,7 @@ importers:
         version: 0.10.5
       chart.js:
         specifier: ^4.4.0
-        version: 4.6.1
+        version: 4.6.2
       emnapi:
         specifier: 2.0.0-beta.2
         version: 2.0.0-beta.2
@@ -237,7 +237,7 @@ importers:
         version: 1.6.4(@algolia/client-search@5.49.1)(@types/node@26.6.6)(lightningcss@1.33.0)(postcss@8.5.33)(search-insights@2.17.3)(typescript@6.0.3)
       vue-chartjs:
         specifier: ^5.3.0
-        version: 5.3.7(chart.js@4.6.1)(vue@3.5.29(typescript@6.0.3))
+        version: 5.3.7(chart.js@4.6.2)(vue@3.5.29(typescript@6.0.3))
 
   crates/celox-napi:
     devDependencies:
@@ -816,8 +816,8 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@kurkle/color@0.3.4':
-    resolution: {integrity: sha512-M5UknZPHRu3DEDWoipU6sE8PdkZ6Z/S+v4dD+Ke8IaNlpdSQah50lz1KtcFBa2vsdOnwbbnxJwVM4wty6udA5w==}
+  '@kurkle/color@0.6.6':
+    resolution: {integrity: sha512-Bd1NjGyoe27ExXRIBu13YymFP6k/wFxpUkX97Z3RlofLFV43nECB2G8vETZzcZzz2Ct2oRzwYElX65lxyi5UNg==}
 
   '@napi-rs/cli@3.10.9':
     resolution: {integrity: sha512-RpzJrTDlSxUi2Deo+dh4bmDTKklAVe295aSQjZspwbZyUBG7twbXbiKskL2w/bL4kNg3DdkrwbI/iQwI9kgQaQ==}
@@ -1855,9 +1855,9 @@ packages:
   chardet@2.2.0:
     resolution: {integrity: sha512-rddelWYNPRrXq6PtNEN2S3f6t9ILzvqaN5pVgi4kqt9jHQaXIial9PznB5iSPVlQSLNaaH22ItWz3EJtQ10+OA==}
 
-  chart.js@4.6.1:
-    resolution: {integrity: sha512-hJyniucsFmq//EvXYvJ6c6mahPoI3kaxdjVH8awTaJ/fDNWeSqqqArixMJWkWNN6fcYvPU3HneSANFNYtRi61g==}
-    engines: {pnpm: '>=8'}
+  chart.js@4.6.2:
+    resolution: {integrity: sha512-xachB+pPHjp0syJi7llUBA1w3kMYl6NF3o7eVrvjnWCT+IB2zMaF2pX5UYDiwbbfsioFEIRnAjreNOMsGj5TIA==}
+    engines: {pnpm: '>=12'}
 
   cli-width@4.1.0:
     resolution: {integrity: sha512-ouuZd4/dm2Sw5Gmqy6bGyNNNe1qt9RpmxveLSO7KcgsTnU7RXfsw+/bukWGo1abgBiMAic068rclZsO4IWmmxQ==}
@@ -3037,7 +3037,7 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@kurkle/color@0.3.4': {}
+  '@kurkle/color@0.6.6': {}
 
   '@napi-rs/cli@3.10.9(@emnapi/core@2.0.0-beta.2)(@emnapi/runtime@2.0.0-beta.2)(@types/node@26.6.6)(emnapi@2.0.0-beta.2)':
     dependencies:
@@ -3840,9 +3840,9 @@ snapshots:
 
   chardet@2.2.0: {}
 
-  chart.js@4.6.1:
+  chart.js@4.6.2:
     dependencies:
-      '@kurkle/color': 0.3.4
+      '@kurkle/color': 0.6.6
 
   cli-width@4.1.0: {}
 
@@ -4539,9 +4539,9 @@ snapshots:
     transitivePeerDependencies:
       - msw
 
-  vue-chartjs@5.3.7(chart.js@4.6.1)(vue@3.5.29(typescript@6.0.3)):
+  vue-chartjs@5.3.7(chart.js@4.6.2)(vue@3.5.29(typescript@6.0.3)):
     dependencies:
-      chart.js: 4.6.1
+      chart.js: 4.6.2
       vue: 3.5.29(typescript@6.0.3)
 
   vue@3.5.29(typescript@6.0.3):
