@@ -402,7 +402,7 @@ impl Plan {
         let current = self.sample_clock_levels(g, tracked);
         let stable = self.edges_between(g, tracked, levels, current);
         g.store_levels(current);
-        let counted = self.counted_edges(g);
+        let counted = self.counted_edges(g, true);
         let active = g.binary(self.event_bits, active, BinaryOp::Or, counted);
         let stable = g.binary(self.event_bits, stable, BinaryOp::Or, counted);
         let zero = g.constant(0, self.event_bits);
@@ -436,7 +436,7 @@ impl Plan {
         let active_phase = g.equals(phase, 0);
         let levels = g.load_levels();
         let stable = self.stable_edges(g, tracked, levels);
-        let counted = self.counted_edges(g);
+        let counted = self.counted_edges(g, true);
         let pulses = g.load_at(g.slots.exit_arg, self.event_bits, self.event_bits);
         let ready = g.binary(self.event_bits, stable, BinaryOp::Or, counted);
         let ready = g.binary(self.event_bits, ready, BinaryOp::Or, pulses);
@@ -466,7 +466,12 @@ impl Plan {
         let ready = g.load(g.slots.ready, g.ready_bits);
         let no_processes = g.constant(0, g.ready_bits);
         let ready = g.binary(1, ready, BinaryOp::Ne, no_processes);
-        let resume = g.binary(1, ready, BinaryOp::And, active_phase);
+        // Processes the NBA region woke run in the Active region of the
+        // next iteration, before the domains that same update triggers
+        // publish their own nonblocking assignments (IEEE 1800-2023
+        // 4.4-4.5, 9.4.2): drain them in the post-NBA phase too, not only
+        // before the first publication.
+        let resume = ready;
         let drain = g.b.new_block();
         let judge_wave = g.b.new_block();
         g.b.seal_block(SIRTerminator::Branch {
@@ -496,8 +501,21 @@ impl Plan {
         });
         g.b.switch_to_block(no_edges);
         // Only the pre-NBA phase has deferred results left at a quiet wave.
+        // A process resumed in the post-NBA phase may have queued a
+        // nonblocking assignment that fires no domain: publish it through
+        // the flush instead of ending the slot with it still staged. The
+        // publication clears the resume bit, so the next quiet wave ends
+        // the slot.
+        let resumed = g.load_at(
+            g.slots.defer_limit_settle,
+            celox_design::SCHEDULER_ACTIVE_RESUME_BIT,
+            SCHEDULER_FLAG_WIDTH,
+        );
+        let no_resume = g.constant(0, SCHEDULER_FLAG_WIDTH);
+        let resumed = g.binary(1, resumed, BinaryOp::Ne, no_resume);
+        let publish_first = g.binary(1, active_phase, BinaryOp::Or, resumed);
         g.b.seal_block(SIRTerminator::Branch {
-            cond: active_phase,
+            cond: publish_first,
             true_block: (flush, Vec::new()),
             false_block: (slot_end, Vec::new()),
         });

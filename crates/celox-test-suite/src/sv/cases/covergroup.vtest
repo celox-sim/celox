@@ -130,6 +130,37 @@ endmodule"#)
  (top Top) (run_until 0)
  (expect_output "0.00\n50.00\n50.00\n100.00\n"))
 
+; Two edge-sensitive `always` procedures sampling two instances of one
+; covergroup type run as processes; on an NBA-updated (divided) clock they
+; sample the values from before the edge's nonblocking updates, like any
+; process the NBA update wakes (IEEE 1800-2023 4.4-4.5, 9.4.2, 19.3).
+(case shared_sampler_processes_sample_pre_edge_values
+ (source "shared_samplers.sv" #"module Top;
+ bit clk = 0, div = 0;
+ bit [2:0] r = 0;
+ covergroup cg;
+  coverpoint r {
+   bins b0 = {0};
+   bins b1 = {1};
+  }
+ endgroup
+ cg a = new;
+ cg b = new;
+ always #5 clk = ~clk;
+ always_ff @(posedge clk) div <= ~div;
+ always_ff @(posedge div) r <= r + 3'd1;
+ always @(posedge div) a.sample();
+ always @(posedge div) b.sample();
+ initial begin
+  #42;
+  $display("%0.2f", a.get_inst_coverage());
+  $display("%0.2f", b.get_inst_coverage());
+  $finish;
+ end
+endmodule"#)
+ (top Top) (run_to_finish)
+ (expect_output "100.00\n100.00\n"))
+
 ; 19.5.3: a coverpoint without bins has a bin for each of its values, up to
 ; `option.auto_bin_max` bins that share the values evenly, and for an
 ; enumeration a bin for each enumerator.
