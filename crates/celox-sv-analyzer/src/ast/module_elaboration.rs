@@ -347,6 +347,7 @@ impl Module {
                 crate::ast::covergroups::in_covergroup_terms(error, &session.covergroup_names)
             })?;
             scope.reject_package_samplers()?;
+            scope.reject_procedural_net_assignments()?;
             let assignments = scope.assignments();
             let symbols = scope.symbols(syntax_tree, session, inline_randomizations);
             scope.drop_unreached_covergroup_subroutines();
