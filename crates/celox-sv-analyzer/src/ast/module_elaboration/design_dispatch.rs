@@ -245,12 +245,11 @@ impl ScopeElaboration<'_> {
                 }
             }
         }
-        // The randomization methods of a package's classes, which it may
-        // have lowered before the specializations it names handed over the
-        // classes derived from them (a lowering of the package's classes
-        // is reused, see `classes::foreign::Registry::forget_lowered`), get
-        // the arms of those classes, as the link step adds them (see
-        // `link::link_own`).
+        // The randomization methods of a package's classes, which a lowering
+        // of the package's classes made before the full specializations it
+        // names handed over the classes derived from them may hold (a
+        // lowering of the package's classes is reused), get the arms of
+        // those classes, as the link step adds them (see `link::link_own`).
         if self.is_package {
             for subroutine in &mut self.subroutines {
                 // A method the link step cannot complete is left as it was
