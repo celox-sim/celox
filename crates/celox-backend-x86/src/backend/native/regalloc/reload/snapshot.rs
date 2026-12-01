@@ -33,6 +33,10 @@ pub(super) struct SnapshotSegment {
 
 /// Inputs of the per-byte MemoryPhi of `block` over bytes `start..end`, one
 /// per CFG predecessor in predecessor order.
+/// A piece of a phi equation over `start..end` and its inputs, sorted by
+/// predecessor ([`PhiTable::runs`]).
+pub(super) type PhiRun = (i64, i64, Box<[(BlockId, SnapshotAccess)]>);
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct SnapshotPhi {
     pub(super) block: BlockId,
@@ -41,17 +45,51 @@ pub(super) struct SnapshotPhi {
     pub(super) inputs: Box<[(BlockId, SnapshotAccess)]>,
 }
 
-/// Every per-byte MemoryPhi equation of one function, interned once: the
+/// Every per-byte MemoryPhi equation of one function, shared once: the
 /// pieces of each block's phi ranges that have one input tuple, sorted by
 /// block and byte range.  Snapshots reference this table instead of copying
-/// the equations they reach, so a function's certificates take memory linear
-/// in its roots plus its phi pieces.
+/// the equations they reach.  A function's table computes a block's pieces
+/// from its memory versions when they are read ([`Self::runs`]), so its
+/// certificates take memory linear in their roots: at a join of many
+/// predecessors the pieces are quadratic, and only verification reads them.
 #[derive(Debug, Default)]
 pub(super) struct PhiTable {
     pub(super) pieces: HashMap<BlockId, Vec<SnapshotPhi>>,
+    versions: Option<PhiVersions>,
+}
+
+/// The memory versions a [`PhiTable`] computes its pieces from.
+#[derive(Debug)]
+struct PhiVersions {
+    versions: Rc<MemoryVersions<MemoryDefinition>>,
+    block_ids: Rc<[BlockId]>,
+    /// Each block's index in `block_ids`.
+    index: HashMap<BlockId, usize>,
 }
 
 impl PhiTable {
+    /// The table of `versions`, whose blocks are `block_ids`
+    /// ([`ReloadMemorySsa::build_phi_table`]).
+    pub(super) fn of_versions(
+        versions: Rc<MemoryVersions<MemoryDefinition>>,
+        block_ids: Rc<[BlockId]>,
+    ) -> Self {
+        let index = block_ids
+            .iter()
+            .enumerate()
+            .map(|(index, &block)| (block, index))
+            .collect();
+        Self {
+            pieces: HashMap::default(),
+            versions: Some(PhiVersions {
+                versions,
+                block_ids,
+                index,
+            }),
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn from_pieces(pieces: Vec<SnapshotPhi>) -> Self {
         let mut table = Self::default();
         for piece in pieces {
@@ -65,24 +103,35 @@ impl PhiTable {
 
     /// Pieces of `block`'s phi equations overlapping `start..end`, in
     /// address order and clipped to that range.
-    pub(super) fn runs(
-        &self,
-        block: BlockId,
-        start: i64,
-        end: i64,
-    ) -> impl Iterator<Item = (i64, i64, &[(BlockId, SnapshotAccess)])> + '_ {
-        let pieces = self.pieces.get(&block).map_or(&[][..], Vec::as_slice);
+    pub(super) fn runs(&self, block: BlockId, start: i64, end: i64) -> Vec<PhiRun> {
+        let computed;
+        let pieces = match &self.versions {
+            Some(table) => {
+                computed = table.index.get(&block).map_or_else(Vec::new, |&index| {
+                    ReloadMemorySsa::phi_pieces(
+                        &table.versions,
+                        &table.block_ids,
+                        index,
+                        start..end,
+                    )
+                    .expect("the versions a phi table was built from cover its phis")
+                });
+                computed.as_slice()
+            }
+            None => self.pieces.get(&block).map_or(&[][..], Vec::as_slice),
+        };
         let first = pieces.partition_point(|piece| piece.end <= start);
         pieces[first..]
             .iter()
-            .take_while(move |piece| piece.start < end)
-            .map(move |piece| {
+            .take_while(|piece| piece.start < end)
+            .map(|piece| {
                 (
                     piece.start.max(start),
                     piece.end.min(end),
-                    piece.inputs.as_ref(),
+                    piece.inputs.clone(),
                 )
             })
+            .collect()
     }
 }
 
@@ -153,12 +202,7 @@ impl MemorySnapshot {
     }
 
     /// Phi equation pieces of `block` over `start..end`.
-    pub(super) fn phi_runs(
-        &self,
-        block: BlockId,
-        start: i64,
-        end: i64,
-    ) -> impl Iterator<Item = (i64, i64, &[(BlockId, SnapshotAccess)])> + '_ {
+    pub(super) fn phi_runs(&self, block: BlockId, start: i64, end: i64) -> Vec<PhiRun> {
         self.phis.runs(block, start, end)
     }
 
@@ -189,15 +233,14 @@ impl MemorySnapshot {
         let mut phis = Vec::new();
         for (block, ranges) in referenced {
             for (start, end) in ranges {
-                phis.extend(
-                    self.phi_runs(block, start, end)
-                        .map(|(start, end, inputs)| SnapshotPhi {
-                            block,
-                            start,
-                            end,
-                            inputs: inputs.into(),
-                        }),
-                );
+                phis.extend(self.phi_runs(block, start, end).into_iter().map(
+                    |(start, end, inputs)| SnapshotPhi {
+                        block,
+                        start,
+                        end,
+                        inputs,
+                    },
+                ));
             }
         }
         phis
