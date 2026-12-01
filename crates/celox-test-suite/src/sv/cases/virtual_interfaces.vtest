@@ -1689,3 +1689,117 @@ endmodule
 "#)
   (top Top) (run_until 100)
   (assert_eq r 28) (assert_eq pr 21) (assert_eq done 1))
+
+(case retargeted_class_property_wait_follows_new_interface
+  ; IEEE 1800-2023 9.4.2, 25.9: after `vif` is assigned another instance,
+  ; a wait on @(posedge vif.clk) in progress on a class property follows
+  ; the new instance, as a module virtual interface variable does.
+  (source "virtual_interfaces.sv" #"
+interface ifc(input bit clk);
+endinterface
+module Top;
+    bit clk = 0, slow = 0;
+    always #5 clk = ~clk;
+    always #10 slow = ~slow;
+    ifc f(clk);
+    ifc s(slow);
+    class Mon;
+        virtual ifc vif;
+        function new(virtual ifc v); vif = v; endfunction
+        task run(); forever begin @(posedge vif.clk); $display("woke %0t", $time); end endtask
+    endclass
+    Mon m;
+    initial begin m = new(f); fork m.run(); join_none #20 m.vif = s; end
+    initial #82 $finish;
+endmodule
+"#)
+  (top Top) (run_to_finish)
+  (expect_output "woke 5000\nwoke 15000\nwoke 30000\nwoke 50000\nwoke 70000\n"))
+
+(case retargeted_class_property_covergroup_sampler_follows_new_interface
+  ; IEEE 1800-2023 19.3, 9.4.2, 25.9: the sampler of a covergroup embedded
+  ; in a class with clocking event @(posedge vif.clk) follows `vif` when it
+  ; is retargeted, so it does not sample at the old interface's edge at 25.
+  ; `n` changes at 7,14,21,28,...: the samples at 5,15,30,50 cover
+  ; 0,2,4,7; an extra sample at 25 would also cover 3.
+  (source "virtual_interfaces.sv" #"
+interface ifc(input bit clk);
+endinterface
+module Top;
+    bit clk = 0, slow = 0;
+    always #5 clk = ~clk;
+    always #10 slow = ~slow;
+    ifc f(clk);
+    ifc s(slow);
+    class Mon;
+        virtual ifc vif;
+        int n;
+        covergroup cg @(posedge vif.clk);
+            cp: coverpoint n { bins b[] = {[0:7]}; }
+        endgroup
+        function new(virtual ifc v); vif = v; cg = new; endfunction
+    endclass
+    Mon m;
+    int covered, total;
+    initial begin
+        m = new(f);
+        #7 m.n = 1; #7 m.n = 2; #6 m.vif = s; #1 m.n = 3;
+        #7 m.n = 4; #7 m.n = 5; #7 m.n = 6; #7 m.n = 7;
+        #7 m.n = 8; #7 m.n = 9; #5;
+        void'(m.cg.cp.get_inst_coverage(covered, total));
+        $display("%0d %0d", covered, total);
+        $finish;
+    end
+endmodule
+"#)
+  (top Top) (run_to_finish)
+  (expect_output "4 8\n"))
+
+
+(case class_property_member_pulse_within_one_step_is_an_occurrence
+  ; IEEE 1800-2023 9.4.2: a pulse of the member the handle denotes, up
+  ; and down within one step, is an occurrence of the wait on it: the
+  ; per-instance items count it where the member is written.
+  (source "virtual_interfaces.sv" #"
+interface ifc;
+    bit pulse;
+endinterface
+module Top;
+    ifc a();
+    ifc s();
+    class Mon;
+        virtual ifc vif;
+        function new(virtual ifc v); vif = v; endfunction
+        task run(); forever begin @(posedge vif.pulse); $display("pulse %0t", $time); end endtask
+    endclass
+    Mon m;
+    initial begin m = new(a); fork m.run(); join_none #1 a.pulse = 1; a.pulse = 0; end
+    initial #12 $finish;
+endmodule
+"#)
+  (top Top) (run_to_finish)
+  (expect_output "pulse 1000\n"))
+
+(case class_property_mixed_event_control_with_a_compound_item
+  ; IEEE 1800-2023 9.4.2, 25.9: an event list mixing a member through a
+  ; class-held virtual interface with a compound expression compiles;
+  ; the member item follows the handle as before.
+  (source "virtual_interfaces.sv" #"
+interface ifc(input bit clk);
+endinterface
+module Top;
+    bit clk = 0, a = 1, b = 0;
+    always #5 clk = ~clk;
+    ifc f(clk);
+    class Mon;
+        virtual ifc vif;
+        function new(virtual ifc v); vif = v; endfunction
+        task run(); forever begin @(posedge vif.clk or posedge (a & b)); $display("woke %0t", $time); end endtask
+    endclass
+    Mon m;
+    initial begin m = new(f); fork m.run(); join_none end
+    initial #32 $finish;
+endmodule
+"#)
+  (top Top) (run_to_finish)
+  (expect_output "woke 5000\nwoke 15000\nwoke 25000\n"))

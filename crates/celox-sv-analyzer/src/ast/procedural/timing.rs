@@ -240,11 +240,15 @@ impl BodyBuilder<'_, '_, '_> {
                             "wait on a member through a virtual interface that a ref formal names",
                         ));
                     }
-                    // A handle that an automatic variable, an argument or a
-                    // class property holds is read when the wait begins
-                    // (IEEE 1800-2023 9.4.2): the wait is on the member of
-                    // the instance it denotes then.
-                    let copied = !self.watched_handle(&handle);
+                    // A handle that an automatic variable or an argument
+                    // holds is read when the wait begins (IEEE 1800-2023
+                    // 9.4.2): the wait is on the member of the instance it
+                    // denotes then. A handle a class property holds is
+                    // watched instead: a store of the property retargets
+                    // the wait to the member of the instance it denotes
+                    // from the assignment on (9.4.2, 25.9), as a module
+                    // variable's does.
+                    let copied = !self.watched_handle(&handle) && !self.watched_property(&handle);
                     let handle = if !copied {
                         if !handles.contains(&handle) {
                             handles.push(handle.clone());
