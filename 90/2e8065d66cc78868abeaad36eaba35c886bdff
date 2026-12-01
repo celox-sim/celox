@@ -1,0 +1,6 @@
+Revision history for #4972:
+
+rev 2 (content) 2026-11-30 23:36 UTC — Update the four-state fall expectation: no time-zero fall after the initializer fix
+rev 1 (initial) 2026-11-30 23:36 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":4972,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"6e8d5c13790ede0ff93df8056be409070d4c2b2a","timestamp_iso":"2026-11-30T23:36:48Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"6e8d5c13790ede0ff93df8056be409070d4c2b2a","new_sha":"c46a7194ac48f09c9bbb1b38af3a84c234dede5d","timestamp_iso":"2026-11-30T23:36:48Z","reason":"Update the four-state fall expectation: no time-zero fall after the initializer fix","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/6e8d5c13790ede0ff93df8056be409070d4c2b2a...c46a7194ac48f09c9bbb1b38af3a84c234dede5d"}]} -->
