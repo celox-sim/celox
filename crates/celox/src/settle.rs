@@ -552,19 +552,30 @@ impl CommitRange {
     }
 }
 
-/// Mark only stores introduced by the compiled scheduler itself. Inlined
-/// kernel/FF units were already instrumented; the settle manages its own flags.
+/// Marks only stores introduced by the compiled scheduler itself. Inlined
+/// kernel/FF units were already instrumented; the settle manages its own
+/// flags. Made once for a scheduler and its callees.
 #[cfg(feature = "host-runtime")]
-pub(crate) fn instrument_generated_glue(
-    program: &LaidOutProgram,
-    unit: &mut ExecutionUnit<RegionedAbsoluteAddr>,
-    blocks: &crate::HashSet<celox_sir::BlockId>,
-) {
-    if let Some(mut marker) = Marker::new(program.layout(), program.runtime()) {
+pub(crate) struct GlueMarker<'a>(Marker<'a>);
+
+#[cfg(feature = "host-runtime")]
+impl<'a> GlueMarker<'a> {
+    pub(crate) fn new(program: &'a LaidOutProgram) -> Option<Self> {
+        let mut marker = Marker::new(program.layout(), program.runtime())?;
         if let Some(homes) = &program.cone_homes {
             marker.clock_homes.extend(homes);
         }
-        marker.instrument_blocks(unit, |block| blocks.contains(&block));
+        Some(Self(marker))
+    }
+
+    /// Mark after the generated stores of `blocks` of `unit`.
+    pub(crate) fn instrument(
+        &self,
+        unit: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+        blocks: &crate::HashSet<celox_sir::BlockId>,
+    ) {
+        self.0
+            .instrument_blocks(unit, |block| blocks.contains(&block));
     }
 }
 

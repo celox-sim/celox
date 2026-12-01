@@ -740,8 +740,8 @@ impl Generator<'_> {
             blocks,
             register_map,
         };
-        if let Some((program, blocks)) = self.partitioned_glue {
-            crate::settle::instrument_generated_glue(program, &mut unit, &blocks);
+        if let Some((Some(marker), blocks)) = &self.partitioned_glue {
+            marker.instrument(&mut unit, blocks);
         }
         unit
     }

@@ -145,6 +145,7 @@ impl Plan {
             role: "scheduler".into(),
             block_roles: Vec::new(),
             wait_bodies: Some(HashMap::default()),
+            scans: HashMap::default(),
             constant_block: None,
             constants: HashMap::default(),
             program,
@@ -164,7 +165,7 @@ impl Plan {
                 .runtime_schema
                 .settle_partitions
                 .as_ref()
-                .map(|_| (program, HashSet::default())),
+                .map(|_| (crate::settle::GlueMarker::new(program), HashSet::default())),
             shared: program.shared_storage(),
             settle_can_finish: false,
             comb,

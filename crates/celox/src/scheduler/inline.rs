@@ -378,16 +378,21 @@ impl Generator<'_> {
     /// Call `unit` as a callee of its own, compiled once however many places
     /// call it. The generator must have callees ([`Self::outlined`]).
     pub(super) fn call_outlined(&mut self, unit: &Unit) {
+        let index = self.outlined_index(unit);
+        self.call_callee(index);
+    }
+
+    /// The index of the callee equal to `unit`, added when there is none.
+    pub(super) fn outlined_index(&mut self, unit: &Unit) -> u32 {
         let outlines = self.outlined.as_deref_mut().expect("callees");
-        let index = match outlines
+        match outlines
             .callees
             .iter()
             .position(|previous| previous == unit)
         {
             Some(index) => index as u32,
             None => self.add_callee(unit.clone()),
-        };
-        self.call_callee(index);
+        }
     }
 
     /// Add `unit` to the callees, without looking for an equal one, and
