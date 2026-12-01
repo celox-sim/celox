@@ -10,6 +10,27 @@ pub(in super::super) struct LogicalValue(pub u32);
 pub(in super::super) enum LogicalSet {
     Mutable(Vec<LogicalValue>),
     Frozen(std::sync::Arc<FrozenLogicalSet>),
+    /// A shared ascending base with a small difference of its own: a
+    /// block's live and spilled sets are its next-use row's (shared) keys
+    /// less and plus a few values, so building, changing and comparing one
+    /// costs the difference, not the set.
+    Delta(std::sync::Arc<DeltaSet>),
+}
+
+/// `base`, plus `add` (values not in it), minus `remove` (values of it), each
+/// ascending without a repeat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in super::super) struct DeltaSet {
+    pub(super) base: std::sync::Arc<[LogicalValue]>,
+    pub(super) add: Vec<LogicalValue>,
+    pub(super) remove: Vec<LogicalValue>,
+}
+
+impl DeltaSet {
+    /// Whether the difference has grown too large to keep apart.
+    fn oversized(&self) -> bool {
+        self.add.len() + self.remove.len() > 64 + self.base.len() / 8
+    }
 }
 
 #[derive(Debug)]
@@ -47,6 +68,12 @@ impl PartialEq for LogicalSet {
         match (self, other) {
             (Self::Mutable(left), Self::Mutable(right)) => left == right,
             (Self::Frozen(left), Self::Frozen(right)) if left.storage == right.storage => true,
+            // On one base, the differences decide: each is exact.
+            (Self::Delta(left), Self::Delta(right))
+                if std::sync::Arc::ptr_eq(&left.base, &right.base) =>
+            {
+                left.add == right.add && left.remove == right.remove
+            }
             _ => self.len() == other.len() && self.iter().eq(other.iter()),
         }
     }
@@ -60,6 +87,7 @@ impl LogicalSet {
     }
 
     pub(super) fn freeze(&mut self, pool: &std::sync::Arc<[LogicalValue]>) {
+        // A delta set already shares its base.
         let Self::Mutable(values) = self else {
             return;
         };
@@ -148,7 +176,7 @@ impl LogicalSet {
     }
 
     pub(super) fn mutable(&mut self) -> &mut Vec<LogicalValue> {
-        if matches!(self, Self::Frozen(_)) {
+        if !matches!(self, Self::Mutable(_)) {
             *self = Self::Mutable(self.iter().copied().collect());
         }
         let Self::Mutable(values) = self else {
@@ -168,9 +196,61 @@ impl LogicalSet {
         Self::Mutable(values)
     }
 
+    /// `base` plus `add` minus `remove` (see [`DeltaSet`]), kept apart while
+    /// the difference is small.
+    pub(super) fn delta(
+        base: std::sync::Arc<[LogicalValue]>,
+        add: Vec<LogicalValue>,
+        remove: Vec<LogicalValue>,
+    ) -> Self {
+        debug_assert!(add.windows(2).all(|pair| pair[0] < pair[1]));
+        debug_assert!(remove.windows(2).all(|pair| pair[0] < pair[1]));
+        debug_assert!(add.iter().all(|value| base.binary_search(value).is_err()));
+        debug_assert!(remove.iter().all(|value| base.binary_search(value).is_ok()));
+        let delta = DeltaSet { base, add, remove };
+        if delta.oversized() {
+            let mut set = Self::Delta(std::sync::Arc::new(delta));
+            set.mutable();
+            set
+        } else {
+            Self::Delta(std::sync::Arc::new(delta))
+        }
+    }
+
+    /// `self` less `other`, ascending, when both are delta sets on one base
+    /// (the cost of their deltas, not of the sets).
+    pub(super) fn shared_base_difference(&self, other: &Self) -> Option<Vec<LogicalValue>> {
+        let (Self::Delta(left), Self::Delta(right)) = (self, other) else {
+            return None;
+        };
+        if !std::sync::Arc::ptr_eq(&left.base, &right.base) {
+            return None;
+        }
+        // Added here and absent there, or of the base, kept here and
+        // removed there: two ascending lists, merged.
+        let added = left
+            .add
+            .iter()
+            .copied()
+            .filter(|value| right.add.binary_search(value).is_err());
+        let removed = right
+            .remove
+            .iter()
+            .copied()
+            .filter(|value| left.remove.binary_search(value).is_err());
+        let mut difference = added.chain(removed).collect::<Vec<_>>();
+        difference.sort_unstable();
+        Some(difference)
+    }
+
     pub(in super::super) fn contains(&self, value: &LogicalValue) -> bool {
         match self {
             Self::Mutable(values) => values.binary_search(value).is_ok(),
+            Self::Delta(delta) => {
+                delta.add.binary_search(value).is_ok()
+                    || (delta.base.binary_search(value).is_ok()
+                        && delta.remove.binary_search(value).is_err())
+            }
             Self::Frozen(row) => match &row.storage {
                 FrozenLogicalStorage::Sparse8 { chunks, offsets } => {
                     sparse_contains(chunks, offsets, value.0)
@@ -186,6 +266,27 @@ impl LogicalSet {
     }
 
     pub(in super::super) fn insert(&mut self, value: LogicalValue) -> bool {
+        if let Self::Delta(delta) = self {
+            let delta = std::sync::Arc::make_mut(delta);
+            let inserted = match delta.remove.binary_search(&value) {
+                Ok(index) => {
+                    delta.remove.remove(index);
+                    true
+                }
+                Err(_) if delta.base.binary_search(&value).is_ok() => false,
+                Err(_) => match delta.add.binary_search(&value) {
+                    Ok(_) => false,
+                    Err(index) => {
+                        delta.add.insert(index, value);
+                        true
+                    }
+                },
+            };
+            if delta.oversized() {
+                self.mutable();
+            }
+            return inserted;
+        }
         let values = self.mutable();
         let Err(index) = values.binary_search(&value) else {
             return false;
@@ -195,6 +296,27 @@ impl LogicalSet {
     }
 
     pub(super) fn remove(&mut self, value: &LogicalValue) -> bool {
+        if let Self::Delta(delta) = self {
+            let delta = std::sync::Arc::make_mut(delta);
+            let removed = match delta.add.binary_search(value) {
+                Ok(index) => {
+                    delta.add.remove(index);
+                    true
+                }
+                Err(_) if delta.base.binary_search(value).is_err() => false,
+                Err(_) => match delta.remove.binary_search(value) {
+                    Ok(_) => false,
+                    Err(index) => {
+                        delta.remove.insert(index, *value);
+                        true
+                    }
+                },
+            };
+            if delta.oversized() {
+                self.mutable();
+            }
+            return removed;
+        }
         let values = self.mutable();
         let Ok(index) = values.binary_search(value) else {
             return false;
@@ -206,6 +328,7 @@ impl LogicalSet {
     pub(super) fn len(&self) -> usize {
         match self {
             Self::Mutable(values) => values.len(),
+            Self::Delta(delta) => delta.base.len() + delta.add.len() - delta.remove.len(),
             Self::Frozen(row) => match &row.storage {
                 FrozenLogicalStorage::Sparse8 { offsets, .. } => offsets.len(),
                 FrozenLogicalStorage::Sparse { offsets, .. } => offsets.len(),
@@ -222,6 +345,7 @@ impl LogicalSet {
             position: 0,
             chunk: 0,
             remaining_word: 0,
+            yielded: 0,
         }
     }
     pub(super) fn retain(&mut self, keep: impl FnMut(&LogicalValue) -> bool) {
@@ -293,6 +417,9 @@ pub(in super::super) struct LogicalIter<'a> {
     pub(super) position: usize,
     pub(super) chunk: usize,
     pub(super) remaining_word: u64,
+    // For a delta set: the position in `base` is `position`, in `add`
+    // `chunk`, in `remove` `remaining_word`; `yielded` counts the values.
+    pub(super) yielded: usize,
 }
 
 impl<'a> Iterator for LogicalIter<'a> {
@@ -300,6 +427,32 @@ impl<'a> Iterator for LogicalIter<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         let value = match self.set {
             LogicalSet::Mutable(values) => values.get(self.position)?,
+            LogicalSet::Delta(delta) => {
+                // The base's values not removed, merged with the added ones.
+                loop {
+                    let base = delta.base.get(self.position);
+                    let added = delta.add.get(self.chunk);
+                    match (base, added) {
+                        (Some(base), added) if added.is_none_or(|added| base < added) => {
+                            self.position += 1;
+                            let removed = delta.remove.get(self.remaining_word as usize);
+                            if removed == Some(base) {
+                                self.remaining_word += 1;
+                                continue;
+                            }
+                            self.yielded += 1;
+                            return Some(base);
+                        }
+                        (_, Some(added)) => {
+                            self.chunk += 1;
+                            self.yielded += 1;
+                            return Some(added);
+                        }
+                        (None, None) => return None,
+                        (Some(_), None) => unreachable!("matched above"),
+                    }
+                }
+            }
             LogicalSet::Frozen(row) => match &row.storage {
                 FrozenLogicalStorage::Sparse8 { chunks, offsets } => {
                     let offset = *offsets.get(self.position)?;
@@ -336,7 +489,12 @@ impl<'a> Iterator for LogicalIter<'a> {
         Some(value)
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.set.len() - self.position;
+        let done = if matches!(self.set, LogicalSet::Delta(_)) {
+            self.yielded
+        } else {
+            self.position
+        };
+        let remaining = self.set.len() - done;
         (remaining, Some(remaining))
     }
 }
@@ -366,7 +524,9 @@ impl IntoIterator for LogicalSet {
     fn into_iter(self) -> Self::IntoIter {
         match self {
             Self::Mutable(values) => values.into_iter(),
-            Self::Frozen(_) => self.iter().copied().collect::<Vec<_>>().into_iter(),
+            Self::Frozen(_) | Self::Delta(_) => {
+                self.iter().copied().collect::<Vec<_>>().into_iter()
+            }
         }
     }
 }

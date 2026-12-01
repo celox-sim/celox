@@ -554,7 +554,27 @@ fn sorted_keys_match_the_rows_in_every_representation() {
     for row in [&packed, &base, &entry, &base] {
         let mut expected = row.keys().copied().collect::<Vec<_>>();
         expected.sort_unstable();
-        assert_eq!(keys.of(row), expected);
+        let actual = match keys.of(row, |key| key) {
+            RowKeys::Shared { base, add, remove } => {
+                assert!(add.iter().all(|key| base.binary_search(key).is_err()));
+                assert!(remove.iter().all(|key| base.binary_search(key).is_ok()));
+                let mut keys = base
+                    .iter()
+                    .filter(|key| remove.binary_search(key).is_err())
+                    .chain(&add)
+                    .copied()
+                    .collect::<Vec<_>>();
+                keys.sort_unstable();
+                keys
+            }
+            RowKeys::Owned(keys) => keys,
+        };
+        assert_eq!(actual, expected);
     }
+    assert!(matches!(keys.of(&packed, |key| key), RowKeys::Owned(_)));
+    assert!(matches!(
+        keys.of(&entry, |key| key),
+        RowKeys::Shared { add, remove, .. } if add.len() == 3 && remove.len() == 3
+    ));
     assert_eq!(keys.bases.len(), 1, "the base is decoded once");
 }
