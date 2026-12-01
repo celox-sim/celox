@@ -517,6 +517,7 @@ pub(super) fn first_snapshot_difference_with_cache(
                 for (run_start, run_end, expected_inputs) in
                     expected.phi_runs(expected_block, start, end)
                 {
+                    let expected_inputs = &expected_inputs[..];
                     if run_start != covered {
                         return Some((expected_access, actual_access));
                     }
@@ -525,6 +526,7 @@ pub(super) fn first_snapshot_difference_with_cache(
                     for (piece_start, piece_end, actual_inputs) in
                         actual.phi_runs(actual_block, run_start, run_end)
                     {
+                        let actual_inputs = &actual_inputs[..];
                         if piece_start != actual_covered {
                             return Some((expected_access, actual_access));
                         }
@@ -639,6 +641,7 @@ pub(super) fn expand_factored_snapshot_inputs(
                     for (run_start, run_end, phi_inputs) in
                         actual.phi_runs(phi_block, partial_start, partial_end)
                     {
+                        let phi_inputs = &phi_inputs[..];
                         if run_start != covered
                             || phi_inputs
                                 .iter()
