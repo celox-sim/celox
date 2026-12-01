@@ -493,6 +493,74 @@ impl DistanceMap {
     }
 }
 
+/// The keys of distance rows in ascending order, each shared base row decoded
+/// once: a relative row's keys are its base's with its few overrides, so a
+/// CFG whose rows share bases costs one decode per base, not one per block.
+#[derive(Default)]
+pub(in crate::native::regalloc) struct SortedKeys {
+    bases: HashMap<usize, Arc<[VReg]>>,
+}
+
+impl SortedKeys {
+    fn base(&mut self, row: &Arc<FrozenRow>) -> Arc<[VReg]> {
+        Arc::clone(
+            self.bases
+                .entry(Arc::as_ptr(row) as usize)
+                .or_insert_with(|| {
+                    FrozenIter::new(row, 0, row.len)
+                        .map(|(key, _)| *key)
+                        .collect()
+                }),
+        )
+    }
+
+    /// The keys of `map`, ascending.
+    pub(in crate::native::regalloc) fn of(&mut self, map: &DistanceMap) -> Vec<VReg> {
+        fn sorted<'a>(keys: impl Iterator<Item = &'a VReg>) -> Vec<VReg> {
+            let mut keys = keys.copied().collect::<Vec<_>>();
+            keys.sort_unstable();
+            keys
+        }
+        match map {
+            DistanceMap::Frozen(row) => self.base(row).to_vec(),
+            DistanceMap::Relative(row) => {
+                // As `RelativeIter`: an override replaces or removes the base
+                // key it names, or adds one.
+                let base = self.base(&row.base);
+                let mut keys = Vec::with_capacity(row.len);
+                let mut changes = row.overrides.iter().peekable();
+                for &key in base.iter() {
+                    while let Some(&&(changed, value)) = changes.peek()
+                        && changed < key
+                    {
+                        if value.is_some() {
+                            keys.push(changed);
+                        }
+                        changes.next();
+                    }
+                    if let Some(&&(changed, value)) = changes.peek()
+                        && changed == key
+                    {
+                        if value.is_some() {
+                            keys.push(key);
+                        }
+                        changes.next();
+                        continue;
+                    }
+                    keys.push(key);
+                }
+                keys.extend(
+                    changes.filter_map(|&(changed, value)| value.is_some().then_some(changed)),
+                );
+                keys
+            }
+            DistanceMap::Packed(map) => sorted(map.keys()),
+            DistanceMap::Compact(map) => sorted(map.keys()),
+            DistanceMap::Wide(map) => sorted(map.keys()),
+        }
+    }
+}
+
 pub(in crate::native::regalloc) enum Iter<'a> {
     Frozen(FrozenIter<'a>),
     Relative(RelativeIter<'a>),
