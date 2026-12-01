@@ -85,37 +85,7 @@ impl Module {
     /// names of the subroutines and locals dropped (see
     /// `crate::ir::Module::pruned` and `crate::ir::Module::pruned_local`).
     pub(in crate::ast) fn keep_reached_state(&mut self) -> Pruned {
-        // The roots: what the module runs, without its subroutines.
-        let subroutines = std::mem::take(&mut self.subroutines);
-        let mut pending = self
-            .own_calls()
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        self.subroutines = subroutines;
-        let by_name: HashMap<&str, &Arc<Subroutine>> = self
-            .subroutines
-            .iter()
-            .map(|subroutine| (subroutine.name.as_str(), subroutine))
-            .collect();
-        let mut reached: HashSet<String> = HashSet::default();
-        while let Some(name) = pending.pop() {
-            let Some(subroutine) = by_name.get(name.as_str()) else {
-                continue;
-            };
-            if !reached.insert(name) {
-                continue;
-            }
-            let mut calls = Vec::new();
-            subroutine_calls(subroutine, &mut calls);
-            pending.extend(
-                calls
-                    .into_iter()
-                    .filter(|call| !reached.contains(*call))
-                    .map(str::to_owned),
-            );
-        }
-        drop(by_name);
+        let reached = self.reached_subroutines(Vec::new());
         let own_subroutines = self.subroutines[..self.imported_from.1]
             .iter()
             .filter(|subroutine| reached.contains(&subroutine.name))
@@ -148,6 +118,95 @@ impl Module {
                 .collect(),
             locals: unused.into_iter().map(|local| local.name.clone()).collect(),
         }
+    }
+
+    /// The subroutines the module's processes and initializers reach, and
+    /// subroutines `roots`, through any chain of calls.
+    fn reached_subroutines(&mut self, roots: Vec<String>) -> HashSet<String> {
+        // The roots: what the module runs, without its subroutines.
+        let subroutines = std::mem::take(&mut self.subroutines);
+        let mut pending = self
+            .own_calls()
+            .into_iter()
+            .map(str::to_owned)
+            .chain(roots)
+            .collect::<Vec<_>>();
+        self.subroutines = subroutines;
+        let by_name: HashMap<&str, &Arc<Subroutine>> = self
+            .subroutines
+            .iter()
+            .map(|subroutine| (subroutine.name.as_str(), subroutine))
+            .collect();
+        let mut reached: HashSet<String> = HashSet::default();
+        while let Some(name) = pending.pop() {
+            let Some(subroutine) = by_name.get(name.as_str()) else {
+                continue;
+            };
+            if !reached.insert(name) {
+                continue;
+            }
+            let mut calls = Vec::new();
+            subroutine_calls(subroutine, &mut calls);
+            pending.extend(
+                calls
+                    .into_iter()
+                    .filter(|call| !reached.contains(*call))
+                    .map(str::to_owned),
+            );
+        }
+        reached
+    }
+
+    /// What a module that is not a package's state keeps of its code: the
+    /// subroutines it reaches, and every local but those only the others
+    /// declare and the unused ones of the packages it uses. Returns the names of the subroutines kept and of the locals
+    /// dropped, which `crate::ir::Module::keeping` applies once the
+    /// module's overrides are exported (their dispatchers may be ones only
+    /// the scopes receiving the export call).
+    ///
+    /// The roots are what the module runs, and the subroutines it declares
+    /// outside classes: other modules call those through hierarchical names
+    /// (IEEE 1800-2023 23.6) and virtual interfaces (25.9), foreign code
+    /// through DPI exports (35.7), and hierarchical names name their locals
+    /// and those of the module's blocks, so those locals stay too. The
+    /// methods of classes and the subroutines of packages are reached
+    /// through calls of the module's code alone: the scopes of a
+    /// hierarchical name are module instances, generate blocks, and the
+    /// subroutines and named blocks within modules (23.6), none in a class
+    /// or a package.
+    pub(crate) fn reached_code(&mut self) -> (HashSet<String>, HashSet<String>) {
+        let roots = self.subroutines[..self.imported_from.1]
+            .iter()
+            .filter(|subroutine| !subroutine.class_member)
+            .map(|subroutine| subroutine.name.clone())
+            .collect();
+        let reached = self.reached_subroutines(roots);
+        let mut used = self.root_names();
+        for subroutine in self
+            .subroutines
+            .iter()
+            .filter(|subroutine| reached.contains(&subroutine.name))
+        {
+            used.extend(subroutine_locals(subroutine));
+            subroutine_names(subroutine, &mut used);
+        }
+        // The module's own locals that only dropped subroutines declare, and
+        // the unused locals of the packages it uses, which no hierarchical
+        // name reaches.
+        let mut dropped_locals: HashSet<String> = self
+            .subroutines
+            .iter()
+            .filter(|subroutine| !reached.contains(&subroutine.name))
+            .flat_map(|subroutine| subroutine_locals(subroutine))
+            .filter(|name| !used.contains(name))
+            .collect();
+        dropped_locals.extend(
+            self.locals[self.imported_from.0..]
+                .iter()
+                .filter(|local| !used.contains(&local.name))
+                .map(|local| local.name.clone()),
+        );
+        (reached, dropped_locals)
     }
 
     /// The names the module's processes and assignments read, write or
