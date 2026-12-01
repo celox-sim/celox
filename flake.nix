@@ -9,7 +9,7 @@
     };
     rust-overlay = {
       # Pin the revision explicitly so Renovate can group overlay and Rust updates.
-      url = "github:oxalica/rust-overlay/b444040d9bdb292abbd223922d24d57f7ee8b7cd";
+      url = "github:oxalica/rust-overlay/5543c39be2dcdd4e126736a764789e7ed7af4f74";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # The xezim reference simulator for the shared test suite, pinned by
