@@ -26,6 +26,12 @@ pub(super) struct Round {
     pub(super) resume_process: Option<usize>,
     /// Event ids whose trigger survives the settling filter.
     pub(super) scheduled_trigger_ids: BitSet,
+    /// Domains a round ended before evaluating, because a process the
+    /// publication woke runs first (see `continue_round`): the next
+    /// round's `reset` moves them into `scheduled_trigger_ids`, since
+    /// their event signals may be copies the settling filter cannot
+    /// judge again from levels.
+    carried_triggers: BitSet,
     pub(super) track_stable_edges: bool,
     /// Event ids a counter triggered; they bypass the stable-edge test of
     /// cascaded domains, since a counted pulse may end at its old value.
@@ -97,12 +103,19 @@ impl Round {
         self.reactive = reactive;
         self.resume_process = None;
         self.scheduled_trigger_ids.make_empty();
+        self.scheduled_trigger_ids
+            .union_with(&self.carried_triggers);
         self.track_stable_edges = track_stable_edges;
         self.counted_triggered.make_empty();
         self.occurrences.make_empty();
+        self.occurrences.union_with(&self.carried_triggers);
         self.publishing = false;
         self.gating_sources.clear();
         self.edge_approved.make_empty();
+        // A carried cascaded edge keeps its approval through the process
+        // phase's inactive-region filter, whose baseline has moved on.
+        self.edge_approved.union_with(&self.carried_triggers);
+        self.carried_triggers.make_empty();
         self.deferred.clear();
         self.kernels_ran = false;
         self.nba_published = false;
@@ -607,6 +620,53 @@ impl<B: SimBackend> SimulationState<B> {
         loop {
             let mut any_new_outer_loop_trigger = false;
             let mut newly_triggered = Vec::new();
+            // Processes an NBA publication woke run in the Active region
+            // of the next iteration, before the domains that same update
+            // triggers evaluate (IEEE 1800-2023 4.4-4.5, 9.4.2): end the
+            // round here, with those domains still triggered, and the
+            // next round runs the processes first. The publication above
+            // may not have observed its waits yet.
+            if !round.reactive && round.deferred.is_empty() {
+                let pending_ids: Vec<usize> = executor
+                    .backend()
+                    .get_triggered_bits()
+                    .iter()
+                    .filter(|&id| {
+                        !triggered_domains.contains(self.model.event_info[id].canonical_id)
+                    })
+                    .collect();
+                let pending: Vec<_> = pending_ids
+                    .iter()
+                    .filter_map(|&id| {
+                        self.model
+                            .topo_signals
+                            .get(self.model.signal_index_by_id[id])
+                    })
+                    .map(|&(signal, _)| signal)
+                    .collect();
+                if !pending.is_empty() {
+                    self.observe_driven(executor.backend_mut())?;
+                    // Only a process that waited on the pending domains'
+                    // own event defers them: a process a combinational
+                    // change woke does not split a wave set whose domains
+                    // publish together.
+                    let woke_on_pending = self.process_state.ready.iter().any(|&process| {
+                        self.process_state
+                            .waiters
+                            .last_site(process)
+                            .and_then(|site| self.model.processes[process].wait_sites.get(site))
+                            .is_some_and(|terms| {
+                                terms.iter().any(|term| pending.contains(&term.signal))
+                            })
+                    });
+                    if woke_on_pending {
+                        for id in pending_ids {
+                            round.carried_triggers.insert(id);
+                        }
+                        break;
+                    }
+                }
+            }
             // The host sees the wave's edges before its domains commit, and
             // its writes are in state before they evaluate.
             if executor.before_domains(current_time)? {

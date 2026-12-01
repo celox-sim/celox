@@ -6484,12 +6484,13 @@ sv_backends! {
     /// A change event (`@(div)`), `edge`, an `or` list of edges, a named
     /// event triggered at an edge and a clock read through a virtual
     /// interface are waited for by a process,
-    /// which runs after the nonblocking assignments of the edge that makes
-    /// the event occur: the sample sees their values (a difference from
-    /// 19.3, documented). Here `div` is the divided clock of
+    /// which runs with the processes the edge wakes, before the
+    /// nonblocking assignments of the edge that makes the event occur:
+    /// the sample sees the values before them (celox-sim/celox#4771).
+    /// Here `div` is the divided clock of
     /// [`nba_clocks`], and `r + rn` and `r` count its changes and rising
     /// edges.
-    fn waited_events_of_nba_updated_clocks_sample_after_the_updates(sim) {
+    fn waited_events_of_nba_updated_clocks_sample_before_the_updates(sim) {
         @setup {
             let source = nba_clocks(
                 "bit",
@@ -6508,14 +6509,14 @@ sv_backends! {
         let report = sim.coverage();
         check_nba_clocks(&report, false);
         for (name, point, values) in [
-            ("Top.on_change", "e", &[1, 2, 3, 4, 5, 6, 7, 8][..]),
-            ("Top.on_edge", "e", &[1, 2, 3, 4, 5, 6, 7, 8]),
-            // `posedge div` sees the update of `r`, `negedge clk`, a
-            // blocking clock, not that of `cn`: 1 at 5 and 10, 2 at 20, 4 at
-            // 25 and 30, and so on.
-            ("Top.on_list", "l", &[1, 1, 2, 4, 4, 5, 7, 7, 8, 10, 10, 11]),
-            ("Top.on_named", "r", &[1, 2, 3, 4]),
-            ("Top.on_vif", "r", &[1, 2, 3, 4]),
+            ("Top.on_change", "e", &[0, 2, 2, 4, 4, 6, 6, 8][..]),
+            ("Top.on_edge", "e", &[0, 2, 2, 4, 4, 6, 6, 8]),
+            // `posedge div` sees `r` before its update, `negedge clk`, a
+            // blocking clock, not that of `cn`: 0 at 5 and 10, 1 at 20, 3
+            // at 25 and 30, and so on.
+            ("Top.on_list", "l", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
+            ("Top.on_named", "r", &[0, 1, 2, 3]),
+            ("Top.on_vif", "r", &[0, 1, 2, 3]),
         ] {
             assert_eq!(samples(&report, name), [values.len() as u64], "{name}");
             assert_eq!(hit(bins(&report, name, 0, point)), once(values), "{name}");
@@ -6623,11 +6624,11 @@ endmodule
 sv_backends! {
     /// An edge sampler beside an edge-sensitive procedure of the design that
     /// calls `sample()` of the same covergroup type runs as a process, as
-    /// two such procedures the design writes do, and so sees the
-    /// nonblocking assignments of an edge that the NBA region updates (a
-    /// difference from 19.3, documented): at the rising edges of the
-    /// divided clock `div`, at 5 and 25, the site samples `r` as 1 and 2,
-    /// not 0 and 1.
+    /// two such procedures the design writes do, and so runs with the
+    /// processes the edge wakes, before the nonblocking assignments of
+    /// an edge that the NBA region updates: at the rising edges of the
+    /// divided clock `div`, at 5 and 25, the site samples `r` as 0 and 1
+    /// (celox-sim/celox#4771).
     fn edge_samplers_beside_a_written_sample_of_the_type_run_as_processes(sim) {
         @setup {
             let source = r#"`timescale 1ns/1ns
@@ -6647,7 +6648,7 @@ endmodule
         sim.run_until(42).unwrap();
         let report = sim.coverage();
         assert_eq!(samples(&report, "Top.cg"), [2, 6]);
-        assert_eq!(hit(bins(&report, "Top.cg", 0, "r")), once(&[1, 2]));
+        assert_eq!(hit(bins(&report, "Top.cg", 0, "r")), once(&[0, 1]));
     }
 }
 
@@ -7161,8 +7162,8 @@ sv_backends! {
     /// rising edges of the divided clock `div`, at 5 and 25, both sample `r`
     /// as 0 and 1, before the nonblocking assignments of the edge. The
     /// sampler of an embedded covergroup is a waiting process, which runs
-    /// after those assignments and sees `r` as 1 and 2
-    /// (celox-sim/celox#4771; a difference from 19.3, documented).
+    /// with the processes the edge wakes, before those assignments, and
+    /// also sees `r` as 0 and 1 (celox-sim/celox#4771).
     fn constructed_instances_of_nba_updated_clocks(sim) {
         @setup {
             let source = r#"`timescale 1ns/1ns
@@ -7189,7 +7190,7 @@ endmodule
         assert_eq!(samples(&report, "Top.cg"), [2, 2]);
         assert_eq!(hit(bins(&report, "Top.cg", 0, "r")), once(&[0, 1]));
         assert_eq!(hit(bins(&report, "Top.cg", 1, "r")), once(&[0, 1]));
-        assert_eq!(hit(bins(&report, "K::kc", 0, "r")), once(&[1, 2]));
+        assert_eq!(hit(bins(&report, "K::kc", 0, "r")), once(&[0, 1]));
     }
 }
 

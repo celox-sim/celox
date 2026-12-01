@@ -352,6 +352,49 @@ endmodule
   (expect_output "first q=0\nsecond q=1\nnegedge q=2\nrepeat q=2\n")
   (assert_eq q 2))
 
+(case edge_waits_on_nba_updated_divided_clock_read_pre_edge_values
+  (source "nba_divided_edges.sv" #"
+                module Top(output logic [2:0] seen_always_first, seen_init_first,
+                           output logic [2:0] seen_always_second, seen_init_second);
+                    bit clk = 0, div = 0;
+                    bit [2:0] r = 0;
+                    int ai = 0, ii = 0;
+                    initial begin seen_always_first = 0; seen_init_first = 0; seen_always_second = 0; seen_init_second = 0; end
+                    always #5 clk = ~clk;
+                    always_ff @(posedge clk) div <= ~div;
+                    always_ff @(posedge div) r <= r + 3'd1;
+                    initial forever begin @(posedge div); if (ii == 0) seen_init_first = r; else seen_init_second = r; ii = ii + 1; end
+                    always @(posedge div) begin if (ai == 0) seen_always_first = r; else seen_always_second = r; ai = ai + 1; end
+                endmodule
+            "#)
+  (top Top)
+  (run_until 42)
+  (assert_eq seen_always_first 0)
+  (assert_eq seen_init_first 0)
+  (assert_eq seen_always_second 1)
+  (assert_eq seen_init_second 1))
+
+(case edge_waits_on_nba_toggled_clock_read_pre_edge_values
+  (source "nba_toggled_edges.sv" #"
+                module Top(output logic [2:0] seen_always_first, seen_init_first,
+                           output logic [2:0] seen_always_second, seen_init_second);
+                    bit clk = 0;
+                    bit [2:0] q = 0;
+                    int ai = 0, ii = 0;
+                    initial begin seen_always_first = 0; seen_init_first = 0; seen_always_second = 0; seen_init_second = 0; end
+                    always #5 clk <= ~clk;
+                    always_ff @(posedge clk) q <= q + 3'd1;
+                    initial forever begin @(posedge clk); if (ii == 0) seen_init_first = q; else seen_init_second = q; ii = ii + 1; end
+                    always @(posedge clk) begin if (ai == 0) seen_always_first = q; else seen_always_second = q; ai = ai + 1; end
+                endmodule
+            "#)
+  (top Top)
+  (run_until 22)
+  (assert_eq seen_always_first 0)
+  (assert_eq seen_init_first 0)
+  (assert_eq seen_always_second 1)
+  (assert_eq seen_init_second 1))
+
 (case any_change_waits_wake_on_every_value_change
   (source "changes.sv" #"
                 module Top(output logic [7:0] data, output logic flag);

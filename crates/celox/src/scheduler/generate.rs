@@ -381,7 +381,15 @@ impl Plan {
             // Unspecified domains use rising edges for scheduled writes, but
             // any change for later settled waves. Keep that ordering when
             // another clock's commit changes the domain's inputs.
-            self.batch(&mut g, &tracked, slot_end, finish_exit, &checks);
+            self.batch(
+                &mut g,
+                &tracked,
+                slot_end,
+                finish_exit,
+                &checks,
+                pick,
+                resume_domains,
+            );
         } else {
             self.simple_domains(
                 &mut g,

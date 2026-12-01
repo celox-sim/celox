@@ -181,3 +181,78 @@ endmodule"#
         }
     }
 }
+
+/// A domain a carried NBA edge triggers still executes when the process
+/// the publication woke first resumes in the inactive region (IEEE
+/// 1800-2023 4.4-4.5, 9.4.2): the edge keeps its approval through the
+/// process phase's inactive filter, whose baseline has moved on.
+#[test]
+fn carried_edge_survives_an_inactive_resume() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output logic [2:0] q_o, output logic [7:0] seen_o);
+    bit clk = 0, div = 0; bit [2:0] q = 0; int seen = 99;
+    always #5 clk = ~clk;
+    always_ff @(posedge clk) div <= ~div;
+    always_ff @(posedge div) q <= q + 3'd1;
+    initial begin @(posedge div); #0; seen = q; end
+    assign q_o = q; assign seen_o = seen[7:0];
+endmodule"#;
+    let mut reference = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("carried-inactive.sv"))],
+        "Top",
+    )
+    .scheduler_mode(crate::SchedulerMode::Reference)
+    .build_interpreter()
+    .unwrap();
+    reference.run_until(42).unwrap();
+    let q = reference.signal("q_o");
+    assert_eq!(reference.get(q), num_bigint::BigUint::from(2u8));
+    let seen = reference.signal("seen_o");
+    assert_eq!(reference.get(seen), num_bigint::BigUint::from(0u8));
+    let mut compiled = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("carried-inactive.sv"))],
+        "Top",
+    )
+    .build_native()
+    .unwrap();
+    compiled.run_until(42).unwrap();
+    let q = compiled.signal("q_o");
+    assert_eq!(compiled.get(q), num_bigint::BigUint::from(2u8));
+}
+
+/// A process resumed after an NBA publication that queues a nonblocking
+/// assignment firing no domain still publishes it in the same time slot
+/// (IEEE 1800-2023 4.4-4.5): the sampler at the next slot reads both
+/// increments of `x`, from the rising and falling edges of `div`.
+#[test]
+fn resumed_process_nonblocking_assignment_publishes_without_a_domain() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output logic [7:0] sx_o, output logic [7:0] q_o);
+    bit clk = 0, div = 0; bit [7:0] x = 0, q = 0, sx = 0;
+    always #5 clk = ~clk;
+    always_ff @(posedge clk) div <= ~div;
+    always_ff @(posedge div) q <= q + 8'd1;
+    initial forever begin @(div); x <= x + 8'd1; end
+    initial begin #16 sx = x; end
+    assign sx_o = sx; assign q_o = q;
+endmodule"#;
+    for mode in [
+        crate::SchedulerMode::Reference,
+        crate::SchedulerMode::Compiled,
+    ] {
+        let mut simulation = crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("resumed-nba.sv"))],
+            "Top",
+        )
+        .scheduler_mode(mode)
+        .build_native()
+        .unwrap();
+        simulation.run_until(17).unwrap();
+        let sx = simulation.signal("sx_o");
+        assert_eq!(
+            simulation.get(sx),
+            num_bigint::BigUint::from(2u8),
+            "{mode:?}"
+        );
+    }
+}
