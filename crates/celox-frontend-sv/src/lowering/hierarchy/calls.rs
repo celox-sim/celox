@@ -142,6 +142,7 @@ fn closure<'a>(callee: &CallTarget<'a>, name: &str) -> Vec<&'a sv::ir::Subroutin
             .iter()
             .find(|subroutine| subroutine.name == name)
         else {
+            callee.module.check_carried(&name);
             continue;
         };
         found.push(subroutine);

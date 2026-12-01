@@ -1648,3 +1648,23 @@ fn subroutine_calls_as_statements_are_accepted() {
     sim.run_until(1).unwrap();
     assert_eq!(sim.get(sim.signal("x")), 4u32.into());
 }
+
+/// A module carries only the code it reaches: a method nothing calls is not
+/// lowered, so an interface the lowering does not support yet (here a fixed
+/// string array formal) no longer rejects the design. The analysis still
+/// checks the method (IEEE 1800-2023 3.12).
+#[test]
+fn unsupported_interfaces_of_methods_nothing_calls_are_accepted() {
+    let source = "module Top; int x; \
+        class C; \
+            function void unused(string s[2]); endfunction \
+            function int used(); return 2; endfunction \
+        endclass \
+        C c; \
+        initial begin c = new; x = c.used(); $finish; end endmodule";
+    let mut sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("unused.sv"))], "Top")
+        .build_cranelift()
+        .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("x")), 2u32.into());
+}

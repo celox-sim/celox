@@ -119,8 +119,8 @@ pub fn check_local_carried(module: &str, pruned: &[String], name: &str) {
         .is_ok()
     {
         panic!(
-            "internal error: the lowering of `{module}` names `{name}`, a local its state module \
-             does not carry: the analysis found no reference of it in the module's code"
+            "internal error: the lowering of `{module}` names `{name}`, a local the module does \
+             not carry: the analysis found no reference of it in the module's code"
         );
     }
 }
@@ -135,9 +135,9 @@ pub fn check_carried(module: &str, pruned: &[String], name: &str) {
         .is_ok()
     {
         panic!(
-            "internal error: the lowering of `{module}` calls `{name}`, which its state module \
-             does not carry: the analysis found no call of it from the module's processes and \
-             initializers"
+            "internal error: the lowering of `{module}` calls `{name}`, which the module does \
+             not carry: the analysis found no call of it from the module's processes, \
+             initializers and own subroutines"
         );
     }
 }
@@ -167,13 +167,11 @@ pub struct Module {
     /// The overrides of the module's classes that other scopes call.
     exported_overrides: Vec<ExportedOverride>,
     program: bool,
-    /// The subroutines a package's state module does not carry, as its
-    /// processes and initializers reach none of them, in name order (see
-    /// [`Self::pruned`]).
+    /// The subroutines the module does not carry, as nothing it runs reaches
+    /// them, in name order (see [`Self::pruned`]).
     pruned_subroutines: Arc<[String]>,
-    /// The locals a package's state module does not carry, as nothing it
-    /// carries declares or names them, in name order (see
-    /// [`Self::pruned_local`]).
+    /// The locals the module does not carry, as nothing it carries declares
+    /// or names them, in name order (see [`Self::pruned_local`]).
     pruned_locals: Arc<[String]>,
 }
 
@@ -559,6 +557,31 @@ impl Module {
         &self.imported_parameters
     }
 
+    /// The module with only the subroutines `kept` and without the locals
+    /// `dropped` (see `ast::Module::reached_code`), which it records as
+    /// [`Self::pruned`] and [`Self::pruned_local`].
+    pub(crate) fn keeping(
+        mut self,
+        kept: &fxhash::FxHashSet<String>,
+        dropped: &fxhash::FxHashSet<String>,
+    ) -> Self {
+        let (subroutines, pruned): (Vec<_>, Vec<_>) = std::mem::take(&mut self.subroutines)
+            .into_iter()
+            .partition(|subroutine| kept.contains(&subroutine.name));
+        let (locals, unused): (Vec<_>, Vec<_>) = std::mem::take(&mut self.locals)
+            .into_iter()
+            .partition(|local| !dropped.contains(&local.name));
+        self.subroutines = subroutines;
+        self.locals = locals;
+        self.with_pruned(
+            pruned
+                .into_iter()
+                .map(|subroutine| subroutine.name.clone())
+                .collect(),
+            unused.into_iter().map(|local| local.name.clone()).collect(),
+        )
+    }
+
     /// The module without the subroutines `names`, which its processes and
     /// initializers do not reach (see [`Self::pruned`]).
     pub(crate) fn with_pruned(
@@ -591,7 +614,8 @@ impl Module {
     /// Whether subroutine `name` is one the module does not carry because
     /// nothing it runs reaches it: a package's state module carries only the
     /// subroutines its processes and initializers reach, through any chain
-    /// of calls. A lowering that resolves a call to one of them has found a
+    /// of calls, and another module those and the subroutines it declares
+    /// outside classes reach (see `ast::Module::reached_code`). A lowering that resolves a call to one of them has found a
     /// call the analysis did not, which is an internal error, not a call
     /// to inline from elsewhere.
     pub fn pruned(&self, name: &str) -> bool {
