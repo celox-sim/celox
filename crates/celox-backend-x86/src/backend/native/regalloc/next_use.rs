@@ -12,7 +12,7 @@ use super::cfg::NormalizedCfg;
 mod anticipated;
 mod distance_map;
 use anticipated::AnticipatedSet;
-pub(super) use distance_map::DistanceMap;
+pub(super) use distance_map::{DistanceMap, SortedKeys};
 
 /// Lexicographic next-use distance.
 ///
