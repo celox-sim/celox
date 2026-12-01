@@ -586,6 +586,40 @@ fn rejects_initializer_fork<B: SimBackend>(
     assert!(error.contains("13.4.4"), "{error}");
 }
 
+const PACKAGE_INITIALIZER_FORK: &str = r#"
+package p;
+  bit clk;
+  int n;
+  class K;
+    function new(); fork forever begin @(posedge clk); n++; end join_none endfunction
+  endclass
+  K k = new;
+endpackage
+module Top;
+  initial begin
+    repeat (4) begin #5 p::clk = 1; #5 p::clk = 0; end
+    $display("n %0d", p::n);
+  end
+endmodule
+"#;
+
+#[test]
+fn package_initializer_fork_is_runtime_error_not_panic() {
+    for four_state in [false, true] {
+        rejects_initializer_fork(
+            Simulation::from_sv_sources(
+                vec![(
+                    PACKAGE_INITIALIZER_FORK,
+                    Path::new("package_initializer_fork.sv"),
+                )],
+                "Top",
+            )
+            .four_state(four_state)
+            .build_interpreter(),
+        );
+    }
+}
+
 #[test]
 fn initializers_fork_only_on_paths_they_take() {
     fn build<'a>(source: &'a str, name: &'a str) -> celox::SimulatorBuilder<'a, Simulation> {
