@@ -5,12 +5,15 @@ use super::*;
 impl ScopeElaboration<'_> {
     /// The subroutines and processes of the scope, with net and continuous
     /// assignment delays lowered, and the static locals they keep as signals of
-    /// the scope. Returns the inline randomizations they request.
+    /// the scope. Returns the inline randomizations they request. With
+    /// `only_classes`, the methods of those classes alone, without the
+    /// scope's subroutines and processes (see `Module::of_specializations`).
     pub(super) fn bodies(
         &mut self,
         syntax_tree: &AnalysisContext<'_>,
         session: &mut Session,
         array_initial_processes: Vec<InitialProcess>,
+        only_classes: Option<&HashSet<String>>,
     ) -> Result<Vec<classes::constraints::InlineRequest>, AnalyzerError> {
         self.locals = Vec::new();
         let mut local_counter = procedural::first_local(syntax_tree, session);
@@ -38,6 +41,43 @@ impl ScopeElaboration<'_> {
             self.initial_processes,
         ) = if self.imported.declarations_only {
             (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        } else if let Some(only_classes) = only_classes {
+            let subroutines = procedural::subroutines_of_classes(
+                syntax_tree,
+                session,
+                &self.const_env,
+                &self.packed_dimensions,
+                &self.parameter_values,
+                &mut body_state,
+                None,
+                &HashSet::default(),
+                procedural::ClassMethods::All,
+                Some(only_classes),
+            )?;
+            // The initializers of their static properties (8.9).
+            let (scope_processes, sites) = procedural::initial_processes_of_classes(
+                syntax_tree,
+                session,
+                &self.const_env,
+                &self.packed_dimensions,
+                &self.parameter_values,
+                &mut body_state,
+                Some(only_classes),
+            )?;
+            self.signals.extend(
+                sites
+                    .signals
+                    .into_iter()
+                    .map(|(name, r#type)| Signal::new(name, r#type)),
+            );
+            let mut initial_processes = array_initial_processes;
+            initial_processes.extend(scope_processes);
+            (
+                subroutines,
+                Vec::new(),
+                sites.edge_procedures,
+                initial_processes,
+            )
         } else {
             let subroutines = procedural::subroutines_from_scope(
                 syntax_tree,

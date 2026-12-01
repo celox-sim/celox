@@ -78,6 +78,15 @@ pub(in crate::ast) struct Registry {
     /// class templates made at once for the scopes that asked for them (see
     /// [`declare`]), until a full analysis of the package makes them.
     declared: HashMap<String, Arc<ScopeSymbols>>,
+    /// Of each package that declares class templates, its scope as its last
+    /// analysis bound its declarations, in which the specializations of its
+    /// templates lower their methods (see `Module::of_specializations`).
+    scopes: HashMap<String, Arc<crate::ast::module_elaboration::ScopeSnapshot>>,
+    /// Of each package that declares class templates and was analyzed
+    /// before any scope asked for a specialization, its state as the
+    /// analysis left it, which the specializations are linked with (see
+    /// `packages::link_specializations`).
+    own_states: HashMap<String, Arc<packages::PendingState>>,
 }
 
 /// What the analysis of a package that declares class templates made of its
@@ -276,6 +285,24 @@ impl Registry {
     }
     pub fn states(&self) -> &HashMap<String, Arc<crate::ir::Module>> {
         &self.states
+    }
+    /// Keep `snapshot`, the scope of package `name` with its declarations
+    /// bound (see [`Self::scopes`]).
+    /// Keep `state`, the state of package `name` as its analysis left it
+    /// (see [`Self::own_states`]).
+    pub(in crate::ast) fn keep_own_state(
+        &mut self,
+        name: &str,
+        state: Arc<packages::PendingState>,
+    ) {
+        self.own_states.insert(name.to_owned(), state);
+    }
+    pub(in crate::ast) fn keep_scope(
+        &mut self,
+        name: &str,
+        snapshot: crate::ast::module_elaboration::ScopeSnapshot,
+    ) {
+        self.scopes.insert(name.to_owned(), Arc::new(snapshot));
     }
 }
 
@@ -620,15 +647,39 @@ fn declarations_of(
 )> {
     let name =
         specializations::make_bound(tree, scope, &request.generic, request.arguments.clone())?;
+    let mut symbols = ScopeSymbols::default();
+    let made = declare_made(
+        tree,
+        scope,
+        owner,
+        facts,
+        facts.class_specializations.len(),
+        &mut symbols,
+    )?;
+    let names: Vec<String> = made.iter().map(|(name, _)| name.clone()).collect();
+    let declarations =
+        specializations::export_declarations_of(scope, &symbols.class_member_types, &names);
+    Ok((name, made, symbols, declarations))
+}
+
+/// The declarations of the specializations of the class templates of
+/// package `owner` that `scope` made after its first `seen`, added to
+/// `symbols`: their classes, member types, static properties and the
+/// signatures of their methods. Binding the signatures may make more, such
+/// as the specialization a formal's type names, until none is new.
+fn declare_made(
+    tree: &AnalysisContext<'_>,
+    scope: &mut Session,
+    owner: &str,
+    facts: &OwnerFacts,
+    mut seen: usize,
+    symbols: &mut ScopeSymbols,
+) -> Converted<Vec<(String, Arc<specializations::Specialization>)>> {
     // The specializations of the package's own classes: making one may
     // record a class of the scope that asked, as one of its arguments.
-    // Binding the signatures of their methods may make more, such as the
-    // specialization a formal's type names, until none is new.
     let own = format!("{owner}::");
     let mut made: Vec<(String, Arc<specializations::Specialization>)> = Vec::new();
-    let mut seen = facts.class_specializations.len();
-    let mut symbols = ScopeSymbols::default();
-    let mut directions = lifetimes::Directions::default();
+    let mut directions = (*symbols.subroutine_directions).clone();
     loop {
         let new: Vec<_> = scope.class_specializations
             [seen.min(scope.class_specializations.len())..]
@@ -687,10 +738,7 @@ fn declarations_of(
         made.extend(new);
     }
     symbols.subroutine_directions = Arc::new(directions);
-    let names: Vec<String> = made.iter().map(|(name, _)| name.clone()).collect();
-    let declarations =
-        specializations::export_declarations_of(scope, &symbols.class_member_types, &names);
-    Ok((name, made, symbols, declarations))
+    Ok(made)
 }
 
 fn build(session: &mut Session, name: &str, caller: &ScopeSymbols) -> Converted<()> {
@@ -700,22 +748,107 @@ fn build(session: &mut Session, name: &str, caller: &ScopeSymbols) -> Converted<
     if !session.foreign.active.insert(name.into()) {
         return Ok(());
     }
-    let result = build_inner(session, name, caller);
+    let result =
+        if session.declarations_only || session.foreign.owners[name].imports.declarations_only {
+            // The declarations of the specializations are made at once (see
+            // `declare`); their bodies come with the analysis that lowers them.
+            Ok(())
+        } else {
+            match build_from_facts(session, name, caller) {
+                Ok(true) => Ok(()),
+                Ok(false) => build_inner(session, name, caller),
+                Err(error) => Err(error),
+            }
+        };
     session.foreign.active.remove(name);
     result
 }
 
-/// Analyzes package `name` for the specializations requested of its class
-/// templates, in a session of its own that takes over the registry, the
-/// types and the call sites of `session` and gives them back.
-fn build_inner(session: &mut Session, name: &str, caller: &ScopeSymbols) -> Converted<()> {
+/// Make the specializations of package `name`'s class templates from its
+/// facts (see [`specialize_from_facts`]) and link its state with them
+/// (see `packages::link_specializations`). `false` if the package has no
+/// facts, scope or state to make them from, or its state does not link.
+fn build_from_facts(session: &mut Session, name: &str, caller: &ScopeSymbols) -> Converted<bool> {
+    let Some(own) = session.foreign.own_states.get(name).cloned() else {
+        return Ok(false);
+    };
+    let Some(made) = specialize_from_facts(session, name, caller)? else {
+        return Ok(false);
+    };
     let owner = session.foreign.owners[name].clone();
-    let requests = &session.foreign.requests[name];
+    let Specialized {
+        symbols,
+        declarations,
+        pending_state,
+        ..
+    } = made;
+    let registry = &mut session.foreign;
+    registry.declarations.extend(declarations);
+    let previous = registry.prepared.insert(name.into(), Arc::new(symbols));
+    // The state links with the specializations made, which a scope sees
+    // while the package's are not being made.
+    registry.active.remove(name);
+    let linked = match &pending_state {
+        Some(pending) => packages::link_specializations(
+            name,
+            &owner.tree,
+            owner.timescales.clone(),
+            &own,
+            pending,
+            &owner.imports,
+            session,
+        ),
+        None => Ok(Ok(None)),
+    };
+    session.foreign.active.insert(name.into());
+    let state = match linked? {
+        Ok(state) => state,
+        Err(link::Unlinkable(_)) => {
+            let registry = &mut session.foreign;
+            match previous {
+                Some(previous) => registry.prepared.insert(name.into(), previous),
+                None => registry.prepared.remove(name),
+            };
+            return Ok(false);
+        }
+    };
+    let registry = &mut session.foreign;
+    registry.complete.insert(name.into());
+    if let Some(state) = state {
+        registry.states.insert(name.into(), Arc::new(state));
+    }
+    registry.revision += 1;
+    Ok(true)
+}
+
+/// The specializations of package `name`'s class templates that `declare`
+/// made, with their methods lowered in the package's scope as its last
+/// analysis bound its declarations (see `Module::of_specializations`), in a
+/// session made from the package's facts. `None` without them.
+fn specialize_from_facts(
+    session: &mut Session,
+    name: &str,
+    caller: &ScopeSymbols,
+) -> Converted<Option<Specialized>> {
+    let registry = &session.foreign;
+    let (Some(snapshot), Some(facts), Some(signatures)) = (
+        registry.scopes.get(name).cloned(),
+        registry.facts.get(name).cloned(),
+        registry.declared.get(name).cloned(),
+    ) else {
+        return Ok(None);
+    };
+    let owner = registry.owners[name].clone();
+    let requests: Vec<_> = registry.requests[name]
+        .iter()
+        .map(|request| (request.generic.clone(), request.arguments.clone()))
+        .collect();
+    let mut signatures = (*signatures).clone();
     let mut scope = Session {
-        foreign_arguments: requests
-            .iter()
-            .map(|r| (r.generic.clone(), r.arguments.clone()))
-            .collect(),
+        classes: facts.classes.clone(),
+        class_declaration_scopes: facts.class_declaration_scopes.clone(),
+        class_scope_recordings: facts.class_scope_recordings,
+        class_specializations: facts.class_specializations.clone(),
         foreign: std::mem::take(&mut session.foreign),
         types: std::mem::take(&mut session.types),
         body_facts: std::mem::take(&mut session.body_facts),
@@ -725,14 +858,211 @@ fn build_inner(session: &mut Session, name: &str, caller: &ScopeSymbols) -> Conv
         next_call_site: session.next_call_site,
         ..Session::default()
     };
-    let result = specialize(&mut scope, &owner, name, caller);
+    let mut leaving = HashSet::default();
+    let mut analyzed = Vec::new();
+    let result = (|| -> Converted<Option<Specialized>> {
+        let context = AnalysisContext {
+            syntax_tree: &owner.tree,
+            parameter_overrides: Cow::Owned(HashMap::default()),
+            imported: Arc::default(),
+            functions: const_functions::ConstantFunctions::default(),
+            root_subroutines: false,
+            active_interfaces: Arc::default(),
+            package: Some(name.into()),
+            timescale: timescales::for_tree(owner.timescales.clone(), &owner.tree)?,
+            interface_instance: None,
+            instance_scope: None,
+            declared_values: false,
+            generate_scope: None,
+        };
+        // The specializations the bodies of the requested ones name, such as
+        // `Impl#(T)` in a method of `Db#(T)`, are made in their scopes, as the
+        // discovery of an analysis of the package makes them (IEEE 1800-2023
+        // 8.25), with their declarations.
+        let seen = scope.class_specializations.len();
+        {
+            let context =
+                owner_context(&owner, name, owner.imports.clone(), facts.functions.clone())?;
+            scope.foreign_arguments = requests;
+            specializations::collect(&context, &mut scope, snapshot.packed_dimensions());
+            scope.foreign_arguments.clear();
+            scope.foreign_names.clear();
+            if let Some(error) = scope.foreign_error.take() {
+                return Err(error);
+            }
+            declare_made(&context, &mut scope, name, &facts, seen, &mut signatures)?;
+            // A specialization that extends a class of a scope that asks for
+            // it may inherit members the package does not know of, which
+            // hide the names it qualifies with its own (8.25, 26.3): the
+            // package is analyzed again without its context for it (see
+            // `specialize`).
+            let open = match scope.foreign.open.get(name) {
+                Some(open) => open.clone(),
+                None => {
+                    let open =
+                        packages::self_qualified_names_are_plain(name, &context, |package| {
+                            owner.imports.package_scopes.contains(package)
+                        })?;
+                    scope.foreign.open.insert(name.into(), open.clone());
+                    open
+                }
+            };
+            match open {
+                Some(open) => leaving = leaving_classes(name, &signatures.classes, &open),
+                None => return Ok(None),
+            }
+        }
+        // Those take the full analysis of the package, asked by their own
+        // requests: a request of one that another only names is the
+        // package's as a whole.
+        if !leaving.is_empty() {
+            let requested: Vec<_> = scope.foreign.requests[name]
+                .iter()
+                .filter(|request| {
+                    request
+                        .name
+                        .as_ref()
+                        .is_some_and(|made| leaving.contains(made))
+                })
+                .collect();
+            if requested
+                .iter()
+                .filter_map(|request| request.name.as_ref())
+                .collect::<HashSet<_>>()
+                .len()
+                != leaving.len()
+            {
+                return Ok(None);
+            }
+            analyzed = requested
+                .into_iter()
+                .map(|request| (request.generic.clone(), request.arguments.clone()))
+                .collect();
+        }
+        let classes: HashSet<String> = signatures
+            .classes
+            .iter()
+            .map(|class| class.name.clone())
+            .filter(|class| !leaving.contains(class))
+            .collect();
+        let mut imports = specialization_imports(&mut scope, &owner, name, caller);
+        // The inline randomizations of the package's own code are lowered
+        // again over the classes the specializations add (IEEE 1800-2023
+        // 18.7): their arms cover the specializations derived from the
+        // classes they randomize.
+        if let Some(own) = scope.foreign.own_states.get(name).cloned() {
+            for request in &own.inline_randomizations {
+                if !imports
+                    .inline_randomizations
+                    .iter()
+                    .any(|known| known.key == request.key)
+                {
+                    imports.inline_randomizations.push(request.clone());
+                }
+            }
+        }
+        // The methods are lowered in the context the package's analysis
+        // lowered its own in: without the package's, with its own items
+        // imported by their qualified names, where a local hides them.
+        let context = match snapshot.qualified() {
+            Some(qualified) => {
+                imports.extend(qualified);
+                AnalysisContext {
+                    package: None,
+                    ..context
+                }
+            }
+            None => context,
+        };
+        specialize_with(
+            &mut scope,
+            name,
+            caller,
+            &context,
+            imports,
+            Some(HashSet::default()),
+            Some((&snapshot, &signatures, &classes)),
+            false,
+        )
+        .map(Some)
+    })();
+    session.foreign = std::mem::take(&mut scope.foreign);
+    session.types = std::mem::take(&mut scope.types);
+    session.body_facts = std::mem::take(&mut scope.body_facts);
+    session.published = std::mem::take(&mut scope.published);
+    session.next_call_site = scope.next_call_site;
+    let Some(mut made) = result? else {
+        return Ok(None);
+    };
+    if !leaving.is_empty() {
+        let full = analyze_for(session, name, caller, analyzed, true)?;
+        made.symbols.extend(&full.symbols);
+        made.declarations.extend(full.declarations);
+        if let Some(analyzed) = &full.pending_state {
+            made.pending_state = Some(Arc::new(packages::with_full_analysis(
+                made.pending_state.as_deref(),
+                analyzed,
+                &leaving,
+            )));
+        }
+    }
+    Ok(Some(made))
+}
+
+/// Analyzes package `name` for the specializations requested of its class
+/// templates, in a session of its own that takes over the registry, the
+/// types and the call sites of `session` and gives them back.
+fn build_inner(session: &mut Session, name: &str, caller: &ScopeSymbols) -> Converted<()> {
+    let arguments = session.foreign.requests[name]
+        .iter()
+        .map(|r| (r.generic.clone(), r.arguments.clone()))
+        .collect();
+    let mut symbols = analyze_for(session, name, caller, arguments, false)?;
+    let registry = &mut session.foreign;
+    registry.declarations.extend(symbols.declarations.drain());
+    registry
+        .prepared
+        .insert(name.into(), Arc::new(symbols.symbols));
+    registry.declared.remove(name);
+    registry.complete.insert(name.into());
+    if let Some(module) = symbols.state_module {
+        registry.states.insert(name.into(), Arc::new(module));
+    }
+    registry.revision += 1;
+    Ok(())
+}
+
+/// Analyze package `name` for the specializations `arguments` of its class
+/// templates (see [`specialize`]) and register the specializations and the
+/// names of the requests it made; with `pending`, keep its state module
+/// unpublished.
+fn analyze_for(
+    session: &mut Session,
+    name: &str,
+    caller: &ScopeSymbols,
+    arguments: Vec<(String, BoundArguments)>,
+    pending: bool,
+) -> Converted<Specialized> {
+    let owner = session.foreign.owners[name].clone();
+    let mut scope = Session {
+        foreign_arguments: arguments,
+        foreign: std::mem::take(&mut session.foreign),
+        types: std::mem::take(&mut session.types),
+        body_facts: std::mem::take(&mut session.body_facts),
+        published: std::mem::take(&mut session.published),
+        virtual_interfaces: session.virtual_interfaces.clone(),
+        virtual_interface_calls: session.virtual_interface_calls.clone(),
+        next_call_site: session.next_call_site,
+        ..Session::default()
+    };
+    let result = specialize(&mut scope, &owner, name, caller, pending);
     session.foreign = scope.foreign;
     session.types = scope.types;
     session.body_facts = std::mem::take(&mut scope.body_facts);
     session.published = std::mem::take(&mut scope.published);
     session.next_call_site = scope.next_call_site;
     session.virtual_interfaces = scope.virtual_interfaces.take();
-    let mut symbols = result?;
+    let symbols = result?;
     let table = &mut session.types;
     let registry = &mut session.foreign;
     for request in registry.requests.get_mut(name).unwrap() {
@@ -750,17 +1080,7 @@ fn build_inner(session: &mut Session, name: &str, caller: &ScopeSymbols) -> Conv
             .specializations
             .insert(class.clone(), specialization.clone());
     }
-    registry.declarations.extend(symbols.declarations.drain());
-    registry
-        .prepared
-        .insert(name.into(), Arc::new(symbols.symbols));
-    registry.declared.remove(name);
-    registry.complete.insert(name.into());
-    if let Some(module) = symbols.state_module {
-        registry.states.insert(name.into(), Arc::new(module));
-    }
-    registry.revision += 1;
-    Ok(())
+    Ok(symbols)
 }
 
 /// What analyzing a package for its specializations made.
@@ -768,6 +1088,9 @@ struct Specialized {
     symbols: ScopeSymbols,
     declarations: HashMap<String, Arc<DeclarationScope>>,
     state_module: Option<crate::ir::Module>,
+    /// Of specializations made from facts, their state, which the
+    /// package's is linked with (see `packages::link_specializations`).
+    pending_state: Option<Arc<packages::PendingState>>,
 }
 
 fn specialize(
@@ -775,6 +1098,7 @@ fn specialize(
     owner: &Owner,
     name: &str,
     caller: &ScopeSymbols,
+    pending: bool,
 ) -> Converted<Specialized> {
     let context = AnalysisContext {
         syntax_tree: &owner.tree,
@@ -792,6 +1116,34 @@ fn specialize(
         generate_scope: None,
     };
 
+    let imports = specialization_imports(session, owner, name, caller);
+    // The classes whose specializations may extend a class of the scopes
+    // that ask for them, when nothing else hides a name the package
+    // qualifies with its own.
+    let open = match session.foreign.open.get(name) {
+        Some(open) => open.clone(),
+        None => {
+            let open = packages::self_qualified_names_are_plain(name, &context, |package| {
+                owner.imports.package_scopes.contains(package)
+            })?;
+            session.foreign.open.insert(name.into(), open.clone());
+            open
+        }
+    };
+    specialize_with(
+        session, name, caller, &context, imports, open, None, pending,
+    )
+}
+
+/// What the specializations of package `name`'s class templates import:
+/// the package's imports, what `caller` hands over, and the interface
+/// instances and their subroutines that virtual interfaces reach.
+fn specialization_imports(
+    session: &mut Session,
+    owner: &Owner,
+    name: &str,
+    caller: &ScopeSymbols,
+) -> ScopeSymbols {
     let mut imports = owner.imports.clone();
     // Preserve the owner's existing bindings when caller metadata also
     // contains imported classes or routines from that package.
@@ -816,27 +1168,33 @@ fn specialize(
     // hierarchical names each instance resolves.
     let mut imports = Arc::new(imports);
     crate::ast::virtual_interface_calls::import_specializations(session, &mut imports);
-    let imports = Arc::unwrap_or_clone(imports);
-    // The classes whose specializations may extend a class of the scopes
-    // that ask for them, when nothing else hides a name the package
-    // qualifies with its own.
-    let open = match session.foreign.open.get(name) {
-        Some(open) => open.clone(),
-        None => {
-            let open = packages::self_qualified_names_are_plain(name, &context, |package| {
-                owner.imports.package_scopes.contains(package)
-            })?;
-            session.foreign.open.insert(name.into(), open.clone());
-            open
-        }
-    };
-    let mut package = packages::analyze_package_with_symbols(
+    Arc::unwrap_or_clone(imports)
+}
+
+/// [`specialize`] in `context` with `imports`, or with `scope` only the
+/// specializations it names in the package's scope it holds (see
+/// `Module::of_specializations`).
+#[allow(clippy::too_many_arguments)]
+fn specialize_with(
+    session: &mut Session,
+    name: &str,
+    caller: &ScopeSymbols,
+    context: &AnalysisContext<'_>,
+    imports: ScopeSymbols,
+    open: Option<HashSet<String>>,
+    scope: Option<packages::SpecializationScope<'_>>,
+    pending: bool,
+) -> Converted<Specialized> {
+    let context = context.clone();
+    let mut package = packages::analyze_package_or_specializations(
         name,
         &context,
         session,
         imports.clone(),
         HashMap::default(),
         None,
+        scope,
+        pending,
     )?;
     if !open.is_some_and(|open| inherits_within(name, &package.symbols.classes, &open)) {
         let context = AnalysisContext {
@@ -855,13 +1213,15 @@ fn specialize(
             .map(|property| property.variable.clone())
             .collect();
         let own_items = package.symbols.clone().without(&statics);
-        package = packages::analyze_package_with_symbols(
+        package = packages::analyze_package_or_specializations(
             name,
             &context,
             session,
             imports,
             HashMap::default(),
             Some(&own_items),
+            scope,
+            pending,
         )?;
     }
     if let Some(error) = session.foreign_error.take() {
@@ -877,6 +1237,7 @@ fn specialize(
         symbols,
         declarations,
         state_module: package.state_module,
+        pending_state: package.pending_state,
     })
 }
 
@@ -979,8 +1340,15 @@ fn with_caller_locals(symbols: &mut ScopeSymbols, caller: &ScopeSymbols, name: &
 /// its syntax tells: through the class it extends, and for an interface
 /// class through those it extends (IEEE 1800-2023 8.26.3).
 fn inherits_within(name: &str, classes: &[Arc<Class>], open: &HashSet<String>) -> bool {
+    leaving_classes(name, classes, open).is_empty()
+}
+
+/// Those of `classes` that specialize one of the classes `open` of package
+/// `name` and inherit from a class that is not the package's (see
+/// [`inherits_within`]).
+fn leaving_classes(name: &str, classes: &[Arc<Class>], open: &HashSet<String>) -> HashSet<String> {
     if open.is_empty() {
-        return true;
+        return HashSet::default();
     }
     let prefix = format!("{name}::");
     let by_name = classes
@@ -998,31 +1366,33 @@ fn inherits_within(name: &str, classes: &[Arc<Class>], open: &HashSet<String>) -
             })
         })
     };
-    let mut seen = HashSet::default();
-    let mut pending = classes
-        .iter()
-        .map(|class| &**class)
-        .filter(|class| specializes(class))
-        .collect::<Vec<_>>();
-    while let Some(class) = pending.pop() {
-        if !seen.insert(class.name.as_str()) {
-            continue;
-        }
-        let parents = class.base.iter().chain(
-            class
-                .is_interface
-                .then_some(&class.interfaces)
-                .into_iter()
-                .flatten(),
-        );
-        for parent in parents {
-            match by_name.get(parent.as_str()) {
-                Some(parent) if parent.name.starts_with(&prefix) => pending.push(parent),
-                _ => return false,
+    let mut leaving = HashSet::default();
+    for start in classes.iter().filter(|class| specializes(class)) {
+        let mut seen = HashSet::default();
+        let mut pending = vec![&**start];
+        'walk: while let Some(class) = pending.pop() {
+            if !seen.insert(class.name.as_str()) {
+                continue;
+            }
+            let parents = class.base.iter().chain(
+                class
+                    .is_interface
+                    .then_some(&class.interfaces)
+                    .into_iter()
+                    .flatten(),
+            );
+            for parent in parents {
+                match by_name.get(parent.as_str()) {
+                    Some(parent) if parent.name.starts_with(&prefix) => pending.push(parent),
+                    _ => {
+                        leaving.insert(start.name.clone());
+                        break 'walk;
+                    }
+                }
             }
         }
     }
-    true
+    leaving
 }
 
 /// The package scope `tree` is, by name, or [`packages::UNIT`] for a

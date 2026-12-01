@@ -334,36 +334,332 @@ impl Module {
                 scope.array_parameter_values(syntax_tree, session)?;
             scope.instances(syntax_tree, session)?;
             scope.functions(syntax_tree, session, packed_pattern_values)?;
+            // The specializations other scopes ask of the package's class
+            // templates lower their methods in its scope as it is here (see
+            // `Module::of_specializations`).
+            if scope.is_package
+                && session.foreign.owns(&scope.name)
+                && session.foreign_arguments.is_empty()
+                && !scope.imported.declarations_only
+            {
+                let snapshot = scope.snapshot(syntax_tree);
+                session.foreign.keep_scope(&scope.name, snapshot);
+            }
             let inline_randomizations =
-                scope.bodies(syntax_tree, session, array_initial_processes)?;
-            scope.rename_imported_calls();
-            scope.hoist_call_actuals();
-            // Before the bodies are checked, as they would be over the
-            // classes the dispatchers reach.
-            scope.complete_dispatchers(syntax_tree, session);
-            // What checks the calls and the bodies of the subroutines of
-            // covergroups reports in the terms of the covergroups.
-            scope.validate_bodies(session).map_err(|error| {
-                crate::ast::covergroups::in_covergroup_terms(error, &session.covergroup_names)
-            })?;
-            scope.reject_package_samplers()?;
-            scope.reject_procedural_net_assignments()?;
-            let assignments = scope.assignments();
-            let symbols = scope.symbols(syntax_tree, session, inline_randomizations);
-            scope.drop_unreached_covergroup_subroutines();
-            let imported_parameters = scope.lower_imported()?;
-            scope.prune_symbolic_functions(syntax_tree);
-            Ok(scope.finish(
-                syntax_tree,
-                session,
-                assignments,
-                symbols,
-                imported_parameters,
-            ))
+                scope.bodies(syntax_tree, session, array_initial_processes, None)?;
+            scope.after_bodies(syntax_tree, session, inline_randomizations)
         })(session);
         generate::restore(session, previous);
         session.covergroup_scope = covergroup_scope;
         module
+    }
+
+    /// The module of the specializations `classes` of the class templates
+    /// of the package whose scope `snapshot` holds, as its analysis would
+    /// lower them with the requests for them (IEEE 1800-2023 8.25): their
+    /// methods, with the statics they keep and the initializers of those, in
+    /// the package's scope with `imported` and the signatures
+    /// `signatures` of their methods, which `classes::foreign::declare`
+    /// made. The scope's own subroutines and processes are left out.
+    pub(in crate::ast) fn of_specializations(
+        syntax_tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        snapshot: &ScopeSnapshot,
+        imported: Arc<scope::ScopeSymbols>,
+        signatures: &scope::ScopeSymbols,
+        classes: &HashSet<String>,
+    ) -> Result<Self, AnalyzerError> {
+        let symbols = Self::with_specializations(syntax_tree, session, &imported)?;
+        let imported = Self::with_interface_specializations(session, Arc::new(symbols));
+        let no_overrides = HashMap::default();
+        let specialization = syntax_tree
+            .child(syntax_tree.syntax_tree, &no_overrides)
+            .importing(imported.clone());
+        let parameterized = specialization.with_functions(snapshot.context_functions.clone());
+        let syntax_tree = &parameterized;
+        let previous = generate::memoize(syntax_tree, session);
+        let covergroup_scope = session.covergroup_scope.clone();
+        let no_interfaces = ModuleInterfaces::default();
+        let interfaces = InterfaceLookup {
+            local: &no_interfaces,
+            extra: &no_interfaces,
+        };
+        // The methods are lowered with the specializations made.
+        session.class_specializations_frozen = true;
+        let module = (|session: &mut Session| -> Result<Self, AnalyzerError> {
+            let mut scope = snapshot.scope(&imported, &interfaces, &no_overrides);
+            scope
+                .subroutine_params
+                .extend(signatures.subroutine_params.clone());
+            scope
+                .subroutine_shapes
+                .extend(signatures.subroutine_shapes.clone());
+            scope
+                .packed_dimensions
+                .function_return_types
+                .extend(signatures.function_return_types.clone());
+            // What the scope binds of the symbols it imports, as its
+            // declarations would with these imports: the signatures of the
+            // methods of the classes the requesters hand over among them.
+            for (name, params) in &imported.subroutine_params {
+                scope
+                    .subroutine_params
+                    .entry(name.clone())
+                    .or_insert_with(|| params.clone());
+            }
+            for (name, shapes) in &imported.subroutine_shapes {
+                scope
+                    .subroutine_shapes
+                    .entry(name.clone())
+                    .or_insert_with(|| shapes.clone());
+            }
+            for directions in [
+                &mut scope.subroutine_directions,
+                &mut scope.signature_directions,
+            ] {
+                let directions = Arc::make_mut(directions);
+                for (name, imported) in imported.subroutine_directions.iter() {
+                    directions
+                        .entry(name.clone())
+                        .or_insert_with(|| imported.clone());
+                }
+                for subroutine in &imported.subroutines {
+                    directions
+                        .entry(subroutine.name.clone())
+                        .or_insert_with(|| {
+                            subroutine
+                                .params
+                                .iter()
+                                .map(|param| param.direction)
+                                .collect()
+                        });
+                }
+            }
+            for (name, metadata) in &imported.function_return_types {
+                scope
+                    .packed_dimensions
+                    .function_return_types
+                    .entry(name.clone())
+                    .or_insert_with(|| metadata.clone());
+            }
+            for (name, binding) in &imported.constant_types {
+                scope
+                    .packed_dimensions
+                    .constant_types
+                    .entry(name.clone())
+                    .or_insert_with(|| binding.clone());
+            }
+            // The static properties of the specializations are variables of
+            // the package (IEEE 1800-2023 8.9).
+            let known: HashSet<String> = scope
+                .signals
+                .iter()
+                .map(|signal| signal.name.clone())
+                .collect();
+            let own = scope.name.clone();
+            scope.signals.extend(
+                signatures
+                    .state_signals
+                    .iter()
+                    .filter(|signal| !known.contains(&signal.name))
+                    .map(|signal| {
+                        let mut signal = signal.clone();
+                        if signal
+                            .package_variable
+                            .as_ref()
+                            .is_some_and(|(package, _)| *package == own)
+                        {
+                            signal.package_variable = None;
+                        }
+                        signal
+                    }),
+            );
+            for directions in [
+                &mut scope.subroutine_directions,
+                &mut scope.signature_directions,
+            ] {
+                Arc::make_mut(directions).extend(
+                    signatures
+                        .subroutine_directions
+                        .iter()
+                        .map(|(name, directions)| (name.clone(), directions.clone())),
+                );
+            }
+            let inline_randomizations =
+                scope.bodies(syntax_tree, session, Vec::new(), Some(classes))?;
+            scope.after_bodies(syntax_tree, session, inline_randomizations)
+        })(session);
+        generate::restore(session, previous);
+        session.covergroup_scope = covergroup_scope;
+        module
+    }
+}
+
+/// What the analysis of a package that declares class templates knew of its
+/// scope once its declarations were bound, before its bodies, in which the
+/// specializations other scopes ask of its templates lower their methods
+/// (see [`Module::of_specializations`]).
+#[derive(Clone)]
+pub(in crate::ast) struct ScopeSnapshot {
+    name: String,
+    export_symbols: bool,
+    /// The imports of the analysis that named the package's own items by
+    /// their qualified names, without the context of the package, where a
+    /// local hides them (see `packages::analyze_package`): the package's own
+    /// items among them. `None` in the package's context.
+    qualified: Option<Arc<scope::ScopeSymbols>>,
+    context_functions: const_functions::ConstantFunctions,
+    type_aliases: SharedAliases,
+    parameters: Vec<Parameter>,
+    const_env: SharedEnv,
+    enum_constants: EnumMemberConstants,
+    declaration_subroutines: Vec<crate::ir::Subroutine>,
+    array_parameters: Vec<array_parameters::ArrayParameter>,
+    ports: Vec<Port>,
+    signals: Vec<Signal>,
+    packed_dimensions: PackedDimensions,
+    subroutine_params: HashMap<String, Vec<String>>,
+    subroutine_shapes: HashMap<String, Arc<Vec<VariableDimensions>>>,
+    subroutine_directions: Arc<lifetimes::Directions>,
+    signature_directions: Arc<lifetimes::Directions>,
+    dpi_items: Vec<generate::Item>,
+    dpi_imports: Vec<crate::ir::DpiImport>,
+    instances: Vec<Instance>,
+    parameter_values: HashMap<String, Expr>,
+    functions: HashMap<String, Function>,
+}
+
+impl std::fmt::Debug for ScopeSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScopeSnapshot")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ScopeSnapshot {
+    /// See [`Self::qualified`].
+    pub(in crate::ast) fn qualified(&self) -> Option<&Arc<scope::ScopeSymbols>> {
+        self.qualified.as_ref()
+    }
+
+    /// The dimensions and tables of the scope's declarations.
+    pub(in crate::ast) fn packed_dimensions(&self) -> &PackedDimensions {
+        &self.packed_dimensions
+    }
+
+    /// The scope it holds, in a pass with `imported`, before its bodies.
+    fn scope<'a>(
+        &self,
+        imported: &'a scope::ScopeSymbols,
+        interfaces: &'a InterfaceLookup<'a>,
+        no_overrides: &'a HashMap<String, ConstExpr>,
+    ) -> ScopeElaboration<'a> {
+        ScopeElaboration {
+            name: self.name.clone(),
+            program: false,
+            is_package: true,
+            export_symbols: self.export_symbols,
+            override_module_name: "",
+            parameter_overrides: no_overrides,
+            applicable_parameter_overrides: no_overrides,
+            interfaces,
+            imported,
+            header_ports: None,
+            type_aliases: self.type_aliases.clone(),
+            parameters: self.parameters.clone(),
+            const_env: self.const_env.clone(),
+            enum_constants: self.enum_constants.clone(),
+            declaration_subroutines: self.declaration_subroutines.clone(),
+            array_parameters: self.array_parameters.clone(),
+            ports: self.ports.clone(),
+            signals: self.signals.clone(),
+            packed_dimensions: self.packed_dimensions.clone(),
+            subroutine_params: self.subroutine_params.clone(),
+            subroutine_shapes: self.subroutine_shapes.clone(),
+            subroutine_directions: self.subroutine_directions.clone(),
+            signature_directions: self.signature_directions.clone(),
+            dpi_items: self.dpi_items.clone(),
+            dpi_imports: self.dpi_imports.clone(),
+            instances: self.instances.clone(),
+            parameter_values: self.parameter_values.clone(),
+            functions: self.functions.clone(),
+            locals: Vec::new(),
+            imported_locals: Vec::new(),
+            imported_subroutines: Vec::new(),
+            subroutines: Vec::new(),
+            comb_processes: Vec::new(),
+            ff_processes: Vec::new(),
+            initial_processes: Vec::new(),
+            assertion_callees: Vec::new(),
+        }
+    }
+}
+
+impl ScopeElaboration<'_> {
+    /// What the scope holds once its declarations are bound (see
+    /// [`ScopeSnapshot`]); `syntax_tree` is the context its bodies bind in.
+    fn snapshot(&self, syntax_tree: &AnalysisContext<'_>) -> ScopeSnapshot {
+        ScopeSnapshot {
+            name: self.name.clone(),
+            export_symbols: self.export_symbols,
+            qualified: syntax_tree
+                .package
+                .is_none()
+                .then(|| Arc::new(self.imported.clone())),
+            context_functions: syntax_tree.functions.clone(),
+            type_aliases: self.type_aliases.clone(),
+            parameters: self.parameters.clone(),
+            const_env: self.const_env.clone(),
+            enum_constants: self.enum_constants.clone(),
+            declaration_subroutines: self.declaration_subroutines.clone(),
+            array_parameters: self.array_parameters.clone(),
+            ports: self.ports.clone(),
+            signals: self.signals.clone(),
+            packed_dimensions: self.packed_dimensions.clone(),
+            subroutine_params: self.subroutine_params.clone(),
+            subroutine_shapes: self.subroutine_shapes.clone(),
+            subroutine_directions: self.subroutine_directions.clone(),
+            signature_directions: self.signature_directions.clone(),
+            dpi_items: self.dpi_items.clone(),
+            dpi_imports: self.dpi_imports.clone(),
+            instances: self.instances.clone(),
+            parameter_values: self.parameter_values.clone(),
+            functions: self.functions.clone(),
+        }
+    }
+
+    /// The phases after [`Self::bodies`], which return the module.
+    fn after_bodies(
+        mut self,
+        syntax_tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        inline_randomizations: Vec<classes::constraints::InlineRequest>,
+    ) -> Result<Module, AnalyzerError> {
+        self.rename_imported_calls();
+        self.hoist_call_actuals();
+        // Before the bodies are checked, as they would be over the
+        // classes the dispatchers reach.
+        self.complete_dispatchers(syntax_tree, session);
+        // What checks the calls and the bodies of the subroutines of
+        // covergroups reports in the terms of the covergroups.
+        self.validate_bodies(session).map_err(|error| {
+            crate::ast::covergroups::in_covergroup_terms(error, &session.covergroup_names)
+        })?;
+        self.reject_package_samplers()?;
+        self.reject_procedural_net_assignments()?;
+        let assignments = self.assignments();
+        let symbols = self.symbols(syntax_tree, session, inline_randomizations);
+        self.drop_unreached_covergroup_subroutines();
+        let imported_parameters = self.lower_imported()?;
+        self.prune_symbolic_functions(syntax_tree);
+        Ok(self.finish(
+            syntax_tree,
+            session,
+            assignments,
+            symbols,
+            imported_parameters,
+        ))
     }
 }
 

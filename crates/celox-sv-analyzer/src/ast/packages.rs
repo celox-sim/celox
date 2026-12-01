@@ -338,19 +338,23 @@ pub(super) struct Package {
     /// made, which is published once the full specializations are made:
     /// linked with what the scopes that asked for specializations hand over
     /// (see [`Module::link_package`]), or as it is.
-    pending_state: Option<Arc<PendingState>>,
+    pub(super) pending_state: Option<Arc<PendingState>>,
 }
 
 /// See [`Package::pending_state`].
 #[derive(Clone, Debug)]
-struct PendingState {
+pub(super) struct PendingState {
     /// The module of its state, if it has variables.
     module: Option<Module>,
+    /// Of a package without variables whose class templates other scopes
+    /// specialize, the module of its scope, which the state the
+    /// specializations give it is linked from (see `link_specializations`).
+    scope: Option<Module>,
     /// The classes of the package, laid out.
     classes: Vec<classes::Class>,
     /// The inline randomizations the analysis lowered, its own and those
     /// other scopes asked for (see `randomization::inline_subroutines`).
-    inline_randomizations: Vec<classes::constraints::InlineRequest>,
+    pub(super) inline_randomizations: Vec<classes::constraints::InlineRequest>,
     /// Whether the analysis was the second one of a package that names
     /// its own items with their qualified names where a local hides them
     /// (see `analyze_package`).
@@ -367,6 +371,120 @@ impl Package {
         }
         Ok(self)
     }
+}
+
+/// The state of package `name`, whose syntax is `tree`, as the analysis of
+/// the package left it, `own`, with what the specializations of its class
+/// templates add, `specialized` (see `Module::of_specializations`): their
+/// statics, static initializers and methods, linked with what the package
+/// imports, `imported`, and the specializations made (see
+/// [`Module::link_package`]).
+pub(super) fn link_specializations(
+    name: &str,
+    tree: &SyntaxTree,
+    timescales: Arc<timescales::Timescales>,
+    own: &PendingState,
+    specialized: &PendingState,
+    imported: &ScopeSymbols,
+    session: &mut Session,
+) -> Result<Result<Option<crate::ir::Module>, link::Unlinkable>, AnalyzerError> {
+    // A package without variables has a state only with the statics of its
+    // specializations, which its scope's code then names.
+    let mut module = match (&own.module, &specialized.module) {
+        (Some(own), Some(specialized)) => {
+            let mut module = own.clone();
+            module.merge_specializations(specialized);
+            module
+        }
+        (Some(module), None) => module.clone(),
+        (None, Some(specialized)) => match &own.scope {
+            Some(scope) => {
+                let mut module = scope.clone();
+                module.merge_specializations(specialized);
+                module
+            }
+            None => specialized.clone(),
+        },
+        (None, None) => return Ok(Ok(None)),
+    };
+    let context = package_context(tree);
+    let timed = AnalysisContext {
+        timescale: timescales::for_tree(timescales, &context)?,
+        ..context.clone()
+    };
+    let tree = &timed.in_package(name);
+    let view = Module::with_specializations(tree, session, imported)?;
+    let view = Module::with_interface_specializations(session, Arc::new(view));
+    let mut classes = own.classes.clone();
+    for class in &specialized.classes {
+        if !classes.iter().any(|known| known.name == class.name) {
+            classes.push(class.clone());
+        }
+    }
+    let mut inline_randomizations = own.inline_randomizations.clone();
+    inline_randomizations.extend(specialized.inline_randomizations.iter().cloned());
+    if let Err(unlinkable) =
+        module.link_package(tree, session, &classes, &inline_randomizations, &view)
+    {
+        return Ok(Err(unlinkable));
+    }
+    Ok(Ok(Some(publish_state(module, session)?)))
+}
+
+/// `made`, the state of specializations made from facts, with what the full
+/// analysis of the package for the specializations `leaving` adds,
+/// `analyzed` (see `classes::foreign::specialize_from_facts`): the methods,
+/// statics and initializers of those alone.
+pub(super) fn with_full_analysis(
+    made: Option<&PendingState>,
+    analyzed: &PendingState,
+    leaving: &HashSet<String>,
+) -> PendingState {
+    let statics: HashSet<String> = analyzed
+        .classes
+        .iter()
+        .filter(|class| leaving.contains(&class.name))
+        .flat_map(|class| class.statics.iter())
+        .filter(|property| leaving.contains(&property.owner))
+        .map(|property| property.variable.clone())
+        .collect();
+    let part = analyzed
+        .module
+        .as_ref()
+        .or(analyzed.scope.as_ref())
+        .map(|module| {
+            let mut module = module.clone();
+            module.keep_only_classes(leaving, &statics);
+            module
+        });
+    let mut combined = made.cloned().unwrap_or(PendingState {
+        module: None,
+        scope: None,
+        classes: Vec::new(),
+        inline_randomizations: Vec::new(),
+        second: false,
+    });
+    combined.module = match (combined.module.take(), part) {
+        (Some(mut module), Some(part)) => {
+            module.merge_specializations(&part);
+            Some(module)
+        }
+        (module, part) => module.or(part),
+    };
+    for class in analyzed
+        .classes
+        .iter()
+        .filter(|class| leaving.contains(&class.name))
+    {
+        if !combined
+            .classes
+            .iter()
+            .any(|known| known.name == class.name)
+        {
+            combined.classes.push(class.clone());
+        }
+    }
+    combined
 }
 
 /// The IR of the module of a package's state, with only the subroutines
@@ -1037,6 +1155,14 @@ impl Packages {
                 ..package
             };
             let keep = !before && !session.foreign.has_requests();
+            // The state of a package whose class templates other scopes
+            // specialize is linked with the specializations once they are
+            // made (see `link_specializations`).
+            if session.foreign.owns(name)
+                && let Some(pending) = &package.pending_state
+            {
+                session.foreign.keep_own_state(name, pending.clone());
+            }
             // A package analyzed before any request is analyzed with what
             // the scopes hand over already.
             let package = Arc::new(if keep {
@@ -1588,9 +1714,39 @@ pub(super) fn analyze_package_with_symbols(
     name: &str,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
+    imported: ScopeSymbols,
+    exports: HashMap<String, String>,
+    own_items: Option<&ScopeSymbols>,
+) -> Result<Package, AnalyzerError> {
+    analyze_package_or_specializations(
+        name, tree, session, imported, exports, own_items, None, false,
+    )
+}
+
+/// The scope [`analyze_package_or_specializations`] lowers the methods of
+/// the specializations in: the package's scope as its analysis bound its
+/// declarations, the signatures of the methods, and the specializations.
+pub(super) type SpecializationScope<'a> = (
+    &'a module_elaboration::ScopeSnapshot,
+    &'a ScopeSymbols,
+    &'a HashSet<String>,
+);
+
+/// [`analyze_package_with_symbols`], or with `specializations` the analysis
+/// of package `name` for those of its class templates' specializations
+/// alone: their methods, statics and static initializers in the package's
+/// scope (see `Module::of_specializations`). With them, or with `pending`,
+/// the state module is kept unpublished.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn analyze_package_or_specializations(
+    name: &str,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
     mut imported: ScopeSymbols,
     exports: HashMap<String, String>,
     own_items: Option<&ScopeSymbols>,
+    specializations: Option<SpecializationScope<'_>>,
+    pending: bool,
 ) -> Result<Package, AnalyzerError> {
     #[cfg(test)]
     SCOPE_ANALYSES.with(|count| count.set(count.get() + 1));
@@ -1620,20 +1776,32 @@ pub(super) fn analyze_package_with_symbols(
     // The variables the package declares itself, and the static properties
     // of its classes below: each is a net unless it gets a signal.
     let mut declared = variables.clone();
-    let mut module = Module::from_scope_with_parameter_overrides(
-        tree,
-        session,
-        "",
-        &HashMap::default(),
-        &InterfaceLookup {
-            local: &ModuleInterfaces::default(),
-            extra: &ModuleInterfaces::default(),
-        },
-        Arc::new(imported),
-    )?;
+    let mut module = match specializations {
+        Some((snapshot, signatures, classes)) => Module::of_specializations(
+            tree,
+            session,
+            snapshot,
+            Arc::new(imported),
+            signatures,
+            classes,
+        )?,
+        None => Module::from_scope_with_parameter_overrides(
+            tree,
+            session,
+            "",
+            &HashMap::default(),
+            &InterfaceLookup {
+                local: &ModuleInterfaces::default(),
+                extra: &ModuleInterfaces::default(),
+            },
+            Arc::new(imported),
+        )?,
+    };
     // What the analysis made of the package's classes, which the
     // specializations of its class templates are made from.
-    if let Some(symbols) = &module.symbols {
+    if specializations.is_none()
+        && let Some(symbols) = &module.symbols
+    {
         classes::foreign::record_facts(session, name, symbols);
     }
     // The static locals of its subroutines are variables of the package.
@@ -1701,9 +1869,17 @@ pub(super) fn analyze_package_with_symbols(
     // The analysis of the packages publishes the state once the full
     // specializations are made (see `Package::pending_state`).
     let mut pending_state = None;
-    let state_module = if session.foreign_batch {
+    let state_module = if session.foreign_batch || specializations.is_some() || pending {
+        let (module, scope) = if !variables.is_empty() {
+            (Some(module), None)
+        } else if session.foreign.owns(name) && specializations.is_none() {
+            (None, Some(module))
+        } else {
+            (None, None)
+        };
         pending_state = Some(Arc::new(PendingState {
-            module: (!variables.is_empty()).then_some(module),
+            module,
+            scope,
             classes: symbols
                 .classes
                 .iter()
@@ -1936,10 +2112,11 @@ mod tests {
 
     #[test]
     fn foreign_specializations_lower_only_the_classes_they_change() {
-        // A package analyzed again for a specialization that another scope
-        // asks for takes over the methods its last analysis lowered, but
-        // for the new classes and those they extend, whose dispatchers are
-        // over one class more (IEEE 1800-2023 8.20, 8.25).
+        // A specialization that another scope asks for lowers its own
+        // methods in the package's scope, not the package again: the
+        // package's classes are lowered once, by its analysis, and the
+        // dispatchers over one class more are linked into its state
+        // (IEEE 1800-2023 8.20, 8.25; see `Module::of_specializations`).
         use crate::ast::procedural::{CLASS_LOWERINGS, LOWER_EVERY_CLASS};
         let source = |classes: usize| {
             let others = (0..classes)
@@ -1971,20 +2148,20 @@ mod tests {
             ir.expect("the source analyzes");
             CLASS_LOWERINGS.with(|count| count.get())
         };
-        // Each class of the package once, and the classes the module's
-        // specialization changes once more, however many others there are.
+        // Each class of the package once, however many others there are,
+        // also when every class is lowered rather than taken over.
         assert_eq!(lowerings(12, false) - lowerings(2, false), 10);
-        assert!(lowerings(12, true) - lowerings(2, true) > 10);
+        assert_eq!(lowerings(12, true) - lowerings(2, true), 10);
     }
 
     #[test]
-    fn classes_taken_over_keep_their_covergroup_constructors() {
-        // A class with an embedded covergroup that the analysis of the
-        // package for a specialization takes over, rather than lowers
-        // again, still brings the subroutine that constructs the covergroup
-        // to the module that constructs the class: the module is known to
-        // construct a covergroup, which `$get_coverage` depends on (IEEE
-        // 1800-2023 19.4, 19.11).
+    fn classes_of_specialized_packages_keep_their_covergroup_constructors() {
+        // A class with an embedded covergroup of a package whose class
+        // template another scope specializes, which the specialization does
+        // not lower again, still brings the subroutine that constructs the
+        // covergroup to the module that constructs the class: the module is
+        // known to construct a covergroup, which `$get_coverage` depends on
+        // (IEEE 1800-2023 19.4, 19.11).
         use crate::ast::procedural::{CLASS_LOWERINGS, LOWER_EVERY_CLASS};
         let source = |embedded: bool| {
             let class = if embedded {
@@ -2020,12 +2197,12 @@ mod tests {
             let ir = ir.expect("the source analyzes");
             (CLASS_LOWERINGS.with(|count| count.get()), ir)
         };
-        // `K` is lowered once and taken over by the analysis of the package
-        // for `P#(bit)`; lowering every class lowers it there again.
+        // `K` is lowered once, by the analysis of the package; `P#(bit)`
+        // lowers its own methods alone.
         let (taken, ir) = analyzed(true, false);
         let (every, lowered) = analyzed(true, true);
         assert_eq!(taken - analyzed(false, false).0, 1);
-        assert!(every - analyzed(false, true).0 > 1);
+        assert_eq!(every - analyzed(false, true).0, 1);
         let constructors = |ir: &crate::Ir| {
             let top = ir
                 .modules()

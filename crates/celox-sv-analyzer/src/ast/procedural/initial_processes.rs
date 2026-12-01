@@ -52,6 +52,29 @@ pub(in crate::ast) fn initial_processes_from_scope(
     parameter_literals: &HashMap<String, Expr>,
     state: &mut BodyState<'_>,
 ) -> Result<(Vec<InitialProcess>, covergroup_sites::SiteParts), AnalyzerError> {
+    initial_processes_of_classes(
+        tree,
+        session,
+        const_env,
+        packed_dimensions,
+        parameter_literals,
+        state,
+        None,
+    )
+}
+
+/// [`initial_processes_from_scope`], with `only_classes` the initializers
+/// of the static properties of those classes alone (see
+/// `Module::of_specializations`).
+pub(in crate::ast) fn initial_processes_of_classes(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    const_env: &ConstEnv,
+    packed_dimensions: &PackedDimensions,
+    parameter_literals: &HashMap<String, Expr>,
+    state: &mut BodyState<'_>,
+    only_classes: Option<&HashSet<String>>,
+) -> Result<(Vec<InitialProcess>, covergroup_sites::SiteParts), AnalyzerError> {
     let type_aliases = packed_dimensions.type_aliases.clone();
     // The declarations that sample the covergroup instance they construct
     // (see `covergroup_sites`), and their hidden variables.
@@ -65,7 +88,12 @@ pub(in crate::ast) fn initial_processes_from_scope(
     // So do the initializers of variable output ports (23.2.2.2), which
     // `ports_from_scope` allows on no other port but an input's default.
     let mut direction = None;
-    for native in port_owners::scope(None, tree)? {
+    let ports = if only_classes.is_some() {
+        Vec::new()
+    } else {
+        port_owners::scope(None, tree)?
+    };
+    for native in ports {
         direction = native.direction.or(direction);
         let (Some(value), Some(celox_sv_syntax::Direction::Output)) = (native.default, direction)
         else {
@@ -101,7 +129,9 @@ pub(in crate::ast) fn initial_processes_from_scope(
         }
         let tree = &item.enter(tree);
         let mut assignments = Vec::new();
-        if let celox_sv_syntax::BodyItemKind::Data(id) = tree.declarations().body_item(item.id).kind
+        if only_classes.is_none()
+            && let celox_sv_syntax::BodyItemKind::Data(id) =
+                tree.declarations().body_item(item.id).kind
         {
             let declaration = match tree.declarations().data_declaration(id) {
                 celox_sv_syntax::DataDeclaration::Variables(value)
@@ -122,6 +152,9 @@ pub(in crate::ast) fn initial_processes_from_scope(
         // Static class properties are initialized like variables, in the
         // scope of the class that declares them (IEEE 1800-2023 8.9, 8.25).
         for property in classes::item_statics(item.id, tree, session, &item.env, &type_aliases) {
+            if only_classes.is_some_and(|only| !only.contains(&property.owner)) {
+                continue;
+            }
             if let Some(value) = property.initializer {
                 assignments.push((property.variable, Some(value), Some(property.owner)));
             } else if events::is_event(&property.r#type) {
