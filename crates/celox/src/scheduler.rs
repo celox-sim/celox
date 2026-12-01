@@ -887,7 +887,12 @@ struct Generator<'a> {
     /// See [`Plan::settle_reads`].
     settle_reads: Option<&'a HashSet<AbsoluteAddr>>,
     incremental: Option<&'a Incremental>,
-    partitioned_glue: Option<(&'a LaidOutProgram, HashSet<celox_sir::BlockId>)>,
+    /// With a partitioned settle, the marker of the generated stores and the
+    /// blocks holding them of the unit being built.
+    partitioned_glue: Option<(
+        Option<crate::settle::GlueMarker<'a>>,
+        HashSet<celox_sir::BlockId>,
+    )>,
     shared: HashMap<AbsoluteAddr, AbsoluteAddr>,
     /// A settle boundary must check for a captured finish even when clean.
     settle_can_finish: bool,
@@ -929,6 +934,10 @@ struct Generator<'a> {
     /// observed inline. `None` while emitting a unit of its own, whose waits
     /// are observed inline.
     wait_bodies: Option<HashMap<(usize, bool), Option<u32>>>,
+    /// The callee of the scans of the slot's wait list, by that list and
+    /// whether the settle ran ([`Self::check_slot_waits`]): the kernel runs
+    /// that are callees each scan every wait after a host request.
+    scans: HashMap<(usize, usize, bool), u32>,
 }
 
 /// A generated scheduler unit and what names its parts.
@@ -966,6 +975,8 @@ pub(crate) use test_support::*;
 mod active_commit_compiled_tests;
 #[cfg(test)]
 mod finish_phase_tests;
+#[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+mod kernel_run_tests;
 #[cfg(test)]
 mod orphan_clock_tests;
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]

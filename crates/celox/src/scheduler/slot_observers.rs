@@ -422,6 +422,65 @@ mod tests {
         assert!(after.compiled_slots > before.compiled_slots);
     }
 
+    /// The writes of a replay callee mark the partitions of a partitioned
+    /// settle that read them, as an inline replay's do: a combinational
+    /// reader of an observer-written signal settles.
+    #[test]
+    fn a_replay_callee_marks_the_settle_partitions_it_writes() {
+        // Enough waits on `a` that the replay of its writes is a callee.
+        let waits = 1100;
+        let mut source = String::from(
+            "`timescale 1ns/1ns\nmodule Top;\n  bit clk = 0;\n  always #1 clk = ~clk;\n  logic [31:0] a = 0;\n  wire [31:0] b = a * 32'd3 + 32'd1;\n  int wakes = 0;\n",
+        );
+        for index in 0..waits {
+            source += &format!(
+                "  int seen{index} = 0;\n  initial forever begin @(a); seen{index} = a + {index}; wakes++; end\n"
+            );
+        }
+        // Other cones of the settle, which its partitions keep apart.
+        for index in 0..16 {
+            source += &format!(
+                "  logic [31:0] r{index} = {index};\n  wire [31:0] c{index} = (r{index} ^ (r{index} >> 3)) * 32'd5 + 32'd{index};\n  always @(posedge clk) r{index} <= c{index};\n"
+            );
+        }
+        source += "  logic [31:0] last = 0;\n  always @(posedge clk) last <= b;\nendmodule\n";
+        let run = |mode| {
+            let mut sim = Simulation::from_sv_sources(
+                vec![(
+                    source.as_str(),
+                    std::path::Path::new("replay-partitions.sv"),
+                )],
+                "Top",
+            )
+            .scheduler_mode(mode)
+            .enable_pass(crate::SirPass::PartitionedSettle)
+            .settle_partition(crate::SettlePartition::Always)
+            .settle_check(true)
+            .build_native()
+            .unwrap();
+            let (clk, a) = (sim.signal("clk"), sim.signal("a"));
+            sim.observe_slots(
+                Box::new(WriteAtEdges {
+                    clk,
+                    a,
+                    last: false,
+                    value: 0,
+                    writes: Arc::new(Mutex::new(0)),
+                }),
+                &[clk],
+            );
+            sim.run_until(40).unwrap();
+            let (b, last) = (sim.signal("b"), sim.signal("last"));
+            (sim.get(a), sim.get(b), sim.get(last))
+        };
+        let reference = run(SchedulerMode::Reference);
+        let (a, b, last) = run(SchedulerMode::Compiled);
+        let three = num_bigint::BigUint::from(3u8);
+        let expected = (&a * &three + 1u8) % (num_bigint::BigUint::from(1u8) << 32);
+        assert_eq!(b, expected);
+        assert_eq!((a, b, last), reference);
+    }
+
     #[test]
     fn delayed_nba_observer_writes_precede_native_domains() {
         for expression in ["d", "d * 3 + 1"] {

@@ -1,6 +1,10 @@
 //! The process phase of a slot: the kernels that are ready run one at a time.
 use super::*;
 
+/// The instructions of a kernel's run from which it is a callee of its own
+/// ([`Plan::kernel_run_unit`]).
+const OUTLINED_RUN_INSTRUCTIONS: usize = 4096;
+
 impl Plan {
     /// The head of a pass of the process phase: dispatch to the lowest ready
     /// kernel. Returns the block the pass ends at with no kernel ready, and the
@@ -123,18 +127,37 @@ impl Plan {
         internal_exit: celox_sir::BlockId,
         updates: Option<u32>,
     ) {
-        let &Slot {
-            slots,
-            schema,
-            checks,
-            assertions,
-            ..
-        } = cx;
+        let &Slot { slots, schema, .. } = cx;
         let mut full_wait_check = None;
         let mut wait_continuations = vec![pick];
+        // Where a run leaves the scheduler from its callee: the exit is set.
+        let mut leave = None;
         for (index, run) in runs {
             let kernel = self.kernels[index].as_ref().expect("selected above");
             let process = &schema.processes[index];
+            if updates.is_none()
+                && let Some(unit) =
+                    self.kernel_run_unit(g, cx, guards.is_some(), index, kernel, process)
+            {
+                g.b.switch_to_block(run);
+                let previous = std::mem::replace(
+                    &mut g.role,
+                    format!("kernel run {}", profile::kernel_name(cx.program, index)),
+                );
+                let callee = g.add_callee(unit);
+                g.call_callee(callee);
+                g.role = previous;
+                let exit = g.load(slots.exit, SCHEDULER_FLAG_WIDTH);
+                let zero = g.constant(0, SCHEDULER_FLAG_WIDTH);
+                let left = g.binary(1, exit, BinaryOp::Ne, zero);
+                let leave = *leave.get_or_insert_with(|| g.b.new_block());
+                g.b.seal_block(SIRTerminator::Branch {
+                    cond: left,
+                    true_block: (leave, Vec::new()),
+                    false_block: (pick, Vec::new()),
+                });
+                continue;
+            }
             let status = self.run_kernel(
                 g,
                 cx,
@@ -164,6 +187,110 @@ impl Plan {
                 &mut full_wait_check,
             );
         }
+        self.full_wait_check(g, cx, full_wait_check, &wait_continuations, internal_exit);
+        if let Some(leave) = leave {
+            // The exit slot holds why.
+            g.b.switch_to_block(leave);
+            g.b.seal_block(SIRTerminator::Return);
+        }
+    }
+
+    /// The kernel run `index` as a callee of its own, when it has at least
+    /// [`OUTLINED_RUN_INSTRUCTIONS`] instructions: [`Self::run_kernel`] and
+    /// [`Self::suspend_kernel`] with the work they share with the other
+    /// kernels' runs done in it, the waits scanned after a host request or
+    /// an opaque writer, and the slot's time read from its slot. It returns
+    /// where the run picks again, or with the exit set where it leaves.
+    fn kernel_run_unit(
+        &self,
+        g: &mut Generator<'_>,
+        cx: &Slot<'_>,
+        guarded: bool,
+        index: usize,
+        kernel: &Kernel,
+        process: &celox_design::ProcessSlots<AbsoluteAddr>,
+    ) -> Option<Unit> {
+        let callees = g
+            .outlined
+            .as_ref()
+            .is_some_and(|outlines| outlines.inline_budget.is_some());
+        if !callees {
+            return None;
+        }
+        let inlined = g.inlined_instructions;
+        let roles = g.block_roles.len();
+        let unit = g.unit_leaving(true, |g| {
+            let time = g.load(cx.slots.now, SCHEDULER_TIME_WIDTH);
+            let mut guards = guarded.then(|| {
+                ordered::Guards::new(g, self.service_function.expect("native budget guards"))
+            });
+            let finish_exit = g.exit_block(SchedulerExit::Finish);
+            let internal_exit = g.exit_block(SchedulerExit::Internal);
+            let pick = g.b.new_block();
+            let run = g.b.new_block();
+            g.b.seal_block(SIRTerminator::Jump(run, Vec::new()));
+            let mut full_wait_check = None;
+            let mut wait_continuations = vec![pick];
+            let status = self.run_kernel(
+                g,
+                cx,
+                &mut guards,
+                index,
+                run,
+                kernel,
+                process,
+                time,
+                finish_exit,
+                internal_exit,
+                &mut full_wait_check,
+                &mut wait_continuations,
+            );
+            self.suspend_kernel(
+                g,
+                cx,
+                index,
+                kernel,
+                process,
+                status,
+                time,
+                pick,
+                finish_exit,
+                internal_exit,
+                None,
+                &mut full_wait_check,
+            );
+            self.full_wait_check(g, cx, full_wait_check, &wait_continuations, internal_exit);
+            g.b.switch_to_block(pick);
+            g.b.seal_block(SIRTerminator::Return);
+            if let Some(guards) = guards {
+                guards.emit(g, internal_exit);
+            }
+        });
+        // What the unit inlined is not the scheduler's.
+        g.inlined_instructions = inlined;
+        g.block_roles.truncate(roles);
+        unit.filter(|unit| {
+            instructions(unit).take(OUTLINED_RUN_INSTRUCTIONS).count() == OUTLINED_RUN_INSTRUCTIONS
+        })
+    }
+
+    /// The scan of every wait after a host request or an opaque writer,
+    /// shared by the runs that jump to `check`, which then continue where
+    /// their continuation says.
+    fn full_wait_check(
+        &self,
+        g: &mut Generator<'_>,
+        cx: &Slot<'_>,
+        full_wait_check: Option<celox_sir::BlockId>,
+        wait_continuations: &[celox_sir::BlockId],
+        internal_exit: celox_sir::BlockId,
+    ) {
+        let &Slot {
+            slots,
+            checks,
+            assertions,
+            ..
+        } = cx;
         if let Some(check) = full_wait_check {
             g.b.switch_to_block(check);
             if assertions {
@@ -181,13 +308,13 @@ impl Plan {
                     false_block: (checked, Vec::new()),
                 });
                 g.b.switch_to_block(scan);
-                g.check_waits_at(checks, false);
+                g.check_slot_waits(checks, false);
                 g.b.seal_block(SIRTerminator::Jump(checked, Vec::new()));
                 g.b.switch_to_block(checked);
             } else {
-                g.check_waits_at(checks, false);
+                g.check_slot_waits(checks, false);
             }
-            g.dispatch_continuations(&wait_continuations, internal_exit);
+            g.dispatch_continuations(wait_continuations, internal_exit);
         }
     }
 
