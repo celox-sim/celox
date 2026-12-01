@@ -1,0 +1,6 @@
+Revision history for #4969:
+
+rev 2 (content) 2026-11-30 23:36 UTC — Address Codex review: a four-state source keeps its own domain through a two-state conversion
+rev 1 (initial) 2026-11-30 23:36 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":4969,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"1cbfcdb3843abb348ffefc3a9500973e307c19c1","timestamp_iso":"2026-11-30T23:36:48Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"1cbfcdb3843abb348ffefc3a9500973e307c19c1","new_sha":"ab4aa205dd6690bfd906b750f49221a151ebc386","timestamp_iso":"2026-11-30T23:36:48Z","reason":"Address Codex review: a four-state source keeps its own domain through a two-state conversion","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/1cbfcdb3843abb348ffefc3a9500973e307c19c1...ab4aa205dd6690bfd906b750f49221a151ebc386"}]} -->
