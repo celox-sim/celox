@@ -1590,3 +1590,61 @@ fn casez_and_casex_on_real_values_are_rejected() {
         );
     }
 }
+
+/// The analysis checks every subroutine, also one that nothing calls
+/// (IEEE 1800-2023 3.12): its errors are reported like those of the
+/// subroutines the processes reach.
+#[test]
+fn errors_in_subroutines_nothing_calls_are_reported() {
+    for (body, expected) in [
+        (
+            "wire w; task automatic unused(); w = 1; endtask",
+            "procedural assignment to net `w`",
+        ),
+        (
+            "real r; task automatic unused(); @(posedge r); endtask",
+            "`posedge` of a real expression",
+        ),
+        (
+            "function automatic void v(); endfunction \
+             function automatic int unused(); return v() + 1; endfunction",
+            "not used as a value",
+        ),
+        (
+            "task automatic t(); endtask \
+             function automatic int unused(); return t(); endfunction",
+            "not used as a value",
+        ),
+        (
+            "class C; function void v(); endfunction \
+             function int unused(); return v(); endfunction endclass",
+            "not used as a value",
+        ),
+    ] {
+        let source = format!("module Top; {body} initial $finish; endmodule");
+        let error =
+            celox::Simulation::from_sv_sources(vec![(&source, Path::new("unused.sv"))], "Top")
+                .build_cranelift()
+                .expect_err("an illegal subroutine nothing calls was accepted");
+        let error = error.to_string().replace('│', " ");
+        let error = error.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(error.contains(expected), "{body}: {error}");
+    }
+}
+
+/// The calls a statement makes of tasks and void functions, and the
+/// discarded results of functions, stay legal.
+#[test]
+fn subroutine_calls_as_statements_are_accepted() {
+    let source = "module Top; int x; \
+        function automatic void v(); x = x + 1; endfunction \
+        function automatic int f(); v(); return x; endfunction \
+        task automatic t(); v(); void'(f()); endtask \
+        function automatic void unused(); v(); void'(f()); endfunction \
+        initial begin t(); v(); void'(f()); $finish; end endmodule";
+    let mut sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("calls.sv"))], "Top")
+        .build_cranelift()
+        .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("x")), 4u32.into());
+}
