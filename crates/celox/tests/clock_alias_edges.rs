@@ -178,6 +178,49 @@ fn replicated_bits_of_a_cell_clock_share_its_domain() {
     assert_eq!(sim.get(downs), (8u32 * 3).into());
 }
 
+/// A `bit` clock of the top module used only by a child instance is the
+/// child's clock domain: the two-state conversion on the port connection
+/// is still a whole-variable copy, so the host clock on the top port runs
+/// the child's flip-flops (issue #4772).
+#[test]
+fn a_bit_clock_used_only_in_a_child_instance_is_clocked() {
+    let mut sim = simulation(
+        "module Child(input bit clk, output bit [3:0] q);
+           always_ff @(posedge clk) q <= q + 4'd1;
+         endmodule
+         module Top(input bit clk, output bit [3:0] q);
+           Child u(.clk(clk), .q(q));
+         endmodule",
+    );
+    sim.add_clock("clk", 10, 5); // rising 5, 15, 25, 35
+    let q = sim.signal("q");
+    sim.run_until(42).unwrap();
+    assert_eq!(sim.get(q), 4u8.into());
+}
+
+/// The same through a waiting process in the child, and with a four-state
+/// top port feeding the two-state child port.
+#[test]
+fn a_bit_clock_used_only_in_a_child_instance_wakes_its_waits() {
+    for top_type in ["bit", "logic"] {
+        let source = format!(
+            "module Child(input bit clk, output bit [3:0] q, output int n);
+               always_ff @(posedge clk) q <= q + 4'd1;
+               initial forever begin @(posedge clk); n++; end
+             endmodule
+             module Top(input {top_type} clk, output bit [3:0] q, output int n);
+               Child u(.clk(clk), .q(q), .n(n));
+             endmodule"
+        );
+        let mut sim = simulation(Box::leak(source.into_boxed_str()));
+        sim.add_clock("clk", 10, 5);
+        let (q, n) = (sim.signal("q"), sim.signal("n"));
+        sim.run_until(42).unwrap();
+        assert_eq!(sim.get(q), 4u8.into(), "{top_type} top port");
+        assert_eq!(sim.get(n), 4u32.into(), "{top_type} top port");
+    }
+}
+
 /// A process that reads a vector before it writes it sees the vector's old
 /// value: `g` takes the level `clk` had before the edge, so it is not a
 /// copy of `clk` and its rising edges are `clk`'s falling ones.
@@ -213,4 +256,35 @@ fn a_bit_read_before_its_write_is_not_a_copy() {
             .is_some(),
         "`g` is a clock of its own"
     );
+}
+
+/// A `bit` copy of a four-state `logic` clock keeps its own domain: the
+/// source's 0-to-x transition is a posedge of the source (IEEE 1800-2023
+/// Table 9-2) that the two-state copy, which maps x to 0, does not have.
+/// The copy rises only on x-to-1 and 0-to-1, so the child's register
+/// counts 2, not the source domain's 3.
+#[test]
+fn a_four_state_logic_clock_converted_to_bit_keeps_its_own_domain() {
+    let mut sim = Simulation::from_sv_sources(
+        vec![(
+            "`timescale 1ns/1ns
+module Child(input bit clk, output logic [3:0] q_o);
+    bit [3:0] q = 0;
+    always_ff @(posedge clk) q <= q + 4'd1;
+    assign q_o = q;
+endmodule
+module Top(output logic [3:0] q_o);
+    logic src = 0;
+    Child u(.clk(src), .q_o(q_o));
+    initial begin #5 src = 1'bx; #5 src = 1; #5 src = 0; #5 src = 1; end
+endmodule",
+            std::path::Path::new("four_state_copy.sv"),
+        )],
+        "Top",
+    )
+    .four_state(true)
+    .build()
+    .unwrap();
+    sim.run_until(30).unwrap();
+    assert_eq!(sim.get(sim.signal("q_o")), 2u8.into());
 }

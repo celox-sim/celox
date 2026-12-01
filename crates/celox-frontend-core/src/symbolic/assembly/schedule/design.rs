@@ -8,6 +8,7 @@ use super::*;
 pub(super) fn expand_design(
     symbolic: SymbolicRtl,
     flatten_timing: bool,
+    four_state: bool,
     trace_opts: &FrontendTraceOptions,
     trace: &mut Option<&mut FrontendTrace>,
 ) -> Result<(Design, Vec<crate::symbolic::artifact::InstanceValue>), ParserError> {
@@ -99,7 +100,7 @@ pub(super) fn expand_design(
     let clock_domains = timed_sub!(
         flatten_timing,
         "unify_clock_domains",
-        unify_clock_domains(bindings, &expanded, &instance_modules, &modules)
+        unify_clock_domains(bindings, &expanded, &instance_modules, &modules, four_state)
     );
     // An input of a top-level module that only waiting processes sense is
     // an event as well, of none of the domains counted above.

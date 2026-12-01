@@ -149,7 +149,7 @@ pub fn schedule_symbolic_rtl_reporting_loops(
     .entered();
     let flatten_timing = trace_opts.phase_timing;
     let (mut design, instance_values) =
-        expand_design(symbolic, flatten_timing, trace_opts, &mut trace)?;
+        expand_design(symbolic, flatten_timing, four_state, trace_opts, &mut trace)?;
     let (mut logic, mut units, mut parallel_ff_units, mut split_commits) = relocate_design(
         &design,
         parallel,
