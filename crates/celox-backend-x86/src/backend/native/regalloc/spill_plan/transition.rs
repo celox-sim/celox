@@ -115,20 +115,37 @@ pub(super) fn spilled_at_entry(
     live_entry: &LogicalSet,
     resident: &LogicalSet,
 ) -> LogicalSet {
-    let mut spilled = live_entry
-        .difference(resident)
+    // Both ascend and are disjoint (the residents are what the difference
+    // leaves out): one merge, not a sort and an insert per resident.
+    let outside = live_entry.difference(resident).copied().collect::<Vec<_>>();
+    if cfg.predecessors[block].is_empty() {
+        return LogicalSet::from_sorted(outside);
+    }
+    let kept = resident
+        .iter()
         .copied()
-        .collect::<LogicalSet>();
-    if !cfg.predecessors[block].is_empty() {
-        spilled.extend(resident.iter().copied().filter(|value| {
+        .filter(|value| {
             cfg.predecessors[block].iter().all(|predecessor| {
                 let predecessor_value =
                     edge_translations.to_predecessor(*predecessor, block, *value);
                 plan.s_exit[*predecessor].contains(&predecessor_value)
             })
-        }));
+        })
+        .collect::<Vec<_>>();
+    let mut spilled = Vec::with_capacity(outside.len() + kept.len());
+    let (mut outside, mut kept) = (outside.into_iter().peekable(), kept.into_iter().peekable());
+    while let (Some(&left), Some(&right)) = (outside.peek(), kept.peek()) {
+        if left < right {
+            spilled.push(left);
+            outside.next();
+        } else {
+            spilled.push(right);
+            kept.next();
+        }
     }
-    spilled
+    spilled.extend(outside);
+    spilled.extend(kept);
+    LogicalSet::from_sorted(spilled)
 }
 
 /// Remove optimistic entry residents that do not survive to their first local
