@@ -108,6 +108,10 @@ impl<B: SimBackend> SimulationState<B> {
             self.process_state.ready.remove(&index);
         }
         executor.apply_declaration_startup()?;
+        // The startup copies a variable's initialized value into its
+        // copies (16.5.1 histories, hidden event copies); that copy is no
+        // edge of the variable, so rebase edge detection on it.
+        self.synchronize_event_values(executor.backend());
         self.declarations_pending = false;
         Ok(())
     }
