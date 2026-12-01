@@ -7,7 +7,7 @@ use crate::HashMap;
 use crate::native::mir::{BlockId, MFunction, MInst, PackedStateHome, VReg};
 
 use super::cfg::NormalizedCfg;
-use super::next_use::{DistanceMap, NextUseAnalysis, NextUseDistance, SortedKeys};
+use super::next_use::{DistanceMap, NextUseAnalysis, NextUseDistance, RowKeys, SortedKeys};
 use super::reload::{EdgeUse, PlanningRecipes, PointUse, ReloadRecipeAnalysis, ResolvedRecipe};
 
 mod eviction;
@@ -461,18 +461,25 @@ fn plan_internal(
             )
         };
         let mut entry = entry;
-        // Ascending, so the largest key bounds them all.
-        let keys = row_keys.of(&next_use.entry[block]);
-        if let Some(&last) = keys.last() {
-            result
+        // Each part ascends, so its largest key bounds it.
+        let in_range = |last: Option<&LogicalValue>| match last {
+            Some(last) => result
                 .logical
-                .checked_of(last, Some(func.blocks[block].id), Some(0))?;
-        }
-        let live_entry = LogicalSet::from_sorted(
-            keys.into_iter()
-                .map(|value| LogicalValue(value.0))
-                .collect(),
-        );
+                .checked_of(VReg(last.0), Some(func.blocks[block].id), Some(0))
+                .map(|_| ()),
+            None => Ok(()),
+        };
+        let live_entry = match row_keys.of(&next_use.entry[block], |value| LogicalValue(value.0)) {
+            RowKeys::Shared { base, add, remove } => {
+                in_range(base.last())?;
+                in_range(add.last())?;
+                LogicalSet::delta(base, add, remove)
+            }
+            RowKeys::Owned(keys) => {
+                in_range(keys.last())?;
+                LogicalSet::from_sorted(keys)
+            }
+        };
         let mut exit_reload_costs = LazyExitReloadCosts {
             func,
             cfg,
@@ -564,7 +571,12 @@ fn plan_internal(
                 .get_or_insert_with(|| (0..result.logical.count).map(LogicalValue).collect());
             let same_spilled = result.s_entry[block] == result.s_exit[block];
             result.s_entry[block].freeze(logical_keys);
-            if same_spilled && matches!(result.s_entry[block], LogicalSet::Frozen(_)) {
+            if same_spilled
+                && matches!(
+                    result.s_entry[block],
+                    LogicalSet::Frozen(_) | LogicalSet::Delta(_)
+                )
+            {
                 result.s_exit[block] = result.s_entry[block].clone();
             } else {
                 result.s_exit[block].freeze(logical_keys);
@@ -608,9 +620,22 @@ fn plan_internal(
                     .any(|(destination, source)| destination != source)
             });
             if renamed || result.s_entry[successor] != predecessor_s {
-                let mut predecessor_membership =
-                    OrderedMembership::new(&predecessor_s, result.s_entry[successor].len());
-                for &successor_value in &result.s_entry[successor] {
+                // Without renaming, only the values the predecessor lacks do
+                // anything below; on one base they follow from the deltas.
+                let missing = (!renamed)
+                    .then(|| result.s_entry[successor].shared_base_difference(&predecessor_s))
+                    .flatten();
+                let successor_values: Box<dyn Iterator<Item = &LogicalValue>> = match &missing {
+                    Some(missing) => Box::new(missing.iter()),
+                    None => Box::new(result.s_entry[successor].iter()),
+                };
+                let mut predecessor_membership = OrderedMembership::new(
+                    &predecessor_s,
+                    missing
+                        .as_ref()
+                        .map_or(result.s_entry[successor].len(), Vec::len),
+                );
+                for &successor_value in successor_values {
                     let value = translation
                         .and_then(|edge| edge.to_predecessor.get(&successor_value))
                         .copied()
