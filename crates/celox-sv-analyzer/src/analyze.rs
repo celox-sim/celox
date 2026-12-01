@@ -10,7 +10,7 @@ use crate::{
 pub fn analyze_source(source: ast::Source) -> Result<ir::Ir, AnalyzerError> {
     let warnings = source.warnings();
     let (modules, mut publication) = source.into_publication();
-    crate::finish_analysis(publish(modules, &mut publication), warnings)
+    crate::finish_analysis(publish(modules, &mut publication, true), warnings)
 }
 
 /// [`analyze_source`] of a source analyzed in `design`, which takes back
@@ -21,26 +21,31 @@ pub(crate) fn analyze_source_in(
 ) -> Result<ir::Ir, AnalyzerError> {
     let warnings = source.warnings();
     let (modules, mut publication) = source.into_publication();
-    let ir = publish(modules, &mut publication);
+    let ir = publish(modules, &mut publication, true);
     design.restore_publication(publication);
     crate::finish_analysis(ir, warnings)
 }
 
-/// [`analyze_source`], with the types the source carried back, for the
-/// session that analyzed it.
+/// [`analyze_source`] of the module of a package's state, which carries
+/// only what it reaches already (see `ast::Module::keep_reached_state`),
+/// with the types the source carried back, for the session that analyzed
+/// it.
 pub(crate) fn analyze_source_keeping(
     source: ast::Source,
 ) -> (Result<ir::Ir, AnalyzerError>, ast::Publication) {
     let warnings = source.warnings();
     let (modules, mut publication) = source.into_publication();
-    let ir = publish(modules, &mut publication);
+    let ir = publish(modules, &mut publication, false);
     (crate::finish_analysis(ir, warnings), publication)
 }
 
-/// The IR of `modules`, whose types are bound in those of `publication`.
+/// The IR of `modules`, whose types are bound in those of `publication`,
+/// each with only the code it reaches if `prune` (see
+/// `ast::Module::reached_code`).
 fn publish(
     source_modules: Vec<ast::Module>,
     publication: &mut ast::Publication,
+    prune: bool,
 ) -> Result<ir::Ir, AnalyzerError> {
     let mut module_table = ModuleTable::default();
     let mut modules = Vec::new();
@@ -281,6 +286,7 @@ fn publish(
                 .with_interface_actuals(instance.interface_actuals().to_vec())
             })
             .collect();
+        let reached = prune.then(|| module.reached_code());
         // The source module is consumed: its bodies move into the IR instead
         // of being copied.
         let bodies = module.take_bodies();
@@ -319,8 +325,69 @@ fn publish(
         if let Some(classes) = module.module_classes() {
             lowered.export_overrides(classes)?;
         }
+        if let Some((kept, dropped)) = &reached {
+            lowered = lowered.keeping(kept, dropped);
+        }
         modules.push(lowered);
     }
 
     Ok(ir::Ir::new(modules))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn modules_carry_only_the_code_they_reach() {
+        // `Top` runs `C::used`, which calls `C::helper`; nothing calls
+        // `C::unused`, which is left out with its local. `f` and `t`, which
+        // nothing in `Top` calls either, stay: other modules may call them
+        // through hierarchical names, and name their locals.
+        let source = "module Top;
+                class C;
+                    function int helper(); return 3; endfunction
+                    function int used(); return helper() + 1; endfunction
+                    function int unused(); int dropped_local; dropped_local = 5; return dropped_local; endfunction
+                endclass
+                function automatic int f(); int kept_local; kept_local = 2; return kept_local; endfunction
+                task t(); endtask
+                int x;
+                initial begin C c = new; x = c.used(); end
+            endmodule";
+        let ir = crate::analyze_source(source, std::path::Path::new("reached.sv"))
+            .expect("the source analyzes");
+        let top = ir
+            .modules()
+            .iter()
+            .find(|module| module.name() == "Top")
+            .expect("`Top`");
+        let names: Vec<&str> = top
+            .subroutines()
+            .iter()
+            .map(|subroutine| subroutine.name.as_str())
+            .collect();
+        let has = |suffix: &str| names.iter().any(|name| name.ends_with(suffix));
+        assert!(
+            has("used") && has("helper") && has("f") && has("t"),
+            "{names:?}"
+        );
+        assert!(!has("unused"), "{names:?}");
+        let unused = top
+            .pruned_subroutines()
+            .iter()
+            .find(|name| name.ends_with("unused"))
+            .expect("`C::unused` is pruned");
+        assert!(top.pruned(unused));
+        let locals: Vec<&str> = top
+            .locals()
+            .iter()
+            .map(|local| local.source_name.as_str())
+            .collect();
+        assert!(locals.contains(&"kept_local"), "{locals:?}");
+        assert!(!locals.contains(&"dropped_local"), "{locals:?}");
+        assert!(
+            top.pruned_locals()
+                .iter()
+                .any(|name| top.pruned_local(name) && name.contains("dropped_local"))
+        );
+    }
 }
