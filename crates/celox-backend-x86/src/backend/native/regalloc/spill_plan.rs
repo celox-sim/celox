@@ -7,7 +7,7 @@ use crate::HashMap;
 use crate::native::mir::{BlockId, MFunction, MInst, PackedStateHome, VReg};
 
 use super::cfg::NormalizedCfg;
-use super::next_use::{DistanceMap, NextUseAnalysis, NextUseDistance};
+use super::next_use::{DistanceMap, NextUseAnalysis, NextUseDistance, SortedKeys};
 use super::reload::{EdgeUse, PlanningRecipes, PointUse, ReloadRecipeAnalysis, ResolvedRecipe};
 
 mod eviction;
@@ -444,6 +444,7 @@ fn plan_internal(
     };
     // Built when a block's spill sets are first frozen.
     let mut logical_keys: Option<std::sync::Arc<[LogicalValue]>> = None;
+    let mut row_keys = SortedKeys::default();
     for block in 0..func.blocks.len() {
         let entry = if let Some(region) = next_use.region_at_entry(block) {
             init_loop_region(func, next_use, &result, block, region, registers)?
@@ -460,15 +461,18 @@ fn plan_internal(
             )
         };
         let mut entry = entry;
-        let live_entry = next_use.entry[block]
-            .keys()
-            .copied()
-            .map(|value| {
-                result
-                    .logical
-                    .checked_of(value, Some(func.blocks[block].id), Some(0))
-            })
-            .collect::<Result<LogicalSet, _>>()?;
+        // Ascending, so the largest key bounds them all.
+        let keys = row_keys.of(&next_use.entry[block]);
+        if let Some(&last) = keys.last() {
+            result
+                .logical
+                .checked_of(last, Some(func.blocks[block].id), Some(0))?;
+        }
+        let live_entry = LogicalSet::from_sorted(
+            keys.into_iter()
+                .map(|value| LogicalValue(value.0))
+                .collect(),
+        );
         let mut exit_reload_costs = LazyExitReloadCosts {
             func,
             cfg,
