@@ -8,6 +8,7 @@
 use super::*;
 
 /// A parameter of unpacked array type, as the variable that holds it.
+#[derive(Clone)]
 pub(super) struct ArrayParameter {
     pub signal: Signal,
     native_pattern: Option<celox_sv_syntax::ExprId>,
