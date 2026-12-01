@@ -58,11 +58,25 @@ jobs:
           path: queue-tree
           persist-credentials: false
 
+      # The setup-cli action downloads the CLI from a GitHub release, which
+      # fails in bursts (curl 22, HTTP 618; an immediate retry fails the same
+      # way) and then drops the pull request from the queue. Install the same
+      # version from PyPI instead, pinned by hash (the wheel has no
+      # dependencies), with pip's own retries.
       - name: Install queue metadata reader
         if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/merge-queue/')
-        uses: Mergifyio/setup-cli@4c0a3dd5939b5f8fb423b48d4e99cfab29f75e87 # v1.6.0
-        with:
-          mergify_cli_version: 2026.10.5
+        env:
+          MERGIFY_CLI: >-
+            mergify-cli==2026.10.5
+            --hash=sha256:238e4302cf6bfa6eda18dc6dd748b847716a135e603f1a3f3e21f1e5990496e8
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/mergify-cli"
+          printf '%s\n' "$MERGIFY_CLI" > "$RUNNER_TEMP/mergify-cli.txt"
+          "$RUNNER_TEMP/mergify-cli/bin/pip" install --disable-pip-version-check \
+            --only-binary=:all: --require-hashes --retries 10 --timeout 30 \
+            -r "$RUNNER_TEMP/mergify-cli.txt"
+          echo "$RUNNER_TEMP/mergify-cli/bin" >> "$GITHUB_PATH"
 
       - name: Validate queued pull request titles and release impact
         if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/merge-queue/')

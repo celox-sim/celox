@@ -368,8 +368,27 @@ jobs:
           path: work/ci-reports/rust/*.xml
           retention-days: 14
 
+      # The action installs the Mergify CLI from a GitHub release download, which
+      # fails in bursts (curl 22, HTTP 618). Run it again once, a minute later; a second
+      # failure, such as failing tests it reports, still fails the job.
       - name: Upload Rust test results to Mergify
+        id: upload-rust-results
+        continue-on-error: true
         if: (success() || failure()) && env.HAS_MERGIFY_TOKEN == 'true' && hashFiles('work/ci-reports/rust/*.xml') != ''
+        uses: mergifyio/gha-mergify-ci@392d123d84a27960993927aec1f2cbb059fb95c1 # v27
+        with:
+          token: ${{ secrets.MERGIFY_TOKEN }}
+          report_path: work/ci-reports/rust/*.xml
+          job_name: rust-tests
+          test_step_outcome: ${{ (steps.vtest.outcome == 'failure' || steps.queue-vtest.outcome == 'failure') && 'failure' || steps.queue-tests.outcome != 'skipped' && steps.queue-tests.outcome || steps.cocotb-tests.outcome == 'failure' && 'failure' || steps.workspace-tests.outcome != 'skipped' && steps.workspace-tests.outcome || steps.scoped-tests.outcome != 'skipped' && steps.scoped-tests.outcome || steps.vtest.outcome }}
+
+      # Its download fails in bursts, so wait before the second attempt.
+      - name: Wait before uploading the Rust test results again
+        if: (success() || failure()) && steps.upload-rust-results.outcome == 'failure'
+        run: sleep 60
+
+      - name: Upload Rust test results to Mergify (retry)
+        if: (success() || failure()) && steps.upload-rust-results.outcome == 'failure' && env.HAS_MERGIFY_TOKEN == 'true' && hashFiles('work/ci-reports/rust/*.xml') != ''
         uses: mergifyio/gha-mergify-ci@392d123d84a27960993927aec1f2cbb059fb95c1 # v27
         with:
           token: ${{ secrets.MERGIFY_TOKEN }}
