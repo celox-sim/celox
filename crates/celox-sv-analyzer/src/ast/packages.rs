@@ -65,8 +65,8 @@ pub struct Packages {
     pub(crate) interface_sources: HashMap<String, (std::sync::Arc<SyntaxTree>, PathBuf)>,
     pub(super) timescales: Arc<timescales::Timescales>,
     packages: HashMap<String, Arc<Package>>,
-    /// The packages whose state the last analysis of the rounds could not
-    /// be linked into, which were analyzed again, with why (see
+    /// The packages whose state the analysis of the packages could not be
+    /// linked into, which were analyzed again, with why (see
     /// `link_package`).
     analyzed_again: Vec<(String, &'static str)>,
     /// The compilation unit of each source file that declares items outside
@@ -334,8 +334,8 @@ pub(super) struct Package {
     /// The package as a module, when it has variables: the module the
     /// package's one instance holds them in.
     pub(super) state_module: Option<crate::ir::Module>,
-    /// The module of the package's state that an analysis in a round of
-    /// package analyses made, which is published once the rounds end:
+    /// The module of the package's state that the analysis of the packages
+    /// made, which is published once the full specializations are made:
     /// linked with what the scopes that asked for specializations hand over
     /// (see [`Module::link_package`]), or as it is.
     pending_state: Option<Arc<PendingState>>,
@@ -1004,83 +1004,53 @@ impl Packages {
         }
         // Package bodies can query selected hierarchy roots while they are
         // collected, before any module is analyzed.
-        // The specializations the packages ask of the class templates of
-        // others are collected in rounds of analyses of every package,
-        // which make none: the declarations of those each round asked for
-        // are then made at once, and the next round may ask for more
-        // through them. Once a round asks for none, the full analyses of
-        // all are made once, with the symbols every package hands over,
-        // and each package is analyzed with them. A package analyzed
-        // before any request keeps its analysis.
+        // Each package is analyzed once, after those it uses: the
+        // declarations of the specializations it asks of the class templates
+        // of others are made at once (see `classes::foreign::declare`). The
+        // full analyses of those are made once all are analyzed, with the
+        // symbols every package hands over, and the state of each package is
+        // then linked with them. A package analyzed before any request keeps
+        // its analysis.
         let mut kept: HashMap<usize, Arc<Package>> = HashMap::default();
-        let mut stable: HashMap<usize, Arc<Package>> = HashMap::default();
-        // The analysis of each package the rounds end with, which the final
-        // analyses link (see `link_package`).
+        // The analysis of each package, which the last step links (see
+        // `link_package`).
         let mut last: HashMap<usize, Arc<Package>> = HashMap::default();
-        for round_index in 0..64 {
-            let mut round = Self {
-                timescales: timescales.clone(),
-                ..Self::default()
+        let mut analyzed = Self {
+            timescales: timescales.clone(),
+            ..Self::default()
+        };
+        session.foreign_batch = true;
+        for &index in &order {
+            let (name, tree) = &declarations[index];
+            if !analyzed.packages.is_empty() {
+                analyzed.build_design_subroutines();
+            }
+            let before = session.foreign.has_requests();
+            // A package whose analysis fails, as for a package it uses that
+            // failed, is analyzed again in the last step, which reports the
+            // error.
+            let Ok(package) = analyze_package(name, tree, &analyzed, session) else {
+                continue;
             };
-            session.foreign_batch = true;
-            for &index in &order {
-                let (name, tree) = &declarations[index];
-                if !round.packages.is_empty() {
-                    round.build_design_subroutines();
-                }
-                let package = match kept.get(&index).or_else(|| stable.get(&index)) {
-                    Some(package) => package.clone(),
-                    None => {
-                        // An analysis of a package again starts afresh, as
-                        // another pass of a scope does.
-                        if round_index > 0 {
-                            fresh_scope(session);
-                        }
-                        let before = session.foreign.has_requests();
-                        let asked = session.foreign.request_count();
-                        // A package whose analysis fails, for want of the
-                        // specializations it asks for or of a package it
-                        // uses, is analyzed again in the next round; the
-                        // last analysis reports a lasting error.
-                        let Ok(package) = analyze_package(name, tree, &round, session) else {
-                            continue;
-                        };
-                        let package = Package {
-                            dependencies: dependencies[index].clone(),
-                            ..package
-                        };
-                        let keep = !before && !session.foreign.has_requests();
-                        // A package analyzed before any request is
-                        // analyzed with what the scopes hand over already.
-                        let package = Arc::new(if keep {
-                            package.published(session)?
-                        } else {
-                            package
-                        });
-                        if keep {
-                            kept.insert(index, package.clone());
-                        } else if session.foreign.request_count() == asked
-                            && !std::mem::take(&mut session.foreign_waited)
-                        {
-                            // A package that asked for nothing new, and had
-                            // every specialization it asked for, has what it
-                            // asks for: later rounds take this analysis. One
-                            // that asked for a specialization another asked
-                            // for in the same round left what names it
-                            // unbound, and is analyzed again.
-                            stable.insert(index, package.clone());
-                        }
-                        package
-                    }
-                };
-                last.insert(index, package.clone());
-                round.packages.insert(name.clone(), package);
+            let package = Package {
+                dependencies: dependencies[index].clone(),
+                ..package
+            };
+            let keep = !before && !session.foreign.has_requests();
+            // A package analyzed before any request is analyzed with what
+            // the scopes hand over already.
+            let package = Arc::new(if keep {
+                package.published(session)?
+            } else {
+                package
+            });
+            if keep {
+                kept.insert(index, package.clone());
             }
-            session.foreign_batch = false;
-            if !classes::foreign::build_requested(session) {
-                break;
-            }
+            last.insert(index, package.clone());
+            analyzed.packages.insert(name.clone(), package);
         }
+        session.foreign_batch = false;
         classes::foreign::finish_kept(session)?;
         let mut packages = Self {
             timescales,
@@ -1092,8 +1062,8 @@ impl Packages {
                 packages.packages.insert(name.clone(), package.clone());
                 continue;
             }
-            // The last analysis of a package, after the rounds, starts
-            // afresh, as the last pass of a scope does.
+            // The last step of a package starts afresh, as the last pass of
+            // a scope does.
             fresh_scope(session);
             // A specialization of a class template of a package analyzed
             // before, for a class of another, may call that class's
@@ -1277,9 +1247,9 @@ fn package_context<'t>(tree: &'t SyntaxTree) -> AnalysisContext<'t> {
     }
 }
 
-/// Package `name`, which `round`, the analysis of it the rounds of package
-/// analyses ended with, made, as an analysis with every specialization the
-/// scopes asked for would make it: `round` with its state linked with what
+/// Package `name`, which `round`, its analysis among those of the packages,
+/// made, as an analysis with every specialization the scopes asked for
+/// would make it: `round` with its state linked with what
 /// the scopes hand over (see [`Module::link_package`]). What a link does not
 /// do is the error.
 fn link_package(
@@ -1728,8 +1698,8 @@ pub(super) fn analyze_package_with_symbols(
             signal
         })
         .collect();
-    // A round of package analyses publishes the state once the rounds end
-    // (see `Package::pending_state`).
+    // The analysis of the packages publishes the state once the full
+    // specializations are made (see `Package::pending_state`).
     let mut pending_state = None;
     let state_module = if session.foreign_batch {
         pending_state = Some(Arc::new(PendingState {

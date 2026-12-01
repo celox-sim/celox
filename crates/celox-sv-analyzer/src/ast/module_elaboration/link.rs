@@ -1,8 +1,8 @@
 //! The module of a package's state, linked with what the scopes of the
 //! design hand over (design A's link step).
 //!
-//! A package analyzed in a round of package analyses sees the
-//! specializations of the class templates of other packages as their
+//! A package analyzed before the full analyses of the specializations sees
+//! the specializations of the class templates of other packages as their
 //! declarations alone (see `Packages::analyze_packages`). Its bodies are as
 //! a later analysis with the full specializations would lower them; what
 //! that analysis adds comes from the classes and subroutines the full
@@ -12,8 +12,8 @@
 //! - the subroutines its code reaches through them, with their locals, and
 //!   the variables, DPI imports and state those name.
 //!
-//! [`Module::link_package`] adds them to the module of the round's analysis
-//! instead of analyzing the package again.
+//! [`Module::link_package`] adds them to the module of the package's
+//! analysis instead of analyzing the package again.
 
 use super::design_dispatch::{Classes, Helper, helper};
 use super::finish::{body_names, expression_names, subroutine_locals, subroutine_names};
@@ -35,8 +35,8 @@ pub(in crate::ast) struct Pruned {
 }
 
 impl Module {
-    /// Link the module of a package's state, which a round of package
-    /// analyses made, with `view`: the symbols a later analysis of the
+    /// Link the module of a package's state, which the analysis of the
+    /// packages made, with `view`: the symbols a later analysis of the
     /// package would import (see [`Module::with_specializations`]). The
     /// classes of the package are `own_classes`.
     pub(in crate::ast) fn link_package(
@@ -443,8 +443,8 @@ impl Module {
     }
 }
 
-/// Complete the subroutines of a package, `subroutines`, which an analysis
-/// in a round of package analyses lowered, with what `view` holds: the
+/// Complete the subroutines of a package, `subroutines`, which the analysis
+/// of the packages lowered, with what `view` holds: the
 /// arms of the dispatchers, `$cast` helpers and randomizations for the
 /// classes the package sees with it, and the inline randomizations of the
 /// requests it holds. The classes of the package are `own_classes`, and
@@ -457,7 +457,7 @@ pub(in crate::ast) fn link_own(
     inline_randomizations: &[classes::constraints::InlineRequest],
     view: &scope::ScopeSymbols,
 ) -> Result<(), Unlinkable> {
-    // The copies of the helpers of other scopes' classes the round's
+    // The copies of the helpers of other scopes' classes the package's
     // analysis completed are made again from those `view` holds, which may
     // need none (see `ScopeElaboration::complete_dispatchers`).
     let own: HashSet<&str> = own_classes

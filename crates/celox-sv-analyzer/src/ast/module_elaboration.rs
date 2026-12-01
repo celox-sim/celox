@@ -141,10 +141,6 @@ impl Module {
             let symbols = Self::with_specializations(syntax_tree, session, &imported)?;
             let declarations_only = symbols.declarations_only;
             let export_symbols = export_symbols || session.foreign.has_templates();
-            // The specializations the scope asks of package class templates
-            // are made once it ends, all in one analysis of each package.
-            let wait = std::mem::replace(&mut session.foreign_requests_wait, true);
-            session.foreign_waited = false;
             let result = Self::from_selected_scope_once(
                 syntax_tree,
                 session,
@@ -155,31 +151,20 @@ impl Module {
                 export_symbols,
                 header_ports,
             );
-            session.foreign_requests_wait = wait;
-            // A later analysis of the package lowers its classes again,
-            // with the specializations made.
-            if session.foreign_waited
-                && let Some(package) = &syntax_tree.package
-            {
-                session.foreign.forget_lowered(package);
-            }
-            // A round of package analyses only collects the requests, and
-            // keeps what the scope would hand over (see
-            // `Packages::analyze_packages`).
             // A pass that made the declarations of specializations it asked
             // for is made again with them (see `classes::foreign::declare`).
-            if session.foreign_batch && session.foreign.revision() == revision {
-                if let Ok(module) = &result
-                    && !declarations_only
-                    && let Some(symbols) = &module.symbols
-                {
-                    classes::foreign::keep_finish(syntax_tree, session, symbols);
+            if session.foreign.revision() == revision {
+                // A package of the analysis of all keeps what the scope
+                // would hand over (see `Packages::analyze_packages`).
+                if session.foreign_batch {
+                    if let Ok(module) = &result
+                        && !declarations_only
+                        && let Some(symbols) = &module.symbols
+                    {
+                        classes::foreign::keep_finish(syntax_tree, session, symbols);
+                    }
+                    return result;
                 }
-                return result;
-            }
-            // Unless the scope saw no names of those, and is analyzed again
-            // with them.
-            if !session.foreign_batch && !classes::foreign::build_requested(session) {
                 if let Ok(module) = &result
                     && !declarations_only
                     && let Some(symbols) = &module.symbols
@@ -191,6 +176,7 @@ impl Module {
                 {
                     virtual_interface_calls::check_outward(session, module)?;
                 }
+                // Unless finishing made specializations the scope sees.
                 if session.foreign.revision() == revision {
                     return result;
                 }
