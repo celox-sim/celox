@@ -537,9 +537,17 @@ test("CI reports each Rust run to Mergify without weakening test failures", () =
   assert.match(rust, /run: node scripts\/ci-rust-reports.mjs collect/);
   assert.match(rust, /name: Run workspace tests with CI features\n        id: workspace-tests/);
   assert.match(rust, /name: Run the tests this pull request can affect\n        id: scoped-tests/);
-  assert.doesNotMatch(rust, /continue-on-error/);
+  // Only the first upload may continue on error: the test steps fail the job
+  // by themselves, and its retry fails the job when the upload fails again.
+  assert.equal(rust.match(/continue-on-error/g).length, 1);
+  assert.match(rust, /name: Upload Rust test results to Mergify\n        id: upload-rust-results\n        continue-on-error: true\n/);
   const upload = rust.split("      - name: Upload Rust test results to Mergify\n")[1]
+    .split("\n      - name:")[0];
+  const retry = rust.split("      - name: Upload Rust test results to Mergify (retry)\n")[1]
     .split("\n      #")[0];
+  assert.match(retry, /if: \(success\(\) \|\| failure\(\)\) && steps.upload-rust-results.outcome == 'failure' && env.HAS_MERGIFY_TOKEN == 'true'/);
+  assert.doesNotMatch(retry, /continue-on-error/);
+  assert.equal(retry.split("uses:")[1], upload.split("uses:")[1]);
   assert.match(upload, /if: \(success\(\) \|\| failure\(\)\) && env.HAS_MERGIFY_TOKEN == 'true' && hashFiles\('work\/ci-reports\/rust\/\*.xml'\) != ''/);
   assert.match(upload, /uses: mergifyio\/gha-mergify-ci@[0-9a-f]{40} # v27/);
   assert.match(upload, /report_path: work\/ci-reports\/rust\/\*.xml/);
