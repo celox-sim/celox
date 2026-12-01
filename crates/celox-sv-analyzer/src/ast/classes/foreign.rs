@@ -15,8 +15,6 @@ struct Request {
     generic: String,
     arguments: BoundArguments,
     name: Option<String>,
-    /// Whether an analysis of the package has been made for the request.
-    built: bool,
 }
 
 /// Bound declarations inherited from a class, excluding its enclosing package.
@@ -69,7 +67,7 @@ pub(in crate::ast) struct Registry {
     /// name the package qualifies with its own (see `specialize`): its
     /// syntax and imports tell them, the same for every analysis.
     open: HashMap<String, Option<HashSet<String>>>,
-    /// What each scope of a round of package analyses would hand over to
+    /// What each scope of the analysis of the packages would hand over to
     /// the specializations when it finishes, by scope, in the order the
     /// scopes were first analyzed (see `keep_finish`).
     kept: Vec<(Option<String>, Kept)>,
@@ -80,10 +78,6 @@ pub(in crate::ast) struct Registry {
     /// class templates made at once for the scopes that asked for them (see
     /// [`declare`]), until a full analysis of the package makes them.
     declared: HashMap<String, Arc<ScopeSymbols>>,
-    /// The specializations [`declare`] made that the debug cross-check has
-    /// compared with those an analysis of the package makes.
-    #[cfg(debug_assertions)]
-    checked: HashSet<String>,
 }
 
 /// What the analysis of a package that declares class templates made of its
@@ -95,9 +89,10 @@ pub(in crate::ast) struct OwnerFacts {
     class_declaration_scopes: HashMap<String, specializations::DeclaringScope>,
     class_scope_recordings: u64,
     class_specializations: Vec<(String, Arc<specializations::Specialization>)>,
-    /// The constants and types of the package.
+    /// The constants, types and constant functions of the package.
     const_env: ConstEnv,
     type_aliases: TypeAliases,
+    functions: const_functions::ConstantFunctions,
 }
 
 impl std::fmt::Debug for OwnerFacts {
@@ -140,12 +135,6 @@ impl Registry {
     }
     pub fn record_lowered(&mut self, name: String, lowered: crate::ast::procedural::Lowered) {
         self.lowered.insert(name, Arc::new(lowered));
-    }
-    /// Forget what the last analysis of package `name` lowered for its
-    /// classes: a request of it waited, which left what names the
-    /// specialization unbound in what it lowered.
-    pub fn forget_lowered(&mut self, name: &str) {
-        self.lowered.remove(name);
     }
     pub fn has_templates(&self) -> bool {
         !self.templates.is_empty()
@@ -384,61 +373,18 @@ pub(in crate::ast) fn request(
                     generic: generic.into(),
                     arguments,
                     name: None,
-                    built: false,
                 });
                 registry.complete.remove(&owner_name);
                 requests.len() - 1
             }
         }
     };
-    let request = &session.foreign.requests[&owner_name][index];
     // The declarations of the specialization are made at once, as the
     // package makes those of its own (see `declare`).
-    if request.name.is_none() && !request.built {
-        declare(session, &owner_name, index)?;
-    }
-    let request = &session.foreign.requests[&owner_name][index];
-    if request.name.is_none() {
-        // Those `declare` cannot make wait for an analysis of the package:
-        // a scope analysis that makes the requests when it ends analyzes
-        // the package once for all those it makes (see `build_requested`);
-        // until then the specialization has no name.
-        if session.foreign_requests_wait && !request.built {
-            session.foreign_waited = true;
-            return Ok(None);
-        }
-        build(session, &owner_name, None)?;
+    if session.foreign.requests[&owner_name][index].name.is_none() {
+        declare(tree, session, &owner_name, index)?;
     }
     Ok(session.foreign.requests[&owner_name][index].name.clone())
-}
-
-/// Analyzes each package that scopes asked for specializations no
-/// analysis of it has made yet, once for all of them, as [`request`] would
-/// for each. Returns whether there was one, and the scope that asked is to
-/// be analyzed again.
-pub(in crate::ast) fn build_requested(session: &mut Session) -> bool {
-    let registry = &session.foreign;
-    let mut names = registry
-        .requests
-        .iter()
-        .filter(|(name, requests)| {
-            !registry.active.contains(*name) && requests.iter().any(|request| !request.built)
-        })
-        .map(|(name, _)| name.clone())
-        .collect::<Vec<_>>();
-    names.sort();
-    for name in &names {
-        if build(session, name, None).is_err() {
-            // The request makes the error where the scope asks for the
-            // specialization again, as it would have without waiting.
-            let registry = &mut session.foreign;
-            for request in registry.requests.get_mut(name).into_iter().flatten() {
-                request.built = true;
-            }
-            registry.revision += 1;
-        }
-    }
-    !names.is_empty()
 }
 
 /// Record what the analysis of package `name` made of its classes, which
@@ -455,18 +401,26 @@ pub(in crate::ast) fn record_facts(session: &mut Session, name: &str, symbols: &
         class_specializations: session.class_specializations.clone(),
         const_env: symbols.const_env.clone(),
         type_aliases: symbols.type_aliases.clone(),
+        functions: symbols.constant_functions.clone(),
     };
     session.foreign.facts.insert(name.into(), Arc::new(facts));
 }
 
 /// The context of package `owner`, which its class templates are declared
 /// in and their specializations made in.
-fn owner_context<'a>(owner: &'a Owner, name: &str) -> Converted<AnalysisContext<'a>> {
+fn owner_context<'a>(
+    owner: &'a Owner,
+    name: &str,
+    imported: ScopeSymbols,
+    functions: const_functions::ConstantFunctions,
+) -> Converted<AnalysisContext<'a>> {
     Ok(AnalysisContext {
         syntax_tree: &owner.tree,
         parameter_overrides: Cow::Owned(HashMap::default()),
-        imported: Arc::new(owner.imports.clone()),
-        functions: const_functions::ConstantFunctions::default(),
+        imported: Arc::new(imported),
+        // The constant functions the package declares and imports, which
+        // the dimensions of its classes may call (IEEE 1800-2023 13.4.3).
+        functions,
         root_subroutines: false,
         active_interfaces: Arc::default(),
         // Inside the package, `p::x` names its own item `x`.
@@ -484,33 +438,95 @@ fn owner_context<'a>(owner: &'a Owner, name: &str) -> Converted<AnalysisContext<
 /// itself (IEEE 1800-2023 8.25): the specialization's class, its member
 /// types, the signatures of its methods and its static properties, and
 /// those of the specializations it is made of. The scope that asks for it
-/// sees the class at once, and the rest in its next pass. Without what an
-/// analysis of the package made of its classes, or if the declarations
-/// cannot be made so, the request waits for an analysis of the package, as
-/// before.
-fn declare(session: &mut Session, owner_name: &str, index: usize) -> Converted<()> {
+/// sees the class at once, and the rest in its next pass. What makes the
+/// declarations fail is the error of the request.
+fn declare(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    owner_name: &str,
+    index: usize,
+) -> Converted<()> {
+    // The package is analyzed before the scopes that use it.
     let Some(facts) = session.foreign.facts.get(owner_name).cloned() else {
-        return Ok(());
+        return Err(unsupported(format!(
+            "a specialization of a class template of package `{owner_name}` before its analysis"
+        )));
     };
     let owner = session.foreign.owners[owner_name].clone();
     let request = session.foreign.requests[owner_name][index].clone();
-    let context = owner_context(&owner, owner_name)?;
-    let mut scope = Session {
-        classes: facts.classes.clone(),
-        class_declaration_scopes: facts.class_declaration_scopes.clone(),
-        class_scope_recordings: facts.class_scope_recordings,
-        class_specializations: facts.class_specializations.clone(),
-        foreign: std::mem::take(&mut session.foreign),
-        types: std::mem::take(&mut session.types),
-        virtual_interfaces: session.virtual_interfaces.clone(),
-        ..Session::default()
+    // A specialization of a class template of a package the package uses,
+    // such as the base of the one asked for, is made at once too, and seen
+    // in the next attempt. So are the classes the arguments name, laid out
+    // in the scope that asks, after an attempt without them fails: a
+    // specialization may extend one (IEEE 1800-2023 8.25), which the package
+    // does not see itself.
+    let mut argument_classes: Option<Vec<Arc<Class>>> = None;
+    let mut attempt = 0;
+    let (declared, mut scope) = loop {
+        attempt += 1;
+        let others = |registry: &Registry| {
+            registry
+                .declared
+                .iter()
+                .filter(|(other, _)| *other != owner_name)
+                .map(|(_, symbols)| symbols.classes.len())
+                .sum::<usize>()
+        };
+        let before = others(&session.foreign);
+        // The package sees the specializations made of the class templates
+        // of the packages it uses, as an analysis of it does (see
+        // `Registry::extend`): one of its class templates may extend one.
+        let mut imported = owner.imports.clone();
+        for (other, symbols) in session
+            .foreign
+            .prepared
+            .iter()
+            .chain(session.foreign.declared.iter())
+        {
+            if other != owner_name && owner.imports.package_scopes.contains(other) {
+                imported.extend(symbols);
+            }
+        }
+        for class in argument_classes.iter().flatten() {
+            if !imported
+                .classes
+                .iter()
+                .any(|known| known.name == class.name)
+            {
+                imported.classes.push(class.clone());
+            }
+        }
+        let context = owner_context(&owner, owner_name, imported, facts.functions.clone())?;
+        let mut scope = Session {
+            classes: facts.classes.clone(),
+            class_declaration_scopes: facts.class_declaration_scopes.clone(),
+            class_scope_recordings: facts.class_scope_recordings,
+            class_specializations: facts.class_specializations.clone(),
+            foreign: std::mem::take(&mut session.foreign),
+            types: std::mem::take(&mut session.types),
+            virtual_interfaces: session.virtual_interfaces.clone(),
+            ..Session::default()
+        };
+        let declared = declarations_of(&context, &mut scope, owner_name, &request, &facts);
+        session.foreign = std::mem::take(&mut scope.foreign);
+        session.types = std::mem::take(&mut scope.types);
+        if declared.is_ok() || attempt >= 16 {
+            break (declared, scope);
+        }
+        if argument_classes.is_none() {
+            argument_classes = Some(arguments_classes(tree, session, owner_name, &request));
+            if argument_classes
+                .as_ref()
+                .is_some_and(|classes| !classes.is_empty())
+            {
+                continue;
+            }
+        }
+        if others(&session.foreign) == before {
+            break (declared, scope);
+        }
     };
-    let declared = declarations_of(&context, &mut scope, owner_name, &request, &facts);
-    session.foreign = std::mem::take(&mut scope.foreign);
-    session.types = std::mem::take(&mut scope.types);
-    let Ok((name, made, symbols, declarations)) = declared else {
-        return Ok(());
-    };
+    let (name, made, symbols, declarations) = declared?;
     // The next specialization of the package is made with this one, as an
     // analysis of the package makes them all: one may extend another.
     session.foreign.facts.insert(
@@ -522,6 +538,7 @@ fn declare(session: &mut Session, owner_name: &str, index: usize) -> Converted<(
             class_specializations: std::mem::take(&mut scope.class_specializations),
             const_env: facts.const_env.clone(),
             type_aliases: facts.type_aliases.clone(),
+            functions: facts.functions.clone(),
         }),
     );
     // The scope that asked sees the classes in the rest of its pass.
@@ -544,11 +561,44 @@ fn declare(session: &mut Session, owner_name: &str, index: usize) -> Converted<(
                 .insert(owner_name.to_owned(), Arc::new(symbols));
         }
     }
-    let request = &mut registry.requests.get_mut(owner_name).expect("the request")[index];
-    request.name = Some(name);
-    request.built = true;
+    registry.requests.get_mut(owner_name).expect("the request")[index].name = Some(name);
     registry.revision += 1;
     Ok(())
+}
+
+/// The classes the arguments of `request`, a request of package
+/// `owner_name`, name that are not the package's, laid out in the scope
+/// `tree` that asks for the specialization: its own classes, and the
+/// classes and specializations of other packages, also of packages analyzed
+/// after `owner_name`, which the package does not see.
+fn arguments_classes(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    owner_name: &str,
+    request: &Request,
+) -> Vec<Arc<Class>> {
+    let mut classes = Vec::new();
+    for ty in request.arguments.types.values() {
+        let Some(class) = ty.class_in(&session.types).map(|class| class.to_string()) else {
+            continue;
+        };
+        // The package makes its own; the scope that asks sees the others,
+        // a specialization of a class template of another package among
+        // them.
+        if class.starts_with(&format!("{owner_name}::")) {
+            continue;
+        }
+        if let Ok(layout) = super::class(
+            tree,
+            session,
+            &class,
+            &ConstEnv::default(),
+            &TypeAliases::default(),
+        ) {
+            classes.push(layout);
+        }
+    }
+    classes
 }
 
 /// What [`declare`] makes in `scope`, the session of package `owner`, for
@@ -643,7 +693,7 @@ fn declarations_of(
     Ok((name, made, symbols, declarations))
 }
 
-fn build(session: &mut Session, name: &str, caller: Option<&ScopeSymbols>) -> Converted<()> {
+fn build(session: &mut Session, name: &str, caller: &ScopeSymbols) -> Converted<()> {
     if session.foreign.active.len() >= 16 {
         return Err(unsupported("foreign class scopes nested more than 16 deep"));
     }
@@ -658,7 +708,7 @@ fn build(session: &mut Session, name: &str, caller: Option<&ScopeSymbols>) -> Co
 /// Analyzes package `name` for the specializations requested of its class
 /// templates, in a session of its own that takes over the registry, the
 /// types and the call sites of `session` and gives them back.
-fn build_inner(session: &mut Session, name: &str, caller: Option<&ScopeSymbols>) -> Converted<()> {
+fn build_inner(session: &mut Session, name: &str, caller: &ScopeSymbols) -> Converted<()> {
     let owner = session.foreign.owners[name].clone();
     let requests = &session.foreign.requests[name];
     let mut scope = Session {
@@ -686,7 +736,6 @@ fn build_inner(session: &mut Session, name: &str, caller: Option<&ScopeSymbols>)
     let table = &mut session.types;
     let registry = &mut session.foreign;
     for request in registry.requests.get_mut(name).unwrap() {
-        request.built = true;
         if let Some((_, _, bound)) = scope.foreign_names.iter().find(|(generic, arguments, _)| {
             generic == &request.generic && arguments.same(&request.arguments, table)
         }) {
@@ -705,12 +754,10 @@ fn build_inner(session: &mut Session, name: &str, caller: Option<&ScopeSymbols>)
     registry
         .prepared
         .insert(name.into(), Arc::new(symbols.symbols));
-    if caller.is_some() {
-        registry.declared.remove(name);
-        registry.complete.insert(name.into());
-        if let Some(module) = symbols.state_module {
-            registry.states.insert(name.into(), Arc::new(module));
-        }
+    registry.declared.remove(name);
+    registry.complete.insert(name.into());
+    if let Some(module) = symbols.state_module {
+        registry.states.insert(name.into(), Arc::new(module));
     }
     registry.revision += 1;
     Ok(())
@@ -727,7 +774,7 @@ fn specialize(
     session: &mut Session,
     owner: &Owner,
     name: &str,
-    caller: Option<&ScopeSymbols>,
+    caller: &ScopeSymbols,
 ) -> Converted<Specialized> {
     let context = AnalysisContext {
         syntax_tree: &owner.tree,
@@ -746,13 +793,9 @@ fn specialize(
     };
 
     let mut imports = owner.imports.clone();
-    if let Some(caller) = caller {
-        // Preserve the owner's existing bindings when caller metadata also
-        // contains imported classes or routines from that package.
-        imports.extend(&caller_view(caller, name));
-    } else {
-        imports.declarations_only = true;
-    }
+    // Preserve the owner's existing bindings when caller metadata also
+    // contains imported classes or routines from that package.
+    imports.extend(&caller_view(caller, name));
     // Like every scope, a specialization may reach the interface
     // instances through virtual interfaces (IEEE 1800-2023 25.9).
     if let Some(declarations) = session.virtual_interfaces.clone() {
@@ -827,15 +870,13 @@ fn specialize(
     let mut symbols = package.symbols;
     symbols.aliases.clear();
     symbols.declarations_only = false;
-    if let Some(caller) = caller {
-        with_caller_locals(&mut symbols, caller, name);
-    }
+    with_caller_locals(&mut symbols, caller, name);
     let declarations =
         specializations::export_declarations(&context, session, &symbols.class_member_types);
     Ok(Specialized {
         symbols,
         declarations,
-        state_module: package.state_module.filter(|_| caller.is_some()),
+        state_module: package.state_module,
     })
 }
 
@@ -1010,9 +1051,9 @@ pub(in crate::ast) fn finish(
     complete(session)
 }
 
-/// Keep what scope `tree`, analyzed in a round of package analyses, would
-/// hand over when it finishes, in place of what an earlier round kept of
-/// it: [`finish_kept`] hands it over once the rounds end.
+/// Keep what scope `tree`, analyzed in the analysis of the packages, would
+/// hand over when it finishes, in place of what an earlier pass kept of
+/// it: [`finish_kept`] hands it over once all packages are analyzed.
 pub(in crate::ast) fn keep_finish(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -1032,8 +1073,8 @@ pub(in crate::ast) fn keep_finish(
     }
 }
 
-/// Hand over what the scopes of the rounds of package analyses kept, in
-/// the order they were analyzed, and make the specializations still to be
+/// Hand over what the scopes of the analysis of the packages kept, in the
+/// order they were analyzed, and make the specializations still to be
 /// made, once for all of them (see [`keep_finish`]).
 pub(in crate::ast) fn finish_kept(session: &mut Session) -> Converted<()> {
     for (owner, kept) in std::mem::take(&mut session.foreign.kept) {
@@ -1071,8 +1112,6 @@ fn record(
 /// Make the specializations no full analysis has made yet, with every
 /// symbol handed over.
 fn complete(session: &mut Session) -> Converted<()> {
-    #[cfg(debug_assertions)]
-    check_declared(session);
     let registry = &session.foreign;
     let caller = Arc::clone(&registry.argument_symbols);
     let names = registry
@@ -1082,263 +1121,9 @@ fn complete(session: &mut Session) -> Converted<()> {
         .cloned()
         .collect::<Vec<_>>();
     for name in names {
-        build(session, &name, Some(&*caller))?;
+        build(session, &name, &caller)?;
     }
     Ok(())
-}
-
-/// Compare the declarations of each specialization [`declare`] made with
-/// those an analysis of its package for its specializations makes, as the
-/// requests waited for before, in a copy of the session state that analysis
-/// changes. The class, its member types, constant types, the signatures of
-/// its methods (formal names, shapes, directions and return types, the
-/// built-in methods and dispatchers among them), its static properties and
-/// its declarations must be equal.
-#[cfg(debug_assertions)]
-fn check_declared(session: &mut Session) {
-    let mut owners: Vec<String> = session.foreign.declared.keys().cloned().collect();
-    owners.sort();
-    for owner in owners {
-        let declared = session.foreign.declared[&owner].clone();
-        let names: Vec<String> = declared
-            .classes
-            .iter()
-            .map(|class| class.name.clone())
-            .filter(|name| !session.foreign.checked.contains(name))
-            .collect();
-        if names.is_empty() {
-            continue;
-        }
-        let saved = (
-            session.foreign.clone(),
-            session.types.clone(),
-            std::mem::take(&mut session.body_facts),
-            std::mem::take(&mut session.published),
-            session.next_call_site,
-            session.virtual_interfaces.clone(),
-        );
-        let built = build(session, &owner, None);
-        let analyzed = session.foreign.prepared.get(&owner).cloned();
-        let analyzed_declarations: Vec<Option<Arc<DeclarationScope>>> = names
-            .iter()
-            .map(|name| session.foreign.declarations.get(name).cloned())
-            .collect();
-        let made_declarations: Vec<Option<Arc<DeclarationScope>>> = names
-            .iter()
-            .map(|name| saved.0.declarations.get(name).cloned())
-            .collect();
-        (
-            session.foreign,
-            session.types,
-            session.body_facts,
-            session.published,
-            session.next_call_site,
-            session.virtual_interfaces,
-        ) = saved;
-        if let Err(error) = built {
-            panic!("the analysis of `{owner}` for its specializations fails: {error}");
-        }
-        let analyzed = analyzed.unwrap_or_else(|| panic!("the analysis of `{owner}` has symbols"));
-        for ((name, made), analyzed_declaration) in names
-            .iter()
-            .zip(made_declarations)
-            .zip(analyzed_declarations)
-        {
-            if let Some(what) = declared_difference(name, &declared, &analyzed).or_else(|| {
-                declaration_difference(made.as_deref(), analyzed_declaration.as_deref())
-            }) {
-                panic!(
-                    "the declarations of `{name}` made at once differ from those an analysis of \
-                     `{owner}` makes: {what}"
-                );
-            }
-            session.foreign.checked.insert(name.clone());
-        }
-    }
-}
-
-/// The first difference between the symbols of specialization `name` in
-/// `made` and in `analyzed`.
-#[cfg(debug_assertions)]
-fn declared_difference(name: &str, made: &ScopeSymbols, analyzed: &ScopeSymbols) -> Option<String> {
-    let prefix = format!("{name}::");
-    let of = |key: &str| key.starts_with(&prefix);
-    fn entries<V: Clone>(
-        table: &HashMap<String, V>,
-        of: &dyn Fn(&str) -> bool,
-    ) -> HashMap<String, V> {
-        table
-            .iter()
-            .filter(|(key, _)| of(key))
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect()
-    }
-    let class = |symbols: &ScopeSymbols| {
-        symbols
-            .classes
-            .iter()
-            .find(|class| class.name == name)
-            .cloned()
-    };
-    if class(made) != class(analyzed) {
-        let (made, analyzed) = (
-            format!("{:?}", class(made)),
-            format!("{:?}", class(analyzed)),
-        );
-        let at = made
-            .bytes()
-            .zip(analyzed.bytes())
-            .position(|(a, b)| a != b)
-            .unwrap_or(made.len().min(analyzed.len()));
-        let window = |text: &str| {
-            text.get(at.saturating_sub(300)..(at + 300).min(text.len()))
-                .unwrap_or("")
-                .to_owned()
-        };
-        return Some(format!(
-            "class: made …{}… analyzed …{}…",
-            window(&made),
-            window(&analyzed)
-        ));
-    }
-    let checks: [(&str, bool); 7] = [
-        (
-            "member types",
-            made.class_member_types.get(name) != analyzed.class_member_types.get(name),
-        ),
-        (
-            "constant types",
-            entries(&made.constant_types, &of) != entries(&analyzed.constant_types, &of),
-        ),
-        (
-            "formal names",
-            entries(&made.subroutine_params, &of) != entries(&analyzed.subroutine_params, &of),
-        ),
-        (
-            "formal shapes",
-            entries(&made.subroutine_shapes, &of) != entries(&analyzed.subroutine_shapes, &of),
-        ),
-        (
-            "formal directions",
-            entries(&made.subroutine_directions, &of)
-                != entries(&analyzed.subroutine_directions, &of),
-        ),
-        (
-            "return types",
-            entries(&made.function_return_types, &of)
-                != entries(&analyzed.function_return_types, &of),
-        ),
-        ("static properties", {
-            let statics = |symbols: &ScopeSymbols| {
-                let mut statics: Vec<String> = symbols
-                    .state_signals
-                    .iter()
-                    .filter(|signal| of(signal.name()))
-                    .map(|signal| format!("{signal:?}"))
-                    .collect();
-                statics.sort();
-                statics
-            };
-            statics(made) != statics(analyzed)
-        }),
-    ];
-    checks
-        .iter()
-        .find(|(_, differs)| *differs)
-        .map(|(what, _)| {
-            let keys = |symbols: &ScopeSymbols| {
-                let mut keys: Vec<&String> = match *what {
-                    "formal names" => symbols
-                        .subroutine_params
-                        .keys()
-                        .filter(|key| of(key))
-                        .collect(),
-                    "return types" => symbols
-                        .function_return_types
-                        .keys()
-                        .filter(|key| of(key))
-                        .collect(),
-                    "formal directions" => symbols
-                        .subroutine_directions
-                        .keys()
-                        .filter(|key| of(key))
-                        .collect(),
-                    "formal shapes" => symbols
-                        .subroutine_shapes
-                        .keys()
-                        .filter(|key| of(key))
-                        .collect(),
-                    "constant types" => symbols
-                        .constant_types
-                        .keys()
-                        .filter(|key| of(key))
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                keys.sort();
-                keys.into_iter().cloned().collect::<Vec<_>>()
-            };
-            format!(
-                "{what}: made {:?}, analyzed {:?}",
-                keys(made),
-                keys(analyzed)
-            )
-        })
-}
-
-/// The first difference between the declarations `made` and `analyzed` of
-/// a specialization.
-#[cfg(debug_assertions)]
-fn declaration_difference(
-    made: Option<&DeclarationScope>,
-    analyzed: Option<&DeclarationScope>,
-) -> Option<String> {
-    match (made, analyzed) {
-        (None, None) => None,
-        (Some(made), Some(analyzed)) => {
-            if made.env != analyzed.env {
-                Some(format!(
-                    "declared constants: made {:?}, analyzed {:?}",
-                    made.env, analyzed.env
-                ))
-            } else if made.types != analyzed.types {
-                let mut keys: Vec<&String> =
-                    made.types.keys().chain(analyzed.types.keys()).collect();
-                keys.sort();
-                keys.dedup();
-                let differing: Vec<String> = keys
-                    .into_iter()
-                    .filter(|key| made.types.get(*key) != analyzed.types.get(*key))
-                    .map(|key| {
-                        format!(
-                            "{key}: made {:?}, analyzed {:?}",
-                            made.types
-                                .get(key)
-                                .map(|ty| format!("{ty:?}").chars().take(300).collect::<String>()),
-                            analyzed
-                                .types
-                                .get(key)
-                                .map(|ty| format!("{ty:?}").chars().take(300).collect::<String>())
-                        )
-                    })
-                    .collect();
-                Some(format!("declared types: {differing:?}"))
-            } else if made.literals != analyzed.literals {
-                Some("parameter values".into())
-            } else if made.constant_types != analyzed.constant_types {
-                Some("declared constant types".into())
-            } else if made.nonconstant_members != analyzed.nonconstant_members {
-                Some("nonconstant members".into())
-            } else {
-                None
-            }
-        }
-        (made, analyzed) => Some(format!(
-            "declarations: made {}, analyzed {}",
-            made.is_some(),
-            analyzed.is_some()
-        )),
-    }
 }
 
 /// Add to `known`, the symbols a foreign specialization's lowering sees, those
