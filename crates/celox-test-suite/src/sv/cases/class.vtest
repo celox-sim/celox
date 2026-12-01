@@ -7998,3 +7998,110 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq done 1)
   (expect_output "x=5 ports=1\n"))
+
+; A specialization of a package class template another scope asks for is
+; declared with what the package declares: a constant function a property's
+; dimension calls (IEEE 1800-2023 13.4.3, 8.25).
+(case foreign_specializations_call_package_constant_functions
+  (source "class.sv" #"
+package p;
+    function automatic int width(int n);
+        return n + 1;
+    endfunction
+    class C #(int N = 1);
+        bit [width(N)-1:0] data;
+    endclass
+endpackage
+module Top(output bit done);
+    initial begin
+        p::C#(3) c;
+        c = new;
+        $display("bits=%0d", $bits(c.data));
+        done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1)
+  (expect_output "bits=4\n"))
+
+; The same with the package's parameters and typedefs.
+(case foreign_specializations_use_package_parameters_and_typedefs
+  (source "class.sv" #"
+package p;
+    parameter int W = 4;
+    typedef bit [5:0] six_t;
+    class C #(int N = 1);
+        bit [W+N-1:0] wide;
+        six_t six;
+    endclass
+endpackage
+module Top(output bit done);
+    initial begin
+        p::C#(2) c;
+        c = new;
+        $display("wide=%0d six=%0d", $bits(c.wide), $bits(c.six));
+        done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1)
+  (expect_output "wide=6 six=6\n"))
+
+; The same with what the package imports from another.
+(case foreign_specializations_use_what_their_package_imports
+  (source "class.sv" #"
+package r;
+    parameter int R = 3;
+    typedef bit [6:0] seven_t;
+    function automatic int twice(int n);
+        return 2 * n;
+    endfunction
+endpackage
+package p;
+    import r::*;
+    class C #(int N = 1);
+        bit [twice(N)+R-1:0] data;
+        seven_t seven;
+    endclass
+endpackage
+module Top(output bit done);
+    initial begin
+        p::C#(2) c;
+        c = new;
+        $display("data=%0d seven=%0d", $bits(c.data), $bits(c.seven));
+        done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1)
+  (expect_output "data=7 seven=7\n"))
+
+; A specialization that extends its argument, a specialization of a class
+; template of a package analyzed after the template's own (IEEE 1800-2023
+; 8.25).
+(case foreign_specializations_extend_specializations_of_later_packages
+  (source "class.sv" #"
+package p;
+    class Base;
+        int base = 1;
+    endclass
+    class G #(type T = Base) extends T;
+        int g = 3;
+    endclass
+endpackage
+package q;
+    class B #(int N = 1);
+        int n = N;
+    endclass
+endpackage
+module Top(output bit done);
+    initial begin
+        p::G#(q::B#(2)) g;
+        g = new;
+        $display("n=%0d g=%0d", g.n, g.g);
+        done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1)
+  (expect_output "n=2 g=3\n"))
