@@ -578,9 +578,40 @@ pub(in crate::ast) fn subroutines_with_symbolic_parameters(
     packed_dimensions: &PackedDimensions,
     parameter_literals: &HashMap<String, Expr>,
     state: &mut BodyState<'_>,
+    rejected: Option<&mut HashMap<String, AnalyzerError>>,
+    symbolic_parameters: &HashSet<String>,
+    class_methods: ClassMethods,
+) -> Result<Vec<Subroutine>, AnalyzerError> {
+    subroutines_of_classes(
+        tree,
+        session,
+        const_env,
+        packed_dimensions,
+        parameter_literals,
+        state,
+        rejected,
+        symbolic_parameters,
+        class_methods,
+        None,
+    )
+}
+
+/// [`subroutines_with_symbolic_parameters`], with `only_classes` the methods
+/// of those classes alone: the subroutines of the scope are left out, and
+/// nothing is taken over from or recorded for the last analysis of the
+/// package (see `classes::foreign::specialize`).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ast) fn subroutines_of_classes(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    const_env: &ConstEnv,
+    packed_dimensions: &PackedDimensions,
+    parameter_literals: &HashMap<String, Expr>,
+    state: &mut BodyState<'_>,
     mut rejected: Option<&mut HashMap<String, AnalyzerError>>,
     symbolic_parameters: &HashSet<String>,
     class_methods: ClassMethods,
+    only_classes: Option<&HashSet<String>>,
 ) -> Result<Vec<Subroutine>, AnalyzerError> {
     let module_type_aliases = &packed_dimensions.type_aliases;
     let mut subroutines: Vec<Subroutine> = Vec::new();
@@ -590,7 +621,8 @@ pub(in crate::ast) fn subroutines_with_symbolic_parameters(
     let mut views = generate::ScopeViews::with_literals(packed_dimensions, parameter_literals);
     // What the last analysis of the package lowered for its classes, and
     // what this pass lowers for the next.
-    let package = reused_package(tree, session, state, symbolic_parameters, class_methods);
+    let package = reused_package(tree, session, state, symbolic_parameters, class_methods)
+        .filter(|_| only_classes.is_none());
     let mut lowered = Lowered::default();
     let mut previous = None;
     if package.is_some() {
@@ -617,7 +649,11 @@ pub(in crate::ast) fn subroutines_with_symbolic_parameters(
         if item.is_parameter_declaration(tree.declarations()) {
             continue;
         }
-        let mut owners = subroutine_owners::item(item.id, tree)?;
+        let mut owners = if only_classes.is_some() {
+            Vec::new()
+        } else {
+            subroutine_owners::item(item.id, tree)?
+        };
         // A subroutine whose statics the file names is lowered before the
         // others, which may name them (see `static_references`).
         owners.sort_by_key(|&id| {
@@ -688,6 +724,9 @@ pub(in crate::ast) fn subroutines_with_symbolic_parameters(
             continue;
         }
         for class in classes::item_classes(item.id, tree, session) {
+            if only_classes.is_some_and(|only| !only.contains(&class)) {
+                continue;
+            }
             let taken = previous
                 .as_ref()
                 .filter(|(_, outdated)| !outdated.contains(&class))

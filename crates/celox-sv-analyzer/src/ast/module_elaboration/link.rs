@@ -73,6 +73,165 @@ impl Module {
         Ok(())
     }
 
+    /// Add to the module of a package's state what `specialized`, the module
+    /// of specializations of its class templates (see
+    /// `Module::of_specializations`), adds: the methods and locals of the
+    /// specializations as the module's own, their statics as variables, and
+    /// the initializers of those after the module's own static initializers.
+    /// A subroutine both have, such as the inline randomization of a class
+    /// of the package that `specialized` made again over the classes the
+    /// specializations add, is `specialized`'s. What either imports is
+    /// linked again (see [`Self::link_package`]).
+    pub(in crate::ast) fn merge_specializations(&mut self, specialized: &Module) {
+        let (own_locals, own_subroutines) = self.imported_from;
+        let made: HashMap<&str, &Arc<Subroutine>> = specialized.subroutines
+            [..specialized.imported_from.1]
+            .iter()
+            .map(|subroutine| (subroutine.name.as_str(), subroutine))
+            .collect();
+        for subroutine in &mut self.subroutines[..own_subroutines] {
+            if let Some(made) = made.get(subroutine.name.as_str()) {
+                *subroutine = Arc::clone(made);
+            }
+        }
+        let known: HashSet<String> = self
+            .subroutines
+            .iter()
+            .map(|subroutine| subroutine.name.clone())
+            .collect();
+        let added: Vec<Arc<Subroutine>> = specialized.subroutines[..specialized.imported_from.1]
+            .iter()
+            .filter(|subroutine| !known.contains(&subroutine.name))
+            .cloned()
+            .collect();
+        let added_subroutines = added.len();
+        self.subroutines
+            .splice(own_subroutines..own_subroutines, added);
+        let known: HashSet<String> = self.locals.iter().map(|local| local.name.clone()).collect();
+        let added: Vec<Arc<LocalVariable>> = specialized.locals[..specialized.imported_from.0]
+            .iter()
+            .filter(|local| !known.contains(&local.name))
+            .cloned()
+            .collect();
+        let added_locals = added.len();
+        self.locals.splice(own_locals..own_locals, added);
+        self.imported_from = (
+            own_locals + added_locals,
+            own_subroutines + added_subroutines,
+        );
+        let known: HashSet<String> = self
+            .signals
+            .iter()
+            .map(|signal| signal.name.clone())
+            .collect();
+        // The statics of the specializations are the package's own
+        // variables. Those of other packages it names are linked from those
+        // packages (see `link_state_signals`).
+        let own = self.name.clone();
+        self.signals.extend(
+            specialized
+                .signals
+                .iter()
+                .filter(|signal| !known.contains(&signal.name))
+                .filter(|signal| {
+                    signal
+                        .package_variable
+                        .as_ref()
+                        .is_none_or(|(package, _)| *package == own)
+                })
+                .map(|signal| {
+                    let mut signal = signal.clone();
+                    signal.package_variable = None;
+                    signal
+                }),
+        );
+        for import in &specialized.dpi_imports {
+            if !self
+                .dpi_imports
+                .iter()
+                .any(|known| known.name() == import.name())
+            {
+                self.dpi_imports.push(import.clone());
+            }
+        }
+        // The initializers of the specializations' statics run after the
+        // package's own initializers, in their order, and before its other
+        // processes (IEEE 1800-2023 10.5).
+        let first_block = self
+            .initial_processes
+            .iter()
+            .position(|process| !process.is_initializer())
+            .unwrap_or(self.initial_processes.len());
+        self.initial_processes.splice(
+            first_block..first_block,
+            specialized
+                .initial_processes
+                .iter()
+                .filter(|process| process.is_initializer())
+                .cloned(),
+        );
+        self.ff_processes
+            .extend(specialized.ff_processes.iter().cloned());
+    }
+
+    /// Keep of the module of a package's state only what the specializations
+    /// `classes` of its class templates give it: their methods, with the
+    /// locals they declare, their statics `statics` and the static locals of
+    /// the methods as variables, and the statements of its initializers
+    /// that initialize those (see `packages::with_full_analysis`).
+    pub(in crate::ast) fn keep_only_classes(
+        &mut self,
+        classes: &HashSet<String>,
+        statics: &HashSet<String>,
+    ) {
+        let of_class = |name: &str| {
+            classes.iter().any(|class| {
+                name.strip_prefix(class.as_str())
+                    .is_some_and(|rest| rest.starts_with("::"))
+            })
+        };
+        let kept: Vec<Arc<Subroutine>> = self.subroutines[..self.imported_from.1]
+            .iter()
+            .filter(|subroutine| of_class(&subroutine.name))
+            .cloned()
+            .collect();
+        let declared: HashSet<String> = kept
+            .iter()
+            .flat_map(|subroutine| subroutine_locals(subroutine))
+            .collect();
+        let locals: Vec<Arc<LocalVariable>> = self.locals[..self.imported_from.0]
+            .iter()
+            .filter(|local| declared.contains(&local.name))
+            .cloned()
+            .collect();
+        let persistent: HashSet<String> = kept
+            .iter()
+            .flat_map(|subroutine| subroutine.persistent_locals.iter().cloned())
+            .collect();
+        self.signals
+            .retain(|signal| statics.contains(&signal.name) || persistent.contains(&signal.name));
+        // The initializers of the statics, and of the static locals of the
+        // methods (IEEE 1800-2023 6.21, 10.5).
+        let initializes = |stmt: &Stmt| match stmt {
+            Stmt::Assign {
+                lhs: LValue::Ident(name) | LValue::Select { name, .. },
+                ..
+            } => statics.contains(name) || persistent.contains(name),
+            _ => false,
+        };
+        for process in &mut self.initial_processes {
+            process.body.retain(&initializes);
+        }
+        self.initial_processes
+            .retain(|process| process.is_initializer() && !process.body.is_empty());
+        self.ff_processes.clear();
+        self.comb_processes.clear();
+        self.assignments.clear();
+        self.imported_from = (locals.len(), kept.len());
+        self.subroutines = kept;
+        self.locals = locals;
+    }
+
     /// Keep of the subroutines of a package's state only those its processes
     /// and initializers reach, through any chain of calls, and of the locals
     /// only those the kept subroutines declare or name and those its
