@@ -85,6 +85,7 @@ impl BodyBuilder<'_, '_, '_> {
                                 TimingEdge::Neg => EventEdge::Neg,
                                 TimingEdge::Both => EventEdge::Both,
                             };
+                            self.reject_real_edge(&edge, item.expression)?;
                             result.push(EventItemBase {
                                 edge,
                                 expr: self.native_value(item.expression)?,
@@ -205,6 +206,7 @@ impl BodyBuilder<'_, '_, '_> {
                 TimingEdge::Neg => EventEdge::Neg,
                 TimingEdge::Both => EventEdge::Both,
             };
+            self.reject_real_edge(&edge, item.expression)?;
             // The member is read below without the binder.
             expression_binding::check_chandle_read(
                 item.expression,
@@ -522,4 +524,38 @@ fn unsupported_watch() -> AnalyzerError {
         "wait on a member through a virtual interface held by an automatic variable \
          or an argument, or by a class property of an object that one holds",
     )
+}
+
+impl BodyBuilder<'_, '_, '_> {
+    /// Rejects an edge event control on a real expression, in any body,
+    /// called or not: `posedge`, `negedge` and `edge` do not apply to real
+    /// variables (IEEE 1800-2023 6.12, 9.4.2). The lowering of the bodies it
+    /// reaches checks those too.
+    fn reject_real_edge(
+        &mut self,
+        edge: &EventEdge,
+        expression: celox_sv_syntax::ExprId,
+    ) -> Result<(), AnalyzerError> {
+        let edge = match edge {
+            EventEdge::Any => return Ok(()),
+            EventEdge::Pos => "posedge",
+            EventEdge::Neg => "negedge",
+            EventEdge::Both => "edge",
+        };
+        let native = self.syntax().declarations();
+        // An expression whose type the analyzer does not tell is checked
+        // where it is lowered, as before.
+        let Ok(ty) =
+            expression_types::type_of(&self.tree, self.session, expression, native, &self.dims)
+        else {
+            return Ok(());
+        };
+        if matches!(
+            self.session.types.data(ty),
+            semantic_types::TyData::Real | semantic_types::TyData::Shortreal
+        ) {
+            return Err(AnalyzerError::RealEdgeEvent { edge });
+        }
+        Ok(())
+    }
 }
