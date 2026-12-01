@@ -8105,3 +8105,94 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq done 1)
   (expect_output "n=2 g=3\n"))
+
+; A specialization that extends a class of the scope that asks for it, of a
+; package that qualifies its own names, is made by an analysis of the
+; package, which binds the qualified names in the members it inherits; the
+; package's other specializations are made in its scope (IEEE 1800-2023
+; 8.25, 26.3).
+(case package_specializations_extending_a_class_of_their_scope
+  (source "p.sv" #"
+package p;
+    localparam int X = 5;
+    class Base;
+        int b = 1;
+    endclass
+    class G #(type T = Base) extends T;
+        static int made;
+        function new(); made++; endfunction
+        function int qualified(); return p::X + u; endfunction
+        function int counted(); static int n = 7; return n++; endfunction
+    endclass
+    class C #(type T = int);
+        static int made;
+        function new(); made++; endfunction
+        function int qualified(); return p::X + $bits(T); endfunction
+        function int counted(); static int n = 7; return n++; endfunction
+    endclass
+endpackage
+"#)
+  (source "top.sv" #"
+class U;
+    int u = 9;
+endclass
+module Top(output int checks);
+    initial begin
+        p::G#(U) g;
+        p::C#(byte) c;
+        g = new;
+        c = new;
+        checks = (g.qualified() == 14);
+        checks += (c.qualified() == 13) * 2;
+        checks += (p::G#(U)::made == 1 && p::C#(byte)::made == 1) * 4;
+        // A static local keeps its initializer and its value across calls
+        // (IEEE 1800-2023 6.21).
+        checks += (g.counted() == 7 && g.counted() == 8) * 8;
+        checks += (c.counted() == 7 && c.counted() == 8) * 16;
+        $display("checks=%0d", checks);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq checks 31)
+  (expect_output "checks=31\n"))
+
+; A member of the class a specialization extends hides the name the package
+; qualifies with its own only without the qualifier (IEEE 1800-2023 26.3).
+(case package_specializations_extending_a_class_that_hides_a_qualified_name
+  (source "class.sv" #"
+package p;
+    localparam int X = 5;
+    class Base;
+        int b = 1;
+    endclass
+    class G #(type T = Base) extends T;
+        static int made;
+        function new(); made++; endfunction
+        function int qualified(); return p::X; endfunction
+        function int inherited(); return X; endfunction
+    endclass
+    class C #(type T = int);
+        static int made;
+        function new(); made++; endfunction
+        function int qualified(); return p::X + $bits(T); endfunction
+    endclass
+endpackage
+class U;
+    int X = 9;
+endclass
+module Top(output int checks);
+    initial begin
+        p::G#(U) g;
+        p::C#(byte) c;
+        g = new;
+        c = new;
+        checks = (g.qualified() == 5);
+        checks += (g.inherited() == 9) * 2;
+        checks += (c.qualified() == 13) * 4;
+        checks += (p::G#(U)::made == 1 && p::C#(byte)::made == 1) * 8;
+        $display("checks=%0d", checks);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq checks 15)
+  (expect_output "checks=15\n"))
