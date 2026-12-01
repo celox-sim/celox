@@ -19,8 +19,8 @@ pub(super) struct MemoryDefinition {
 /// `celox-analysis`.
 #[derive(Debug)]
 pub(super) struct ReloadMemorySsa {
-    pub(super) versions: MemoryVersions<MemoryDefinition>,
-    pub(super) block_ids: Vec<BlockId>,
+    pub(super) versions: Rc<MemoryVersions<MemoryDefinition>>,
+    pub(super) block_ids: Rc<[BlockId]>,
     pub(super) phis: Rc<PhiTable>,
     /// Interned certificates keyed by their root segments.
     pub(super) snapshots: HashMap<Box<[SnapshotSegment]>, MemorySnapshot>,
@@ -92,21 +92,18 @@ impl ReloadMemorySsa {
         Ok(snapshot)
     }
 
-    /// Every per-byte phi equation of the function, as pieces with one input
-    /// tuple each.
+    /// The per-byte phi equations of the function, computed from `versions`
+    /// for each block when its pieces are read ([`PhiTable::runs`]): at a
+    /// join of many predecessors they are a piece per change of any input,
+    /// each with an input per predecessor, which only verification reads.
     pub(super) fn build_phi_table(
-        versions: &MemoryVersions<MemoryDefinition>,
-        block_ids: &[BlockId],
+        versions: &Rc<MemoryVersions<MemoryDefinition>>,
+        block_ids: &Rc<[BlockId]>,
     ) -> Result<PhiTable, ReloadRecipeError> {
-        let mut pieces = Vec::new();
-        let mut per_predecessor =
-            Vec::<(BlockId, usize, Vec<VersionSegment<MemoryDefinition>>)>::new();
         for (block, &block_id) in block_ids.iter().enumerate() {
-            let ranges = versions.phi_ranges(block);
-            if ranges.is_empty() {
+            if versions.phi_ranges(block).is_empty() {
                 continue;
             }
-            per_predecessor.clear();
             for &predecessor in versions.predecessors(block) {
                 let predecessor_id = block_ids.get(predecessor).copied().ok_or_else(|| {
                     ReloadRecipeError::new(
@@ -117,86 +114,157 @@ impl ReloadMemorySsa {
                         "MemoryPhi predecessor is outside the MIR block table",
                     )
                 })?;
-                per_predecessor.push((predecessor_id, predecessor, Vec::new()));
-            }
-            per_predecessor.sort_by_key(|(predecessor, _, _)| *predecessor);
-            for (start, end) in ranges {
-                for (predecessor_id, predecessor, segments) in &mut per_predecessor {
-                    let exit = versions.block_exit(*predecessor).ok_or_else(|| {
-                        ReloadRecipeError::new(
-                            "RELOAD_RECIPE.MEMORY_BLOCK_EXIT",
-                            Some(*predecessor_id),
-                            None,
-                            None,
-                            "MemorySSA has no block-exit coordinate",
-                        )
-                    })?;
-                    segments.clear();
-                    versions
-                        .segments(exit, start, end, segments)
-                        .ok_or_else(|| {
-                            ReloadRecipeError::new(
-                                "RELOAD_RECIPE.SNAPSHOT_INPUT",
-                                Some(block_id),
-                                None,
-                                None,
-                                "MemoryPhi input state is outside the MemorySSA graph",
-                            )
-                        })?;
-                }
-                // Sweep the common refinement of every predecessor's runs and
-                // merge adjacent pieces with equal input tuples.
-                let mut cursors = vec![0usize; per_predecessor.len()];
-                let mut position = start;
-                while position < end {
-                    let mut next = end;
-                    let mut tuple = Vec::with_capacity(per_predecessor.len());
-                    for (index, (predecessor, _, segments)) in per_predecessor.iter().enumerate() {
-                        while segments
-                            .get(cursors[index])
-                            .is_some_and(|segment| segment.end <= position)
-                        {
-                            cursors[index] += 1;
-                        }
-                        let segment = segments.get(cursors[index]).ok_or_else(|| {
-                            ReloadRecipeError::new(
-                                "RELOAD_RECIPE.SNAPSHOT_INPUT",
-                                Some(block_id),
-                                None,
-                                None,
-                                "MemoryPhi input does not cover the phi's bytes",
-                            )
-                        })?;
-                        next = next.min(segment.end);
-                        tuple.push((
-                            *predecessor,
-                            Self::stable_access(block_ids, segment.version)?,
-                        ));
-                    }
-                    match pieces.last_mut() {
-                        Some(SnapshotPhi {
-                            block: last_block,
-                            end: last_end,
-                            inputs: last_inputs,
-                            ..
-                        }) if *last_block == block_id
-                            && *last_end == position
-                            && **last_inputs == *tuple =>
-                        {
-                            *last_end = next;
-                        }
-                        _ => pieces.push(SnapshotPhi {
-                            block: block_id,
-                            start: position,
-                            end: next,
-                            inputs: tuple.into_boxed_slice(),
-                        }),
-                    }
-                    position = next;
-                }
+                versions.block_exit(predecessor).ok_or_else(|| {
+                    ReloadRecipeError::new(
+                        "RELOAD_RECIPE.MEMORY_BLOCK_EXIT",
+                        Some(predecessor_id),
+                        None,
+                        None,
+                        "MemorySSA has no block-exit coordinate",
+                    )
+                })?;
             }
         }
-        Ok(PhiTable::from_pieces(pieces))
+        Ok(PhiTable::of_versions(
+            Rc::clone(versions),
+            Rc::clone(block_ids),
+        ))
+    }
+
+    /// The phi equation pieces of `block` within the bytes `window`, in
+    /// address order: each a run of its phi ranges with one input tuple,
+    /// sorted by predecessor, clipped to `window`. Its predecessors' versions
+    /// are read for the window alone, so reading a few bytes of a join of
+    /// many predecessors costs their count, not the join's whole equation.
+    pub(super) fn phi_pieces(
+        versions: &MemoryVersions<MemoryDefinition>,
+        block_ids: &[BlockId],
+        block: usize,
+        window: std::ops::Range<i64>,
+    ) -> Result<Vec<SnapshotPhi>, ReloadRecipeError> {
+        let mut pieces = Vec::new();
+        let mut per_predecessor =
+            Vec::<(BlockId, usize, Vec<VersionSegment<MemoryDefinition>>)>::new();
+        let block_id = block_ids[block];
+        let ranges = versions.phi_ranges(block);
+        if ranges.is_empty() {
+            return Ok(pieces);
+        }
+        per_predecessor.clear();
+        for &predecessor in versions.predecessors(block) {
+            let predecessor_id = block_ids.get(predecessor).copied().ok_or_else(|| {
+                ReloadRecipeError::new(
+                    "RELOAD_RECIPE.SNAPSHOT_PREDECESSOR",
+                    Some(block_id),
+                    None,
+                    None,
+                    "MemoryPhi predecessor is outside the MIR block table",
+                )
+            })?;
+            per_predecessor.push((predecessor_id, predecessor, Vec::new()));
+        }
+        per_predecessor.sort_by_key(|(predecessor, _, _)| *predecessor);
+        for (start, end) in ranges {
+            // A piece is uniform over its bytes, so the pieces of the window
+            // are those of the whole range clipped to it.
+            let (start, end) = (start.max(window.start), end.min(window.end));
+            if start >= end {
+                continue;
+            }
+            for (predecessor_id, predecessor, segments) in &mut per_predecessor {
+                let exit = versions.block_exit(*predecessor).ok_or_else(|| {
+                    ReloadRecipeError::new(
+                        "RELOAD_RECIPE.MEMORY_BLOCK_EXIT",
+                        Some(*predecessor_id),
+                        None,
+                        None,
+                        "MemorySSA has no block-exit coordinate",
+                    )
+                })?;
+                segments.clear();
+                versions
+                    .segments(exit, start, end, segments)
+                    .ok_or_else(|| {
+                        ReloadRecipeError::new(
+                            "RELOAD_RECIPE.SNAPSHOT_INPUT",
+                            Some(block_id),
+                            None,
+                            None,
+                            "MemoryPhi input state is outside the MemorySSA graph",
+                        )
+                    })?;
+            }
+            // Sweep the common refinement of every predecessor's runs and
+            // merge adjacent pieces with equal input tuples.
+            let mut cursors = vec![0usize; per_predecessor.len()];
+            let mut position = start;
+            while position < end {
+                let mut next = end;
+                let mut tuple = Vec::with_capacity(per_predecessor.len());
+                for (index, (predecessor, _, segments)) in per_predecessor.iter().enumerate() {
+                    while segments
+                        .get(cursors[index])
+                        .is_some_and(|segment| segment.end <= position)
+                    {
+                        cursors[index] += 1;
+                    }
+                    let segment = segments.get(cursors[index]).ok_or_else(|| {
+                        ReloadRecipeError::new(
+                            "RELOAD_RECIPE.SNAPSHOT_INPUT",
+                            Some(block_id),
+                            None,
+                            None,
+                            "MemoryPhi input does not cover the phi's bytes",
+                        )
+                    })?;
+                    next = next.min(segment.end);
+                    tuple.push((
+                        *predecessor,
+                        Self::stable_access(block_ids, segment.version)?,
+                    ));
+                }
+                match pieces.last_mut() {
+                    Some(SnapshotPhi {
+                        block: last_block,
+                        end: last_end,
+                        inputs: last_inputs,
+                        ..
+                    }) if *last_block == block_id
+                        && *last_end == position
+                        && **last_inputs == *tuple =>
+                    {
+                        *last_end = next;
+                    }
+                    _ => pieces.push(SnapshotPhi {
+                        block: block_id,
+                        start: position,
+                        end: next,
+                        inputs: tuple.into_boxed_slice(),
+                    }),
+                }
+                position = next;
+            }
+        }
+        Ok(pieces)
+    }
+
+    /// Every phi equation piece of the function ([`Self::phi_pieces`] of
+    /// each block), as [`Self::build_phi_table`] reads them.
+    #[cfg(test)]
+    pub(super) fn all_phi_pieces(
+        versions: &MemoryVersions<MemoryDefinition>,
+        block_ids: &[BlockId],
+    ) -> Result<Vec<SnapshotPhi>, ReloadRecipeError> {
+        let mut pieces = Vec::new();
+        for block in 0..block_ids.len() {
+            pieces.extend(Self::phi_pieces(
+                versions,
+                block_ids,
+                block,
+                i64::MIN..i64::MAX,
+            )?);
+        }
+        Ok(pieces)
     }
 
     pub(super) fn stable_access(
@@ -334,7 +402,12 @@ pub(super) fn build_reload_memory_ssa(
             error.message,
         )
     })?;
-    let block_ids = func.blocks.iter().map(|block| block.id).collect::<Vec<_>>();
+    let versions = Rc::new(versions);
+    let block_ids = func
+        .blocks
+        .iter()
+        .map(|block| block.id)
+        .collect::<Rc<[_]>>();
     let phis = ReloadMemorySsa::build_phi_table(&versions, &block_ids)?;
     Ok(ReloadMemorySsa {
         versions,

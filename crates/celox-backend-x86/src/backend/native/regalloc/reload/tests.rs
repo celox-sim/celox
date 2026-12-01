@@ -2379,3 +2379,93 @@ fn independent_verifier_rejects_changed_machine_width() {
     .unwrap_err();
     assert_eq!(error.rule, "RELOAD_RECIPE.PHYSICAL_SHAPE_MATCHES");
 }
+
+/// The phi equations a function's table computes when they are read are the
+/// pieces of every block computed up front, for every window read: at a join
+/// of many predecessors writing different bytes, and at a join after it.
+#[test]
+fn phi_tables_computed_when_read_match_the_pieces_computed_up_front() {
+    let spokes = 24;
+    let (mut func, values) = function_with_values(4);
+    let hub = BlockId(spokes as u32 + 1);
+    let left = BlockId(spokes as u32 + 2);
+    let right = BlockId(spokes as u32 + 3);
+    let tail = BlockId(spokes as u32 + 4);
+    let mut entry = MBlock::new(BlockId(0));
+    for &value in &values[..3] {
+        entry.push(MInst::LoadImm {
+            dst: value,
+            value: 0,
+        });
+    }
+    entry.push(MInst::JumpTable {
+        index: values[0],
+        table_base: values[1],
+        target: values[2],
+        targets: (1..=spokes as u32).map(BlockId).collect(),
+    });
+    func.push_block(entry);
+    for spoke in 0..spokes {
+        let mut block = MBlock::new(BlockId(spoke as u32 + 1));
+        block.push(MInst::Store {
+            base: BaseReg::SimState,
+            offset: 8 * spoke as i32,
+            src: values[0],
+            size: OpSize::S64,
+        });
+        if spoke % 3 == 0 {
+            block.push(MInst::Store {
+                base: BaseReg::SimState,
+                offset: 400,
+                src: values[1],
+                size: OpSize::S32,
+            });
+        }
+        block.push(MInst::Jump { target: hub });
+        func.push_block(block);
+    }
+    let mut join = MBlock::new(hub);
+    join.push(MInst::Load {
+        dst: values[3],
+        base: BaseReg::SimState,
+        offset: 16,
+        size: OpSize::S64,
+    });
+    join.push(MInst::Branch {
+        cond: values[3],
+        true_bb: left,
+        false_bb: right,
+    });
+    func.push_block(join);
+    for (block, offset) in [(left, 24), (right, 404)] {
+        let mut arm = MBlock::new(block);
+        arm.push(MInst::Store {
+            base: BaseReg::SimState,
+            offset,
+            src: values[0],
+            size: OpSize::S32,
+        });
+        arm.push(MInst::Jump { target: tail });
+        func.push_block(arm);
+    }
+    let mut end = MBlock::new(tail);
+    end.push(MInst::Return);
+    func.push_block(end);
+    let cfg = super::super::cfg::normalize(&mut func).unwrap();
+    let memory = build_reload_memory_ssa(&func, &cfg).unwrap();
+    let pieces = ReloadMemorySsa::all_phi_pieces(&memory.versions, &memory.block_ids).unwrap();
+    assert!(
+        pieces.iter().filter(|piece| piece.block == hub).count() >= spokes,
+        "a piece per change of an input at the hub: {pieces:?}"
+    );
+    let up_front = PhiTable::from_pieces(pieces);
+    for &block in memory.block_ids.iter() {
+        for (start, end) in [(0, 512), (0, 8), (12, 30), (16, 24), (396, 410), (401, 403)] {
+            assert_eq!(
+                memory.phis.runs(block, start, end),
+                up_front.runs(block, start, end),
+                "{block:?} {start}..{end}"
+            );
+        }
+    }
+}
