@@ -38,6 +38,21 @@ pub(super) fn expand_design(
         "expand_hierarchy",
         expand_hierarchy(&root_id, &modules)
     );
+    // Each package with variables is one instance outside the hierarchy,
+    // named by a path segment no instance name can take.
+    let mut package_instances = HashMap::default();
+    for (name, module_id) in &packages {
+        let id = InstanceId(instance_modules.len());
+        expanded.insert(InstancePath(vec![(format!("{name}::"), 0)]), id);
+        instance_modules.insert(id, *module_id);
+        package_instances.insert(*module_id, id);
+    }
+    // Count processes only after the package instances above exist: a
+    // package's declaration-initializer processes relocate like any other
+    // instance's, so the scheduler slots sized from this count (wake,
+    // waiting and wait-baseline slots in `declare_scheduler_slots`, and
+    // every other `process_count` consumer) must include them, or a wait
+    // site of a package initializer indexes past the end of those slots.
     let process_count = instance_modules
         .values()
         .map(|module| modules[module].processes.len())
@@ -57,15 +72,6 @@ pub(super) fn expand_design(
                 .len()
         })
         .sum::<usize>();
-    // Each package with variables is one instance outside the hierarchy,
-    // named by a path segment no instance name can take.
-    let mut package_instances = HashMap::default();
-    for (name, module_id) in &packages {
-        let id = InstanceId(instance_modules.len());
-        expanded.insert(InstancePath(vec![(format!("{name}::"), 0)]), id);
-        instance_modules.insert(id, *module_id);
-        package_instances.insert(*module_id, id);
-    }
     let instance_time_scales = instance_modules
         .iter()
         .map(|(&instance, module)| (instance, modules[module].time_scale))
