@@ -6853,11 +6853,9 @@ sv_backends! {
     /// class of a package, sampled at an edge of the clock of the interface
     /// instance that a virtual interface property of the object denotes.
     /// When the property is assigned another instance (at 20), the wait
-    /// that is armed already fires once more, at the next edge of the old
-    /// clock (25), and the later waits are on the new one (30, 50, 70): a
-    /// difference from 9.4.2, which waits on the new one at once, that a
-    /// task of the class waiting on the same event control shows too (to
-    /// be filed, documented).
+    /// that is armed already waits on the new one at once (30, 50, 70),
+    /// as 9.4.2 has it, as a task of the class waiting on the same event
+    /// control shows too (celox-sim/celox#4791).
     fn embedded_covergroups_sample_through_a_virtual_interface(sim) {
         @setup {
             let source = r#"`timescale 1ns/1ns
@@ -6895,13 +6893,13 @@ endmodule
         sim.run_until(19).unwrap();
         // `clk` rises at 5 and 15.
         assert_eq!(samples(&sim.coverage(), "mon_pkg::Monitor::cg"), [2]);
-        // The old clock at 25, then `slow` at 30, 50 and 70.
+        // Then `slow` at 30, 50 and 70.
         sim.run_until(82).unwrap();
         let report = sim.coverage();
-        assert_eq!(samples(&report, "mon_pkg::Monitor::cg"), [6]);
+        assert_eq!(samples(&report, "mon_pkg::Monitor::cg"), [5]);
         assert_eq!(
             hit(bins(&report, "mon_pkg::Monitor::cg", 0, "d")),
-            hits(&[("b[3]", 2), ("b[9]", 4)])
+            hits(&[("b[3]", 2), ("b[9]", 3)])
         );
     }
 }
