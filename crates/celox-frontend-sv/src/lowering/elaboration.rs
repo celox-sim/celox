@@ -585,6 +585,16 @@ pub(crate) fn elaborate_instances(
         .iter()
         .filter_map(|(&copy, variable)| variable.history_of.map(|variable| (variable, copy)))
         .collect();
+    // A hidden event copy starts with its signal's value, as a $past copy
+    // does: the signal's declaration initialization precedes every process
+    // (IEEE 1800-2023 6.8, 10.5), so the copy's first combinational settle
+    // must not appear as an edge of the signal that never occurred.
+    initial_copies.extend(
+        lowered
+            .event_copies
+            .iter()
+            .map(|&(copy, signal)| (signal, copy)),
+    );
     initial_copies.sort_by_key(|&(variable, copy)| (variable.0, copy.0));
     module.initial_copies = initial_copies;
     add_forced_net_drivers(module, &parent_variables, &lowered.source)?;
