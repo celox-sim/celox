@@ -6425,14 +6425,12 @@ fn once(values: &[u64]) -> Vec<(String, u64)> {
 /// The samples of the designs of [`nba_clocks`]: each edge sampler sees what
 /// the flip-flops of its edge assigned before they assigned it.
 /// In four-state simulation `div`, which has both edge procedures and the
-/// declaration initializer 0, also falls at time zero, as every procedure of
-/// the falling edge sees.
+/// declaration initializer 0, does not fall at time zero either: the
+/// initializer precedes every procedure (IEEE 1800-2023 6.8, 10.5;
+/// celox-sim/celox#4773).
 fn check_nba_clocks(report: &celox::CoverageReport, four_state: bool) {
-    let falls: &[u64] = if four_state {
-        &[0, 1, 2, 3, 4]
-    } else {
-        &[0, 1, 2, 3]
-    };
+    let _ = four_state;
+    let falls: &[u64] = &[0, 1, 2, 3];
     for (name, point, values) in [
         ("Top.on_div", "r", &[0, 1, 2, 3][..]),
         ("Top.on_div2", "r2", &[0, 1]),
