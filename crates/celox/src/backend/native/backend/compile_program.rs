@@ -163,10 +163,11 @@ pub(super) fn compile_program_with_outlining_threshold(
         })
         .collect();
     let settle_called = settle_callees.iter().any(Option::is_some);
-    let callee_jits =
-        compile_scheduler_callees(sir, &settle_callees, layout, options, capture_trace, cancel)?;
-    let callee_names = scheduler_callee_names(sir, &settle_callees);
-    let kernel_slots = callee_base + callee_jits.len();
+    let kernel_slots = callee_base
+        + settle_callees
+            .iter()
+            .filter(|settle| settle.is_none())
+            .count();
     let mut next_compiled = callee_base;
     let callee_calls: Vec<u32> = settle_callees
         .iter()
@@ -178,6 +179,16 @@ pub(super) fn compile_program_with_outlining_threshold(
             }
         })
         .collect::<Result<_, _>>()?;
+    let callee_jits = compile_scheduler_callees(
+        sir,
+        &settle_callees,
+        &callee_calls,
+        layout,
+        options,
+        capture_trace,
+        cancel,
+    )?;
+    let callee_names = scheduler_callee_names(sir, &settle_callees);
     // The compiled scheduler calls them, and so does a testbench unit that
     // inlines it. Their calls are bound in the copy that compiling a unit
     // makes (see `prepare_merged_sir`).
@@ -555,25 +566,75 @@ fn scheduler_callee_names(sir: &LaidOutProgram, settle_callees: &[Option<usize>]
 
 /// Compile the bodies the compiled scheduler calls
 /// ([`LaidOutProgram::scheduler_callees`]) in parallel, in the order of
-/// their slots.
+/// their slots. A callee may call other callees, `calls` binding them as in
+/// the scheduler: those compile first, and its private arena lies above
+/// theirs, as a caller's must. It may not call the settle's own code, which
+/// compiles after the callees.
 fn compile_scheduler_callees(
     sir: &LaidOutProgram,
     settle_callees: &[Option<usize>],
+    calls: &[u32],
     layout: &MemoryLayout,
     options: &SimulatorOptions,
     capture_trace: bool,
     cancel: Option<&CompileCancel>,
 ) -> Result<Vec<CompiledNativeFunction>, SimulatorError> {
-    let callees: Vec<_> = sir
-        .scheduler_callees
-        .iter()
-        .zip(settle_callees)
-        .filter(|(_, settle)| settle.is_none())
-        .map(|(callee, _)| callee)
+    let compiled: Vec<usize> = (0..sir.scheduler_callees.len())
+        .filter(|&callee| settle_callees[callee].is_none())
         .collect();
-    if callees.is_empty() {
+    if compiled.is_empty() {
         return Ok(Vec::new());
     }
+    let callees: Vec<_> = compiled
+        .iter()
+        .map(|&callee| &sir.scheduler_callees[callee])
+        .collect();
+    // The compiled callees each calls, by their index in `callees`.
+    let position: HashMap<usize, usize> = compiled
+        .iter()
+        .enumerate()
+        .map(|(index, &callee)| (callee, index))
+        .collect();
+    let called: Vec<Vec<usize>> = callees
+        .iter()
+        .map(|unit| {
+            let mut called = scheduler_callees_called(unit)
+                .map(|callee| {
+                    position.get(&callee).copied().ok_or_else(|| {
+                        codegen_message("a native scheduler callee calls the settle's own code")
+                    })
+                })
+                .collect::<Result<Vec<usize>, _>>()?;
+            called.sort_unstable();
+            called.dedup();
+            Ok(called)
+        })
+        .collect::<Result<_, SimulatorError>>()?;
+    // Each callee compiles in the level after those it calls.
+    let mut levels: Vec<Option<usize>> = vec![None; callees.len()];
+    let mut assigned = 0;
+    while assigned < callees.len() {
+        let before = assigned;
+        for index in 0..callees.len() {
+            if levels[index].is_some() {
+                continue;
+            }
+            if let Some(level) = called[index]
+                .iter()
+                .map(|&callee| levels[callee].map(|level| level + 1))
+                .try_fold(0, |deepest, level| level.map(|level| deepest.max(level)))
+            {
+                levels[index] = Some(level);
+                assigned += 1;
+            }
+        }
+        if assigned == before {
+            return Err(codegen_message(
+                "native scheduler callees call each other in a cycle",
+            ));
+        }
+    }
+    let levels: Vec<usize> = levels.into_iter().map(Option::unwrap).collect();
     let sizes = callees
         .iter()
         .map(|unit| {
@@ -597,40 +658,86 @@ fn compile_scheduler_callees(
     );
     if options.x86_options.diagnostics.phase_timing {
         tracing::debug!(
-            "[native-timing] scheduler_callees workers={workers} units={} max_blocks={max_blocks} max_instructions={max_instructions}",
-            callees.len()
+            "[native-timing] scheduler_callees workers={workers} units={} max_blocks={max_blocks} max_instructions={max_instructions} levels={}",
+            callees.len(),
+            levels.iter().max().map_or(0, |deepest| deepest + 1)
         );
     }
-    let mut order = (0..callees.len()).collect::<Vec<_>>();
-    order.sort_by_key(|&index| {
-        let (blocks, instructions) = sizes[index];
-        std::cmp::Reverse(super::super::compile_resources::compile_cost(
-            blocks,
-            instructions,
-        ))
-    });
-    super::super::compile_resources::compile_tasks_with(
-        &order,
-        workers,
-        || (),
-        |_, index| {
-            compile_unit_refs_inspected(
-                &[callees[index]],
-                layout,
-                options.four_state,
-                &format!("scheduler_callee[{index}]"),
-                NativeMergeKind::Complete,
-                &options.x86_options,
-                capture_trace,
-                &options.optimize_options.diagnostics,
-                cancel,
-                NATIVE_REGIONS,
-                None,
-                &mut |_| {},
-            )
-        },
-    )
-    .map_err(|_| codegen_message("native scheduler callee compile thread panicked"))?
+    let mut jits: Vec<Option<CompiledNativeFunction>> = (0..callees.len()).map(|_| None).collect();
+    for level in 0..=levels.iter().copied().max().unwrap_or(0) {
+        let members: Vec<usize> = (0..callees.len())
+            .filter(|&index| levels[index] == level)
+            .collect();
+        let mut order = (0..members.len()).collect::<Vec<_>>();
+        order.sort_by_key(|&task| {
+            let (blocks, instructions) = sizes[members[task]];
+            std::cmp::Reverse(super::super::compile_resources::compile_cost(
+                blocks,
+                instructions,
+            ))
+        });
+        let compiled_before = &jits;
+        let level_jits = super::super::compile_resources::compile_tasks_with(
+            &order,
+            workers,
+            || (),
+            |_, task| {
+                let index = members[task];
+                let caller_options;
+                let (x86_options, calls) =
+                    if called[index].is_empty() {
+                        (&options.x86_options, None)
+                    } else {
+                        caller_options = options.x86_options.clone().with_native_callees(
+                            called[index].iter().map(|&callee| {
+                                compiled_before[callee]
+                                    .as_ref()
+                                    .expect("a callee compiles before its callers")
+                                    .required_state_size
+                            }),
+                        );
+                        (&caller_options, Some(calls))
+                    };
+                compile_unit_refs_inspected(
+                    &[callees[index]],
+                    layout,
+                    options.four_state,
+                    &format!("scheduler_callee[{index}]"),
+                    NativeMergeKind::Complete,
+                    x86_options,
+                    capture_trace,
+                    &options.optimize_options.diagnostics,
+                    cancel,
+                    NATIVE_REGIONS,
+                    calls,
+                    &mut |_| {},
+                )
+            },
+        )
+        .map_err(|_| codegen_message("native scheduler callee compile thread panicked"))??;
+        for (task, jit) in level_jits.into_iter().enumerate() {
+            jits[members[task]] = Some(jit);
+        }
+    }
+    Ok(jits.into_iter().map(Option::unwrap).collect())
+}
+
+/// The scheduler callees `unit` calls, by their index in
+/// [`LaidOutProgram::scheduler_callees`].
+fn scheduler_callees_called(
+    unit: &ExecutionUnit<RegionedAbsoluteAddr>,
+) -> impl Iterator<Item = usize> + '_ {
+    unit.blocks
+        .values()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|instruction| match instruction {
+            SIRInstruction::ExternCall { func, .. } => {
+                celox_sir::extern_abi::native_kernel_index(*func)?
+                    .checked_sub(crate::scheduler::CALLEE_PLACEHOLDER)
+                    .map(|index| index as usize)
+            }
+            _ => None,
+        })
 }
 
 /// Whether `unit` calls a callee of the compiled scheduler
