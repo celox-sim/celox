@@ -58,8 +58,18 @@ jobs:
           path: queue-tree
           persist-credentials: false
 
+      # GitHub's release downloads fail intermittently (curl 22, HTTP 618), and
+      # one failed run drops a pull request from the queue. Install again once.
       - name: Install queue metadata reader
+        id: install-queue-reader
         if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/merge-queue/')
+        continue-on-error: true
+        uses: Mergifyio/setup-cli@4c0a3dd5939b5f8fb423b48d4e99cfab29f75e87 # v1.6.0
+        with:
+          mergify_cli_version: 2026.10.5
+
+      - name: Install queue metadata reader (retry)
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/merge-queue/') && steps.install-queue-reader.outcome == 'failure'
         uses: Mergifyio/setup-cli@4c0a3dd5939b5f8fb423b48d4e99cfab29f75e87 # v1.6.0
         with:
           mergify_cli_version: 2026.10.5
