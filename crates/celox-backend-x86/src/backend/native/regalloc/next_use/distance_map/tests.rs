@@ -512,3 +512,49 @@ fn minimum_updates_and_equality_do_not_depend_on_storage() {
     }
     assert_eq!(compact.get(&VReg(1)), Some(NextUseDistance::local(0)));
 }
+
+/// `SortedKeys` gives every row's keys as the row iterates them, ascending,
+/// for packed, frozen and relative rows, decoding a shared base once.
+#[test]
+fn sorted_keys_match_the_rows_in_every_representation() {
+    let pool = (0..4096).map(VReg).collect::<Arc<[_]>>();
+    let mut base = DistanceMap::default();
+    for id in 1..1001 {
+        base.insert(
+            VReg(id * 3),
+            NextUseDistance::Finite {
+                loop_exits: (id % 7) as usize,
+                instructions: (id % 101) as usize,
+            },
+        );
+    }
+    let packed = base.clone();
+    base.freeze(&pool);
+    let mut entry = base
+        .iter()
+        .map(|(&key, distance)| (key, distance.checked_prepend_instructions(17).unwrap()))
+        .fold(DistanceMap::default(), |mut row, (key, distance)| {
+            row.insert(key, distance);
+            row
+        });
+    for id in [3, 1500, 3000] {
+        entry.remove(&VReg(id));
+    }
+    for id in [0, 9, 1501, 4095] {
+        entry.insert(VReg(id), NextUseDistance::local(2));
+    }
+    assert!(entry.freeze_block_entry(
+        &base,
+        17,
+        &[VReg(3), VReg(1500), VReg(3000)].into_iter().collect(),
+        &[(VReg(0), 2), (VReg(9), 2), (VReg(1501), 2), (VReg(4095), 2)]
+    ));
+    assert!(matches!(entry, DistanceMap::Relative(_)));
+    let mut keys = SortedKeys::default();
+    for row in [&packed, &base, &entry, &base] {
+        let mut expected = row.keys().copied().collect::<Vec<_>>();
+        expected.sort_unstable();
+        assert_eq!(keys.of(row), expected);
+    }
+    assert_eq!(keys.bases.len(), 1, "the base is decoded once");
+}

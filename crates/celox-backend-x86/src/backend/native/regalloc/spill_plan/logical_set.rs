@@ -162,6 +162,12 @@ impl LogicalSet {
         *self = Self::default();
     }
 
+    /// The set of `values`, which ascend without a repeat.
+    pub(super) fn from_sorted(values: Vec<LogicalValue>) -> Self {
+        debug_assert!(values.windows(2).all(|pair| pair[0] < pair[1]));
+        Self::Mutable(values)
+    }
+
     pub(in super::super) fn contains(&self, value: &LogicalValue) -> bool {
         match self {
             Self::Mutable(values) => values.binary_search(value).is_ok(),
