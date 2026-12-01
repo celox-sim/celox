@@ -31,7 +31,7 @@ workflows:
         - 'actions/upload-artifact@v7'
         - 'cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877'
         - 'dtolnay/rust-toolchain@master'
-        - 'mergifyio/gha-mergify-ci@392d123d84a27960993927aec1f2cbb059fb95c1'
+        - 'mergifyio/gha-mergify-ci@5625774daa1b173b8ce7786a54681ba713997df4'
         - 'pnpm/action-setup@v6'
         - 'swatinem/rust-cache@v2'
         - 'taiki-e/install-action@v2'
@@ -288,17 +288,17 @@ dependencies:
         commit: 'sha1-abea47f85e598557f500fa1fd2ab7464fcb39406'
         owner_id: 1006268
         repo_id: 212984112
-    'mergifyio/gha-mergify-ci@392d123d84a27960993927aec1f2cbb059fb95c1':
-        ref: 'v27'
-        commit: 'sha1-392d123d84a27960993927aec1f2cbb059fb95c1'
+    'mergifyio/gha-mergify-ci@5625774daa1b173b8ce7786a54681ba713997df4':
+        ref: 'v31'
+        commit: 'sha1-5625774daa1b173b8ce7786a54681ba713997df4'
         owner_id: 37838584
         repo_id: 827022088
         uses:
-            - 'mergifyio/setup-cli@dc99f07e699b94b39e5495c24596372813eadcbc'
+            - 'mergifyio/setup-cli@b762b31ed841867fa0ee957d04bf0cd4578af2be'
             - 're-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35'
-    'mergifyio/setup-cli@dc99f07e699b94b39e5495c24596372813eadcbc':
-        ref: 'v1.3.0'
-        commit: 'sha1-dc99f07e699b94b39e5495c24596372813eadcbc'
+    'mergifyio/setup-cli@b762b31ed841867fa0ee957d04bf0cd4578af2be':
+        ref: 'v1.7.0'
+        commit: 'sha1-b762b31ed841867fa0ee957d04bf0cd4578af2be'
         owner_id: 37838584
         repo_id: 1267289500
     'peaceiris/actions-gh-pages@v4':
