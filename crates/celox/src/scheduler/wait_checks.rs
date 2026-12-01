@@ -237,7 +237,7 @@ impl Generator<'_> {
     /// A callee cannot exit the scheduler: an internal error ends it with
     /// the status [`CALLEE_INTERNAL_STATUS`], which its caller returns, and
     /// the unit is `None` when it would exit for another reason.
-    fn unit_of(&mut self, emit: impl FnOnce(&mut Self)) -> Option<Unit> {
+    pub(super) fn unit_of(&mut self, emit: impl FnOnce(&mut Self)) -> Option<Unit> {
         let builder = std::mem::replace(&mut self.b, Builder::new());
         let constant_block = self.constant_block.take();
         let constants = std::mem::take(&mut self.constants);

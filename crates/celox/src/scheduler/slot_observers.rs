@@ -77,7 +77,7 @@ impl Plan {
         });
         g.b.switch_to_block(writes);
         g.mark_dirty();
-        host_inputs::replay(g.program, g, checks);
+        host_inputs::replay_after_service(g.program, g, checks);
         let mut edges = g.load(g.slots.exit_arg, self.event_bits);
         for (index, (event, was)) in self.events.iter().zip(before).enumerate() {
             let is = g.level(event);
@@ -190,7 +190,7 @@ impl Generator<'_> {
         // budget bounds (as `show_update` charges them).
         self.service_call(service, u64::MAX, native_io::SCHEDULER_PASS, time, failed);
         self.mark_dirty();
-        host_inputs::replay(self.program, self, checks);
+        host_inputs::replay_after_service(self.program, self, checks);
         if !events.is_empty() {
             let mut edges = self.load(self.slots.exit_arg, self.event_bits);
             for (index, (event, was)) in events.iter().zip(before).enumerate() {
@@ -303,6 +303,123 @@ mod tests {
             assert_eq!(after.reference_steps, before.reference_steps, "{after:?}");
             assert!(after.compiled_slots > before.compiled_slots);
         }
+    }
+
+    /// Writes a new value to `a` at each rising edge of `clk`, counting them.
+    struct WriteAtEdges {
+        clk: SignalRef,
+        a: SignalRef,
+        last: bool,
+        value: u32,
+        writes: Arc<Mutex<u32>>,
+    }
+
+    impl<B: SimBackend> SlotObserver<B> for WriteAtEdges {
+        fn before_domains(&mut self, io: &mut SlotIo<'_, B>, _: u64) {
+            let high = io.get(self.clk) == 1u8.into();
+            if high && !self.last {
+                self.value = self.value.wrapping_mul(2_654_435_761).wrapping_add(1);
+                io.set(self.a, self.value);
+                *self.writes.lock().unwrap() += 1;
+            }
+            self.last = high;
+        }
+        fn end_of_slot(&mut self, _: &mut SlotIo<'_, B>, _: u64) {}
+    }
+
+    /// The replay of an observer's writes, when large, is a callee of its
+    /// own, shared by the places replaying writes after a host service, and
+    /// wakes every wait at every write, without the reference loop.
+    #[test]
+    fn a_large_replay_of_observer_writes_is_a_callee() {
+        // Enough waits on `a` that the replay of its writes reaches the size.
+        let waits = 1100;
+        let mut source = String::from(
+            "`timescale 1ns/1ns\nmodule Top;\n  bit clk = 0;\n  always #1 clk = ~clk;\n  logic [31:0] a = 0;\n  int wakes = 0;\n",
+        );
+        for index in 0..waits {
+            source += &format!(
+                "  int seen{index} = 0;\n  initial forever begin @(a); seen{index} = a + {index}; wakes++; end\n"
+            );
+        }
+        source += "endmodule\n";
+        let options = crate::SimulatorOptions {
+            emit_triggers: true,
+            scheduler: SchedulerMode::Compiled,
+            ..Default::default()
+        };
+        let (program, _) = crate::compile_sv_to_sir(
+            &[(source.as_str(), std::path::Path::new("replay-callee.sv"))],
+            "Top",
+            &[],
+            &[],
+            false,
+            &Default::default(),
+            None,
+            None,
+            None,
+            None,
+            &[],
+            &options.optimize_options,
+        )
+        .unwrap();
+        let mut program = program.into_laid_out(false);
+        crate::scheduler::enable_native_services(&mut program);
+        let schema = program.runtime.runtime_schema.scheduler.clone().unwrap();
+        let plan = crate::scheduler::Plan::new(&program, &schema.slots, false).unwrap();
+        let (mut callees, mut roles) = (Vec::new(), Vec::new());
+        crate::scheduler::generate_unit(
+            &plan,
+            &program,
+            &schema.slots,
+            true,
+            &mut callees,
+            &mut roles,
+        );
+        let replays = roles
+            .iter()
+            .filter(|role| role.as_str() == "host-input replay")
+            .count();
+        assert_eq!(replays, 1, "one replay callee: {roles:?}");
+
+        let mut sim = Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("replay-callee.sv"))],
+            "Top",
+        )
+        .scheduler_mode(SchedulerMode::Compiled)
+        .build_native()
+        .unwrap();
+        let (clk, a) = (sim.signal("clk"), sim.signal("a"));
+        let writes = Arc::new(Mutex::new(0));
+        sim.observe_slots(
+            Box::new(WriteAtEdges {
+                clk,
+                a,
+                last: false,
+                value: 0,
+                writes: writes.clone(),
+            }),
+            &[clk],
+        );
+        sim.run_until(1).unwrap();
+        let before = sim.scheduler_stats();
+        sim.run_until(40).unwrap();
+        let after = sim.scheduler_stats();
+        let writes = *writes.lock().unwrap();
+        assert!(writes >= 19, "{writes}");
+        let value = u32::try_from(sim.get(a)).unwrap();
+        for index in 0..waits {
+            let seen = sim.signal(&format!("seen{index}"));
+            assert_eq!(
+                sim.get(seen),
+                value.wrapping_add(index as u32).into(),
+                "seen{index}"
+            );
+        }
+        let wakes = sim.signal("wakes");
+        assert_eq!(sim.get(wakes), (writes * waits as u32).into());
+        assert_eq!(after.reference_steps, before.reference_steps, "{after:?}");
+        assert!(after.compiled_slots > before.compiled_slots);
     }
 
     #[test]
