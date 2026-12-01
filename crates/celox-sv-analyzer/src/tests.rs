@@ -4243,6 +4243,52 @@ fn native_interface_sources(sources: &[(&str, &Path)]) -> Result<Vec<ir::Module>
 }
 
 #[test]
+fn rejects_a_class_declared_in_a_ported_interface_named_only_by_instances() {
+    // The interface has ports and no module port names it, so no structural
+    // contract is collected for it; the class must still be rejected rather
+    // than read the first instance's members (issue #4805).
+    let source = r#"
+        interface ifc(input logic [3:0] base);
+            class K;
+                function int rd(); return base; endfunction
+            endclass
+        endinterface
+        module Top;
+            ifc a(.base(4'd3));
+            ifc b(.base(4'd11));
+        endmodule
+        "#;
+    let error = plan_interfaces(&[(source, Path::new("interfaces.sv"))], &[])
+        .expect_err("class in interface")
+        .to_string();
+    assert!(
+        error.contains("task, class, or verification declaration in interface `ifc`"),
+        "{error}"
+    );
+    // A class nested in a generate region of the interface is the same
+    // declaration of the interface.
+    let source = r#"
+        interface ifc(input logic [3:0] base);
+            if (1) begin : g
+                class K;
+                    function int rd(); return base; endfunction
+                endclass
+            end
+        endinterface
+        module Top;
+            ifc a(.base(4'd3));
+        endmodule
+        "#;
+    let error = plan_interfaces(&[(source, Path::new("interfaces.sv"))], &[])
+        .expect_err("class in generate in interface")
+        .to_string();
+    assert!(
+        error.contains("task, class, or verification declaration in interface `ifc`"),
+        "{error}"
+    );
+}
+
+#[test]
 fn leaves_sources_without_interfaces_unchanged() {
     let source = "module Top(input logic a, output logic y); assign y = a; endmodule";
     assert_eq!(elaborate(source), Ok(None));

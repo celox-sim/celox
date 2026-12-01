@@ -693,3 +693,49 @@ fn reports_of_interface_instances_name_the_instance() {
         );
     }
 }
+
+#[test]
+fn rejects_class_declared_in_interface_however_it_is_elaborated() {
+    // A class declared in an interface belongs to each instance (IEEE
+    // 1800-2023 25.3); Celox does not represent that, so it rejects the
+    // declaration in every elaboration instead of letting its methods read
+    // the first instance's members. This held only when a module port named
+    // the interface; with nothing but instances naming it, both instances
+    // printed `rd=3` for bases 3 and 11 (issue #4805).
+    let interface = r#"
+        interface ifc(input logic [3:0] base);
+            class K;
+                function int rd(); return base; endfunction
+            endclass
+            initial begin
+                K k;
+                k = new;
+                #1 $display("%m rd=%0d", k.rd());
+            end
+        endinterface
+    "#;
+    for top in [
+        // Nothing but instances names the interface.
+        "module Top; ifc a(.base(4'd3)); ifc b(.base(4'd11)); endmodule",
+        // A module port names the interface.
+        "module M(ifc p); endmodule module Top; ifc a(.base(4'd3)); M m(.p(a)); endmodule",
+        // A virtual interface names the interface.
+        "module Top; virtual ifc v; ifc a(.base(4'd3)); endmodule",
+    ] {
+        let source = format!(
+            "`timescale 1ns/1ns
+{interface}{top}"
+        );
+        let error = Simulator::from_sv_sources(
+            vec![(source.as_str(), Path::new("class_in_interface.sv"))],
+            "Top",
+        )
+        .build_interpreter()
+        .expect_err(top)
+        .to_string();
+        assert!(
+            error.contains("task, class, or verification declaration in interface `ifc`"),
+            "{top}: {error}"
+        );
+    }
+}
