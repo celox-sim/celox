@@ -156,6 +156,54 @@ endmodule
     (tick clk)
     (assert_eq pos count)))
 
+; A declaration initializer precedes every process (IEEE 1800-2023 6.8,
+; 10.5), so a four-state `logic` initialized to 0 that processes sense at
+; both edges does not fall at time zero: the hidden copy a second edge is
+; sensed on starts with the signal's initialized value. `div` rises at
+; t=5, so only the rising-edge process runs by t=12.
+(case declaration_initialized_both_edges_no_time_zero_fall
+  (four_state)
+  (source "decl_init_both_edges.sv" #"
+module Top(output logic [7:0] neg, output logic [7:0] pos);
+    logic clk = 0, div = 0;
+    int neg_hits = 0, pos_hits = 0;
+    always #5 clk = ~clk;
+    always_ff @(posedge clk) div <= ~div;
+    always @(negedge div) neg_hits = neg_hits + 1;
+    always @(posedge div) pos_hits = pos_hits + 1;
+    assign neg = neg_hits[7:0];
+    assign pos = pos_hits[7:0];
+endmodule
+"#)
+  (top Top)
+  (run_until 12)
+  (assert_eq neg 0)
+  (assert_eq pos 1))
+
+; The same with a declaration initializer that only runtime evaluation
+; settles: it still precedes the processes sensed at both edges.
+(case runtime_initialized_both_edges_no_time_zero_fall
+  (four_state)
+  (source "runtime_init_both_edges.sv" #"
+module Top(output logic [7:0] neg, output logic [7:0] pos);
+    function int zero();
+        return 0;
+    endfunction
+    logic clk = 0, div = zero();
+    int neg_hits = 0, pos_hits = 0;
+    always #5 clk = ~clk;
+    always_ff @(posedge clk) div <= ~div;
+    always @(negedge div) neg_hits = neg_hits + 1;
+    always @(posedge div) pos_hits = pos_hits + 1;
+    assign neg = neg_hits[7:0];
+    assign pos = pos_hits[7:0];
+endmodule
+"#)
+  (top Top)
+  (run_until 12)
+  (assert_eq neg 0)
+  (assert_eq pos 1))
+
 ; The register clock of `register_clock_edges_follow_table_9_2` in two-state
 ; simulation, where only 0 and 1 occur.
 (case register_clock_two_state_edges
