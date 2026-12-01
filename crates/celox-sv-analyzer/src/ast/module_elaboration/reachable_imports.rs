@@ -254,6 +254,53 @@ impl ScopeElaboration<'_> {
         reached
     }
 
+    /// Rejects a procedural assignment to a net of the scope in one of its
+    /// subroutines, whether anything calls it or not: the left-hand side of
+    /// a procedural assignment shall be a variable (IEEE 1800-2023 10.4).
+    /// The lowering of the processes checks those they reach too, with the
+    /// writes of the subroutines they call.
+    pub(super) fn reject_procedural_net_assignments(&self) -> Result<(), AnalyzerError> {
+        let nets: HashSet<&str> = self
+            .signals
+            .iter()
+            .filter(|signal| signal.is_net && signal.hierarchical.is_none())
+            .map(|signal| signal.name.as_str())
+            .chain(
+                self.ports
+                    .iter()
+                    .filter(|port| port.is_net)
+                    .map(|port| port.name.as_str()),
+            )
+            .collect();
+        if nets.is_empty() {
+            return Ok(());
+        }
+        let mut found = None;
+        for subroutine in &self.subroutines {
+            for stmt in &subroutine.body {
+                stmt.walk(&mut |stmt| {
+                    let targets: &[LValue] = match stmt {
+                        Stmt::Assign { lhs, .. } => std::slice::from_ref(lhs),
+                        Stmt::AssignConcat { parts, .. } => parts,
+                        _ => &[],
+                    };
+                    for target in targets {
+                        if let LValue::Ident(name) | LValue::Select { name, .. } = target
+                            && nets.contains(name.as_str())
+                            && found.is_none()
+                        {
+                            found = Some(name.clone());
+                        }
+                    }
+                });
+            }
+        }
+        match found {
+            Some(name) => Err(AnalyzerError::ProceduralNetAssignment { name }),
+            None => Ok(()),
+        }
+    }
+
     /// Rejects a declaration of a package or the compilation unit whose
     /// initializer constructs an instance of a covergroup with a clocking
     /// event, itself or through the subroutines it calls, such as the `new`
