@@ -129,6 +129,11 @@ impl<B: SimBackend> Simulator<B> {
         }
         if applied {
             self.dirty = true;
+            // Copies that start with a variable's value (IEEE 1800-2023
+            // 16.5.1 histories and the hidden copies of event signals) were
+            // first copied before these values landed; copy again so they
+            // start from the initialized values, not from x.
+            self.initialize_copies();
         }
     }
 
