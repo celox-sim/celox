@@ -2100,3 +2100,69 @@ fn irreducible_scc_entries_prioritize_values_used_in_the_region() {
         assert!(!plan.w_entry[entry].contains(&LogicalValue(live_through.0)));
     }
 }
+
+/// A delta set is the set of its base less and plus its deltas under every
+/// change, compares by its deltas on one base, gives the difference of two
+/// on one base from the deltas, and turns into a vector when they grow.
+#[test]
+fn delta_sets_match_an_ordered_set_under_changes() {
+    let base = (0..2000)
+        .filter(|value| value % 3 != 0)
+        .map(LogicalValue)
+        .collect::<std::sync::Arc<[_]>>();
+    let mut set = LogicalSet::delta(
+        std::sync::Arc::clone(&base),
+        vec![LogicalValue(0), LogicalValue(3000)],
+        vec![LogicalValue(1), LogicalValue(1999)],
+    );
+    let mut oracle = base
+        .iter()
+        .copied()
+        .chain([LogicalValue(0), LogicalValue(3000)])
+        .filter(|value| ![LogicalValue(1), LogicalValue(1999)].contains(value))
+        .collect::<BTreeSet<_>>();
+    let other = set.clone();
+    let mut state = 7u32;
+    for step in 0..60 {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let value = LogicalValue((state >> 8) % 3100);
+        if step % 2 == 0 {
+            assert_eq!(set.insert(value), oracle.insert(value));
+        } else {
+            assert_eq!(set.remove(&value), oracle.remove(&value));
+        }
+        assert!(matches!(set, LogicalSet::Delta(_)));
+        assert_eq!(set.len(), oracle.len());
+        assert_eq!(set.iter().len(), oracle.len());
+        assert!(set.iter().copied().eq(oracle.iter().copied()));
+        assert_eq!(set.contains(&value), oracle.contains(&value));
+        let materialized = LogicalSet::from_sorted(oracle.iter().copied().collect());
+        assert_eq!(set, materialized);
+        assert_eq!(materialized, set);
+        let expected = oracle
+            .iter()
+            .copied()
+            .filter(|value| !other.contains(value))
+            .collect::<Vec<_>>();
+        assert_eq!(set.shared_base_difference(&other), Some(expected));
+    }
+    assert_ne!(set, other);
+    assert_eq!(materialize(&other), other);
+    assert_eq!(set.shared_base_difference(&materialize(&other)), None);
+    for value in 0..400 {
+        set.remove(&LogicalValue(value));
+    }
+    assert!(
+        matches!(set, LogicalSet::Mutable(_)),
+        "large deltas materialize"
+    );
+    let oracle = oracle
+        .into_iter()
+        .filter(|value| value.0 >= 400)
+        .collect::<Vec<_>>();
+    assert!(set.iter().copied().eq(oracle));
+}
+
+fn materialize(set: &LogicalSet) -> LogicalSet {
+    LogicalSet::from_sorted(set.iter().copied().collect())
+}

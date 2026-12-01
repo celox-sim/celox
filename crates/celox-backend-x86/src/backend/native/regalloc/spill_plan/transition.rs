@@ -115,6 +115,27 @@ pub(super) fn spilled_at_entry(
     live_entry: &LogicalSet,
     resident: &LogicalSet,
 ) -> LogicalSet {
+    let kept_on_every_edge = |value: &LogicalValue| {
+        !cfg.predecessors[block].is_empty()
+            && cfg.predecessors[block].iter().all(|predecessor| {
+                let predecessor_value =
+                    edge_translations.to_predecessor(*predecessor, block, *value);
+                plan.s_exit[*predecessor].contains(&predecessor_value)
+            })
+    };
+    if matches!(live_entry, LogicalSet::Delta(_)) {
+        // The live set less the residents, plus the residents kept: a few
+        // changes to the live set's shared base.
+        let mut spilled = live_entry.clone();
+        for value in resident {
+            if kept_on_every_edge(value) {
+                spilled.insert(*value);
+            } else {
+                spilled.remove(value);
+            }
+        }
+        return spilled;
+    }
     // Both ascend and are disjoint (the residents are what the difference
     // leaves out): one merge, not a sort and an insert per resident.
     let outside = live_entry.difference(resident).copied().collect::<Vec<_>>();
@@ -124,13 +145,7 @@ pub(super) fn spilled_at_entry(
     let kept = resident
         .iter()
         .copied()
-        .filter(|value| {
-            cfg.predecessors[block].iter().all(|predecessor| {
-                let predecessor_value =
-                    edge_translations.to_predecessor(*predecessor, block, *value);
-                plan.s_exit[*predecessor].contains(&predecessor_value)
-            })
-        })
+        .filter(kept_on_every_edge)
         .collect::<Vec<_>>();
     let mut spilled = Vec::with_capacity(outside.len() + kept.len());
     let (mut outside, mut kept) = (outside.into_iter().peekable(), kept.into_iter().peekable());
