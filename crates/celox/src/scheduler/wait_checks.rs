@@ -220,6 +220,37 @@ impl Generator<'_> {
             self.check_waits_inline(waits, settled);
             return;
         }
+        self.check_waits_outlined(waits, settled, None);
+    }
+
+    /// [`Self::check_waits_at`] of the slot's own wait list `waits`, which
+    /// lives as long as the generator: its callee is made once, however many
+    /// kernel runs that are callees scan every wait.
+    pub(super) fn check_slot_waits(&mut self, waits: &[WaitCheck], settled: bool) {
+        let callees = self
+            .outlined
+            .as_ref()
+            .is_some_and(|outlines| outlines.inline_budget.is_some());
+        if waits.len() < OUTLINED_SCAN_MIN_WAITS || !callees {
+            self.check_waits_inline(waits, settled);
+            return;
+        }
+        let key = (waits.as_ptr() as usize, waits.len(), settled);
+        if let Some(&callee) = self.scans.get(&key) {
+            self.call_callee(callee);
+            return;
+        }
+        self.check_waits_outlined(waits, settled, Some(key));
+    }
+
+    /// A scan of at least [`OUTLINED_SCAN_INSTRUCTIONS`] as its callee,
+    /// remembered under `key`, a smaller one inline.
+    fn check_waits_outlined(
+        &mut self,
+        waits: &[WaitCheck],
+        settled: bool,
+        key: Option<(usize, usize, bool)>,
+    ) {
         let Some(unit) = self.unit_of(|g| g.check_waits_inline(waits, settled)) else {
             self.check_waits_inline(waits, settled);
             return;
@@ -229,7 +260,11 @@ impl Generator<'_> {
             self.check_waits_inline(waits, settled);
             return;
         }
-        self.call_outlined(&unit);
+        let callee = self.outlined_index(&unit);
+        if let Some(key) = key {
+            self.scans.insert(key, callee);
+        }
+        self.call_callee(callee);
     }
 
     /// The code `emit` generates, as a unit of its own: a builder of its
@@ -238,31 +273,72 @@ impl Generator<'_> {
     /// the status [`CALLEE_INTERNAL_STATUS`], which its caller returns, and
     /// the unit is `None` when it would exit for another reason.
     pub(super) fn unit_of(&mut self, emit: impl FnOnce(&mut Self)) -> Option<Unit> {
+        self.unit_leaving(false, emit)
+    }
+
+    /// [`Self::unit_of`], whose other exits, when `leaving`, store their
+    /// code in the exit slot as the scheduler's exit blocks do and return:
+    /// its caller then leaves the scheduler when the slot is set
+    /// ([`SchedulerSlots::exit`] is clear while a run runs). A leaving unit
+    /// calls the callees observing the waits, as the scheduler does; the
+    /// others observe them inline.
+    pub(super) fn unit_leaving(
+        &mut self,
+        leaving: bool,
+        emit: impl FnOnce(&mut Self),
+    ) -> Option<Unit> {
         let builder = std::mem::replace(&mut self.b, Builder::new());
         let constant_block = self.constant_block.take();
         let constants = std::mem::take(&mut self.constants);
         let exits = self.exits.len();
-        let wait_bodies = self.wait_bodies.take();
+        let wait_bodies = if leaving {
+            None
+        } else {
+            Some(self.wait_bodies.take())
+        };
+        // A partitioned settle marks after the generated stores of each
+        // unit's own blocks.
+        let glue = self
+            .partitioned_glue
+            .as_mut()
+            .map(|(_, blocks)| std::mem::take(blocks));
         emit(self);
-        self.wait_bodies = wait_bodies;
+        if let Some(wait_bodies) = wait_bodies {
+            self.wait_bodies = wait_bodies;
+        }
         let exits = self.exits.split_off(exits);
         let internal = exits
             .iter()
             .all(|&(_, exit)| exit == SchedulerExit::Internal);
-        if internal && !exits.is_empty() {
+        let complete = internal || leaving;
+        if complete && !exits.is_empty() {
             if self.b.has_open_block() {
                 self.b.seal_block(SIRTerminator::Return);
             }
-            for (block, _) in exits {
+            for (block, exit) in exits {
                 self.b.switch_to_block(block);
-                self.b
-                    .seal_block(SIRTerminator::Error(CALLEE_INTERNAL_STATUS));
+                if exit == SchedulerExit::Internal {
+                    self.b
+                        .seal_block(SIRTerminator::Error(CALLEE_INTERNAL_STATUS));
+                } else {
+                    let code = self.constant(exit as u64, SCHEDULER_FLAG_WIDTH);
+                    self.store(self.slots.exit, SCHEDULER_FLAG_WIDTH, code);
+                    self.b.seal_block(SIRTerminator::Return);
+                }
             }
         }
-        let unit = std::mem::replace(&mut self.b, builder).flush_eu();
+        let mut unit = std::mem::replace(&mut self.b, builder).flush_eu();
+        if let (Some((marker, blocks)), Some(glue)) = (&mut self.partitioned_glue, glue) {
+            let own = std::mem::replace(blocks, glue);
+            if let (Some(marker), Some(unit)) = (marker.as_ref(), &mut unit)
+                && !own.is_empty()
+            {
+                marker.instrument(unit, &own);
+            }
+        }
         self.constant_block = constant_block;
         self.constants = constants;
-        unit.filter(|_| internal)
+        unit.filter(|_| complete)
     }
 
     /// The callee observing the wait of `check` and waking its kernel when
