@@ -4104,3 +4104,136 @@ fn split_ff_tasks_run_as_the_whole_task() {
         }
     }
 }
+
+/// A scheduler callee may call other callees: with every callee but the
+/// settle's own code called through one of its own that only calls it, the
+/// image simulates the same.
+#[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn scheduler_callees_call_other_callees() {
+    use celox_sir::{BasicBlock, BlockId, SIRInstruction, SIRTerminator};
+    let mut source = String::from(
+        "`timescale 1ns/1ns\nmodule Top;\n  bit clk = 0, slow = 0;\n  always #1 clk = ~clk;\n  always #3 slow = ~slow;\n",
+    );
+    for index in 0..72 {
+        source += &format!(
+            "  logic [31:0] r{index} = 32'd{index}, s{index} = 32'd{index};\n  logic [31:0] w{index};\n"
+        );
+    }
+    for index in 0..72 {
+        source += &format!(
+            "  assign w{index} = (r{index} ^ (r{} << 3)) + (r{} >> 2);\n",
+            (index + 1) % 72,
+            (index + 7) % 72
+        );
+    }
+    source += "  always_ff @(posedge clk) begin\n";
+    for index in 0..72 {
+        source += &format!("    r{index} <= w{index} ^ {{w{index}[15:0], w{index}[31:16]}};\n");
+    }
+    source += "  end\n  always_ff @(posedge slow) begin\n";
+    for index in 0..72 {
+        source += &format!(
+            "    s{index} <= s{index} + w{index} + (w{} >> 1);\n",
+            (index + 5) % 72
+        );
+    }
+    source += "  end\n  initial begin\n    repeat (6) begin\n      #10 $display(\"%0t %h %h\", $time, w0, s40);\n    end\n    $finish;\n  end\nendmodule\n";
+    let builder = || {
+        let mut builder = crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("nested.sv"))],
+            "Top",
+        )
+        .emit_triggers();
+        builder.native_file_calls = true;
+        builder
+    };
+    let lines = |mut sim: crate::Simulation<crate::backend::native::NativeBackend>| {
+        sim.run_until(100).unwrap();
+        sim.drain_runtime_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                crate::RuntimeEvent::Display { message } => {
+                    Some(String::from_utf8_lossy(&message).into_owned())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let image = |program: &crate::ir::LaidOutProgram, options: &crate::SimulatorOptions| {
+        let image = crate::backend::native::NativeBackend::compile_image(program, options).unwrap();
+        crate::Simulation::from_sv_sources(Vec::new(), "Top")
+            .build_native_from_image(image)
+            .unwrap()
+    };
+    let (mut program, _, options, ..) = builder()
+        .into_laid_out_program(crate::MemoryLayoutMode::ElementStrided, true, false)
+        .unwrap();
+    let reference = lines(image(&program, &options));
+    assert_eq!(reference.len(), 6, "{reference:?}");
+
+    // Every callee but the settle's code through a wrapper that calls it.
+    let callees = program.scheduler_callees.len();
+    let settle =
+        |callee: &crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>| {
+            program.sir.updates.observe.iter().any(|unit| {
+                unit == callee || *crate::settle::without_shadow_commits(unit) == *callee
+            })
+        };
+    let wrapped: Vec<usize> = (0..callees)
+        .filter(|&callee| !settle(&program.scheduler_callees[callee]))
+        .collect();
+    assert!(!wrapped.is_empty());
+    let call = |index: usize| SIRInstruction::ExternCall {
+        dst: None,
+        func: celox_sir::extern_abi::NATIVE_KERNEL_CALL_TAG
+            | (crate::scheduler::CALLEE_PLACEHOLDER + index as u32),
+        args: Vec::new(),
+    };
+    let mut wrapper = crate::HashMap::default();
+    for &callee in &wrapped {
+        wrapper.insert(callee, program.scheduler_callees.len());
+        let entry = BlockId(0);
+        let mut unit = program.scheduler_callees[callee].clone();
+        unit.entry_block_id = entry;
+        unit.register_map.clear();
+        unit.blocks = [(
+            entry,
+            BasicBlock {
+                id: entry,
+                params: Vec::new(),
+                instructions: vec![call(callee)],
+                terminator: SIRTerminator::Return,
+            },
+        )]
+        .into_iter()
+        .collect();
+        program.scheduler_callees.push(unit);
+        let role = program
+            .scheduler_callee_roles
+            .get(callee)
+            .cloned()
+            .unwrap_or_default();
+        program.scheduler_callee_roles.push(format!("calls {role}"));
+    }
+    let mut retargeted = 0;
+    for unit in &mut program.sir.processes {
+        for instruction in unit
+            .blocks
+            .values_mut()
+            .flat_map(|block| &mut block.instructions)
+        {
+            if let SIRInstruction::ExternCall { func, .. } = instruction
+                && let Some(index) = celox_sir::extern_abi::native_kernel_index(*func)
+                    .and_then(|index| index.checked_sub(crate::scheduler::CALLEE_PLACEHOLDER))
+                && let Some(&wrapper) = wrapper.get(&(index as usize))
+            {
+                *func = celox_sir::extern_abi::NATIVE_KERNEL_CALL_TAG
+                    | (crate::scheduler::CALLEE_PLACEHOLDER + wrapper as u32);
+                retargeted += 1;
+            }
+        }
+    }
+    assert!(retargeted > 0);
+    assert_eq!(lines(image(&program, &options)), reference);
+}
