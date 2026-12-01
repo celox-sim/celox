@@ -77,6 +77,24 @@ pub(in crate::ast) fn validate<'a>(
         }
         Ok(())
     };
+    // A task or a void function is called by a statement, never as an
+    // operand (IEEE 1800-2023 13.4.1).
+    let valueless: HashSet<&str> = subroutines
+        .iter()
+        .filter(|subroutine| subroutine.return_type.is_none())
+        .map(|subroutine| subroutine.name.as_str())
+        .collect();
+    let check_value = |name: &str| -> Result<(), AnalyzerError> {
+        if valueless.contains(name) {
+            return Err(AnalyzerError::InvalidCallArguments {
+                subroutine: name.strip_suffix("$virtual").unwrap_or(name).to_owned(),
+                detail: "a task or a void function is called as a statement, not used as a value \
+                         (IEEE 1800-2023 13.4.1)"
+                    .to_owned(),
+            });
+        }
+        Ok(())
+    };
     let check_exprs = |exprs: &mut dyn Iterator<Item = &Expr>| -> Result<(), AnalyzerError> {
         let mut result = Ok(());
         for expr in exprs {
@@ -84,7 +102,7 @@ pub(in crate::ast) fn validate<'a>(
                 if let Callee::Subroutine(name) = callee
                     && result.is_ok()
                 {
-                    result = check_call(name, args);
+                    result = check_value(name).and_then(|()| check_call(name, args));
                 }
             });
         }
@@ -100,7 +118,19 @@ pub(in crate::ast) fn validate<'a>(
                 if let Stmt::Call { name, args, .. } = stmt {
                     result = check_call(name, args);
                 }
-                if result.is_ok() {
+                if result.is_err() {
+                    return;
+                }
+                // A call evaluated as a statement discards its value, if any.
+                if let Stmt::Eval(Expr::Call {
+                    callee: Callee::Subroutine(name),
+                    args,
+                    ..
+                }) = stmt
+                {
+                    result = check_call(name, args)
+                        .and_then(|()| check_exprs(&mut args.iter().flatten()));
+                } else {
                     result = check_exprs(&mut stmt_exprs(stmt).into_iter());
                 }
             });
