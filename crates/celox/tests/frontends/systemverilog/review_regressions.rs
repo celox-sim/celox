@@ -5893,7 +5893,8 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
-            "void function `f` used as a value",
+            // IEEE 1800-2023 13.4.1.
+            "not used as a value",
             r#"
             module Top(output logic y);
                 function automatic void f();
