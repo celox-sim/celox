@@ -1,0 +1,1 @@
+Validate use of fixed chandle arrays by default in the expression binder. Preserve aggregate copies, comparisons and discarded results while rejecting mailbox message storage, bounds, enum counts, casts and typed patterns in scalar positions.
