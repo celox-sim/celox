@@ -109,6 +109,32 @@ fn fscanf_preserves_mismatch_lookahead_and_allows_checkpoint() {
     check(build().build_native().unwrap());
 }
 #[test]
+fn fscanf_word_widths_delimiters_and_string_outputs() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("words.bin");
+    std::fs::write(&path, b"  abcd \xff\0Z").unwrap();
+    let rtl = format!(
+        r#"module Top(output bit ok);
+        int fd,n,ch; string text; logic [23:0] bytes_read;
+        initial begin
+            fd=$fopen("{}","rb"); text="keep";
+            n=$fscanf(fd,"%2s%c",text,ch);
+            ok=n==2 && text=="ab" && ch==8'h63;
+            n=$fscanf(fd,"%*s%c%s",ch,bytes_read);
+            ok &= n==2 && ch==32 && bytes_read==24'hff005a;
+            n=$fscanf(fd,"%s",text); ok &= n==-1 && text=="ab";
+            $fclose(fd);
+        end endmodule"#,
+        path.display()
+    );
+    let mut sim = Simulation::from_sv_sources(vec![(&rtl, Path::new("scan.sv"))], "Top")
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("ok")), 1u8.into());
+}
+
+#[test]
 fn pure_sscanf_allows_checkpoint_and_untimed_build_is_rejected() {
     let source =
         "module Top(output int result);int a;initial result=$sscanf(\"12\",\"%d\",a);endmodule";
@@ -131,14 +157,14 @@ fn pure_sscanf_allows_checkpoint_and_untimed_build_is_rejected() {
 }
 #[test]
 fn rejected_formats_are_explicit() {
-    for (format, expected) in [
-        ("%s", "string output"),
-        ("%t", "$timeformat"),
-        ("%q", "unsupported scan conversion"),
+    for (format, declaration, expected) in [
+        ("%t", "int", "$timeformat"),
+        ("%q", "int", "unsupported scan conversion"),
+        ("%d", "string", "scan string destination requires %s"),
+        ("%s", "real", "integral destination"),
     ] {
         let source = format!(
-            r#"module Top;int a,n;initial n=$sscanf("1","{}",a);endmodule"#,
-            format
+            r#"module Top; {declaration} a; int n; initial n=$sscanf("1","{format}",a); endmodule"#
         );
         let mut simulation =
             Simulation::from_sv_sources(vec![(&source, Path::new("scan.sv"))], "Top")

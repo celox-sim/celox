@@ -494,6 +494,42 @@ pub(super) fn place_output(
     packed_structs::checked_value(guards.clone(), value, tree, dimensions)
 }
 
+/// A whole string property or container element already binds to the load
+/// whose address a scan captures for its output (21.3.4.3).
+pub(super) fn writable_string_place(
+    id: ExprId,
+    value: &Expr,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    native: &Declarations,
+    dimensions: &PackedDimensions,
+) -> Converted<bool> {
+    let Expr::Call {
+        callee: Callee::Object(op),
+        ..
+    } = value
+    else {
+        return Ok(false);
+    };
+    match op.as_ref() {
+        ObjectOp::Load(field) if field.handle == Some(system_functions::HandleProperty::String) => {
+            let Some((property, _)) = objects::property(tree, session, id, native, dimensions)?
+            else {
+                return Ok(false);
+            };
+            objects::check_writable(&property, dimensions, &session.types)?;
+        }
+        ObjectOp::Container {
+            op: ContainerOp::Get,
+            layout,
+        } if layout.handle == Some(system_functions::HandleProperty::String) => {
+            containers::check_written_storage(id, tree, session, dimensions)?;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 /// The place of property `property` of the object that native expression
 /// `receiver` denotes, or of `this` without one. Every property place is
 /// made here, and every write of a property's place is a write of the

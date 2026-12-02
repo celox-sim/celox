@@ -1183,6 +1183,29 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "containers::element_part_selects") => {
                             ("compile_error", "compile", "Unpacked structs not supported")
                         }
+                        ("icarus", "scan::sscanf_string_and_packed_fields") => (
+                            "runtime_error",
+                            "execute",
+                            "native testbench exited without reaching $finish",
+                        ),
+                        ("icarus", "scan::sscanf_selected_strings") => (
+                            "runtime_error",
+                            "execute",
+                            "get_word(vvp_vector4_t) not implemented for 17vvp_darray_string",
+                        ),
+                        ("verilator", "scan::sscanf_string_and_packed_fields") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq words_ok: expected 0x1, got 0x0",
+                        ),
+                        ("xezim", "scan::sscanf_string_and_packed_fields") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq words_ok: expected 0x1, got 0x0",
+                        ),
+                        ("xezim", "scan::sscanf_selected_strings") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
                         ("icarus", "scan::sscanf_unpacked_byte_sequences") => (
                             "compile_error",
                             "compile",
