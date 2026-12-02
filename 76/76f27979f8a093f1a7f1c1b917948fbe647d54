@@ -1,1 +1,6 @@
-Recognize an index-to-position conversion as read-only when a nested record member is assembled from several fields.
+Revision history for #5159:
+
+rev 2 (content) 2026-12-02 19:39 UTC — Recognize an index-to-position conversion as read-only when a nested record member is assembled from several fields.
+rev 1 (initial) 2026-12-02 19:39 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5159,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"e5c1da621f7353a41e8333efe57163a15b87f39d","timestamp_iso":"2026-12-02T19:39:56Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"e5c1da621f7353a41e8333efe57163a15b87f39d","new_sha":"7676f27979f8a093f1a7f1c1b917948fbe647d54","timestamp_iso":"2026-12-02T19:39:56Z","reason":"Recognize an index-to-position conversion as read-only when a nested record member is assembled from several fields.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/e5c1da621f7353a41e8333efe57163a15b87f39d...7676f27979f8a093f1a7f1c1b917948fbe647d54"}]} -->
