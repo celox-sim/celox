@@ -1010,6 +1010,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "types::enum_methods_on_packed_array_elements") => {
                             ("compile_error", "compile", "has no method \"name(...)\"")
                         }
+                        ("icarus", "operators::unbounded_inside_ranges") => {
+                            ("compile_error", "compile", "source_0.sv:2: syntax error")
+                        }
+                        ("verilator", "operators::unbounded_inside_ranges") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq result: expected 0x5, got 0x1",
+                        ),
                         ("icarus", "containers::foreach_enumeration_index_methods") => (
                             "compile_error",
                             "compile",

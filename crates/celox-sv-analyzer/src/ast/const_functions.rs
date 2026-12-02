@@ -2872,19 +2872,16 @@ impl<'a> Frame<'a> {
                     op: BinaryOp::EqWildcard,
                     right: Box::new(self.lower(item)?),
                 },
-                InsideItem::Range { low, high } => ConstExpr::Binary {
-                    left: Box::new(ConstExpr::Binary {
-                        left: Box::new(self.lower(low)?),
-                        op: BinaryOp::Le,
-                        right: Box::new(selector.clone()),
-                    }),
-                    op: BinaryOp::LogicAnd,
-                    right: Box::new(ConstExpr::Binary {
-                        left: Box::new(selector.clone()),
-                        op: BinaryOp::Le,
-                        right: Box::new(self.lower(high)?),
-                    }),
-                },
+                InsideItem::Range { low, high } => {
+                    let mut bound = |expr: &Expr| {
+                        if matches!(expr, Expr::Literal(text) if text == "$") {
+                            Some(None)
+                        } else {
+                            self.lower(expr).map(Some)
+                        }
+                    };
+                    constant_folding::inside_range(&selector, bound(low)?, bound(high)?)
+                }
             };
             let comparison = typecheck::eval_const_integral_literal_in_env(
                 &comparison.into(),

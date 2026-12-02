@@ -720,7 +720,10 @@ fn bind_in_context(
                 // operand's width is known, such as not that of a call.
                 let widths = operands
                     .iter()
-                    .filter(|operand| !is_fill(operand))
+                    .filter(|operand| {
+                        !is_fill(operand)
+                            && !parameters::is_unbounded(operand, &query_dimensions.const_env)
+                    })
                     .map(|operand| {
                         parameters::infer_const_expr_type_in(operand, &query_dimensions.const_env)
                             .map(|r#type| r#type.width)
@@ -754,11 +757,11 @@ fn bind_in_context(
                     let first = operands.next().ok_or_else(disagreement)?;
                     tests.push(if range {
                         let last = operands.next().ok_or_else(disagreement)?;
-                        binary(
-                            binary(left.clone(), BinaryOp::Ge, first),
-                            BinaryOp::LogicAnd,
-                            binary(left.clone(), BinaryOp::Le, last),
-                        )
+                        let bound = |expr| {
+                            (!parameters::is_unbounded(&expr, &query_dimensions.const_env))
+                                .then_some(expr)
+                        };
+                        constant_folding::inside_range(&left, bound(first), bound(last))
                     } else {
                         binary(left.clone(), BinaryOp::EqWildcard, first)
                     });

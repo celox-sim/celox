@@ -2398,6 +2398,11 @@ impl InsideItem {
 }
 
 impl Expr {
+    /// An unbounded endpoint of an inside range (11.4.13).
+    pub fn is_unbounded_endpoint(&self) -> bool {
+        matches!(self, Self::Literal(text) if text == "$")
+    }
+
     /// `self` with each identifier `name` replaced by `value`, also in the
     /// positions of its selects; `None` when a position reads `name` and
     /// `value` cannot be written in one.

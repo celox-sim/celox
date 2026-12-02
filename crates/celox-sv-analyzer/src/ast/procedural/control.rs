@@ -2094,9 +2094,20 @@ impl BodyBuilder<'_, '_, '_> {
                     "a value range item of a case inside statement on strings",
                 )),
                 celox_sv_syntax::CaseMatch::Range { left, right } if inside => {
+                    let mut bound = |id| {
+                        if expression_binding::unbounded_endpoint(
+                            id,
+                            self.tree.declarations(),
+                            &self.dims,
+                        ) {
+                            Ok(Expr::Literal("$".into()))
+                        } else {
+                            self.native_value(id)
+                        }
+                    };
                     Ok(CaseLabel::Range {
-                        low: self.native_value(*left)?,
-                        high: self.native_value(*right)?,
+                        low: bound(*left)?,
+                        high: bound(*right)?,
                     })
                 }
                 _ => Err(unsupported("pattern-matching case label")),

@@ -923,11 +923,20 @@ fn enter_inside(
                     return Err(unsupported("an unpacked array in the set of inside"));
                 }
                 children.push((id, None));
-                ranges.push(false);
+                ranges.push(InsideMember::Value);
             }
             DimensionKind::Range { left, right } => {
-                children.extend([(left, None), (right, None)]);
-                ranges.push(true);
+                let lower_open = unbounded_endpoint(left, native, dimensions);
+                let upper_open = unbounded_endpoint(right, native, dimensions);
+                for (bound, open) in [(left, lower_open), (right, upper_open)] {
+                    if !open {
+                        children.push((bound, None));
+                    }
+                }
+                ranges.push(InsideMember::Range {
+                    lower_open,
+                    upper_open,
+                });
             }
             _ => return Err(unsupported("inside range")),
         }
@@ -941,7 +950,10 @@ fn enter_inside(
     }
     // The bounds of a range would compare as handles, not in the order of
     // the strings.
-    if ranges.contains(&true) {
+    if ranges
+        .iter()
+        .any(|item| matches!(item, InsideMember::Range { .. }))
+    {
         return Err(unsupported(
             "a value range item of an inside set on strings",
         ));

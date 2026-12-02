@@ -515,6 +515,17 @@
     },
     {
       "category": "Operators",
+      "detail": "operators::unbounded_inside_ranges at 2429:16: assert_eq result: expected 0x5, got 0x1",
+      "expectation": "Simulation",
+      "name": "operators::unbounded_inside_ranges",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "four-state expectations",
       "expectation": "Simulation",
       "name": "operators::unknown_logical_operand_evaluates_effectful_right_operand",

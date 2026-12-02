@@ -235,15 +235,23 @@ pub(super) fn finish_value(
             let mut operands = operands.into_iter();
             let operand = operands.next().ok_or_else(disagreement)?;
             let mut items = Vec::new();
-            for range in ranges {
-                let low = operands.next().ok_or_else(disagreement)?;
-                items.push(if range {
-                    InsideItem::Range {
-                        low,
-                        high: operands.next().ok_or_else(disagreement)?,
+            for member in ranges {
+                let mut bound = |open| {
+                    if open {
+                        Ok(Expr::Literal("$".into()))
+                    } else {
+                        operands.next().ok_or_else(disagreement)
                     }
-                } else {
-                    InsideItem::Value(low)
+                };
+                items.push(match member {
+                    InsideMember::Value => InsideItem::Value(bound(false)?),
+                    InsideMember::Range {
+                        lower_open,
+                        upper_open,
+                    } => InsideItem::Range {
+                        low: bound(lower_open)?,
+                        high: bound(upper_open)?,
+                    },
                 });
             }
             Expr::Inside {

@@ -648,6 +648,11 @@ pub(in crate::ast) fn cast_target_native(
     })
 }
 
+enum InsideMember {
+    Value,
+    Range { lower_open: bool, upper_open: bool },
+}
+
 enum Finish {
     ScopeRandomize(Vec<Option<Arc<crate::ast::enums::EnumDomain>>>),
     Tagged(packed_structs::Construction),
@@ -670,11 +675,11 @@ enum Finish {
     Repeat {
         literals: bool,
     },
-    /// A set membership test; each item is a range when its flag is set.
+    /// A set membership test with value and range items.
     /// When an operand is a string, each compares as a string (see
     /// `enter_inside`): the flags tell, for the left operand and
     /// then each item operand, which are not strings and become ones.
-    Inside(Vec<bool>, Option<Vec<bool>>),
+    Inside(Vec<InsideMember>, Option<Vec<bool>>),
     /// A string operation on the bound children, see [`strings`].
     StringCall(StringOp),
     /// An enumerated type method; the children are the receiver, then the

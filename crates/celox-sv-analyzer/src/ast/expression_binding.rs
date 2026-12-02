@@ -74,6 +74,23 @@ pub(super) fn bind(
 ) -> Converted<Expr> {
     bind_value(root, tree.declarations(), tree, session, dimensions, None)
 }
+
+/// An unbounded range endpoint, written as `$` or as a parameter set to `$`.
+pub(super) fn unbounded_endpoint(
+    id: ExprId,
+    native: &Declarations,
+    dims: &PackedDimensions,
+) -> bool {
+    let ExprKind::Name(name) = &native.expression(ungroup(id, native)).kind else {
+        return false;
+    };
+    name.spelling == "$"
+        || parameters::is_unbounded(
+            &ConstExpr::Ident(instances::normalize_identifier(&name.spelling)),
+            &dims.const_env,
+        )
+}
+
 /// The value of an assignment pattern without a type assigned to a
 /// selection, such as `m[i] = '{x: 1, y: 5}` or `m[i] = c ? '{x: 1, y: 5} :
 /// v`: the pattern takes the type of the selected element (IEEE 1800-2023
