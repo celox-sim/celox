@@ -18,7 +18,7 @@ pub(super) fn dimension_query(
     let functions = &tree.functions;
     let env = &context.const_env;
     let dimension = dimension.unwrap_or_else(|| integer_word(Some(1)));
-    if let Some(index) = expr_to_const(session, dimension.clone())
+    if let Some(index) = expr_to_index_const(tree, session, dimension.clone(), context)
         .and_then(|expr| eval_ast_const_expr(functions, &expr, env))
     {
         let value = usize::try_from(index)

@@ -953,27 +953,8 @@ impl TyTable {
         self.structs.get(&self.fixed_element(id))
     }
 
-    /// The zero-based dimension of a value, from its slowest-varying
-    /// unpacked dimension to its fastest-varying packed one (20.7).
-    pub(super) fn array_dimension(&self, mut id: TyId, mut index: usize) -> Option<ArrayKind> {
-        loop {
-            match self.data(id) {
-                TyData::Array { kind, element } => {
-                    if index == 0 {
-                        return Some(kind.clone());
-                    }
-                    index -= 1;
-                    id = *element;
-                }
-                TyData::Packed(packed) => {
-                    return packed.dims.get(index).copied().map(ArrayKind::Fixed);
-                }
-                TyData::String if index == 0 => return Some(ArrayKind::Dynamic),
-                _ => return None,
-            }
-        }
-    }
-
+    /// Declared dimensions from the slowest-varying unpacked dimension
+    /// through the terminal packed or string dimensions (20.7).
     pub(super) fn array_dimensions(&self, mut id: TyId) -> impl Iterator<Item = ArrayKind> + '_ {
         let mut terminal_index = 0;
         std::iter::from_fn(move || match self.data(id) {

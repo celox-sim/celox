@@ -486,6 +486,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::runtime_container_dimension at 2864:3: assert_eq outer_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::runtime_container_dimension",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::runtime_container_dimension_out_of_range at 2881:3: assert_eq huge: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::runtime_container_dimension_out_of_range",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
