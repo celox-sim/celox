@@ -5834,14 +5834,6 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
-            "genvar update operator",
-            r#"
-            module Top(input logic [7:0] a, output logic [7:0] y);
-                for (genvar i = 7; i > 0; i &= i - 1) assign y[i] = a[i];
-            endmodule
-        "#,
-        ),
-        (
             "gate primitive instantiation",
             r#"
             module Top(input logic a, b, output logic y); tran (y, a); endmodule

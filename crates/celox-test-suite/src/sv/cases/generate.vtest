@@ -926,3 +926,20 @@
   (assert_eq z 0xcc)
   (assert_eq root_value 0xc)
   (assert_eq parent_value 0x5c))
+
+(case genvar_compound_updates
+  (source "genvar_compound.sv" #"
+module Top(output wire [4:0] result);
+  for (genvar i = 7; i > 0; i &= i-1)
+    if (i == 4) assign result[0] = 1;
+  for (genvar i = 0; i < 7; i |= i+1)
+    if (i == 3) assign result[1] = 1;
+  for (genvar i = 3; i != 0; i ^= (i & -i))
+    if (i == 2) assign result[2] = 1;
+  for (genvar i = 1; i < 8; i <<<= 1)
+    if (i == 4) assign result[3] = 1;
+  for (genvar i = -8; i < -1; i >>>= 1)
+    if (i == -2) assign result[4] = 1;
+endmodule
+"#)
+  (top Top) (eval) (assert_eq result 31))
