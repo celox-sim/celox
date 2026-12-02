@@ -6887,6 +6887,14 @@
       "classification": "xezim_bug",
       "bug": "sv_string_container_dimension_counts",
       "note": "For string names[int], $dimensions is 2 and $unpacked_dimensions is 1. xezim reports 1 and 0. For two nested queue dimensions it reports 2 and 1 instead of 3 and 2. Verilator passes both pairs."
+    },
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_selected_byte_rows",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_byte_sequence_outputs",
+      "note": "Scanning AB and EFGH into successive three-byte rows must yield AB followed by a zero byte in the first row and EFG in the second. xezim 0.11.3 fails the fixed-row result check."
     }
   ]
 }

@@ -1431,6 +1431,24 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("verilator", "scan::sscanf_subroutine_scope") => {
                             ("compile_error", "compile", "Unsupported: %m in $fscanf")
                         }
+                        ("verilator", "scan::sscanf_timeformat_rounding") => {
+                            ("compile_error", "compile", "expression had 2, format had 3")
+                        }
+                        (
+                            "xezim",
+                            "scan::sscanf_timeformat_rounding"
+                            | "scan::sscanf_default_and_updated_time_units",
+                        ) => ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0"),
+                        ("icarus", "scan::sscanf_selected_byte_rows") => (
+                            "compile_error",
+                            "compile",
+                            "array of dynamic array type is not yet supported",
+                        ),
+                        ("verilator" | "xezim", "scan::sscanf_selected_byte_rows") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq fixed_ok: expected 0x1, got 0x0",
+                        ),
                         ("icarus", "scan::sscanf_unformatted_four_state_vectors") => {
                             ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0xX")
                         }

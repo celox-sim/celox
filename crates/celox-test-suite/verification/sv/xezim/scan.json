@@ -186,6 +186,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "scan::sscanf_selected_byte_rows at 511:27: assert_eq fixed_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_selected_byte_rows",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

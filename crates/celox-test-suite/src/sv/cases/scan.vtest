@@ -450,3 +450,28 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 2) (assert_eq ok 1))
+(case sscanf_selected_byte_rows
+  (source "selected_byte_rows.sv" #"
+module Top(output bit fixed_ok, dynamic_ok, partial_ok, output int picks);
+    byte fixed_rows[][3], dynamic_rows[][], first[], second[];
+    int n;
+    function automatic int row(); return picks++; endfunction
+    initial begin
+        fixed_rows = new[2];
+        dynamic_rows = new[2];
+        n = $sscanf("AB EFGH", "%s%s", fixed_rows[row()], fixed_rows[row()]);
+        fixed_ok = n == 2 && fixed_rows[0][0] == 65 && fixed_rows[0][1] == 66
+          && fixed_rows[0][2] == 0 && fixed_rows[1][0] == 69 && fixed_rows[1][2] == 71;
+        n = $sscanf("xyz Q", "%s%s", dynamic_rows[0], dynamic_rows[1]);
+        first = dynamic_rows[0]; second = dynamic_rows[1];
+        dynamic_ok = n == 2 && first.size() == 3 && first[2] == 122
+          && second.size() == 1 && second[0] == 81;
+        n = $sscanf("Z", "%s%s", dynamic_rows[0], fixed_rows[1]);
+        first = dynamic_rows[0];
+        partial_ok = n == 1 && first.size() == 1 && first[0] == 90
+          && fixed_rows[1][0] == 69;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq fixed_ok 1) (assert_eq dynamic_ok 1)
+  (assert_eq partial_ok 1) (assert_eq picks 2))

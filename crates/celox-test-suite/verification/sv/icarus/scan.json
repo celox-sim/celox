@@ -154,6 +154,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 11; see <case>/build.log\n<case>/source_0.sv:3: Sorry: Dynamic array of type `dynamic array of netvector_t:bool signed[7:0]` is not yet supported.\n<case>/source_0.sv:3: sorry: array of dynamic array type is not yet supported.\n<case>/source_0.sv:10: error: can not select part of scalar array word: fixed_rows[32'sd0]\n<case>/source_0.sv:10: error: can not select part of scalar array word: fixed_rows[32'sd0]\n<case>/source_0.sv:11: error: can not select part of scalar array word: fixed_rows[32'sd0]\n<case>/source_0.sv:11: error: can not select part of scalar array word: fixed_rows[32'sd1]\n<case>/source_0.sv:11: error: can not select part of scalar array word: fixed_rows[32'sd1]\n<case>/source_0.sv:13: error: the type of the variable 'dynamic_rows['sd0]' doesn't match the context type.\n<case>/source_0.sv:13:      : variable type=dynamic array of netvector_t:logic unsigned\n<case>/source_0.sv:13:      : context type=dynamic array of netvector_t:bool signed[7:0]\n<case>/source_0.sv:13: error: the type of the variable 'dynamic_rows['sd1]' doesn't match the context type.\n<case>/source_0.sv:13:      : variable type=dynamic array of netvector_t:logic unsigned\n<case>/source_0.sv:13:      : context type=dynamic array of netvector_t:bool signed[7:0]\n<case>/source_0.sv:17: error: the type of the variable 'dynamic_rows['sd0]' doesn't match the context type.\n<case>/source_0.sv:17:      : variable type=dynamic array of netvector_t:logic unsigned\n<case>/source_0.sv:17:      : context type=dynamic array of netvector_t:bool signed[7:0]\n<case>/source_0.sv:19: error: can not select part of scalar array word: fixed_rows[32'sd1]\n11 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_selected_byte_rows",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

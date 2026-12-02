@@ -519,6 +519,15 @@ fn enter_system_call(
         {
             // Such as `$fread` into a memory.
             chandles::check_memory(*id, tree, dimensions, session)?;
+            // A whole container is not a tagged union. The scan checks its
+            // element type when binding the destination, without asking a
+            // run-time-sized row for a packed shape.
+            if matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf)
+                && position >= 2
+                && containers::native_type(*id, native, tree, session, dimensions)?.is_some()
+            {
+                continue;
+            }
             check_tagged_copyout(*id, None, tree, session, dimensions)?;
         }
     }
@@ -810,6 +819,18 @@ pub(super) fn finish_system_call(
                     objects::property(tree, session, id, native, dimensions)?
                 {
                     property_place(property, receiver, native, tree, session, dimensions)?.load()
+                } else if std::ptr::eq(native, tree.declarations())
+                    && let Some((outer, receiver, index)) =
+                        containers::element_slot(id, tree, session, dimensions)?
+                {
+                    // A row held by another container is a handle in that container.
+                    // Capture its receiver and index for copy-out after the scan.
+                    containers::check_written_storage(id, tree, session, dimensions)?;
+                    containers::call(
+                        ContainerOp::Get,
+                        outer.layout.clone(),
+                        vec![receiver, index],
+                    )
                 } else {
                     containers::check_written_storage(id, tree, session, dimensions)?;
                     let place =
