@@ -398,7 +398,9 @@ pub struct LogicGateInstance {
     pub dimensions: Vec<Dimension>,
     /// Output first, followed by one or more inputs; for `buf` and `not`,
     /// one or more outputs followed by the input; for `bufif0`, `bufif1`,
-    /// `notif0` and `notif1`, the output, the data input and the control.
+    /// `notif0`, `notif1` and MOS switches, the output, data and control(s).
+    /// A pull source has one output. A bidirectional switch has two net
+    /// terminals and may also have a control.
     pub terminals: Vec<ExprId>,
     pub tokens: TokenRange,
 }

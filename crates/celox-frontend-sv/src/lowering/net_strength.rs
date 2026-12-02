@@ -28,13 +28,13 @@ use sv::ir::DriveStrength;
 #[derive(Clone, Copy)]
 struct Level([NodeId; 4]);
 
-struct Planes<'a> {
-    arena: &'a mut SLTNodeArena<SourceVarId>,
+struct Planes<'a, A: std::hash::Hash + Eq + Clone> {
+    arena: &'a mut SLTNodeArena<A>,
     width: usize,
 }
 
-impl Planes<'_> {
-    fn node(&mut self, node: SLTNode<SourceVarId>) -> Result<NodeId, sv::AnalyzerError> {
+impl<A: std::hash::Hash + Eq + Clone> Planes<'_, A> {
+    fn node(&mut self, node: SLTNode<A>) -> Result<NodeId, sv::AnalyzerError> {
         self.arena.alloc(node).map_err(slt_error)
     }
 
@@ -291,4 +291,68 @@ pub(super) fn resolve(
             access: BitAccess::new(0, width - 1),
         })
     }
+}
+
+/// Resolve or attenuate a scalar strength range. The low endpoint occupies
+/// bits 3:0 and the high endpoint bits 7:4, on the same scale as `resolve`.
+pub(super) fn channel<A: std::hash::Hash + Eq + Clone>(
+    arena: &mut SLTNodeArena<A>,
+    left: NodeId,
+    right: Option<NodeId>,
+    resistive: bool,
+) -> Result<NodeId, sv::AnalyzerError> {
+    let mut planes = Planes { arena, width: 1 };
+    let unpack = |planes: &mut Planes<'_, A>,
+                  input: NodeId,
+                  base: usize|
+     -> Result<Level, sv::AnalyzerError> {
+        let mut level = [NodeId(0); 4];
+        for (i, bit) in level.iter_mut().enumerate() {
+            *bit = planes.node(SLTNode::Slice {
+                expr: input,
+                access: BitAccess::new(base + i, base + i),
+            })?;
+        }
+        Ok(Level(level))
+    };
+    let endpoints = (unpack(&mut planes, left, 0)?, unpack(&mut planes, left, 4)?);
+    let (low, high) = if let Some(right) = right {
+        let right = (
+            unpack(&mut planes, right, 0)?,
+            unpack(&mut planes, right, 4)?,
+        );
+        planes.combine(endpoints, right)?
+    } else {
+        let mut pass = |level: Level| -> Result<Level, sv::AnalyzerError> {
+            // Strength is the distance to either high-impedance level.
+            // Mirror the 1 side so both sides share Table 28-8.
+            let mirror = planes.mirror(level)?;
+            let zero_side = planes.mux(level.0[3], mirror, level)?;
+            let mut reduced = planes.constant(7)?;
+            let map = if resistive {
+                [2, 2, 4, 5, 5, 6, 6, 7]
+            } else {
+                [1, 1, 2, 3, 4, 5, 6, 7]
+            };
+            for i in (0..7).rev() {
+                if map[i] == map[i + 1] {
+                    continue;
+                }
+                let threshold = planes.constant(i as u8)?;
+                let selected = planes.at_most(zero_side, threshold)?;
+                reduced = planes.choose(selected, map[i], reduced)?;
+            }
+            let mirror = planes.mirror(reduced)?;
+            planes.mux(level.0[3], mirror, reduced)
+        };
+        (pass(endpoints.0)?, pass(endpoints.1)?)
+    };
+    planes.node(SLTNode::Concat(
+        high.0
+            .into_iter()
+            .rev()
+            .chain(low.0.into_iter().rev())
+            .map(|id| (id, 1))
+            .collect(),
+    ))
 }

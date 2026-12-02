@@ -18,6 +18,12 @@ use crate::AnalyzerError;
 /// A system function the frontend supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SystemFunction {
+    /// Internal channel resolution on two strength ranges.
+    ResolveStrength,
+    /// Internal transmission of a strength range through a switch.
+    PassStrength {
+        resistive: bool,
+    },
     /// Built-in process methods (IEEE 1800-2023 9.7).
     Process(celox_design::ProcessOp),
     Ln,
@@ -345,6 +351,8 @@ impl SystemFunction {
             Self::ArrayQuery(ArrayQuery::High) => "$high",
             Self::ArrayQuery(ArrayQuery::Increment) => "$increment",
             Self::Clog2 => "$clog2",
+            Self::ResolveStrength => "resolve switch strengths",
+            Self::PassStrength { .. } => "pass switch strength",
             Self::Countbits => "$countbits",
             Self::Countones => "$countones",
             Self::Onehot => "$onehot",
@@ -534,6 +542,7 @@ impl SystemFunction {
                 | celox_design::ProcessOp::MailboxTryPeek,
             ) => Some((32, true)),
             Self::Process(_) => Some((32, false)),
+            Self::ResolveStrength | Self::PassStrength { .. } => Some((8, false)),
             Self::Ln
             | Self::Log10
             | Self::Exp

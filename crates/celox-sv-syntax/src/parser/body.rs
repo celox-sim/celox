@@ -198,6 +198,12 @@ mod tests {
             "and g();",
             "buf g(a,,b);",
             "tran g(a,);",
+            "tran g(a,b,c);",
+            "rtran #1 (a,b);",
+            "tranif1 g(a,b);",
+            "rtranif0 #(1,2,3) (a,b,en);",
+            "tranif0 (strong0,strong1) (a,b,en);",
+            "tran (a,1'b0);",
             "pullup g();",
         ] {
             let source = format!("module M;{gate}endmodule");
@@ -206,7 +212,7 @@ mod tests {
         }
     }
     #[test]
-    fn valid_opaque_gates_retain_nested_expression_and_strength_boundaries() {
+    fn valid_gates_retain_nested_expression_and_strength_boundaries() {
         for gate in [
             "and g(a,b,c);",
             "and (strong1,pull0) #(1,2) g(y,f(,a),{b,c});",
@@ -220,12 +226,7 @@ mod tests {
                 tree.units[0]
                     .items
                     .iter()
-                    .any(|&id| match &tree.body_item(id).kind {
-                        BodyItemKind::LogicGate(_) => true,
-                        BodyItemKind::Unconverted { category, .. } =>
-                            matches!(category.as_str(), "pullup" | "tran"),
-                        _ => false,
-                    })
+                    .any(|&id| matches!(tree.body_item(id).kind, BodyItemKind::LogicGate(_)))
             );
         }
     }
