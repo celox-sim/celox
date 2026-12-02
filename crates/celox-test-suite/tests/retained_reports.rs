@@ -1780,11 +1780,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ) => (
                             "compile_error",
                             "compile",
-                            // The C++ it emits for the covergroup of the
-                            // interface does not compile: "'class
-                            // Vdut_mon__03a__03acg_t' has no member named
-                            // '__PVT____Vint'".
-                            "Verilator build exit status: 2",
+                            "source_0.sv:18:53: Member 'X' not found in covergroup 'cg_t'",
                         ),
                         (
                             "verilator",
@@ -1838,12 +1834,9 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "verilator",
                             "covergroup::embedded_covergroups_sample_at_events_of_their_class",
                         ) => (
-                            // The C++ it generates for the embedded
-                            // covergroups does not compile ("cannot convert
-                            // 'Vdut___024root*' to 'Vdut_Top__03a__03aC*'").
                             "compile_error",
                             "compile",
-                            "Verilator build exit status: 2",
+                            "cannot convert ‘Vdut___024root*’ to ‘Vdut_Top__03a__03aC*’",
                         ),
                         (
                             "verilator",
