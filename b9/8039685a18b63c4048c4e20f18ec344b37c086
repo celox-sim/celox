@@ -1,0 +1,1 @@
+Apply the module-path operand restriction to the resolved qualified item even when its namespace has a timing constant namesake.
