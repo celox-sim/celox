@@ -104,72 +104,39 @@ impl Ff<'_, '_> {
             .m
             .id(TIME_FORMAT)
             .ok_or_else(|| unsupported("`$timeformat` without its format variable"))?;
+        // Capture each argument before any later call can change it. Include
+        // the suffix even when the final field width calls a subroutine.
+        let mut fields = args.to_vec();
+        if let Some(last) = fields
+            .iter()
+            .rposition(|arg| matches!(arg, SystemTaskArg::Expr(e) if self.m.calls(e)))
+        {
+            for (index, arg) in fields[..=last].iter_mut().enumerate() {
+                if let SystemTaskArg::Expr(expr) = arg {
+                    *expr = self.hoist(expr)?;
+                    if index < last && !matches!(expr, sv::ir::Expr::Literal(_)) {
+                        // Units, precision and field width use 32-bit arithmetic.
+                        // Only the suffix is evaluated at its own type.
+                        let context = (index != 2).then_some((32, true));
+                        *expr = self.heap_operand(expr, context, None)?;
+                    }
+                }
+            }
+        }
         let [
             SystemTaskArg::Expr(units),
             SystemTaskArg::Expr(precision),
             suffix,
             SystemTaskArg::Expr(width),
             SystemTaskArg::Expr(tick),
-        ] = args
+        ] = fields.as_slice()
         else {
             return Err(unsupported("`$timeformat` arguments"));
         };
-        let suffix = match suffix {
-            SystemTaskArg::Str(text) => unescape(text)?,
-            // A packed value's leading zero bytes are its padding, which
-            // it does not tell from NUL characters (IEEE 1800-2023 11.10.2);
-            // a NUL after its first character stays.
-            SystemTaskArg::Expr(sv::ir::Expr::Literal(text)) => {
-                sv::typecheck::parse_integral_literal(text)
-                    .map(|literal| {
-                        let bytes = literal.value.to_bytes_be();
-                        if bytes == [0] { Vec::new() } else { bytes }
-                    })
-                    .ok_or_else(|| unsupported("`$timeformat` suffix that is not a literal"))?
-            }
-            SystemTaskArg::Expr(_) => {
-                return Err(unsupported("`$timeformat` suffix that is not a literal"));
-            }
-            SystemTaskArg::Empty => Vec::new(),
-        };
-        if suffix.len() > SUFFIX_BYTES {
-            return Err(unsupported(format!(
-                "`$timeformat` suffix longer than {SUFFIX_BYTES} characters"
-            )));
-        }
-        let suffix_length = suffix.len();
-        // Every argument is evaluated before the format changes, so that
-        // a call in one sees the format before the call (IEEE 1800-2023
-        // 20.4.3). As for a display, the calls run first, and an argument
-        // before the last one with a call is kept in a temporary, which a
-        // host request of a later call does not lose.
-        let mut fields = vec![
-            (UNITS, units.clone()),
-            (PRECISION, precision.clone()),
-            (FIELD_WIDTH, width.clone()),
-        ];
-        let last_call = fields.iter().rposition(|(_, expr)| self.m.calls(expr));
-        if let Some(last_call) = last_call {
-            for (index, (_, expr)) in fields[..=last_call].iter_mut().enumerate() {
-                let hoisted = if self.m.calls(expr) {
-                    self.hoist(expr)?
-                } else {
-                    expr.clone()
-                };
-                *expr = if index == last_call || matches!(hoisted, sv::ir::Expr::Literal(_)) {
-                    hoisted
-                } else {
-                    self.keep_argument(&hoisted)?
-                };
-            }
-        }
-        let mut values = fields
-            .into_iter()
-            .map(|(offset, value)| Ok((offset, self.eval(&value, Some((32, true)))?)))
-            .collect::<Result<Vec<_>, sv::AnalyzerError>>()?;
-        let [(_, units), (_, precision), (_, width)] = values[..] else {
-            unreachable!("three numeric fields");
-        };
+        let units = self.eval(units, Some((32, true)))?;
+        let precision = self.eval(precision, Some((32, true)))?;
+        let (suffix, length) = self.time_format_suffix(suffix)?;
+        let width = self.eval(width, Some((32, true)))?;
         self.fail_outside(
             units,
             MIN_UNITS,
@@ -199,27 +166,154 @@ impl Ff<'_, '_> {
         let counted = self.b.alloc_bit(32, true);
         self.b
             .emit(SIRInstruction::Binary(counted, units, BinaryOp::Sub, tick));
-        values[0].1 = counted;
-        let bits = suffix.iter().fold(BigUint::zero(), |bits, byte| {
-            (bits << 8u32) | BigUint::from(*byte)
-        });
-        let suffix = self.b.alloc_bit(8 * SUFFIX_BYTES, false);
-        self.b
-            .emit(SIRInstruction::Imm(suffix, SIRValue::new(bits)));
-        for (offset, value) in values {
+        for (offset, value) in [
+            (UNITS, counted),
+            (PRECISION, precision),
+            (FIELD_WIDTH, width),
+        ] {
             self.store(id, SIROffset::Static(offset), 32, value);
         }
         self.store(id, SIROffset::Static(SUFFIX), 8 * SUFFIX_BYTES, suffix);
-        let length = self.b.alloc_bit(8, false);
-        self.b.emit(SIRInstruction::Imm(
-            length,
-            SIRValue::new(suffix_length as u8),
-        ));
         self.store(id, SIROffset::Static(SUFFIX_LENGTH), 8, length);
         let set = self.b.alloc_bit(1, false);
         self.b.emit(SIRInstruction::Imm(set, SIRValue::new(1u8)));
         self.store(id, SIROffset::Static(SET), 1, set);
         Ok(())
+    }
+
+    /// Pack the suffix into the shared format state before updating any field.
+    fn time_format_suffix(
+        &mut self,
+        suffix: &sv::ir::SystemTaskArg<sv::ir::Expr>,
+    ) -> Result<(RegisterId, RegisterId), sv::AnalyzerError> {
+        use sv::ir::SystemTaskArg;
+        const BITS: usize = SUFFIX_BYTES * 8;
+        let limit_error = || format!("`$timeformat` suffix longer than {SUFFIX_BYTES} characters");
+        let bytes = match suffix {
+            SystemTaskArg::Empty => Vec::new(),
+            SystemTaskArg::Str(text) => unescape(text)?,
+            SystemTaskArg::Expr(sv::ir::Expr::Literal(text)) => {
+                let literal = sv::typecheck::parse_integral_literal(text).ok_or_else(|| {
+                    unsupported("`$timeformat` suffix must be a string or packed integral value")
+                })?;
+                if literal.value.is_zero() {
+                    Vec::new()
+                } else {
+                    literal.value.to_bytes_be()
+                }
+            }
+            SystemTaskArg::Expr(expr) => {
+                let (packed, length) = if self.m.expr_is_string(expr) {
+                    let handle = self.handle(expr)?;
+                    let length = self.heap_call(celox_heap::ops::LEN, &[handle]);
+                    self.check_suffix_length(length, limit_error());
+                    (self.pack_suffix_string(handle, length), length)
+                } else {
+                    let value = self.eval(expr, None)?;
+                    let width = self.b.register(&value).width();
+                    let known = self.b.alloc_bit(width, false);
+                    self.b
+                        .emit(SIRInstruction::Unary(known, UnaryOp::ToTwoState, value));
+                    // Packed values have leading zero padding, but a zero byte
+                    // after their first character belongs to the suffix (11.10.2).
+                    let zeros = self.b.alloc_bit(64, false);
+                    self.b.emit(SIRInstruction::Unary(
+                        zeros,
+                        UnaryOp::CountLeadingZeros,
+                        known,
+                    ));
+                    let rounded = self.constant64(width as u64 + 7);
+                    let bits = self.b.alloc_bit(64, false);
+                    self.b
+                        .emit(SIRInstruction::Binary(bits, rounded, BinaryOp::Sub, zeros));
+                    let three = self.constant64(3);
+                    let length = self.b.alloc_bit(64, false);
+                    self.b
+                        .emit(SIRInstruction::Binary(length, bits, BinaryOp::Shr, three));
+                    if width > BITS {
+                        self.check_suffix_length(length, limit_error());
+                    }
+                    let packed = self.b.alloc_bit(BITS, false);
+                    self.b
+                        .emit(SIRInstruction::Unary(packed, UnaryOp::Ident, known));
+                    (packed, length)
+                };
+                let byte_length = self.b.alloc_bit(8, false);
+                self.b
+                    .emit(SIRInstruction::Slice(byte_length, length, 0, 8));
+                return Ok((packed, byte_length));
+            }
+        };
+        if bytes.len() > SUFFIX_BYTES {
+            return Err(unsupported(limit_error()));
+        }
+        let packed = self.b.alloc_bit(BITS, false);
+        self.b.emit(SIRInstruction::Imm(
+            packed,
+            SIRValue::new(BigUint::from_bytes_be(&bytes)),
+        ));
+        let length = self.b.alloc_bit(8, false);
+        self.b.emit(SIRInstruction::Imm(
+            length,
+            SIRValue::new(bytes.len() as u8),
+        ));
+        Ok((packed, length))
+    }
+
+    fn check_suffix_length(&mut self, length: RegisterId, message: String) {
+        let limit = self.constant64(SUFFIX_BYTES as u64);
+        let exceeds = self.b.alloc_bit(1, false);
+        self.b.emit(SIRInstruction::Binary(
+            exceeds,
+            length,
+            BinaryOp::GtU,
+            limit,
+        ));
+        self.fail_if(exceeds, message);
+    }
+
+    /// Snapshot a runtime string, most significant byte first. The caller
+    /// checked its length, so this loop executes at most SUFFIX_BYTES times.
+    fn pack_suffix_string(&mut self, handle: RegisterId, length: RegisterId) -> RegisterId {
+        const BITS: usize = SUFFIX_BYTES * 8;
+        let zero = self.constant64(0);
+        let empty = self.b.alloc_bit(BITS, false);
+        self.b.emit(SIRInstruction::Imm(empty, SIRValue::new(0u8)));
+        let index = self.b.alloc_bit(64, false);
+        let packed = self.b.alloc_bit(BITS, false);
+        let head = self.b.new_block_with(vec![index, packed]);
+        let body = self.b.new_block();
+        let result = self.b.alloc_bit(BITS, false);
+        let done = self.b.new_block_with(vec![result]);
+        self.b
+            .seal_block(SIRTerminator::Jump(head, vec![zero, empty]));
+        self.b.switch_to_block(head);
+        let more = self.b.alloc_bit(1, false);
+        self.b
+            .emit(SIRInstruction::Binary(more, index, BinaryOp::LtU, length));
+        self.b.seal_block(SIRTerminator::Branch {
+            cond: more,
+            true_block: (body, vec![]),
+            false_block: (done, vec![packed]),
+        });
+        self.b.switch_to_block(body);
+        let character = self.heap_call(celox_heap::ops::GETC, &[handle, index]);
+        let byte = self.b.alloc_bit(8, false);
+        self.b.emit(SIRInstruction::Slice(byte, character, 0, 8));
+        let tail = self.b.alloc_bit(BITS - 8, false);
+        self.b
+            .emit(SIRInstruction::Slice(tail, packed, 0, BITS - 8));
+        let appended = self.b.alloc_bit(BITS, false);
+        self.b
+            .emit(SIRInstruction::Concat(appended, vec![tail, byte]));
+        let one = self.constant64(1);
+        let next = self.b.alloc_bit(64, false);
+        self.b
+            .emit(SIRInstruction::Binary(next, index, BinaryOp::Add, one));
+        self.b
+            .seal_block(SIRTerminator::Jump(head, vec![next, appended]));
+        self.b.switch_to_block(done);
+        result
     }
 
     /// End the simulation with the error `message` unless the 32-bit signed
@@ -240,6 +334,10 @@ impl Ff<'_, '_> {
         let outside = self.b.alloc_bit(1, false);
         self.b
             .emit(SIRInstruction::Binary(outside, below, BinaryOp::Or, above));
+        self.fail_if(outside, message);
+    }
+
+    fn fail_if(&mut self, outside: RegisterId, message: String) {
         let error = self.b.new_block();
         let inside = self.b.new_block();
         self.b.seal_block(SIRTerminator::Branch {
