@@ -19,8 +19,9 @@ pub(in crate::ast) fn bind_interface_path(
     }
     let imported = scope::imported(tree);
     for length in (2..=path.len()).rev() {
-        if let Some(name) = imported.interface_members.get(&path[..length].join(".")) {
-            path.splice(..length, [name.clone()]);
+        let prefix = path[..length].join(".");
+        if let Some(name) = imported.member_binding(&prefix, dimensions) {
+            path.splice(..length, [name.into_owned()]);
             return true;
         }
     }
