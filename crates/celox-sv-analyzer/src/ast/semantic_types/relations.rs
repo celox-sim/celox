@@ -202,7 +202,10 @@ impl TyTable {
                     (ArrayKind::Dynamic, ArrayKind::Dynamic)
                     | (ArrayKind::Queue { .. }, ArrayKind::Queue { .. }) => true,
                     (ArrayKind::Associative { key: a }, ArrayKind::Associative { key: b }) => {
-                        self.equivalent(*a, *b)
+                        match (a, b) {
+                            (Some(a), Some(b)) => self.equivalent(*a, *b),
+                            _ => a == b,
+                        }
                     }
                     _ => false,
                 };
@@ -233,8 +236,8 @@ impl TyTable {
                         a_bound == b_bound
                     }
                     (
-                        ArrayKind::Associative { key: a_key },
-                        ArrayKind::Associative { key: b_key },
+                        ArrayKind::Associative { key: Some(a_key) },
+                        ArrayKind::Associative { key: Some(b_key) },
                     ) => self.queue_bounds_match(*a_key, *b_key),
                     _ => true,
                 };
@@ -264,7 +267,10 @@ impl TyTable {
         };
         let assignable = match (source_kind, target_kind) {
             (ArrayKind::Associative { key: source }, ArrayKind::Associative { key: target }) => {
-                if !self.matches(*source, *target) {
+                if !match (source, target) {
+                    (Some(a), Some(b)) => self.matches(*a, *b),
+                    _ => source == target,
+                } {
                     return Err(Mismatch::IndexType);
                 }
                 Assignable::Always

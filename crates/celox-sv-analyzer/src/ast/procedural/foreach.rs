@@ -94,6 +94,11 @@ impl BodyBuilder<'_, '_, '_> {
                         unsupported("foreach index beyond the container dimensions")
                     })?;
                 }
+                if container.layout.kind.wildcard_index() {
+                    return Err(unsupported(
+                        "foreach on a wildcard associative array index (IEEE 1800-2023 7.8.1)",
+                    ));
+                }
                 let (index_type, status) = self.container_index_type(&container);
                 let index = match variable {
                     Some(variable) => self.declare(
@@ -152,7 +157,7 @@ impl BodyBuilder<'_, '_, '_> {
     /// associative array the status local of its traversal.
     fn container_index_type(&mut self, container: &ContainerType) -> (Type, Option<String>) {
         let ContainerKind::Associative {
-            key_width,
+            key_width: Some(key_width),
             signed,
             string,
             object,

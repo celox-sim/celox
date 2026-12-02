@@ -71,6 +71,10 @@ impl Ff<'_, '_> {
                 let buffer = self.append_bits(buffer, &args[0])?;
                 self.heap_call(ops::FREEZE, &[buffer])
             }
+            StringOp::WildcardKeyText => {
+                let key = self.handle(&args[0])?;
+                self.heap_call(ops::KEY_DECIMAL, &[key])
+            }
             StringOp::FromHandle => {
                 self.eval(&args[0], Some((celox_design::HANDLE_WIDTH, false)))?
             }

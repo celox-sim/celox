@@ -29,8 +29,11 @@ pub const ATOI: u64 = 4;
 pub const ATOREAL: u64 = 6;
 /// `key_bytes(a, i, count)`: the `count` bytes from byte `i` of the bytes
 /// that [`KEY`] string `a` holds, most significant first, where bytes past the
-/// end read as 0. `count` is at most 8.
+/// end read as 0. With parameter 1, `i` counts from the least significant
+/// end to the low byte of the requested word. `count` is at most 8.
 pub const KEY_BYTES: u64 = 5;
+/// `key_decimal(a)`: the decimal text of the unsigned encoded key `a`.
+pub const KEY_DECIMAL: u64 = 7;
 /// `new()`: an empty buffer.
 pub const NEW: u64 = 16;
 /// `copy(a)`: a buffer holding string `a`.
@@ -44,7 +47,8 @@ pub const APPEND_BYTES: u64 = 19;
 /// [`crate::containers::WIDE_KEY`] array; the buffer is consumed. Strings
 /// hold no zero bytes, so the key is the bytes in 7-bit groups, most
 /// significant first, each with its top bit set: keys of one length order as
-/// the bytes they hold.
+/// the bytes they hold. Parameter 1 creates a canonical unsigned wildcard key
+/// whose numeric order also accounts for its significant width.
 pub const KEY: u64 = 26;
 /// `putc(buffer, i, c)`: `buffer` with byte `i` replaced by `c`, unless `i`
 /// is out of range or `c` is 0. `i` is signed.
@@ -318,15 +322,27 @@ impl Heap {
                 .ok()
                 .and_then(|index| self.string(a as Handle).get(index))
                 .map_or(0, |&byte| byte.into()),
+            KEY_DECIMAL => {
+                let bytes = crate::containers::key_bytes(self.string(a as Handle));
+                let decimal = crate::containers::wide_decimal(&bytes, false);
+                self.intern(decimal.as_bytes()).into()
+            }
             KEY_BYTES => {
                 let string = crate::containers::key_bytes(self.string(a as Handle));
                 (0..(c as usize).min(8)).fold(0, |word, k| {
-                    let byte = usize::try_from(b)
-                        .ok()
-                        .and_then(|i| i.checked_add(k))
-                        .and_then(|i| string.get(i))
-                        .copied()
-                        .unwrap_or(0);
+                    let index = if parameter != 0 {
+                        // A wildcard traversal fills its output starting at the least
+                        // significant byte, truncating or padding on the left (7.9.8).
+                        usize::try_from(b)
+                            .ok()
+                            .and_then(|low| low.checked_add(c as usize - k))
+                            .and_then(|from_end| string.len().checked_sub(from_end))
+                    } else {
+                        usize::try_from(b)
+                            .ok()
+                            .and_then(|start| start.checked_add(k))
+                    };
+                    let byte = index.and_then(|i| string.get(i)).copied().unwrap_or(0);
                     word << 8 | u64::from(byte)
                 })
             }
@@ -389,7 +405,12 @@ impl Heap {
             )),
             KEY => {
                 let bytes = self.take_buffer(a);
-                self.intern(&crate::containers::key_string(&bytes)).into()
+                let key = if parameter != 0 {
+                    crate::containers::wildcard_key_string(&bytes)
+                } else {
+                    crate::containers::key_string(&bytes)
+                };
+                self.intern(&key).into()
             }
             FREEZE => {
                 let bytes = self.take_buffer(a);

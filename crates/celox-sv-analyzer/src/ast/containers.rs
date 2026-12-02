@@ -124,7 +124,7 @@ fn dimensioned(
                         ));
                     }
                     Some(ContainerKind::Associative {
-                        key_width: shape.width as u32,
+                        key_width: Some(shape.width as u32),
                         signed: shape.signed && !object,
                         string,
                         object: object || ty.kind() == TypeKind::Process,
@@ -132,20 +132,12 @@ fn dimensioned(
                 }
             }
         }
-        DimensionKind::Wildcard => {
-            // A wildcard index takes any integral expression, evaluated
-            // self-determined and treated as unsigned with its leading
-            // zeros removed (7.8.1). Keys are held at 64 bits, so an
-            // index with more significant bits truncates as it would for
-            // a declared 64-bit key type.
-            index_type = Some(classes::unsigned_type(64));
-            Some(ContainerKind::Associative {
-                key_width: 64,
-                signed: false,
-                string: false,
-                object: false,
-            })
-        }
+        DimensionKind::Wildcard => Some(ContainerKind::Associative {
+            key_width: None,
+            signed: false,
+            string: false,
+            object: false,
+        }),
         _ => None,
     };
     let Some(kind) = kind else {
@@ -422,7 +414,7 @@ impl ContainerType {
                 Some(semantic_types::TyData::Array {
                     kind: semantic_types::ArrayKind::Associative { key },
                     ..
-                }) => Some(*key),
+                }) => *key,
                 _ => None,
             }
         })
@@ -1430,8 +1422,15 @@ fn check_compatible(
     // an associative array only one with an equivalent index type (IEEE
     // 1800-2023 7.6, 7.9.9).
     let incompatible = || unsupported("container assignment requires a compatible container");
-    let source =
-        expression_types::type_of(tree, session, id, native, dims).map_err(|_| incompatible())?;
+    let source = match expression_types::type_of(tree, session, id, native, dims) {
+        Ok(source) => source,
+        Err(_) => {
+            // A locator returning wildcard indices has no possible result
+            // type. Report the invalid method before diagnosing assignment.
+            locators::result_type(id, native, tree, session, dims)?;
+            return Err(incompatible());
+        }
+    };
     // A fixed-size array is not a heap container to convert from.
     if !matches!(
         session.types.data(source),

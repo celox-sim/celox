@@ -883,6 +883,35 @@ fn wildcard_associative_indices_must_be_integral() {
         Path::new("wildcard_index_literal.sv"),
     )
     .unwrap();
+    for (statement, diagnostic) in [
+        ("foreach (a[i]) n += a[i];", "foreach on a wildcard"),
+        (
+            "q = a.find_index with (item > 0);",
+            "locator returning a wildcard",
+        ),
+        (
+            "q = a.find with (item.index == 0);",
+            "index query on a wildcard",
+        ),
+    ] {
+        let source = format!("module Top; int a[*], q[$], n; initial {statement} endmodule");
+        let error = analyze_source(&source, Path::new("wildcard_traversal.sv")).unwrap_err();
+        assert!(
+            error.to_string().contains(diagnostic),
+            "{statement}: {error}"
+        );
+    }
+    // A wildcard has no declared key type. Whole-array assignment requires
+    // the same index type even when every stored value fits in 64 bits (7.9.9).
+    for assignment in ["typed = wild", "wild = typed"] {
+        let source =
+            format!("module Top; int typed[bit [63:0]], wild[*]; initial {assignment}; endmodule");
+        let error = analyze_source(&source, Path::new("wildcard_assignment.sv")).unwrap_err();
+        assert!(
+            error.to_string().contains("not assignment compatible"),
+            "{assignment}: {error}"
+        );
+    }
     // A process handle is an integral identity and may index (7.8.5).
     analyze_source(
         "module Top; bit a[process]; process p; initial a[p] = 1; endmodule",

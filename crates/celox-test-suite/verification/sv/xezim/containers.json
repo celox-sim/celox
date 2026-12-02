@@ -376,6 +376,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::wildcard_wide_keys at 2735:26: assert_eq aliases: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::wildcard_wide_keys",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::wildcard_wide_unknown_key at 2757:40: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::wildcard_wide_unknown_key",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

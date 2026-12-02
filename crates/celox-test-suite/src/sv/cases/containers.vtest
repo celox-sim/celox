@@ -2681,6 +2681,81 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1))
 
+(case wildcard_wide_keys
+  (source "wildcard_wide_keys.sv" #"
+module Top(output bit distinct, aliases, traversal, truncation, locator);
+  int a[*], copy[*];
+  int hits[$];
+  bit [192:0] cursor;
+  bit [64:0] narrow;
+  bit [8:0] small_key;
+  byte neg = -1;
+  int n;
+  function automatic bit [129:0] bump();
+    n++;
+    return 130'h200000000000000000000000000000005;
+  endfunction
+  initial begin
+    a[5] = 17;
+    a[96'h10000000000000005] = 93;
+    a[bump()] = 42;
+    a[neg] = 7;
+    a[0] = 3;
+    distinct = a.num() == 5 && a[5] == 17 && a[96'h10000000000000005] == 93
+        && a[130'h200000000000000000000000000000005] == 42 && n == 1;
+    a[193'd5] = 19;
+    a[193'd0] = 2;
+    a[193'd255] = 8;
+    copy = a;
+    aliases = a.num() == 5 && a[3'b101] == 19 && a[neg] == 8
+        && copy.exists(193'h10000000000000005) && copy[1'b0] == 2;
+    traversal = a.first(cursor) == 1 && cursor == 0;
+    traversal &= a.next(cursor) == 1 && cursor == 5;
+    traversal &= a.next(cursor) == 1 && cursor == 255;
+    traversal &= a.next(cursor) == 1 && cursor == 65'h10000000000000005;
+    traversal &= a.next(cursor) == 1 && cursor == 130'h200000000000000000000000000000005;
+    traversal &= a.next(cursor) == 0 && cursor == 130'h200000000000000000000000000000005;
+    traversal &= a.prev(cursor) == 1 && cursor == 65'h10000000000000005;
+    truncation = a.last(narrow) == -1 && narrow == 5;
+    narrow = 255;
+    truncation &= a.next(narrow) == 1 && narrow == 65'h10000000000000005;
+    small_key = 255;
+    truncation &= a.next(small_key) == -1 && small_key == 5;
+    hits = a.find with (item > 40);
+    locator = hits.size() == 2 && hits.sum() == 135 && a.sum() == 164;
+    a["ABCDEFGHIJK"] = 77;
+    aliases &= a[88'h4142434445464748494a4b] == 77;
+    a.delete("ABCDEFGHIJK");
+    a.delete(193'h10000000000000005);
+    aliases &= a.num() == 4 && !a.exists(65'h10000000000000005) && copy.num() == 5;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq distinct 1) (assert_eq aliases 1) (assert_eq traversal 1)
+  (assert_eq truncation 1) (assert_eq locator 1))
+
+(case wildcard_wide_unknown_key
+  (source "wildcard_wide_unknown_key.sv" #"
+module Top(output bit ok);
+  int a[*];
+  logic [136:0] key;
+  bit [136:0] cursor;
+  initial begin
+    a[65'h10000000000000005] = 7;
+    key = 65'h10000000000000005;
+    key[136] = 1'bx;
+    a[key] = 8;
+    ok = !a.exists(key) && a[key] == 0 && a.num() == 1;
+    key[136] = 1'bz;
+    a.delete(key);
+    ok &= a.next(key) == 0 && key[136] === 1'bz;
+    ok &= a.last(cursor) == 1 && cursor == 65'h10000000000000005 && a[cursor] == 7;
+  end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 0) (assert_eq ok 1))
+
 (case pattern_type_keys
   (source "pattern_type_keys.sv" #"
 module Top(output bit ok);

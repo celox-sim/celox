@@ -981,6 +981,8 @@ pub enum StringOp {
     /// The text `%p` prints for a class handle, or with a layout for a
     /// container (21.2.1.6).
     Pattern(Option<Box<ContainerLayout>>),
+    /// The decimal text of an encoded wildcard associative key in a %p pattern.
+    WildcardKeyText,
     /// Interpret the bits of a selected fixed string-array element as its
     /// existing heap handle, without converting or allocating string bytes.
     FromHandle,
@@ -992,6 +994,7 @@ impl StringOp {
         matches!(
             self,
             Self::FromBits
+                | Self::WildcardKeyText
                 | Self::FromHandle
                 | Self::Concat
                 | Self::Replicate
@@ -1054,6 +1057,7 @@ impl fmt::Display for StringOp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
             Self::FromBits => "string cast",
+            Self::WildcardKeyText => "wildcard associative key text",
             Self::FromHandle => "string array element",
             Self::Concat => "string concatenation",
             Self::Replicate => "string replication",
@@ -1227,12 +1231,24 @@ pub enum ContainerKind {
         capacity: u32,
     },
     Associative {
-        key_width: u32,
+        /// A wildcard index has no declared width (IEEE 1800-2023 7.8.1).
+        key_width: Option<u32>,
         signed: bool,
         string: bool,
         /// Keys are class handles, which keep their objects alive.
         object: bool,
     },
+}
+impl ContainerKind {
+    pub fn wildcard_index(self) -> bool {
+        matches!(
+            self,
+            Self::Associative {
+                key_width: None,
+                ..
+            }
+        )
+    }
 }
 /// An unpacked array concatenation whose items include arrays (IEEE
 /// 1800-2023 10.10): a new container of layout `result` holding, in order,
