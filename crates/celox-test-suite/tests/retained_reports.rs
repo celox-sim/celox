@@ -297,7 +297,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "native testbench exited without reaching $finish",
                         ),
-                        ("icarus", "system_functions::size_selects_runtime_dimension") => (
+                        ("icarus", "system_functions::real_array_function_bounds") => {
+                            ("compile_error", "compile", "source_0.sv:10: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "system_functions::real_array_query_dimensions"
+                            | "system_functions::size_selects_runtime_dimension",
+                        ) => (
                             "compile_error",
                             "compile",
                             "Type names are not valid expressions here.",

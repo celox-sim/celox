@@ -1374,6 +1374,10 @@
     "sv_string_variable_bit_stream_size": {
       "title": "$bits of a string variable uses a fixed width for every length",
       "standard": "IEEE 1800-2023 6.16, 20.6.2"
+    },
+    "sv_real_array_query_dimensions": {
+      "title": "Queries of real variables report the bounds of their bit representation",
+      "standard": "IEEE 1800-2023 20.7"
     }
   },
   "cases": [
@@ -6907,6 +6911,22 @@
       "classification": "xezim_bug",
       "bug": "sv_string_variable_bit_stream_size",
       "note": "An empty string variable has zero bits and a three-byte value has 24. xezim 0.11.3 reports 1024 at both lengths. Verilator 5.052 agrees with both expected values."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::real_array_function_bounds",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_real_array_query_dimensions",
+      "note": "For a function returning real [3:1], xezim returns 64 for $size(row()). The return type has three elements. Verilator returns 3 and leaves the function uncalled."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::real_array_query_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_real_array_query_dimensions",
+      "note": "xezim reports one dimension and bounds [63:0] for a scalar real variable. The scalar has zero dimensions and its bound queries must return an unknown integer."
     }
   ]
 }
