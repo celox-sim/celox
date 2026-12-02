@@ -2732,3 +2732,33 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq visits 6) (assert_eq order 123123) (assert_eq skipped 123)
   (assert_eq empty 123) (assert_eq descending 432))
+
+; IEEE 1800-2023 7.4.5, 7.5, 7.6, 7.8 and 12.7.3. Fixed grids keep their
+; dimensions, defaults and element order inside dynamically sized containers.
+(case multidimensional_fixed_container_elements
+  (source "multidimensional_fixed_container_elements.sv" #"
+module Top(output bit done);
+    typedef bit [7:0] row_t[-1:0];
+    typedef row_t grid_t[2:1];
+    grid_t a[], b[], q[$], m[int];
+    int order, skipped;
+    initial begin
+        a=new[2]; b=new[2];
+        $display("shape %0d %0d %0d %0d",$left(a[0]),$right(a[0]),$left(a[0],2),$right(a[0],2));
+        $display("defaults %0d %0d",a==b,a[0][1][0]);
+        a[0][1][0]=0;
+        $display("zeros %0d %0d",a==b,a[0]==b[0]);
+        a[0][1][-1]=9;
+        b[1]=a[0]; a[0][1][-1]=8;
+        q.push_back(b[1]); m[3]=q[0]; q[0][1][-1]=7;
+        foreach(a[i,j,k]) order=order*10+j;
+        foreach(a[,j,k]) skipped=skipped*10+(k+2);
+        $display("copies %0d %0d %0d %0d",a[0][1][-1],b[1][1][-1],q[0][1][-1],m[3][1][-1]);
+        $display("order %0d %0d",order,skipped);
+        $display("missing %0d %0d",m[11][2][-1],q[99][1][0]);
+        done=1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1)
+  (expect_output "shape 2 1 -1 0\ndefaults 1 0\nzeros 1 1\ncopies 8 9 7 9\norder 22112211 1212\nmissing 0 0\n"))
