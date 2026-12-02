@@ -162,7 +162,9 @@ impl Ff<'_, '_> {
             || if string_target {
                 width != celox_design::HANDLE_WIDTH
             } else {
-                !error_status || variable.value_kind != ValueKind::Bits || width < 640
+                variable.value_kind != ValueKind::Bits
+                    || variable.float.is_some()
+                    || (error_status && width < 640)
             }
         {
             return Err(unsupported(format!(
@@ -170,7 +172,7 @@ impl Ff<'_, '_> {
                 if error_status {
                     " or packed buffer of at least 640 bits"
                 } else {
-                    ""
+                    " or packed integral"
                 }
             )));
         }
