@@ -4,3 +4,5 @@ rev 2 (content) 2026-12-02 07:45 UTC
 rev 1 (initial) 2026-12-02 07:45 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":5088,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"a20d9b9092d0f02d3a18ea3545a3908898a8c243","timestamp_iso":"2026-12-02T07:45:09Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"a20d9b9092d0f02d3a18ea3545a3908898a8c243","new_sha":"c17e4e3eb21c7859107e2e7e9a3537e132d30b22","timestamp_iso":"2026-12-02T07:45:09Z","reason":"","replay_sha":"5294837f91e2902ebe80285cb8030a22baa21f91","compare_url":"https://github.com/celox-sim/celox/compare/a20d9b9092d0f02d3a18ea3545a3908898a8c243...5294837f91e2902ebe80285cb8030a22baa21f91"}]} -->
+
+Retain the new master comparison results alongside those for this stack.
