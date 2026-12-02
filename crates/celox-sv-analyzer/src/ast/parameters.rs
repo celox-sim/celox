@@ -471,6 +471,192 @@ pub(super) fn const_expr_from_i128(value: i128) -> ConstExpr {
     }
 }
 
+/// Elaborate an IEEE 1800-2023 30.3 specify block in its private block
+/// name space (3.13). Only its timing items can consume the local values.
+pub(super) fn validate_specify_block(
+    block: &celox_sv_syntax::SpecifyBlock,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<()> {
+    let declarations = &block.declarations;
+    let native = tree.declarations();
+    let mut names = HashSet::default();
+    for id in declarations {
+        for p in &native.parameter_declaration(*id).parameters {
+            if !names.insert(p.name.value().to_owned()) {
+                return Err(AnalyzerError::InvalidSpecparamUse {
+                    name: p.name.value().into(),
+                    reason: "declared more than once in one specify block",
+                });
+            }
+        }
+    }
+    let module_specparams: HashMap<_, _> = tree
+        .root_unit()?
+        .parameter_declarations
+        .iter()
+        .map(|id| native.parameter_declaration(*id))
+        .filter(|declaration| declaration.specparam)
+        .flat_map(|declaration| &declaration.parameters)
+        .map(|parameter| (parameter.name.value(), parameter.tokens.end))
+        .collect();
+    let validate_names = |range, forbidden: &HashSet<&str>, reason| {
+        for id in tree.spans().expressions.within(&[range]) {
+            if let celox_sv_syntax::ExprKind::Name(name) = &native.expression(id).kind
+                && forbidden.contains(name.value())
+            {
+                return Err(AnalyzerError::InvalidSpecparamUse {
+                    name: name.value().into(),
+                    reason,
+                });
+            }
+        }
+        Ok(())
+    };
+    let forbidden_in_range = names
+        .iter()
+        .map(String::as_str)
+        .chain(module_specparams.keys().copied())
+        .collect::<HashSet<_>>();
+    let mut scoped = tree.clone();
+    Arc::make_mut(&mut scoped.imported).parameter_values.extend(
+        dimensions
+            .parameter_values
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
+    let mut values = Vec::new();
+    let mut env = ParameterEnvironment::new(
+        &scoped,
+        session,
+        &[],
+        &dimensions.const_env,
+        &names.iter().cloned().collect::<Vec<_>>(),
+    );
+    let mut available = dimensions.clone();
+    for name in &names {
+        available.remove(name);
+        available.parameter_values.remove(name);
+        available.array_parameter_values.remove(name);
+        available.constant_types.remove(name);
+        available.type_aliases.remove(name);
+        available.expression_signedness.remove(name);
+    }
+    available.parameter_values.extend(
+        env.literals
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone())),
+    );
+    let start = declarations
+        .first()
+        .map_or(0, |id| native.parameter_declaration(*id).tokens.start);
+    let mut unavailable = names
+        .iter()
+        .map(String::as_str)
+        .chain(
+            module_specparams
+                .iter()
+                .filter(|(_, end)| **end > start)
+                .map(|(&name, _)| name),
+        )
+        .collect::<HashSet<_>>();
+    for id in declarations {
+        let declaration = native.parameter_declaration(*id);
+        // A specparam may be used in a later initializer, but no declaration
+        // range may depend on a specparam (IEEE 1800-2023 6.20.5).
+        if let Some(parameter) = declaration.parameters.first()
+            && let celox_sv_syntax::ParameterKind::Value { data_type, .. } = parameter.kind
+        {
+            for range in &native.data_type(data_type).packed_dimensions {
+                validate_names(
+                    range.tokens,
+                    &forbidden_in_range,
+                    "used in a declaration range",
+                )?;
+            }
+        }
+        for parameter in &declaration.parameters {
+            let name = parameter.name.value();
+            let default = ownership::default(parameter).expect("a parsed specparam initializer");
+            validate_names(
+                native.expression(default).tokens,
+                &unavailable,
+                "referenced before its declaration",
+            )?;
+            available.const_env = env.constants.clone().into();
+            validate_timing_value(default, &scoped, session, &available, &HashSet::default())?;
+            parameters_from_native_with_environment(
+                &[parameter],
+                &scoped,
+                session,
+                &mut values,
+                true,
+                &dimensions.const_env,
+                &dimensions.type_aliases,
+                &HashMap::default(),
+                &mut env,
+            )?;
+            if let Some(bound) = values.last() {
+                available.extend(parameter_packed_dimensions(std::slice::from_ref(bound)));
+                if let Some(ty) = &bound.semantic_type {
+                    available.constant_types.insert(name.into(), ty.clone());
+                }
+            }
+            if let Some(value) = env.literals.get(name) {
+                available
+                    .parameter_values
+                    .insert(name.into(), value.clone());
+            }
+            if let Some(ty) = env.types.get(name) {
+                available
+                    .expression_signedness
+                    .insert(name.into(), ty.signed);
+            }
+            unavailable.remove(name);
+        }
+    }
+    Ok(())
+}
+
+/// Validate all alternatives before selecting a timing constant's typical value.
+fn validate_timing_value(
+    root: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    unavailable: &HashSet<String>,
+) -> Converted<()> {
+    validation::validate_constant_calls(
+        tree,
+        session,
+        dimensions,
+        None,
+        &[tree.declarations().expression(root).tokens],
+        |_| true,
+    )?;
+    skipped::validate(root, tree, session, dimensions, unavailable, true)?;
+    // Binding a min:typ:max subtree selects its typical value. Its minimum
+    // and maximum operands still must type-check, including nested alternatives.
+    expression_binding::bind(root, tree, session, dimensions)?;
+    let native = tree.declarations();
+    for id in tree
+        .spans()
+        .expressions
+        .within(&[native.expression(root).tokens])
+    {
+        if let celox_sv_syntax::ExprKind::MinTypMax {
+            minimum, maximum, ..
+        } = native.expression(id).kind
+        {
+            for arm in [minimum, maximum] {
+                expression_binding::bind(arm, tree, session, dimensions)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn parameters_from_native(
     authored: &[&celox_sv_syntax::Parameter],
     syntax_tree: &AnalysisContext<'_>,

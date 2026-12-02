@@ -33,6 +33,7 @@
     "icarus/review_regressions.json",
     "icarus/scan.json",
     "icarus/semaphores.json",
+    "icarus/specparams.json",
     "icarus/streaming.json",
     "icarus/string.json",
     "icarus/string_format.json",

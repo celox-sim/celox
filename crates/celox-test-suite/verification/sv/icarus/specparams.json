@@ -1,0 +1,147 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:8: warning: Choosing typ expression.\n<case>/source_0.sv:12: error: 'N' has already been declared in this scope.\n<case>/source_0.sv:8:      : It was declared here as a parameter.\n<case>/source_0.sv:12: error: 'A' has already been declared in this scope.\n<case>/source_0.sv:8:      : It was declared here as a parameter.\n<case>/source_0.sv:12: error: 'D' has already been declared in this scope.\n<case>/source_0.sv:3:      : It was declared here as a parameter.\n",
+      "expectation": "Simulation",
+      "name": "specparams::isolated_specify_blocks",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 139; see <case>/build.log\nSegmentation fault (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "specparams::local_enumerators_shadow_later_specparam",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_assignment_to_instance_parameter",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_assignment_to_instance_parameter",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_block_declaration_range",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_block_declaration_range",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_declaration_range",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_declaration_range",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_defparam_override",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_defparam_override",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_forward_module_specparam_in_specify",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_forward_module_specparam_in_specify",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_forward_usage",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_forward_usage",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_instance_override",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_instance_override",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_nonconstant_mintypmax_arm",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_nonconstant_mintypmax_arm",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_other_block_reference",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_other_block_reference",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_parameter_dependency",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_parameter_dependency",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:1: error: Could not find variable ``D'' in ``Top''\nElaboration failed\n",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_procedural_write",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}
