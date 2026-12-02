@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:19:42: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__settled’?\nVdut___024root__0__Slow.cpp:18:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__settled’?\nVdut__Syms__Slow.cpp:25:36: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__settled’?",
+      "expectation": "Simulation",
+      "name": "specparam_imports::procedural_shadowing",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

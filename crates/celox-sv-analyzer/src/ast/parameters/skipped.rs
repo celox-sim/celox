@@ -127,9 +127,10 @@ fn value_name(
             &actuals.iter().map(Option::is_some).collect::<Vec<_>>(),
         );
     }
-    Err(unsupported(format!(
-        "unresolved or nonconstant name `{name}` in short-circuited parameter operand"
-    )))
+    Err(AnalyzerError::NonConstantExpression {
+        construct: "parameter operand".into(),
+        name: name.into(),
+    })
 }
 
 /// `names` is enabled for a folded value; class-header selection validation
@@ -1224,7 +1225,10 @@ pub(in crate::ast) fn validate_scope(
             );
         }
         validate_operators(tree, root, native)?;
-        if literal_widths(root, scope, session, dimensions)?.is_some() {
+        if super::super::validation::Facts::specparam_default(tree, native.expression(root).tokens)
+        {
+            super::validate_timing_value(root, scope, session, dimensions, &unavailable)?;
+        } else if literal_widths(root, scope, session, dimensions)?.is_some() {
             validate(root, scope, session, dimensions, &unavailable, true)?;
         } else if !matches!(
             native

@@ -1,0 +1,125 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "specparams::isolated_specify_blocks at 106:27: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "specparams::isolated_specify_blocks",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "specparams::local_enumerators_shadow_later_specparam at 140:27: assert_eq named_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "specparams::local_enumerators_shadow_later_specparam",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 3 descriptions, 0 errors, 0 warnings\nSimulation error: Undeclared identifier 'D' at <case>/source_0.sv:4:16\n",
+      "expectation": "Simulation",
+      "name": "specparams::real_and_mintypmax",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_assignment_to_instance_parameter",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_assignment_to_instance_parameter",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_block_declaration_range",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_block_declaration_range",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_declaration_range",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_declaration_range",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 1 file(s): 1 descriptions, 0 errors, 0 warnings\nSimulation error: duplicate declaration of 'N' in the same scope\n  first declaration (parameter/localparam) is at <case>/source_0.sv:1:31\n  duplicate parameter declaration is at <case>/source_0.sv:1:46\n  'N' is already declared as a parameter/localparam in this scope\n  while elaborating 'Top'\n  hint: rename one declaration, or pass --no-strict to downgrade this to a warning\n",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_duplicate_block_constant",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_forward_module_specparam_in_specify",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_forward_module_specparam_in_specify",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_forward_usage",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_forward_usage",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_nonconstant_mintypmax_arm",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_nonconstant_mintypmax_arm",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_other_block_reference",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_other_block_reference",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

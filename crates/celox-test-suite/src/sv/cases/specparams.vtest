@@ -1,0 +1,140 @@
+(group specparams (category sequential))
+
+(case module_body_timing_constants
+  (source "timing_constants.sv" #"
+module Delay #(parameter int P=1)(output bit ready, output logic [7:0] value);
+  specparam STEP=P+1, LIMIT=STEP*2;
+  specparam [3:0] N=5'h13, MASK='1;
+  initial begin
+    value={N,MASK};
+    #LIMIT ready=1;
+  end
+endmodule
+module Top(output bit ready, output logic [7:0] value);
+  Delay #(.P(2)) d(.*);
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq value 0x3f)
+  (run_until 5) (assert_eq ready 0) (run_until 6) (assert_eq ready 1))
+
+(case real_and_mintypmax
+  (source "real_and_mintypmax.sv" #"
+module Top(output bit ok);
+  specparam D = 1.25:2.5:3.75, E = D + 0.5;
+  initial ok = D == 2.5 && E == 3.0;
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
+(case expression_ranges
+  (source "expression_ranges.sv" #"
+module Top(output logic [7:0] repeated, output logic [2:0] selected);
+  specparam TIMES=2, HIGH=5;
+  assign repeated={TIMES{4'b1010}};
+  assign selected=repeated[HIGH:3];
+endmodule
+"#)
+  (top Top) (assert_eq repeated 0xaa) (assert_eq selected 5))
+
+(case reject_parameter_dependency
+  (source "parameter.sv" "module Top; specparam D=2; localparam P=D+1; endmodule")
+  (top Top) (expect reject))
+
+(case reject_declaration_range
+  (source "range.sv" "module Top; specparam D=2; logic [D:0] x; endmodule")
+  (top Top) (expect reject))
+
+(case reject_forward_usage
+  (source "forward.sv" "module Top(output int x); assign x=D; specparam D=7; endmodule")
+  (top Top) (expect reject))
+
+(case reject_instance_override
+  (source "override.sv" "module Child; specparam D=2; endmodule module Top; Child #(.D(3)) c(); endmodule")
+  (top Top) (expect reject))
+
+(case reject_assignment_to_instance_parameter
+  (source "parameter_actual.sv" "module Child #(parameter int P=0)(); endmodule module Top; specparam D=2; Child #(D) c(); endmodule")
+  (top Top) (expect reject))
+
+(case shadowed_uses
+  (source "shadowed.sv" #"
+module Top(output bit ok);
+  function automatic int f(input int D);
+    return D+1;
+  endfunction
+  specparam D=7;
+  wire [3:0] generated;
+  if(1) begin : g
+    localparam D=3;
+    localparam A=D+1;
+    assign generated=A;
+  end
+  assign ok=(f(2)==3 && generated==4 && D==7);
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
+(case reject_procedural_write
+  (source "readonly.sv" "module Top; specparam D=2; initial D=4; endmodule")
+  (top Top) (expect reject))
+
+(case reject_defparam_override
+  (source "defparam.sv" "module Child; specparam D=2; endmodule module Top; Child c(); defparam c.D=3; endmodule")
+  (top Top) (expect reject))
+
+(case reject_nonconstant_mintypmax_arm
+  (source "illegal_max.sv" "module Top; specparam D=1:2:MISSING; endmodule")
+  (top Top) (expect reject))
+
+(case isolated_specify_blocks
+  (source "block_scope.sv" #"
+module Top(output bit ok);
+  specparam D=4;
+  specparam FRACTION=0.5;
+  specify
+  endspecify
+  specify
+    specparam N=D+1, A=1:2:N, T=FRACTION+A;
+    specparam [7:0] C=9'h101, WIDTH=$bits(C);
+  endspecify
+  specify
+    specparam N=8, A=N+1, D=2*A;
+  endspecify
+  initial ok=D==4 && FRACTION==0.5;
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
+(case reject_duplicate_block_constant
+  (source "duplicate.sv" "module Top; specify specparam N=3; specparam N=5; endspecify endmodule")
+  (top Top) (expect reject))
+
+(case reject_other_block_reference
+  (source "invisible.sv" "module Top; specify specparam T=2; endspecify specify specparam U=T+1; endspecify endmodule")
+  (top Top) (expect reject))
+
+
+(case reject_block_declaration_range
+  (source "block_range.sv" "module Top; specify specparam D=2; specparam [D:0] N=1; endspecify endmodule")
+  (top Top) (expect reject))
+
+(case reject_forward_module_specparam_in_specify
+  (source "later.sv" "module Top; specify specparam A=D+1; endspecify specparam D=3; endmodule")
+  (top Top) (expect reject))
+
+(case local_enumerators_shadow_later_specparam
+  (source "shadowed_enum.sv" #"
+module Top(output bit named_ok, inline_ok);
+  initial begin
+    typedef enum {D=2} E;
+    named_ok = D==2;
+  end
+  initial begin
+    enum {D=4, P=D+2} v;
+    v = v.last();
+    inline_ok = int'(v)==6;
+  end
+  specparam D=7;
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq named_ok 1) (assert_eq inline_ok 1))
