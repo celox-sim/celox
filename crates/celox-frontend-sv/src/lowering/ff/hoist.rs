@@ -544,6 +544,12 @@ impl Ff<'_, '_> {
                 sv::ir::ObjectOp::Container { op, layout } => {
                     self.container_call(*op, layout.clone(), args)?
                 }
+                sv::ir::ObjectOp::RecordArrayBits(size) => {
+                    let [Some(array)] = args.as_slice() else {
+                        return Err(unsupported("record array bit-stream size operand"));
+                    };
+                    self.record_array_bits(size, array)?
+                }
                 sv::ir::ObjectOp::Locator(locator) => self.locator(locator.clone(), args)?,
                 sv::ir::ObjectOp::Pattern(pattern) => {
                     self.aggregate_pattern(pattern.clone(), args)?

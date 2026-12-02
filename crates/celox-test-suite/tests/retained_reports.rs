@@ -945,6 +945,16 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq empty_bits: expected 0x0, got 0x180",
                         ),
+                        ("icarus", "unpacked_structs::record_array_bit_stream_size") => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        ("verilator", "unpacked_structs::record_array_bit_stream_size") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: $bits for dynamic array",
+                        ),
                         ("icarus", "unpacked_structs::runtime_bit_stream_size") => (
                             "compile_error",
                             "compile",
