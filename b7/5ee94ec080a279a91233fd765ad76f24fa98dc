@@ -1,0 +1,1 @@
+Bind namespace-qualified names before checking whether an expression reads a timing constant.
