@@ -1,1 +1,6 @@
-Preserve class property reference aliases for real and shortreal unpacked structure leaves after review.
+Revision history for #5068:
+
+rev 2 (content) 2026-12-02 04:24 UTC — Preserve class property reference aliases for real and shortreal unpacked structure leaves after review.
+rev 1 (initial) 2026-12-02 04:24 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5068,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"7606188d105f0ace9487667a312041f09801baaa","timestamp_iso":"2026-12-02T04:24:02Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"7606188d105f0ace9487667a312041f09801baaa","new_sha":"72992e99c0128a4f67cc5ca332e58a902de36686","timestamp_iso":"2026-12-02T04:24:02Z","reason":"Preserve class property reference aliases for real and shortreal unpacked structure leaves after review.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/7606188d105f0ace9487667a312041f09801baaa...72992e99c0128a4f67cc5ca332e58a902de36686"}]} -->
