@@ -1441,6 +1441,13 @@ pub enum ContainerOp {
     Bound {
         depth: u32,
     },
+    /// The bit-stream size of the current elements (IEEE 1800-2023 20.6.2).
+    /// Descend through `depth` container elements before counting fixed-size
+    /// leaves, or measuring each string when `element_bits` is absent.
+    BitSize {
+        depth: u32,
+        element_bits: Option<u32>,
+    },
     Size,
     Get,
     Set,
@@ -1506,7 +1513,8 @@ impl ContainerOp {
             | Self::LegacyReduceAnd
             | Self::ReduceOr
             | Self::ReduceXor => (layout.width as usize, layout.signed),
-            Self::Size
+            Self::BitSize { .. }
+            | Self::Size
             | Self::Exists
             | Self::LowestKey
             | Self::HighestKey

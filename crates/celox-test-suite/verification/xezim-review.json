@@ -1394,6 +1394,10 @@
     "sv_runtime_container_dimension": {
       "title": "Runtime dimension selectors on dynamic containers give incorrect bounds",
       "standard": "IEEE 1800-2023 20.7"
+    },
+    "sv_associative_bit_stream_size": {
+      "title": "$bits of a string-indexed associative array reports the wrong width",
+      "standard": "IEEE 1800-2023 6.24.3, 20.6.2"
     }
   },
   "cases": [
@@ -7031,6 +7035,14 @@
       "classification": "xezim_bug",
       "bug": "sv_runtime_container_dimension",
       "note": "A 72-bit dimension number equal to 2^64 + 1 is outside the declared dimensions. xezim fails the case-equality comparison with the unknown integer."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::runtime_bit_stream_size",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_associative_bit_stream_size",
+      "note": "The array holds two explicitly assigned int values. Its bit-stream size is 64 bits regardless of its string keys or default value. xezim 0.11.3 reports 32."
     }
   ]
 }

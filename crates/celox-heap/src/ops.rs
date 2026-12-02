@@ -285,6 +285,7 @@ impl Heap {
             | crate::containers::SHUFFLE
             | crate::containers::BOUND
             | crate::containers::MERGE
+            | crate::containers::BIT_SIZE
             | crate::containers::SIZED
             | crate::containers::FILLED
             | crate::containers::FILL_NULL) => self.container_call(op, parameter, a, b, c),

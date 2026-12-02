@@ -138,6 +138,32 @@ pub(super) fn selected_pattern(
     bind_value(right, native, tree, session, dimensions, Some(&shape)).map(Some)
 }
 
+/// Whether evaluating bound `value` again has no effects: its calls only
+/// read strings, properties or container elements, or have no effects.
+pub(super) fn rereadable(value: &Expr) -> bool {
+    use system_functions::{ContainerOp, ObjectOp};
+    let mut effects = false;
+    lifetimes::visit_calls(value, &mut |callee, _| {
+        effects |= match callee {
+            Callee::String(_) | Callee::Checked { .. } => false,
+            Callee::Object(_) if inlining::reads_only(callee) => false,
+            Callee::Object(op) => !matches!(
+                **op,
+                ObjectOp::Container {
+                    op: ContainerOp::Convert
+                        | ContainerOp::Bound { .. }
+                        | ContainerOp::Slice
+                        | ContainerOp::Conditional
+                        | ContainerOp::BitSize { .. },
+                    ..
+                }
+            ),
+            callee => callee.is_effectful(),
+        }
+    });
+    !effects
+}
+
 pub(super) fn expression(
     root: ExprId,
     native: &Declarations,
