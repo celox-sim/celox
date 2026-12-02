@@ -1231,6 +1231,15 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "get_word(vvp_vector4_t) not implemented for 17vvp_darray_string",
                         ),
+                        (
+                            "verilator",
+                            "stochastic_queues::fifo_lifo_and_status"
+                            | "stochastic_queues::statistics_follow_simulation_time",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "reserved word not implemented: '$q_initialize'",
+                        ),
                         ("verilator", "scan::sscanf_string_and_packed_fields") => (
                             "mismatch",
                             "execute",

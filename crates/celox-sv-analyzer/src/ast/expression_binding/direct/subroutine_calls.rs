@@ -503,7 +503,18 @@ fn enter_system_call(
 }
     let actuals = args.iter().map(|arg| arg.value).collect::<Vec<_>>();
     for (position, id) in actuals.iter().enumerate() {
-        if function.writes_argument(position)
+        if function == SystemFunction::QFull
+            && let Some(id) = id
+        {
+            check_queue_argument(
+                celox_design::StochasticQueueOp::Full,
+                position,
+                *id,
+                tree,
+                session,
+                dimensions,
+            )?;
+        } else if function.writes_argument(position)
             && let Some(id) = id
         {
             // Such as `$fread` into a memory.
@@ -752,6 +763,7 @@ pub(super) fn finish_system_call(
             | SystemFunction::DistT
             | SystemFunction::DistErlang
             | SystemFunction::TestPlusargs
+            | SystemFunction::QFull
             | SystemFunction::ValuePlusargs
             | SystemFunction::System
             | SystemFunction::Fopen
@@ -798,11 +810,15 @@ pub(super) fn finish_system_call(
             // writes as an assignment does (21.3.4.3).
             // The scan writes it through the place, with the
             // place's checks (see `place_output`).
-            if matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf)
-                && position >= 2
+            if matches!(
+                function,
+                SystemFunction::Sscanf | SystemFunction::Fscanf | SystemFunction::QFull
+            ) && function.writes_argument(position)
                 && let Some(id) = args.get(position).copied().flatten()
             {
-                if writable_string_place(id, arg, tree, session, native, dimensions)? {
+                if function != SystemFunction::QFull
+                    && writable_string_place(id, arg, tree, session, native, dimensions)?
+                {
                     continue;
                 }
                 if let Some(place) = object_place(id, native, tree, session, dimensions)? {
@@ -811,24 +827,12 @@ pub(super) fn finish_system_call(
                 }
             }
             // A member, or a select of one, such as `v.low[3:0]`.
-            let member = args.get(position).copied().flatten().is_some_and(|id| {
-                let mut id = ungroup(id, native);
-                while let celox_sv_syntax::ExprKind::Select { expression, .. } =
-                    native.expression(id).kind
-                {
-                    id = ungroup(expression, native);
-                }
-                matches!(
-                    native.expression(id).kind,
-                    celox_sv_syntax::ExprKind::Member { .. }
-                )
-            });
             if function.writes_argument(position)
-                && !(if member {
-                    expressions::member_actual_is_writable(arg, dimensions)
-                } else {
-                    expressions::query_actual_is_writable(arg, dimensions)
-                })
+                && !args
+                    .get(position)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|id| writable_system_actual(id, native, arg, dimensions))
             {
                 return Err(AnalyzerError::InvalidSystemTfCall {
                     name: name.clone(),
