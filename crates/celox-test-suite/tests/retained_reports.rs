@@ -1408,6 +1408,17 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "string::fixed_string_array_inside"
                             | "string::fixed_string_subarray_inside",
                         ) => ("compile_error", "compile", "no match for"),
+                        ("icarus", "hierarchy::unselected_configuration") => {
+                            ("compile_error", "compile", "source_0.sv:6: syntax error")
+                        }
+                        ("verilator", "hierarchy::unselected_configuration") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: config localparam declaration",
+                        ),
+                        ("xezim", "hierarchy::unselected_configuration") => {
+                            ("compile_error", "compile", "unexpected token: \"config\"")
+                        }
                         ("icarus", "string::foreach_iterates_the_characters") => {
                             ("compile_error", "compile", "syntax error")
                         }

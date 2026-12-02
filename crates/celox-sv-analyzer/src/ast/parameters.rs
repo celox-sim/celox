@@ -1478,7 +1478,7 @@ pub(super) fn substitute_wide_imported_literals(
 }
 
 /// The identifiers `expr` names.
-fn const_expr_identifiers(expr: &ConstExpr, names: &mut Vec<String>) {
+pub(super) fn const_expr_identifiers(expr: &ConstExpr, names: &mut Vec<String>) {
     match expr {
         ConstExpr::Ident(name) => names.push(name.clone()),
         ConstExpr::Literal(_) => {}

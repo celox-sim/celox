@@ -1037,7 +1037,7 @@ pub(super) fn array_parameter_member(
 /// expression `id` selects, if it selects a member, or a member of a member,
 /// of a packed structure parameter or of an element of an unpacked array
 /// parameter: `p.m`, `p.m.n`, `pkg::p.m` or `p[k].m`.
-fn parameter_member(
+pub(super) fn parameter_member(
     mut id: ExprId,
     native: &Declarations,
     tree: &AnalysisContext<'_>,
