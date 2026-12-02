@@ -5778,6 +5778,14 @@
     },
     {
       "suite": "sv",
+      "name": "unpacked_structs::fixed_string_records_to_dynamic_arrays",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_record_string_copy",
+      "note": "The function returns three records in declaration order. After the source changes, the first and last string lengths in the dynamic copy are 2 and 3. xezim reports zero for their combined value 23."
+    },
+    {
+      "suite": "sv",
       "name": "unpacked_structs::module_variables",
       "status": "mismatch",
       "classification": "xezim_bug",
