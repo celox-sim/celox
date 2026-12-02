@@ -98,3 +98,242 @@ fn rejects_zero_replications_alone_in_a_concatenation() {
             .unwrap_or_else(|error| panic!("{body}: {error}"));
     }
 }
+
+#[test]
+fn specify_mintypmax_rejects_illegal_real_operands_in_each_arm() {
+    for value in ["(1.0 ==? 1):2:3", "1:(1.0 !=? 2):3", "1:2:(~3.0)"] {
+        for declaration in [
+            format!("specparam D = {value};"),
+            format!("specify specparam D = {value}; endspecify"),
+        ] {
+            let module = format!("module Top; {declaration} endmodule");
+            let error = analyze_source(&module, Path::new("timing.sv")).unwrap_err();
+            assert!(
+                matches!(
+                    error.source_error(),
+                    AnalyzerError::IllegalOperand {
+                        operand: "real",
+                        ..
+                    }
+                ),
+                "{module}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn procedural_imports_hide_only_the_names_bound_in_their_block() {
+    for body in [
+        "initial begin import p::OTHER; y=D; end",
+        "initial begin begin import p::D; y=D; end y=D; end",
+        "initial begin import q::*; y=D; end",
+    ] {
+        let source = format!(
+            "package p; parameter D=2, OTHER=3; endpackage package q; parameter OTHER=4; endpackage module Top(output int y); {body} specparam D=7; endmodule"
+        );
+        let error = analyze_source(&source, Path::new("imports.sv")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("referenced before its declaration"),
+            "{body}: {error}"
+        );
+    }
+}
+
+#[test]
+fn private_specparam_data_queries_use_the_declaring_block() {
+    let module =
+        "module Top; specify specparam [3:0] A=1; specparam B=$bits(A); endspecify endmodule";
+    analyze_source(module, Path::new("private-bits.sv")).unwrap();
+    for scope in [
+        "specify specparam C=$bits(A); endspecify",
+        "localparam C=$bits(A);",
+    ] {
+        let invalid = module.replace("endmodule", &format!("{scope} endmodule"));
+        assert!(
+            analyze_source(&invalid, Path::new("private-bits.sv")).is_err(),
+            "{scope}"
+        );
+    }
+}
+
+#[test]
+fn private_specparam_shapes_hide_enclosing_variables() {
+    let module = "module Top; real D; specify specparam D=2, E=~D; endspecify endmodule";
+    analyze_source(module, Path::new("private-types.sv")).unwrap();
+    let module = "module Top; int D; specify specparam D=2.5, E=~D; endspecify endmodule";
+    let error = analyze_source(module, Path::new("private-types.sv")).unwrap_err();
+    assert!(
+        matches!(
+            error.source_error(),
+            AnalyzerError::IllegalOperand {
+                operand: "real",
+                ..
+            }
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn procedural_typedef_names_hide_specparams_in_data_queries() {
+    let module = "module Top(output int y); initial begin typedef byte D; y=$bits(D); end specparam D=7; endmodule";
+    analyze_source(module, Path::new("local-type.sv")).unwrap();
+    let escaped = "module Top(output int y); initial begin begin typedef byte D; y=$bits(D); end y=D; end specparam D=7; endmodule";
+    let error = analyze_source(escaped, Path::new("local-type.sv")).unwrap_err();
+    assert!(
+        matches!(error.source_error(), AnalyzerError::InvalidSpecparamUse { name, reason: "referenced before its declaration" } if name == "D"),
+        "{error}"
+    );
+}
+
+#[test]
+fn private_specparams_reject_simulation_state_in_evaluated_arms() {
+    for value in ["$time()", "$realtime:2:3", "1:2:$time()", "$bits($time())"] {
+        let module = format!("module Top; specify specparam D={value}; endspecify endmodule");
+        let result = analyze_source(&module, Path::new("constant-call.sv"));
+        if value.starts_with("$bits") {
+            result.unwrap();
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(error.source_error(), AnalyzerError::InvalidSystemTfCall { detail, .. } if detail == "not permitted in a constant-value expression"),
+                "{module}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn class_members_shadow_a_later_module_specparam_only_in_the_class_scope() {
+    for class in [
+        "class C; int D; function int f(); return D; endfunction endclass",
+        "class C; function int D(); return 4; endfunction function int f(); return D(); endfunction endclass",
+        "class Base; int D; endclass class C extends Base; function int f(); return D; endfunction endclass",
+        "class C; function int f(); return D(); endfunction function int D(); return 4; endfunction endclass",
+        "class Base; localparam D=2; endclass class C extends Base; function int f(); return D; endfunction endclass",
+        "class Base; typedef enum {D=2} E; endclass class C extends Base; function int f(); return D; endfunction endclass",
+        "class Base; typedef byte D; endclass class C extends Base; function int f(); return $bits(D); endfunction endclass",
+        "class Base #(int D=2); endclass class Mid extends Base #(4); endclass class C extends Mid; function int f(); return D; endfunction endclass",
+        "class C; int D; extern function int f(); endclass function int C::f(); return D; endfunction",
+    ] {
+        let source = format!("module Top; {class} specparam D=7; endmodule");
+        analyze_source(&source, Path::new("shadow.sv")).unwrap_or_else(|e| panic!("{source}: {e}"));
+        let source = format!("module Top; {class} int value=D; specparam D=7; endmodule");
+        let error = analyze_source(&source, Path::new("shadow.sv")).unwrap_err();
+        assert!(
+            matches!(error.source_error(), AnalyzerError::InvalidSpecparamUse { name, .. } if name=="D"),
+            "{source}: {error}"
+        );
+    }
+    let package_base = "package pkg; class B; localparam D=4; endclass endpackage module Top; class C extends pkg::B; function int f(); return D; endfunction endclass specparam D=7; endmodule";
+    analyze_source(package_base, Path::new("shadow.sv")).unwrap();
+    let no_member = "module Top; class B; endclass class C extends B; function int f(); return D; endfunction endclass specparam D=7; endmodule";
+    let error = analyze_source(no_member, Path::new("shadow.sv")).unwrap_err();
+    assert!(
+        matches!(error.source_error(), AnalyzerError::InvalidSpecparamUse { name, .. } if name == "D"),
+        "{error}"
+    );
+}
+
+#[test]
+fn private_specparam_calls_validate_omitted_formals_in_each_arm() {
+    let source = |value: &str| {
+        format!(
+            "module Top; integer a; function integer f(integer x=a); f=x; endfunction specify specparam D={value}; endspecify endmodule"
+        )
+    };
+    for value in ["f():2:3", "1:f():3", "1:2:f()"] {
+        let error = analyze_source(&source(value), Path::new("default.sv")).unwrap_err();
+        assert!(
+            matches!(error.source_error(), AnalyzerError::NonConstantExpression {name, ..} if name=="a"),
+            "{value}: {error}"
+        );
+    }
+    let valid = source("1:2:f()").replace("x=a", "x=9");
+    analyze_source(&valid, Path::new("default.sv")).unwrap();
+    analyze_source(&source("1:2:$bits(f())"), Path::new("default.sv")).unwrap();
+}
+
+#[test]
+fn timing_replications_of_zero_need_a_positive_sibling() {
+    for value in [
+        "1:2:{0{1'b1}}",
+        "{0{1'b1}}:2:3",
+        "1:(1+{0{1'b1}}):3",
+        "1:2:{{0{1'b1}},{0{1'b1}}}",
+    ] {
+        let source = format!("module Top; specify specparam D={value}; endspecify endmodule");
+        let error = analyze_source(&source, Path::new("replica.sv")).unwrap_err();
+        assert!(
+            matches!(error.source_error(), AnalyzerError::InvalidReplication(_)),
+            "{value}: {error}"
+        );
+    }
+    let source = "module Top; specify specparam D=1:2:{{0{1'b1}},3'd4}; endspecify endmodule";
+    analyze_source(source, Path::new("replica.sv")).unwrap();
+}
+
+#[test]
+fn package_qualifiers_do_not_read_same_named_timing_constants() {
+    for body in [
+        "specparam p=7; localparam X=p::D;",
+        "localparam X=p::D; specparam p=7;",
+        "specparam p=7; logic [p::D:0] x;",
+        "specify specparam X=p::D, p=7; endspecify",
+        "specify specparam p=7; specparam [p::D:0] X=1; endspecify",
+    ] {
+        let source = format!("package p; parameter D=2; endpackage module Top; {body} endmodule");
+        analyze_source(&source, Path::new("qualifier.sv"))
+            .unwrap_or_else(|e| panic!("{body}: {e}"));
+    }
+    for body in [
+        "specparam p=7; localparam X=p;",
+        "specparam p=7; logic [p::D+p:0] x;",
+        "specify specparam X=p::D+p, p=7; endspecify",
+        "specify specparam p=7; specparam [p:0] X=1; endspecify",
+    ] {
+        let source = format!("package p; parameter D=2; endpackage module Top; {body} endmodule");
+        let error = analyze_source(&source, Path::new("qualifier.sv")).unwrap_err();
+        assert!(
+            matches!(error.source_error(), AnalyzerError::InvalidSpecparamUse { name, .. } if name == "p"),
+            "{body}: {error}"
+        );
+    }
+}
+
+#[test]
+fn specify_array_pattern_keys_read_the_declaration_visible_in_the_block() {
+    let analyze = |body: &str| {
+        let source = format!("module Top; typedef logic [1:0] A; {body} endmodule");
+        analyze_source(&source, Path::new("timing-pattern.sv"))
+    };
+    for valid in [
+        "specify specparam D=0, V=A'{D:1'b1, default:1'b0}; endspecify specparam D=8;",
+        "specparam D=0; specify specparam V=A'{D:1'b1, default:1'b0}; endspecify",
+        "typedef struct packed {logic D;} S; specify specparam V=S'{D:1'b1}; endspecify specparam D=1;",
+    ] {
+        analyze(valid).unwrap_or_else(|e| panic!("{valid}: {e}"));
+    }
+    let out_of_bounds =
+        "specparam D=0; specify specparam D=8, V=A'{D:1'b1, default:1'b0}; endspecify";
+    assert!(
+        analyze(out_of_bounds)
+            .unwrap_err()
+            .to_string()
+            .contains("index outside the target")
+    );
+    for invalid in [
+        "specify specparam V=A'{D:1'b1, default:1'b0}; endspecify specparam D=1;",
+        "specify specparam V=A'{D:1'b1, default:1'b0}, D=0; endspecify",
+        "specify specparam D=0; endspecify specify specparam V=A'{D:1'b1, default:1'b0}; endspecify specparam D=1;",
+    ] {
+        let error = analyze(invalid).unwrap_err();
+        assert!(
+            matches!(error.source_error(), AnalyzerError::InvalidSpecparamUse { name, reason: "referenced before its declaration" } if name == "D"),
+            "{invalid}: {error}"
+        );
+    }
+}

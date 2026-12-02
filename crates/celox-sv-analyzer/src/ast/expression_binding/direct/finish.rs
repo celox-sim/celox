@@ -301,7 +301,10 @@ fn finish_binary(
                 | "<->"
         )
     {
-        return Err(unsupported("operator on a real operand"));
+        return Err(AnalyzerError::IllegalOperand {
+            operator: op,
+            operand: "real",
+        });
     }
     let implication = op == "->";
     let equivalence = op == "<->";

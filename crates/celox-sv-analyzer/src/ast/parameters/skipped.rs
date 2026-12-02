@@ -127,9 +127,10 @@ fn value_name(
             &actuals.iter().map(Option::is_some).collect::<Vec<_>>(),
         );
     }
-    Err(unsupported(format!(
-        "unresolved or nonconstant name `{name}` in short-circuited parameter operand"
-    )))
+    Err(AnalyzerError::NonConstantExpression {
+        construct: "parameter operand".into(),
+        name: name.into(),
+    })
 }
 
 /// `names` is enabled for a folded value; class-header selection validation
@@ -642,7 +643,7 @@ fn pattern_items(
         NativeKind::Keyed(keys) => {
             let mut indices = HashSet::default();
             let mut default = false;
-            for key in keys {
+            for (position, key) in keys.into_iter().enumerate() {
                 match key {
                     Key::Index(index) => {
                         if !(low..=high).contains(&index) {
@@ -679,6 +680,14 @@ fn pattern_items(
                         }
                     }
                     Key::Member(_) | Key::Name { .. } => {
+                        // This receiver is an array. A forward timing constant has
+                        // no integer value yet, but its key still names an index.
+                        if let ExprKind::Pattern { items, .. } =
+                            &tree.declarations().expression(root).kind
+                            && let Some(key) = items[position].key
+                        {
+                            validation::validate_pattern_index(key, tree, session, dims)?;
+                        }
                         return Err(unsupported("member key in an array assignment pattern"));
                     }
                 }
@@ -1188,21 +1197,8 @@ pub(in crate::ast) fn validate_scope(
                 name,
             });
         }
-        if *is_prefix
-            && let ParameterKind::Value {
-                default: Some(root),
-                ..
-            } = parameter.kind
-            && let Some((construct, name)) =
-                default_argument_read(root, tree, dimensions, &variables)
-        {
-            return Err(AnalyzerError::NonConstantExpression {
-                construct: format!(
-                    "{construct}, which the value of parameter `{}` calls,",
-                    instances::normalize_identifier(&parameter.name.spelling)
-                ),
-                name,
-            });
+        if *is_prefix {
+            validate_default_arguments(parameter, tree, dimensions, &variables)?;
         }
         let scoped_context = tree.child(scope, &tree.parameter_overrides);
         let scope = &scoped_context;
@@ -1224,7 +1220,10 @@ pub(in crate::ast) fn validate_scope(
             );
         }
         validate_operators(tree, root, native)?;
-        if literal_widths(root, scope, session, dimensions)?.is_some() {
+        if super::super::validation::Facts::specparam_default(tree, native.expression(root).tokens)
+        {
+            super::validate_timing_value(root, scope, session, dimensions, &unavailable)?;
+        } else if literal_widths(root, scope, session, dimensions)?.is_some() {
             validate(root, scope, session, dimensions, &unavailable, true)?;
         } else if !matches!(
             native
@@ -1289,6 +1288,28 @@ fn within(ranges: &[celox_sv_syntax::TokenRange], tokens: celox_sv_syntax::Token
     ranges
         .iter()
         .any(|range| range.start <= tokens.start && tokens.end <= range.end)
+}
+
+/// Validate omitted actuals in the function's declaring scope, including
+/// calls in alternatives of a min:typ:max initializer (13.4.3).
+pub(super) fn validate_default_arguments(
+    parameter: &celox_sv_syntax::Parameter,
+    tree: &AnalysisContext<'_>,
+    dimensions: &PackedDimensions,
+    variables: &HashMap<String, bool>,
+) -> Converted<()> {
+    if let Some(root) = super::ownership::default(parameter)
+        && let Some((construct, name)) = default_argument_read(root, tree, dimensions, variables)
+    {
+        return Err(AnalyzerError::NonConstantExpression {
+            construct: format!(
+                "{construct}, which the value of parameter `{}` calls,",
+                parameter.name.value()
+            ),
+            name,
+        });
+    }
+    Ok(())
 }
 
 /// A variable or net that the default of an argument reads, of a call in

@@ -5865,7 +5865,7 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
-            "operator on a real operand",
+            "operator `<<` takes no real operand",
             r#"
             module Top(input logic [1:0] a, output logic [1:0] y);
                 function automatic logic [1:0] shift(input real value);
@@ -7134,18 +7134,21 @@ fn rejects_elaboration_system_tasks() {
 }
 
 #[test]
-fn rejects_specify_blocks() {
+fn rejects_state_dependent_module_paths() {
     let error = cranelift_build_error(
         r#"
         module Top(input logic a, output logic y);
             assign y = a;
             specify
-                (a => y) = 5;
+                if (a) (a => y) = 5;
             endspecify
         endmodule
         "#,
     );
-    assert!(error.contains("specify block"), "unexpected error: {error}");
+    assert!(
+        error.contains("conditional module path"),
+        "unexpected error: {error}"
+    );
 }
 
 #[test]

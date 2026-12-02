@@ -3144,9 +3144,12 @@ fn based_literal_expression_values_are_compact_without_losing_source_tokens() {
 #[test]
 fn specparam_retains_its_body_item_boundary() {
     let native = parse("module M; specparam delay=50; endmodule");
-    assert!(
-        matches!(&native.body_item(native.units[0].items[0]).kind, BodyItemKind::Unconverted { category, .. } if category == "specparam")
-    );
+    let BodyItemKind::Parameter(id) = native.body_item(native.units[0].items[0]).kind else {
+        panic!("expected a parameter declaration");
+    };
+    let declaration = native.parameter_declaration(id);
+    assert!(declaration.specparam);
+    assert_eq!(declaration.parameters[0].name.value(), "delay");
 }
 
 #[test]

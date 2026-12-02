@@ -345,6 +345,12 @@ fn enter_kind(
 ) -> Converted<()> {
     let method_call = objects::method_call(tree, session, id, native, dimensions)?;
     let (finish, children) = match &native.expression(id).kind {
+        ExprKind::MinTypMax { typical, .. }
+            if validation::Facts::specparam_default(tree, native.expression(id).tokens) =>
+        {
+            jobs.push(Job::Enter(*typical, target, scope.clone()));
+            return Ok(());
+        }
         ExprKind::Group(inner) => {
             permits.grant_if(permitted, *inner);
             jobs.push(Job::Enter(*inner, target, scope.clone()));
