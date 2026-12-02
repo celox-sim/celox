@@ -19,7 +19,22 @@ impl Ff<'_, '_> {
         &mut self,
         items: &[sv::ir::EventItem],
     ) -> Result<(), sv::AnalyzerError> {
-        if self.property_event(items)? {
+        if items.iter().any(|item| named_item(&item.expr).is_some()) {
+            let (named_items, ordinary): (Vec<_>, Vec<_>) = items
+                .iter()
+                .cloned()
+                .partition(|item| named_item(&item.expr).is_some());
+            if self.property_event(&ordinary, &named_items)? {
+                return Ok(());
+            }
+            let mut terms = Vec::new();
+            let mut gates = Vec::new();
+            let mut samples = Vec::new();
+            self.event_terms(&ordinary, &mut terms, &mut gates, &mut samples)?;
+            let named = self.named_terms(&named_items, &mut terms, &mut gates, &mut samples)?;
+            return self.suspend_on_events(terms, gates, samples, named);
+        }
+        if self.property_event(items, &[])? {
             return Ok(());
         }
         if self.kernel.is_none() && self.can_suspend_unit() {
@@ -30,6 +45,46 @@ impl Ff<'_, '_> {
         let mut samples = Vec::new();
         self.event_terms(items, &mut terms, &mut gates, &mut samples)?;
         self.suspend_on(terms, gates, samples)
+    }
+
+    pub(in crate::lowering::ff) fn named_terms(
+        &mut self,
+        items: &[sv::ir::EventItem],
+        terms: &mut Vec<(SourceVarId, CounterKind)>,
+        gates: &mut Vec<Option<WaitGate<SourceVarId>>>,
+        samples: &mut Vec<(String, sv::ir::Expr)>,
+    ) -> Result<Vec<usize>, sv::AnalyzerError> {
+        let mut named = Vec::new();
+        for item in items {
+            let handle = named_item(&item.expr).expect("named event item");
+            named.push(terms.len());
+            let (id, name) = self
+                .m
+                .temp("event_handle", celox_design::HANDLE_WIDTH, false, false);
+            let value = self.hoist(handle)?;
+            samples.push((name, value));
+            terms.push((id, CounterKind::Changes));
+            let signal = if let Some(iff) = &item.iff {
+                let iff = self.propagate(iff);
+                let direct = matches!(&iff, sv::ir::Expr::Ident(name) if self.m.id(name).is_some_and(|id| self.m.var(id).width == 1));
+                Some(if direct {
+                    self.event_gate(&iff, samples)?.0
+                } else {
+                    // The trigger may immediately follow writes to the
+                    // condition. Evaluate it on the event itself (9.4.2.3).
+                    self.check_event_purity(&iff)?;
+                    self.activation_event_expression(&calls::iff_truth(iff), 1, false, None, true)?
+                })
+            } else {
+                None
+            };
+            gates.push(signal.map(|signal| WaitGate {
+                signal,
+                at_write: false,
+                counters: None,
+            }));
+        }
+        Ok(named)
     }
 
     /// `@*` (IEEE 1800-2023 9.4.2.2): wait for a change of a variable that
@@ -226,8 +281,18 @@ impl Ff<'_, '_> {
     pub(super) fn suspend_on(
         &mut self,
         terms: Vec<(SourceVarId, CounterKind)>,
+        gates: Vec<Option<WaitGate<SourceVarId>>>,
+        samples: Vec<(String, sv::ir::Expr)>,
+    ) -> Result<(), sv::AnalyzerError> {
+        self.suspend_on_events(terms, gates, samples, Vec::new())
+    }
+
+    fn suspend_on_events(
+        &mut self,
+        terms: Vec<(SourceVarId, CounterKind)>,
         mut gates: Vec<Option<WaitGate<SourceVarId>>>,
         samples: Vec<(String, sv::ir::Expr)>,
+        named: Vec<usize>,
     ) -> Result<(), sv::AnalyzerError> {
         if self.kernel.is_none() {
             self.unit_samples(samples)?;
@@ -239,7 +304,7 @@ impl Ff<'_, '_> {
         if gates.iter().all(Option::is_none) {
             gates.clear();
         }
-        let site = self.wait_site(terms, gates);
+        let site = self.wait_event_site(terms, gates, named);
         if self.kernel.is_none() {
             self.unit_wait(u64::from(site))?;
             self.unit_flush_point();
@@ -358,7 +423,7 @@ impl Ff<'_, '_> {
                 .iter()
                 .any(|(_, id)| self.activation.frame_locals.contains(id))
         {
-            return self.activation_event_expression(expr, width, signed, float);
+            return self.activation_event_expression(expr, width, signed, float, false);
         }
         // Another call can copy a new argument into a static formal while
         // the process waits, which a copy taken now would not see.
@@ -447,6 +512,7 @@ impl Ff<'_, '_> {
         width: usize,
         signed: bool,
         float: Option<celox_sir::FloatPrecision>,
+        at_trigger: bool,
     ) -> Result<SourceVarId, sv::AnalyzerError> {
         let names = level_reads(self.m, expr);
         if names.iter().any(|name| {
@@ -458,17 +524,11 @@ impl Ff<'_, '_> {
                 "event expression reading a static task argument",
             ));
         }
-        let mut inputs: Vec<_> = names
+        let nonlocal = names
             .iter()
             .filter_map(|name| self.m.id(name))
-            .filter(|id| !self.m.is_hidden(*id) || self.activation.frame_locals.contains(id))
-            .collect();
-        inputs.sort_unstable();
-        inputs.dedup();
-        if inputs
-            .iter()
-            .any(|id| !self.activation.frame_locals.contains(id))
-        {
+            .any(|id| !self.m.is_hidden(id) && !self.activation.frame_locals.contains(&id));
+        if !at_trigger && nonlocal {
             return Err(unsupported(
                 "activation-local event expression reading a non-automatic variable",
             ));
@@ -565,7 +625,8 @@ impl Ff<'_, '_> {
         for instruction in unit.blocks.values().flat_map(|block| &block.instructions) {
             if let SIRInstruction::Load(_, address, _, _) = instruction
                 && (address.region != STABLE_REGION
-                    || !(self.activation.frame_locals.contains(&address.var_id)
+                    || !(at_trigger && !self.m.is_hidden(address.var_id)
+                        || self.activation.frame_locals.contains(&address.var_id)
                         || scratch.contains(&address.var_id)))
             {
                 return Err(unsupported(
@@ -573,13 +634,13 @@ impl Ff<'_, '_> {
                 ));
             }
         }
-        inputs = unit
+        let mut inputs: Vec<_> = unit
             .blocks
             .values()
             .flat_map(|block| &block.instructions)
             .filter_map(|instruction| match instruction {
                 SIRInstruction::Load(_, address, _, _)
-                    if self.activation.frame_locals.contains(&address.var_id) =>
+                    if !at_trigger && self.activation.frame_locals.contains(&address.var_id) =>
                 {
                     Some(address.var_id)
                 }
@@ -832,4 +893,18 @@ pub(super) fn impure_call_reading(
         }
     }
     None
+}
+
+/// Event object retained by this item until its first qualifying trigger.
+pub(in crate::lowering) fn named_item(expr: &sv::ir::Expr) -> Option<&sv::ir::Expr> {
+    let sv::ir::Expr::Call {
+        callee:
+            sv::ir::Callee::System(sv::ir::SystemFunction::Process(celox_design::ProcessOp::WaitEvent)),
+        args,
+        ..
+    } = expr
+    else {
+        return None;
+    };
+    args.first()?.as_ref()
 }

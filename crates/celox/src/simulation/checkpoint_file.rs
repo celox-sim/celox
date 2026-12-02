@@ -22,7 +22,9 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // of a covergroup with their sequences, and with each instance the threads of
 // its transitions under way and the values they still need.
 // Version 16 keeps pending controlled named-event triggers in scheduler state.
-const VERSION: u32 = 16;
+// Version 17 records independent event observers and mixed named-event waits.
+// Version 18 keeps the writes that precede each queued named trigger.
+const VERSION: u32 = 18;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {

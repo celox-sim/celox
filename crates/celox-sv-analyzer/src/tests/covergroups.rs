@@ -3458,8 +3458,8 @@ fn clocking_events_the_analysis_does_not_support_are_rejected_where_used() {
         // An event the analysis does not support in any event control.
         (
             "",
-            "bit clk; event e; covergroup cg @(posedge clk or e); endgroup cg c = new;",
-            "covergroup sampling event (event control mixing named events with other events)",
+            "bit clk; event e; covergroup cg @(posedge clk or posedge e); endgroup cg c = new;",
+            "covergroup sampling event (edge qualifier on a named event)",
         ),
     ] {
         let error = rejected(before, items);

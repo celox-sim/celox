@@ -76,7 +76,7 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 | 観点 | 対応 | 未対応 |
 | --- | --- | --- |
 | **宣言・パラメータ・アクセス** | 整数定数の値パラメータを持つ interface を含む `virtual ifc` / `virtual ifc.mp` / `virtual ifc#(P)`。変数・クラスプロパティ・サブルーチン引数/戻り値・配列/コンテナ要素・クラス型パラメータ値。変数の読み書き。interface の task/関数呼び出し *（記憶域については[標準準拠コードに影響する逸脱](#deviations-standard-code)参照）* | 型パラメータや整数定数以外の値パラメータを持つ interface の virtual interface。virtual interface 越しに到達する clocking ブロックや入れ子インスタンス。virtual interface 越しのネットへの書き込み。package やクラス内での virtual interface 越し interface 関数呼び出しの `$bits`（モジュール内では対応、[#4056](https://github.com/celox-sim/celox/issues/4056)） |
-| **イベント制御と `wait`** | static 変数・`this` のプロパティ・static 変数に保持されたオブジェクトのプロパティが持つ virtual interface 越しの `@(...)` および `wait`。named event の待ち `@(v.e)` / `@(v.e or other_event)`（待ち開始時にハンドルが指すイベントを待機）とトリガ | 自動変数・サブルーチン引数・自動変数に保持されたオブジェクトのプロパティが持つ virtual interface 越しの `wait`。virtual interface 越しの named event と他種イベントを混ぜたイベント制御（`@(v.e or v.d)`） |
+| **イベント制御と `wait`** | static 変数・`this` のプロパティ・static 変数に保持されたオブジェクトのプロパティが持つ virtual interface 越しの `@(...)` および `wait`。named event のトリガと待ち（`@(v.e or other_event)`、`@(v.e or v.d)` など）。named event の項目は、待機開始時にハンドルが指していたイベントを待つ | 自動変数・サブルーチン引数・自動変数に保持されたオブジェクトのプロパティが持つ virtual interface 越しの `wait` |
 
 ### program {#programs}
 
@@ -119,7 +119,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 | 形式 | 対応 | 未対応 |
 | --- | --- | --- |
-| **代入内タイミング（10.4.2）** | 手続きブロック・task・`always_ff` での packed 整数変数への遅延付きノンブロッキング代入。整数・実数の遅延式および時間リテラルを、右辺・宛先の添字とともに発行時に評価する。実数遅延はスコープの時間精度に丸め、ゼロ遅延は現在の NBA リージョンで更新する | ノンブロッキング代入内イベント制御（`lhs <= @(e) rhs`） |
+| **代入内タイミング（10.4.2）** | packed 整数（連結を含む）およびスカラーの `real`・`shortreal`・`realtime`・`string` 変数に対する遅延・イベント制御付きブロッキング代入。右辺は待機前に評価し、代入先の添字は待機後に評価する。`repeat` で待つイベント回数は整数式の全ビットを使う。同じ代入先のノンブロッキング代入では、整数式・実数式・時間リテラルによる遅延と、`repeat (n) @(e or posedge clk)` を含むイベント制御を指定できる。各実行時に代入先と値を保存し、NBA 領域で更新する | イベント式には下表の制約が適用される |
 | **継続代入遅延（`assign #d`、`wire #d w = expr`）**（[#444](https://github.com/celox-sim/celox/issues/444)） | スカラまたは packed 整数型の代入先（定数ビット/部分選択を含む）に対する非負整数定数または時間リテラル1つの遅延（右辺はサブルーチン呼び出しを含まない整数式） | rise/fall/turn-off の遅延リスト。変数・負数・単位なし小数 real の量。連結先や集約先。動的選択先。非整数の代入先。サブルーチン呼び出しを含む右辺 |
 | **独立ネット遅延（`wire #d w;`）** | static な継続代入または対応ゲートプリミティブで駆動されるスカラまたは packed 整数ネットへの非負整数定数または時間リテラル1つの遅延（未駆動ビットは `z` を読む） | インスタンスのポート接続内の遅延ネット。遅延付き `input` / `inout` ポート。unpacked または非整数の遅延ネット。動的選択先を持つドライバ |
 
@@ -128,7 +128,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 | 構文 | 対応 | 未対応 |
 | --- | --- | --- |
 | **名前付きブロックの終了（9.3.4、9.3.5、9.6.2、23.8）** | `disable name` は外側の `begin : name … end` または `name: begin … end` を終了し、ブロック直後の文から実行を再開する。入れ子の条件分岐、case、ループ内でも使える。ブロック内の `wait fork`・`disable fork` にも対応する。一部の外部ブロックや兄弟 fork 分岐も単純名で終了できる。`disable ModuleName.block` は同じモジュール内で名前が一意のモジュールスコープの逐次ブロックを終了する。同じインスタンスの別の initial または通常の always プロセスからも終了できる。対象とモジュールの間にタイミング制御や宣言のない無名逐次ブロックがあってもよい | 並列ブロックを含む外側の逐次ブロックの終了。task、ブロック以外の文のラベル、その他の階層名を対象とする `disable`。モジュール名で修飾した generate・サブルーチン内のブロック、途中に名前付きスコープがあるブロック、名前が競合するブロック |
-| **一般的な `@(...)` イベント式** | 信号、`posedge`/`negedge`/`edge`、ビット/部分/動的選択、純粋関数呼び出しを含む一般式、`iff`（通常の `always`/プロセス内）、static な virtual interface | イベント式中の不純な関数呼び出し。static な task 引数の読み取り |
+| **一般的な `@(...)` イベント式** | 信号、`posedge`/`negedge`/`edge`、ビット/部分/動的選択、純粋関数呼び出しを含む一般式、static な virtual interface。通常のプロセスのイベントリストでは `@(e iff enabled or posedge clk iff ready)` のように named event と信号の変化・エッジを組み合わせられる。named event のハンドルは待機開始時に取り込む。各 `iff` はその項目のイベント発生時に評価される | イベント式中の不純な関数呼び出し。static な task 引数の読み取り。named event 項目の `iff` でクラスプロパティを読むこと |
 | **`@(...)` 内のクラスプロパティ** | `@(posedge h.p)` のような素のプロパティ項目（定数および待ちプロセス自身が書く変数だけを読む `iff` を伴う場合を含む） | 式の一部や関数経由、またはプロパティが保持するコンテナ内のクラスプロパティ。待ちプロセス以外から書かれる変数を読むプロパティ項目の `iff`。プロパティ項目と同じイベントリスト内の一般式項目、または1ビット変数以外の `iff` |
 | **`wait (condition)`** | 一般式、static な virtual interface、およびクラスプロパティ（該当プロパティのストアで再評価。詳細は[イベント実行順序](#timing-semantics)を参照） | static な task 引数・`rand_mode()`・`constraint_mode()` を読む条件。task や副作用のある関数を呼ぶ、または時刻・乱数・mailbox・process を読むクラスプロパティ上の条件 |
 | **fork 共有自動ローカル変数** | fork で共有する自動ローカル変数を監視するイベント式 | グローバル/static への混在依存、外部呼び出し、スクラッチ状態を保持する関数、または関数・シード/plusargs 結果・`$readmemh` などのシステムタスクから監視対象への暗黙書き込みを含む複合イベント式 |
@@ -146,7 +146,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 | 機能 | 対応 | 未対応 |
 | --- | --- | --- |
-| **named `event`（15.5）** | スカラ `event` 変数、クラスプロパティ、サブルーチン引数。`-> e`、`->> e`、遅延または名前付きイベントを指定する `->>`（`repeat` 回数付きも可）、`@e` / `@(e1 or e2)`（`obj.e` や virtual interface の `v.e` を含む）、`wait (e.triggered)`、`e1 = e2`、`null`、等値比較、成功・失敗アクションを持つ順序付きイベント待機（`wait_order`） | event の配列。event ポート。unpacked 構造体の event メンバ。event を返す関数。`always_comb`/`always_latch` 内のトリガ。信号変化・エッジ・`iff` を待つ `->>`。信号変化やエッジと混ぜたイベント制御（`@(e or posedge clk)`）。他被演算子と混ぜた `triggered` の `wait` や関数越し読み取り |
+| **named `event`（15.5）** | スカラ `event` 変数、クラスプロパティ、サブルーチン引数。`-> e`、`->> e`、遅延・名前付きイベント・信号変化・エッジ・`iff` で制御するトリガ（`->> repeat(n) @(pulse or posedge clk iff en) e` など）、`@e` / `@(e1 or e2)`（`obj.e` や virtual interface の `v.e` を含む）、`wait (e.triggered)`、`e1 = e2`、`null`、等値比較、成功・失敗アクションを持つ順序付きイベント待機（`wait_order`）。制御付き `->>` は実行時にトリガ先のイベントを取り込む | event の配列。event ポート。unpacked 構造体の event メンバ。event を返す関数。`always_comb`/`always_latch` 内のトリガ。他被演算子と混ぜた `triggered` の `wait` や関数越し読み取り |
 | **mailbox（15.4）** | 型パラメータ付き `mailbox #(T)` / `std::mailbox #(T)`（`T` は64ビットまでの整数型、`string`、またはクラス・`mailbox`・`semaphore`・`process`・`event` ハンドル） | 型パラメータ無しの `mailbox`。64ビットを超える整数や上記以外の要素型 |
 
 ### クラス {#classes}

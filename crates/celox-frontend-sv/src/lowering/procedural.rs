@@ -53,6 +53,9 @@ pub(super) struct ProcModule<'a> {
     pub constants: &'a HashMap<String, i128>,
     pub parameter_types: &'a HashMap<String, (usize, bool)>,
     pub subroutines: Arc<Subroutines>,
+    /// Variables that may drive an independent event control from another
+    /// process, including ports and signals visible across instance boundaries.
+    pub(super) armed_inputs: Arc<HashSet<String>>,
     /// The names the subroutines write (see [`super::WrittenNames`]).
     pub(super) written_names: Arc<super::WrittenNames>,
     pub constant_functions: sv::RuntimeConstantFunctions<'a>,
@@ -221,6 +224,7 @@ impl<'a> IntoIterator for &'a Subroutines {
 /// the module: its subroutines by name, and the functions a lowering may
 /// evaluate.
 pub(super) struct ModuleTables {
+    armed_inputs: Arc<HashSet<String>>,
     subroutines: Arc<Subroutines>,
     written_names: Arc<super::WrittenNames>,
     constant_functions: sv::RuntimeConstantTable,
@@ -229,7 +233,85 @@ pub(super) struct ModuleTables {
 }
 
 impl ModuleTables {
-    pub fn new(module: &sv::ir::Module, no_covergroups: bool) -> Self {
+    /// The local variables read by an independent event control (9.4.5).
+    pub(super) fn armed_inputs(module: &sv::ir::Module) -> HashSet<String> {
+        let mut armed_inputs = HashSet::default();
+        let mut callees = None;
+        for stmt in module
+            .initial_processes()
+            .iter()
+            .flat_map(|p| p.body())
+            .chain(module.ff_processes().iter().flat_map(|p| p.body()))
+            .chain(module.comb_processes().iter().flat_map(|p| p.body()))
+            .chain(module.subroutines().iter().flat_map(|sub| &sub.body))
+        {
+            stmt.walk(&mut |stmt| {
+                if let sv::ir::Stmt::Fork {
+                    join: celox_design::ForkJoin::Arm,
+                    branches,
+                    ..
+                } = stmt
+                {
+                    let callees = callees.get_or_insert_with(|| Subroutines::of(module));
+                    for child in branches.iter().flatten() {
+                        child.walk(&mut |stmt| {
+                            if let sv::ir::Stmt::WaitEvent(items) = stmt {
+                                for item in items {
+                                    super::ff::collect_level_reads(
+                                        &item.expr,
+                                        &mut armed_inputs,
+                                        |name| callees.get(name).map(Arc::as_ref),
+                                    );
+                                }
+                            }
+                        });
+                    }
+                }
+            });
+        }
+        armed_inputs
+    }
+
+    /// A fused edge process coalesces successive writes. An independent
+    /// event control can re-arm between them, so run the writer as a
+    /// scheduler process when one of its targets is observed.
+    pub(super) fn writes_armed_input(
+        &self,
+        module: &sv::ir::Module,
+        process: &sv::ir::FfProcess,
+    ) -> bool {
+        if self.armed_inputs.is_empty() {
+            return false;
+        }
+        let mut written = HashSet::default();
+        written_names_with_calls(module, process.body(), &mut written);
+        !self.armed_inputs.is_disjoint(&written)
+    }
+
+    pub fn new(module: &sv::ir::Module, shared: SharedAlways<'_>) -> Self {
+        let mut inputs = Self::armed_inputs(module);
+        if shared.armed_event_ports {
+            inputs.extend(module.ports().iter().map(|port| port.name().to_owned()));
+            inputs.extend(shared.foreign_references.iter().cloned());
+            inputs.extend(
+                module
+                    .signals()
+                    .iter()
+                    .filter(|s| s.package_variable().is_some())
+                    .map(|s| s.name().to_owned()),
+            );
+            for connection in module
+                .instances()
+                .iter()
+                .flat_map(|instance| instance.port_connections())
+            {
+                if let Some(expr) = connection.actual_expr() {
+                    expr_idents(expr, &mut inputs);
+                } else {
+                    inputs.insert(connection.actual().to_owned());
+                }
+            }
+        }
         let subroutines = Subroutines::of(module);
         // The names the subroutines write, found as a lowering finds the
         // callees: by these tables.
@@ -241,9 +323,43 @@ impl ModuleTables {
                 .map(|import| (import.name(), import))
                 .collect(),
         };
+        if !inputs.is_empty()
+            && subroutines
+                .values()
+                .any(|sub| sub.params.iter().any(|p| p.direction.is_reference()))
+        {
+            // A task may drive an armed signal through a ref formal forwarded
+            // across calls. Formal names are module-unique (13.5.2).
+            let mut refs = Some(Vec::new());
+            let mut visited = HashSet::default();
+            let mut writes = HashSet::default();
+            for body in module
+                .initial_processes()
+                .iter()
+                .map(|p| p.body())
+                .chain(module.ff_processes().iter().map(|p| p.body()))
+                .chain(module.comb_processes().iter().map(|p| p.body()))
+            {
+                super::kernel_written_names(&calls, body, &mut writes, &mut visited, 0, &mut refs);
+            }
+            let refs = refs.unwrap_or_default();
+            loop {
+                let last = inputs.len();
+                for (formal, actuals) in &refs {
+                    if inputs.contains(formal) || actuals.iter().any(|name| inputs.contains(name)) {
+                        inputs.insert(formal.clone());
+                        inputs.extend(actuals.iter().cloned());
+                    }
+                }
+                if inputs.len() == last {
+                    break;
+                }
+            }
+        }
         let written_names = super::WrittenNames::of(&calls, subroutines.values().map(Arc::as_ref));
         Self {
-            no_covergroups,
+            no_covergroups: shared.no_covergroups,
+            armed_inputs: Arc::new(inputs),
             written_names: Arc::new(written_names),
             subroutines: Arc::new(subroutines),
             constant_functions: sv::RuntimeConstantFunctions::table(module),
@@ -364,6 +480,7 @@ impl<'a> ProcModule<'a> {
             constants,
             parameter_types,
             subroutines: Arc::clone(&tables.subroutines),
+            armed_inputs: Arc::clone(&tables.armed_inputs),
             written_names: Arc::clone(&tables.written_names),
             constant_functions: sv::RuntimeConstantFunctions::with_table(
                 &tables.constant_functions,

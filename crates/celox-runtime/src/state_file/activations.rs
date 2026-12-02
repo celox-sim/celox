@@ -165,7 +165,7 @@ fn get_value(r: &mut impl Read) -> Result<FrameValueRecord, StateFileError> {
         mask: get_len_bytes(r)?,
     })
 }
-pub(super) fn put_extension(w: &mut impl Write, p: &ProcessRecord) -> io::Result<()> {
+pub(super) fn put_extension(w: &mut impl Write, p: &ProcessRecord, version: u16) -> io::Result<()> {
     put_len(w, p.activations.len())?;
     for a in &p.activations {
         put_u64(w, a.id)?;
@@ -190,6 +190,12 @@ pub(super) fn put_extension(w: &mut impl Write, p: &ProcessRecord) -> io::Result
                 celox_design::ForkJoin::All => 0,
                 celox_design::ForkJoin::Any => 1,
                 celox_design::ForkJoin::None => 2,
+                celox_design::ForkJoin::Arm => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "an event observer cannot be a join target",
+                    ));
+                }
             }])?;
             put_ids(w, ids)?;
         }
@@ -202,17 +208,14 @@ pub(super) fn put_extension(w: &mut impl Write, p: &ProcessRecord) -> io::Result
     put_process_list(w, &p.re_inactive, 3)?;
     put_len(w, p.re_nba_queue.len())?;
     for update in &p.re_nba_queue {
-        put_str(w, &update.target)?;
-        put_u64(w, update.lsb)?;
-        put_u64(w, update.width)?;
-        put_bytes(w, &update.value)?;
-        put_bytes(w, &update.mask)?;
+        put_nba(w, update, version)?;
     }
     Ok(())
 }
 pub(super) fn get_extension(
     r: &mut impl Read,
     p: &mut ProcessRecord,
+    version: u16,
 ) -> Result<(), StateFileError> {
     p.activations = (0..get_u32(r)?)
         .map(|_| {
@@ -260,16 +263,7 @@ pub(super) fn get_extension(
     p.reactive = get_process_list(r, 3)?;
     p.re_inactive = get_process_list(r, 3)?;
     p.re_nba_queue = (0..get_u32(r)?)
-        .map(|_| {
-            Ok(NbaRecord {
-                target: get_str(r)?,
-                lsb: get_u64(r)?,
-                width: get_u64(r)?,
-                value: get_len_bytes(r)?,
-                mask: get_len_bytes(r)?,
-                drive: false,
-            })
-        })
+        .map(|_| get_nba(r, version))
         .collect::<Result<_, StateFileError>>()?;
     Ok(())
 }

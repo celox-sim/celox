@@ -50,6 +50,9 @@ pub struct ProcessControl {
     /// The mailbox the process waits to put into or take from.
     #[serde(default)]
     pub mailbox: Option<u32>,
+    /// The latest mixed wait was satisfied by its named-event source.
+    #[serde(default)]
+    pub named_match: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SuspendedProcess {
@@ -200,6 +203,7 @@ impl<B: SimBackend> SimulationState<B> {
         backend: &mut B,
         process: usize,
         encoded: u64,
+        arm: bool,
     ) -> Result<bool, Halt> {
         // Join code 3 is a `join_none` whose children are processes of the
         // analysis (`celox_frontend_core::process::fork_mode`): the sampler
@@ -231,6 +235,9 @@ impl<B: SimBackend> SimulationState<B> {
         }
         let first = (encoded & 0xffff) as usize;
         let count = ((encoded >> 16) & 0xffff) as usize;
+        if arm && (!unseeded || count != 1) {
+            return Err(SimulatorErrorCode::InternalError.into());
+        }
         // A fork of a function unit the process is suspended inside: each
         // child continues the call the kernel is suspended in, through a
         // copy of the parent's frames whose forking unit resumes at the
@@ -330,6 +337,23 @@ impl<B: SimBackend> SimulationState<B> {
         }
         if count != 0 && !unseeded {
             backend.set(random_slot, u64::from(seed) | (1 << 32));
+        }
+        if arm {
+            self.process_state.nba_observers.extend(&children);
+            // The observer must establish its first baseline before the
+            // issuer's next statement can trigger the event (9.4.5).
+            // This scheduling boundary does not release join_none children.
+            for id in std::iter::once(process).chain(children.into_iter().rev()) {
+                self.spawned.push_front(id);
+                let state = &mut self.process_state;
+                wake_in_region(
+                    &self.model.processes,
+                    &mut state.ready,
+                    &mut state.reactive,
+                    id,
+                );
+            }
+            return Ok(false);
         }
         self.process_state.activations[process]
             .pending
@@ -554,6 +578,27 @@ impl<B: SimBackend> SimulationState<B> {
             }
         }
         executor.retain_process_values(&values);
+        let state = &self.process_state;
+        executor.retain_queued_nbas(
+            state
+                .nba_queue
+                .iter()
+                .chain(&state.re_nba_queue)
+                .chain(
+                    state
+                        .delayed_nba
+                        .values()
+                        .flatten()
+                        .map(|(_, update)| update),
+                )
+                .chain(
+                    state
+                        .nba_events
+                        .iter()
+                        .chain(state.delayed_events.values().flatten())
+                        .flat_map(|event| &event.preceding),
+                ),
+        );
         if !self.process_state.call_stacks.is_empty() {
             let stacks: Vec<_> = self
                 .process_state
@@ -615,6 +660,7 @@ impl<B: SimBackend> SimulationState<B> {
                 continue;
             }
             let state = &mut self.process_state;
+            state.nba_observers.retain(|&observer| observer != id);
             state.waiters.remove(id);
             state.ready.remove(&id);
             state.deferred_ready.remove(&id);

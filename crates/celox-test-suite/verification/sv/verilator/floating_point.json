@@ -1,0 +1,26 @@
+{
+  "cases": [
+    {
+      "category": "Operators",
+      "detail": "floating_point::copies_of_real_array_slices at 532:3: assert_eq short_bits: expected 0x3f000000, got 0x0",
+      "expectation": "Simulation",
+      "name": "floating_point::copies_of_real_array_slices",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "floating_point::whole_real_arrays_preserve_their_payloads at 504:3: assert_eq nba_bits: expected 0x400e000000000000, got 0x0",
+      "expectation": "Simulation",
+      "name": "floating_point::whole_real_arrays_preserve_their_payloads",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

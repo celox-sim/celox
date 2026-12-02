@@ -58,6 +58,7 @@ pub fn fork_mode(join: celox_design::ForkJoin, unseeded: bool) -> u64 {
         celox_design::ForkJoin::Any => 1,
         celox_design::ForkJoin::None if unseeded => 3,
         celox_design::ForkJoin::None => 2,
+        celox_design::ForkJoin::Arm => 3,
     }
 }
 
@@ -260,7 +261,15 @@ impl<A: Copy> ProcessKernelBuilder<A> {
         count: usize,
         join: celox_design::ForkJoin,
     ) -> Result<(Vec<BlockId>, BlockId), ProcessKernelError> {
-        self.fork_coded(count, fork_mode(join, false))
+        self.fork_coded(
+            count,
+            fork_mode(join, false),
+            if join == celox_design::ForkJoin::Arm {
+                ProcessStatus::Arm
+            } else {
+                ProcessStatus::Fork
+            },
+        )
     }
 
     /// [`Self::fork`] of a `join_none` fork whose children are processes of
@@ -269,13 +278,18 @@ impl<A: Copy> ProcessKernelBuilder<A> {
         &mut self,
         count: usize,
     ) -> Result<(Vec<BlockId>, BlockId), ProcessKernelError> {
-        self.fork_coded(count, fork_mode(celox_design::ForkJoin::None, true))
+        self.fork_coded(
+            count,
+            fork_mode(celox_design::ForkJoin::None, true),
+            ProcessStatus::Fork,
+        )
     }
 
     fn fork_coded(
         &mut self,
         count: usize,
         mode: u64,
+        status: ProcessStatus,
     ) -> Result<(Vec<BlockId>, BlockId), ProcessKernelError> {
         let first = self.resume_blocks.len();
         if first + count > MAX_PROCESS_SUSPENSIONS {
@@ -286,7 +300,7 @@ impl<A: Copy> ProcessKernelBuilder<A> {
         self.store_delay_constant(first as u64 | ((count as u64) << 16) | (mode << 32));
         self.slots.const_delays = false;
         self.slots.requires_timed_simulation = true;
-        self.suspend(ProcessStatus::Fork)?;
+        self.suspend(status)?;
         Ok((children, self.builder.current_block()))
     }
 

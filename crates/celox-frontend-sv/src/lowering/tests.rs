@@ -103,6 +103,7 @@ fn shared_always_temporaries_exclude_queued_writes() {
                 temporaries: true,
                 foreign_references: &HashSet::default(),
                 no_covergroups: false,
+                armed_event_ports: false,
             },
             &mut warnings,
         )
