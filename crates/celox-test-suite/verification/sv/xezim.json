@@ -40,6 +40,7 @@
     "xezim/review_regressions.json",
     "xezim/scan.json",
     "xezim/semaphores.json",
+    "xezim/stochastic_queues.json",
     "xezim/streaming.json",
     "xezim/string.json",
     "xezim/string_format.json",

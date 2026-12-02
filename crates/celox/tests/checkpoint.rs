@@ -416,19 +416,24 @@ endmodule
                 assert!(unsafe { restored.checkpoint_from_bytes(&corrupt) }.is_err());
                 // The version is the first payload field, a one-byte varint.
                 // Recompute the checksum after substituting the prior format.
-                assert_eq!(bytes[24], 15);
+                assert_eq!(bytes[24], 16);
                 let mut older = bytes.clone();
-                older[24] = 14;
+                // Version 15 ends before the empty queue map of version 16.
+                assert_eq!(older.pop(), Some(0));
+                older[24] = 15;
+                let size = (older.len() - 24) as u64;
+                older[8..16].copy_from_slice(&size.to_le_bytes());
                 let hash = older[24..]
                     .iter()
                     .fold(0xcbf29ce484222325u64, |hash, byte| {
                         (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
                     });
                 older[16..24].copy_from_slice(&hash.to_le_bytes());
-                assert!(matches!(
-                    unsafe { restored.checkpoint_from_bytes(&older) },
-                    Err(celox::CheckpointFileError::InvalidContainer)
-                ));
+                // SAFETY: the preceding conversion reconstructs the same checkpoint in format 15.
+                let decoded = unsafe { restored.checkpoint_from_bytes(&older) }.unwrap();
+                restored.restore(&decoded).unwrap();
+                restored.run_until(6).unwrap();
+                assert_eq!(restored.capture_state().unwrap(), expected);
             }
         };
     }

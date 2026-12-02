@@ -18,7 +18,9 @@ mod native_nba;
 mod runtime_events;
 mod scan;
 mod signals;
+mod stochastic;
 mod strobe;
+pub(crate) use stochastic::StochasticQueues;
 mod system;
 mod tick;
 mod waveform;
@@ -116,6 +118,7 @@ pub struct Simulator<B: SimBackend = crate::DefaultBackend> {
     /// them: most runs save no state, and both name every state object.
     pub(super) state_schema: Option<Arc<state_file::StateSchema>>,
     pub(crate) diagnostics: crate::RuntimeDiagnostics,
+    pub(crate) stochastic_queues: StochasticQueues,
     pub(crate) plusargs: celox_runtime::plusargs::Plusargs,
     tick_timing: TickTiming,
     /// The derived clock domains and what running them needs.
@@ -265,6 +268,7 @@ impl<B: SimBackend> Simulator<B> {
             plusargs: celox_runtime::plusargs::Plusargs::default(),
             tick_timing: TickTiming::default(),
             derived,
+            stochastic_queues: Default::default(),
             frozen: false,
             host_watch: Default::default(),
             observation,

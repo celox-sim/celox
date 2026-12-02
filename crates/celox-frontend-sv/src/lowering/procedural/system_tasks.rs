@@ -78,6 +78,7 @@ pub(in crate::lowering) fn system_task_kind(task: sv::ir::SystemTask) -> Option<
         | SystemTask::Fdisplay(_)
         | SystemTask::Fwrite(_)
         | SystemTask::Printtimescale
+        | SystemTask::Queue(_)
         | SystemTask::Timeformat
         | SystemTask::SetCoverageDbName
         | SystemTask::LoadCoverageDb

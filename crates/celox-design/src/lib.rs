@@ -746,6 +746,49 @@ impl ProcessStatus {
     }
 }
 
+/// IEEE 1800-2023 20.15 queue management operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum StochasticQueueOp {
+    Initialize,
+    Add,
+    Remove,
+    Full,
+    Examine,
+}
+
+impl StochasticQueueOp {
+    pub fn from_code(code: u32) -> Option<Self> {
+        Some(match code {
+            0 => Self::Initialize,
+            1 => Self::Add,
+            2 => Self::Remove,
+            3 => Self::Full,
+            4 => Self::Examine,
+            _ => return None,
+        })
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Initialize => "$q_initialize",
+            Self::Add => "$q_add",
+            Self::Remove => "$q_remove",
+            Self::Full => "$q_full",
+            Self::Examine => "$q_exam",
+        }
+    }
+
+    pub const fn writes(self, position: usize) -> bool {
+        match self {
+            Self::Initialize | Self::Add => position == 3,
+            Self::Remove => position >= 1,
+            Self::Full => position == 1,
+            Self::Examine => position == 2 || position == 3,
+        }
+    }
+}
+
 /// Family of a synchronous host operation performed by a process kernel.
 /// Each family numbers its request sites independently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -763,6 +806,7 @@ pub enum HostRequestKind {
     Format,
     /// Host command execution (`$system`).
     System,
+    StochasticQueue,
 }
 
 /// The text after the format of a `$sformatf` or file output request that
@@ -813,6 +857,7 @@ impl HostRequestKind {
             Self::Testbench => 7,
             Self::Format => 8,
             Self::System => 9,
+            Self::StochasticQueue => 10,
         };
         (family << 32) | site as u64
     }
@@ -829,6 +874,7 @@ impl HostRequestKind {
             7 => Self::Testbench,
             8 => Self::Format,
             9 => Self::System,
+            10 => Self::StochasticQueue,
             _ => return None,
         };
         Some((family, request as u32))
