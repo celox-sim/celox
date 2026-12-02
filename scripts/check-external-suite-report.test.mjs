@@ -539,6 +539,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "string_format::format_to_fixed_byte_arrays",
                 "string_format::formatted_output_keeps_nul_bytes",
                 "string_format::formatted_strings_into_integral_outputs",
+                "string_format::packed_binary_output_words",
                 "string_format::pattern_format_enums",
                 "string_format::pattern_format_structure_containers",
                 "string_format::pattern_format_structure_values",

@@ -1294,16 +1294,16 @@ fn literal_bytes(literal: &IntegralLiteral) -> Vec<u8> {
 
 /// The packed value of the string `$sformatf` makes of constant `operands`,
 /// a format and its values, as the call makes it at run time (IEEE 1800-2023
-/// 21.2.1, 21.3.3). `None` for a value with unknown bits and for a
+/// 21.2.1, 21.3.3). `None` for unknown bits outside binary data fields and for a
 /// conversion that is not folded: one with a field width other than `0`, or
-/// other than `%d`, `%h`, `%x`, `%o`, `%b`, `%c` and `%s`.
+/// other than `%d`, `%h`, `%x`, `%o`, `%b`, `%c`, `%s`, `%u` and `%z`.
 /// The longest string a constant `$sformatf` gives, in bytes: 65,536 bits.
 const MAX_FORMAT_BYTES: usize = 65_536 / 8;
 
 pub(crate) fn constant_format(operands: &[IntegralLiteral]) -> Option<IntegralLiteral> {
     use num_bigint::BigInt;
     let (format, values) = operands.split_first()?;
-    if operands.iter().any(|operand| operand.mask.bits() != 0) {
+    if format.mask.bits() != 0 {
         return None;
     }
     // Formatting a wider operand could allocate a string of its whole
@@ -1338,6 +1338,10 @@ pub(crate) fn constant_format(operands: &[IntegralLiteral]) -> Option<IntegralLi
             conversion = input.next()?;
         }
         let value = values.next()?;
+        let conversion = conversion.to_ascii_lowercase();
+        if value.mask.bits() != 0 && !matches!(conversion, b'u' | b'z') {
+            return None;
+        }
         let modulus = BigUint::from(1u8) << value.width;
         // Padded by hand: `format!` takes no field width above 65,535,
         // and a value may be 65,536 bits wide.
@@ -1354,7 +1358,13 @@ pub(crate) fn constant_format(operands: &[IntegralLiteral]) -> Option<IntegralLi
             };
             padded(value.value.to_str_radix(radix), width, b'0')
         };
-        match conversion.to_ascii_lowercase() {
+        match conversion {
+            b'u' | b'z' => text.extend(celox_design::unformatted_integral_bytes(
+                &value.value,
+                Some(&value.mask),
+                value.width,
+                conversion == b'z',
+            )),
             b'd' => {
                 let negative =
                     value.signed && value.width > 0 && value.value.bit(value.width as u64 - 1);

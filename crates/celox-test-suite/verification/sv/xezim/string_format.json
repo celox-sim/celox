@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "string_format::packed_binary_output_words at 962:28: assert_eq runtime_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string_format::packed_binary_output_words",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string_format::packed_binary_output_xz at 977:40: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string_format::packed_binary_output_xz",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "string_format::formatted_output_keeps_nul_bytes at 942:27: assert_eq fixed_ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "string_format::formatted_output_keeps_nul_bytes",

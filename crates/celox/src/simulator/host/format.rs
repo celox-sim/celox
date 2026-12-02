@@ -193,7 +193,7 @@ fn render_bytes(
             position += 1;
         }
         // A conversion without its character converts an argument as `%d`.
-        let converts = spec.is_none_or(|spec| b"bBoOhHxXdDiIcCsStTeEfFgGpP".contains(&spec));
+        let converts = spec.is_none_or(|spec| b"bBoOhHxXdDiIcCsStTeEfFgGpPuUzZ".contains(&spec));
         site.template = Some(
             String::from_utf8(template[start..position].to_vec()).expect("a conversion is ASCII"),
         );
@@ -235,7 +235,7 @@ fn scale_time_arguments(template: &str, args: &mut [RuntimeEventArgValue], ticks
         let Some(spec) = chars.next() else {
             break;
         };
-        if !"bBoOhHxXdDiIcCsStTeEfFgGpP".contains(spec) {
+        if !"bBoOhHxXdDiIcCsStTeEfFgGpPuUzZ".contains(spec) {
             continue;
         }
         if matches!(spec, 't' | 'T')

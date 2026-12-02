@@ -109,6 +109,37 @@ sv_backends! {
             celox::RuntimeEvent::Display { message: b"[lit]".to_vec() },
         ]);
     }
+    fn binary_file_and_display_words_preserve_width_and_unknowns(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("words.bin");
+            let source = format!(r#"
+                module Top(output bit folded);
+                    logic [35:0] mixed = 36'hz_123400x5;
+                    localparam logic [63:0] C = $sformatf("%Z", 32'hxxxxzzzz);
+                    int fd;
+                    initial begin
+                        folded = C == 64'h0000_ffff_ffff_ffff;
+                        fd = $fopen("{}", "wb");
+                        $fwrite(fd, "%U%z", mixed, mixed);
+                        $fclose(fd);
+                        $write("%z", mixed);
+                    end
+                endmodule"#, path.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source, Path::new("words.sv"))], "Top")
+            .four_state(true);
+        sim.run_until(0).unwrap();
+        // Native order inside each word, including the partial high word.
+        let words = |data: &[u32]| data.iter().flat_map(|word| word.to_ne_bytes()).collect::<Vec<_>>();
+        let z = words(&[0x1234_00f5, 0xf0, 0, 0xf]);
+        let mut file = words(&[0x1234_0005, 0]);
+        file.extend(&z);
+        assert_eq!(std::fs::read(&path).unwrap(), file);
+        assert_eq!(sim.drain_runtime_events(), [celox::RuntimeEvent::Write { message: z }]);
+        assert_eq!(sim.get(sim.signal("folded")), 1u8.into());
+    }
+
     fn descriptors_distinguish_fd_mcd_and_reuse_channels(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();

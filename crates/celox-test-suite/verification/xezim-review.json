@@ -1290,6 +1290,10 @@
     "sv_dynamic_array_inner_queries": {
       "title": "Queries of inner dimensions of dynamic containers return incorrect sizes or accept an inner variable-sized dimension",
       "standard": "IEEE 1800-2023 20.7, 20.7.1"
+    },
+    "sv_binary_output_planes": {
+      "title": "The %z binary output writes bval before aval in each word",
+      "standard": "IEEE 1800-2023 21.2.1.1 and Figure 38-8"
     }
   },
   "cases": [
@@ -6560,6 +6564,22 @@
       "classification": "xezim_bug",
       "bug": "sv_format_to_unpacked_byte_array",
       "note": "xezim 0.11.3 passes the packed integral check but does not write the bytes 00 ff 00 into the fixed unpacked byte array in declaration order."
+    },
+    {
+      "suite": "sv",
+      "name": "string_format::packed_binary_output_words",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_binary_output_planes",
+      "note": "For a known 0x41414141 word followed by a character, xezim writes the zero bval before the value. The literal %u check passes."
+    },
+    {
+      "suite": "sv",
+      "name": "string_format::packed_binary_output_xz",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_binary_output_planes",
+      "note": "xezim emits 88888888 66666666 cccccccc. The initial %U is correct. The %z field must write aval cccccccc before bval 66666666."
     }
   ]
 }
