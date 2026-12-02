@@ -8351,10 +8351,10 @@ fn rejects_invalid_enum_declaration_initializers() {
         ),
         (
             "enum logic [1:0] { a=2'bxx, b=a, c } value;",
-            "cannot implicitly increment an X/Z value",
+            "have the same value",
         ),
         (
-            "enum logic [1:0] { a='x, b=a | 2'b00, c } value;",
+            "enum logic [1:0] { a='x, b=a | 2'b01, c } value;",
             "cannot implicitly increment an X/Z value",
         ),
     ] {

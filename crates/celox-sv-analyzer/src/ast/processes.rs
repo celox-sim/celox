@@ -29,6 +29,7 @@ pub(super) fn state_type() -> Type {
     let dims = ty.packed_ranges.len();
     ty.keep_enumeration(semantic_types::EnumBinding::new(
         semantic_types::EnumDeclaration {
+            exact: None,
             name: Some("std::process::state".into()),
             named: true,
             scope: None,

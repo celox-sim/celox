@@ -1168,7 +1168,8 @@ pub struct ContainerLayout {
     pub two_state: bool,
     pub handle: Option<HandleProperty>,
     /// The bit patterns an element of enumerated type may hold (6.19),
-    /// when the element is of one.
+    /// when the element is of one. A four-state member includes its mask
+    /// in the high 64 bits (see `celox_design::enum_word_chunks`).
     pub enum_values: Option<EnumValues>,
     /// The bit patterns an index of enumerated type may hold (6.19),
     /// when the index is of one.

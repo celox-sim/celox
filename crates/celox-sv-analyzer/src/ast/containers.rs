@@ -92,7 +92,7 @@ fn dimensioned(
                         casts::expr_type_from_type(&tree.functions, &ty, &context.const_env)
                             .ok_or_else(|| unsupported("associative index type"))?;
                     key_enum_values = ty
-                        .enum_member_bits()
+                        .enum_file_words(shape.width)
                         .map(crate::system_functions::EnumValues::new);
                     // A process handle is an identity, so it serves as an
                     // integral key whose entry outlives the process (IEEE
@@ -295,7 +295,7 @@ fn container_type(
             }))
         }),
         enum_values: base
-            .enum_member_bits()
+            .enum_file_words(shape.width)
             .map(crate::system_functions::EnumValues::new),
     };
     Ok(of(ContainerType {

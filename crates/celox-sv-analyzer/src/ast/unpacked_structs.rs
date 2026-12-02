@@ -1050,6 +1050,7 @@ mod shape_struct_tests {
         let enumeration = |name: &str| {
             VariableDimensions::new(bits.clone()).with_enumeration(
                 semantic_types::EnumBinding::new(semantic_types::EnumDeclaration {
+                    exact: None,
                     name: Some(name.into()),
                     named: true,
                     scope: None,
