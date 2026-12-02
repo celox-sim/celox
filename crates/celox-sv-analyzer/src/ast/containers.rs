@@ -490,17 +490,13 @@ impl ContainerType {
         id.and_then(|id| table.handle_class(id)).cloned()
     }
 
-    /// The fixed-size array type the container holds, with its range (IEEE
-    /// 1800-2023 7.4), when its bounds are not negative.
+    /// The declared fixed-size array type and bounds of the container (7.4).
     pub(super) fn fixed_type(&self) -> Option<Type> {
         let (left, right) = self.fixed?;
-        if left.min(right) < 0 {
-            return None;
-        }
         let mut ty = self.element.clone();
         ty.unpacked_ranges_mut().push(UnpackedRange::new(
-            ConstExpr::Literal(left.to_string()),
-            ConstExpr::Literal(right.to_string()),
+            parameters::const_expr_from_i128(left),
+            parameters::const_expr_from_i128(right),
         ));
         ty.binding = self.binding.clone();
         Some(ty)
@@ -564,6 +560,14 @@ fn shape_holds_container(
     functions: &const_functions::ConstantFunctions,
     env: &ConstEnv,
 ) -> bool {
+    // A fixed array of records with managed members also occupies a
+    // container. Its declared type keeps the fixed dimension.
+    if shape
+        .container()
+        .is_some_and(|storage| storage.fixed.is_some())
+    {
+        return true;
+    }
     let metadata = shape.container().is_some();
     let Some(mut ty) = shape.type_id(table, functions, env) else {
         return metadata;
@@ -912,6 +916,19 @@ pub(super) fn assignment(
     dims: &PackedDimensions,
     target: &ContainerType,
 ) -> Converted<Expr> {
+    if target.fixed.is_some() {
+        return fixed_assignment(root, tree, session, dims, target);
+    }
+    assignment_value(root, tree, session, dims, target)
+}
+
+fn assignment_value(
+    root: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+    target: &ContainerType,
+) -> Converted<Expr> {
     let native = tree.declarations();
     let root = expression_binding::ungroup(root, native);
     // The operands of a conditional received by a container are received by
@@ -1192,7 +1209,18 @@ pub(super) fn fixed_assignment(
             }
         },
     }
-    assignment(root, tree, session, dims, target)
+    assignment_value(root, tree, session, dims, target)
+}
+
+/// Keep the source handle after checking its length. The lowerer evaluates
+/// the source just once, including when it is a function or queue method.
+pub(super) fn checked_fixed_value(value: Expr, layout: &ContainerLayout, size: u64) -> Expr {
+    let count = u32::try_from(size).expect("validated fixed array length");
+    call(
+        ContainerOp::Fixed { count },
+        layout.clone(),
+        vec![value.clone(), value],
+    )
 }
 
 /// The container `target` holds of the elements of ordinary fixed-size
@@ -1360,7 +1388,11 @@ pub(super) fn check_written_actual(
     inout: bool,
 ) -> Converted<()> {
     let native = tree.declarations();
-    check_compatible(id, native, tree, session, dims, formal)?;
+    if formal.fixed.is_some() {
+        check_fixed_compatible(id, tree, session, dims, formal, "fixed-size array argument")?;
+    } else {
+        check_compatible(id, native, tree, session, dims, formal)?;
+    }
     let actual = native_type(id, native, tree, session, dims)?
         .ok_or_else(|| unsupported("output or inout container argument that is not a variable"))?;
     let bound = |kind| match kind {

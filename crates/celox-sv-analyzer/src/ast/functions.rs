@@ -237,6 +237,9 @@ fn native_signature(
         Some(id) => type_binding::bind(id, tree, session, context)?,
         None => None,
     };
+    let ty = ty
+        .map(|ty| unpacked_structs::string_array_storage(ty, tree, &session.types, context))
+        .transpose()?;
     let result = ty
         .as_ref()
         .and_then(|ty| expr_type_from_type(&tree.functions, ty, &context.const_env));

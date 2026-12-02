@@ -687,6 +687,26 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq empty_bits: expected 0x0, got 0x180",
                         ),
+                        ("icarus", "unpacked_structs::fixed_string_record_array") => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        ("icarus", "unpacked_structs::fixed_string_record_array_formals") => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        ("verilator", "unpacked_structs::fixed_string_record_array") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq whole_bits: expected 0x2a, got 0x2",
+                        ),
+                        ("verilator", "unpacked_structs::fixed_string_record_array_formals") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq static_output: expected 0x2c, got 0x4",
+                        ),
                         ("icarus", "unpacked_structs::record_array_bit_stream_size") => (
                             "compile_error",
                             "compile",

@@ -158,7 +158,12 @@ impl BodyBuilder<'_, '_, '_> {
                 if signal.is_const {
                     return Err(unsupported("const variable of unpacked structure type"));
                 }
-                signal.r#type = unpacked_structs::array_storage(signal.r#type)?;
+                signal.r#type = unpacked_structs::array_storage(
+                    signal.r#type,
+                    &self.tree,
+                    &self.session.types,
+                    &self.dims,
+                )?;
             }
             // A declaration may not repeat a name of its own scope, such as
             // a subroutine argument (IEEE 1800-2023 6.21).
@@ -229,6 +234,11 @@ impl BodyBuilder<'_, '_, '_> {
                     )?;
                     self.rename_expr(&mut init);
                     Some(init)
+                }
+                None if let Some(storage) =
+                    signal.r#type.container().filter(|ty| ty.fixed.is_some()) =>
+                {
+                    Some(containers::fixed_default(storage))
                 }
                 // Each declaration of an event creates a synchronization
                 // object (IEEE 1800-2023 15.5).

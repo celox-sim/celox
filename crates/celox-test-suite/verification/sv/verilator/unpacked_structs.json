@@ -478,6 +478,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::fixed_string_record_array at 1616:3: assert_eq whole_bits: expected 0x2a, got 0x2",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::fixed_string_record_array",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::fixed_string_record_array_formals at 1662:34: assert_eq static_output: expected 0x2c, got 0x4",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::fixed_string_record_array_formals",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
