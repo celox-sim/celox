@@ -761,7 +761,7 @@ pub(in crate::ast) fn value(
                 ObjectOp::Coverage(CoverageOp::GetTypeOption { item, option }),
                 vec![type_key(model)],
             ),
-            Member::Strobe => unreachable!("`procedural_member` rejects a read of strobe"),
+            Member::Strobe => Expr::Literal(format!("1'b{}", u8::from(model.strobe))),
         }));
     }
     let member = found.member.as_str();
