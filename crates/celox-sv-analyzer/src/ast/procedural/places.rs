@@ -304,22 +304,29 @@ impl BodyBuilder<'_, '_, '_> {
         // The index that `$` names, of the queue the saved operands select,
         // innermost first.
         for select in lasts.into_iter().rev() {
-            // Of an element of any type: integral, a structure, a record.
-            let Some(index) =
-                containers::element_index(select, &self.tree, self.session, &self.dims)?
-            else {
-                continue;
-            };
-            let element = select;
+            self.save_last_index(select, stmts)?;
+        }
+        Ok(())
+    }
+
+    /// Save the index denoted by `$` in a queue select, after its base has
+    /// been addressed. The element may be integral, a structure, or a record.
+    pub(super) fn save_last_index(
+        &mut self,
+        select: celox_sv_syntax::ExprId,
+        stmts: &mut Vec<Stmt>,
+    ) -> Converted<()> {
+        if let Some(mut index) =
+            containers::element_index(select, &self.tree, self.session, &self.dims)?
+        {
             let (source, unique) = self.hidden(int_type());
-            let mut index = index;
             self.rename_expr(&mut index);
             stmts.push(Stmt::Assign {
                 lhs: LValue::Ident(unique),
                 rhs: index,
                 nonblocking: false,
             });
-            Arc::make_mut(&mut self.dims.last_indices).insert(element, Expr::Ident(source));
+            Arc::make_mut(&mut self.dims.last_indices).insert(select, Expr::Ident(source));
         }
         Ok(())
     }

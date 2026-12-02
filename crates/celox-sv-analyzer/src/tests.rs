@@ -9395,11 +9395,10 @@ fn container_foreach_rejects_indices_beyond_its_dimensions() {
 }
 
 #[test]
-fn wide_container_elements_reject_whole_container_operations() {
+fn wide_container_elements_reject_unsupported_whole_container_operations() {
     // Elements wider than 64 bits are held in records, which these
     // operations would compare or combine as handles.
     for (statement, detail) in [
-        ("q.sort();", "sorting elements wider than 64 bits"),
         (
             "r = q.sum();",
             "array reduction of elements wider than 64 bits",

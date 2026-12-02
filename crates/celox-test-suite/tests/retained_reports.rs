@@ -759,6 +759,49 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "class::members_of_call_results") => {
                             ("compile_error", "compile", "source_0.sv:17: syntax error")
                         }
+                        ("icarus", "containers::ordering_default_iterator_named_index") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:6: error: Malformed statement",
+                        ),
+                        ("icarus", "containers::ordering_property_receiver_once") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:15: error: Malformed statement",
+                        ),
+                        ("icarus", "containers::ordering_selected_receiver_once") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:15: error: Malformed statement",
+                        ),
+                        ("icarus", "containers::ordering_updates_in_nested_selectors") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:8: error: Malformed statement",
+                        ),
+                        ("icarus", "containers::ordering_wide_and_fixed_keys") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:12: error: Malformed statement",
+                        ),
+                        ("icarus", "containers::ordering_wide_four_state") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5: internal error: I don't know how to elaborate(ivl_type_t) this expression: {1'bx, 72'b0000",
+                        ),
+                        ("verilator", "containers::ordering_default_iterator_named_index") => (
+                            "compile_error",
+                            "compile",
+                            "'with' function expects simple variable name",
+                        ),
+                        ("verilator", "containers::ordering_property_receiver_once") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
+                        ("verilator", "containers::ordering_wide_and_fixed_keys") => (
+                            "compile_error",
+                            "compile",
+                            "'with' function expects only up to one argument",
+                        ),
                         ("icarus", "containers::compound_element_assignments") => (
                             "compile_error",
                             "compile",
