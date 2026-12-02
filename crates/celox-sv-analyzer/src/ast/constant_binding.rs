@@ -616,16 +616,15 @@ fn bind_in_context(
                         Err(AnalyzerError::Unsupported(_)) => return Ok(None),
                         Err(error) => return Err(error),
                     };
-                    if matches!(&value, Expr::Call { callee: Callee::Object(op), .. }
-                        if matches!(**op, system_functions::ObjectOp::Container { op: system_functions::ContainerOp::BitSize { .. }, .. }))
-                        || matches!(
-                            &value,
-                            Expr::Call {
-                                callee: Callee::String(StringOp::BitSize { .. }),
-                                ..
-                            }
-                        )
-                    {
+                    let mut runtime_size = false;
+                    if is_query {
+                        lifetimes::visit_calls(&value, &mut |callee, _| {
+                            runtime_size |= matches!(callee, Callee::Object(op)
+                                if matches!(**op, ObjectOp::Container { op: ContainerOp::BitSize { .. }, .. }))
+                                || matches!(callee, Callee::String(StringOp::BitSize { .. }));
+                        });
+                    }
+                    if runtime_size {
                         return Err(AnalyzerError::InvalidSystemTfCall {
                             name: "$bits".into(),
                             detail:

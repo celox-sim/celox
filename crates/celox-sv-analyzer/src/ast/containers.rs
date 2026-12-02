@@ -2397,16 +2397,7 @@ pub(super) fn query(
         if arguments.len() != 1 {
             return Err(unsupported("$bits requires one argument"));
         }
-        if matches!(
-            native
-                .expression(expression_binding::ungroup(base, native))
-                .kind,
-            ExprKind::Call { .. }
-        ) {
-            return Err(unsupported(
-                "$bits of a function returning a dynamically sized type",
-            ));
-        }
+        expression_binding::reject_dynamic_size_calls(base, tree, session, dims)?;
         let value = expression_binding::value(base, native, tree, session, dims)?;
         if !expression_binding::rereadable(&value) {
             return Err(unsupported(
