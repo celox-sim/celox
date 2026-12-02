@@ -152,7 +152,7 @@ pub(super) fn expr_signedness_with_return_types(
 /// Whether a call of `callee` only reads: a container element, size or
 /// membership, an object property, a string operation or an enumeration
 /// lookup.
-fn reads_only(callee: &Callee) -> bool {
+pub(super) fn reads_only(callee: &Callee) -> bool {
     match callee {
         Callee::String(_) | Callee::Lookup { .. } | Callee::Stream(_) => true,
         Callee::Object(op) => matches!(
@@ -160,7 +160,10 @@ fn reads_only(callee: &Callee) -> bool {
             ObjectOp::Load(_)
                 | ObjectOp::Unbox(_)
                 | ObjectOp::Container {
-                    op: ContainerOp::Get | ContainerOp::Size | ContainerOp::Exists,
+                    op: ContainerOp::Get
+                        | ContainerOp::Size
+                        | ContainerOp::Exists
+                        | ContainerOp::Position { .. },
                     ..
                 }
         ),

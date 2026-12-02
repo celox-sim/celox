@@ -158,3 +158,69 @@ fn bits_of_a_whole_container_is_no_constant() {
     .to_string();
     assert!(error.contains("$bits"), "{error}");
 }
+
+#[test]
+fn queries_keep_the_negative_bound_of_a_fixed_row() {
+    let source = r#"
+module Top;
+typedef int row_t[-2:1];
+row_t rows[];
+initial begin
+    rows = new[1];
+    rows[0][-2]=11; rows[0][1]=19;
+    $display("%0d %0d %0d %0d %0d", $left(rows[0]),$right(rows[0]),$size(rows[0]),rows[0][-2],rows[0][1]);
+end
+endmodule
+"#;
+    assert_eq!(display(source, false), ["-2 1 4 11 19"]);
+}
+
+#[test]
+fn selecting_a_nested_record_can_reread_a_fixed_array_position() {
+    let source = r#"module Top;
+        typedef struct {string label; bit [2:0] tag;} pair_t;
+        typedef struct {pair_t pair; int number;} row_t;
+        class C; row_t rows[-2:1]; int positive[2]; endclass
+        C c; pair_t p; row_t row;
+        initial begin
+            c=new; row.pair.label="abc"; row.pair.tag=5; c.rows[-1]=row;
+            c.positive[0]+=3;
+            p=c.rows[-1].pair; $display("%s %0d %0d",p.label,p.tag,c.positive[0]);
+        end endmodule"#;
+    assert_eq!(display(source, false), ["abc 5 3"]);
+}
+
+#[test]
+fn event_on_a_fixed_row_element_observes_its_value() {
+    let source = r#"`timescale 1ns/1ns
+module Top;
+  typedef int row_t[-2:1];
+  row_t rows[]; bit ready;
+  initial begin rows=new[1]; #2; rows[0][-2]=4; end
+  initial begin #1; @(rows[0][-2]); ready=1; end
+  initial begin #3; $display("%0d",ready); end
+endmodule"#;
+    assert_eq!(display(source, false), ["1"]);
+}
+
+#[test]
+fn pattern_format_reads_an_enum_at_a_signed_property_index() {
+    let source = r#"module Top;
+        typedef enum {A, B} e_t;
+        class C; e_t values[-1:0]; endclass
+        C c;
+        initial begin
+            c=new; c.values[-1]=B; c.values[0]=A;
+            $display("%p %p", c.values[-1], c.values[0]);
+        end
+    endmodule"#;
+    assert_eq!(display(source, true), ["B A"]);
+    let effectful = source
+        .replace("C c;", "C c; int indices[$];")
+        .replace("c.values[-1],", "c.values[indices.pop_front()],");
+    let error = Simulation::from_sv_sources(vec![(&effectful, Path::new("format.sv"))], "Top")
+        .build()
+        .expect_err("formatting must not duplicate a queue pop")
+        .to_string();
+    assert!(error.contains("effects"), "{error}");
+}

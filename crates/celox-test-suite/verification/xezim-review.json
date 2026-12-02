@@ -3,6 +3,14 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_class_fixed_array_wide_index": {
+      "title": "Wide indices into fixed-size class arrays fail to respect signedness and range",
+      "standard": "IEEE 1800-2023 7.4.2, 7.4.6"
+    },
+    "sv_class_negative_range_locator_index": {
+      "title": "find_index on a class array with a negative lower bound returns the wrong index",
+      "standard": "IEEE 1800-2023 7.4.2, 7.12.1"
+    },
     "sv_scan_unformatted_binary": {
       "title": "Unformatted binary scan conversions do not consume matching records",
       "standard": "IEEE 1800-2023 21.3.4.3, Table 21-7"
@@ -1273,6 +1281,22 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "class::fixed_property_index_width",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_fixed_array_wide_index",
+      "note": "A signed 96-bit -2 selects element -2, while an unsigned 96-bit value above the declared range is invalid. xezim 0.11.3 fails the wide-index assertion."
+    },
+    {
+      "suite": "sv",
+      "name": "class::fixed_property_negative_bounds",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_negative_range_locator_index",
+      "note": "A matching element of a class property declared [-3:1] has index -1. xezim 0.11.3 returns 0."
+    },
     {
       "suite": "sv",
       "name": "scan::sscanf_unformatted_two_state_words",

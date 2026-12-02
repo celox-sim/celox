@@ -1029,6 +1029,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "class::fixed_property_negative_bounds at 8226:3: assert_eq found: expected 0xffffffff, got 0x2",
+      "expectation": "Simulation",
+      "name": "class::fixed_property_negative_bounds",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

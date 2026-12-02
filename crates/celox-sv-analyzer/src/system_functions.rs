@@ -1286,6 +1286,12 @@ pub struct Locator {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ContainerOp {
+    /// Convert a SystemVerilog fixed-array index to a zero-based heap
+    /// position. Invalid indices produce -1 (7.4.6).
+    Position {
+        left: i32,
+        right: i32,
+    },
     Shuffle,
     Reverse,
     Sort,
@@ -1390,6 +1396,7 @@ impl ContainerOp {
     }
     pub fn result_type(self, layout: &ContainerLayout) -> (usize, bool) {
         match self {
+            Self::Position { .. } => (64, true),
             Self::Equal | Self::CaseEqual => (1, false),
             Self::Get
             | Self::PopFront

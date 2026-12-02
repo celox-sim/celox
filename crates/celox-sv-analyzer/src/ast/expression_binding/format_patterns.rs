@@ -839,14 +839,7 @@ fn rereadable(value: &Expr) -> bool {
     lifetimes::visit_calls(value, &mut |callee, _| {
         effects |= match callee {
             Callee::String(_) | Callee::Checked { .. } => false,
-            Callee::Object(op) => !matches!(
-                **op,
-                ObjectOp::Load(_)
-                    | ObjectOp::Container {
-                        op: ContainerOp::Get,
-                        ..
-                    }
-            ),
+            Callee::Object(_) => !inlining::reads_only(callee),
             callee => callee.is_effectful(),
         }
     });

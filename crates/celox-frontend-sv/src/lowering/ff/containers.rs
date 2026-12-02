@@ -91,6 +91,57 @@ impl Ff<'_, '_> {
         )
     }
 
+    /// Map an index to its position in declaration order. Check the
+    /// original width and signedness before narrowing it to the heap ABI.
+    fn fixed_array_position(
+        &mut self,
+        index: &sv::ir::Expr,
+        left: i32,
+        right: i32,
+    ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
+        use sv::ir::{BinaryOp as B, Expr as E};
+        let value = self.heap_operand(index, None, None)?;
+        let signed = self.expr_signed(&value);
+        let literal = |n: i32| E::Literal(format!("64'sh{:016x}", i64::from(n) as u64));
+        let binary = |left: E, op, right: E| E::Binary {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+        };
+        let low = left.min(right);
+        let high = left.max(right);
+        let invalid = literal(-1);
+        if !signed && high < 0 {
+            return Ok(invalid);
+        }
+        let upper = binary(value.clone(), B::Le, literal(high));
+        let in_range = if signed || low > 0 {
+            binary(
+                binary(value.clone(), B::Ge, literal(low)),
+                B::LogicAnd,
+                upper,
+            )
+        } else {
+            upper
+        };
+        let known_valid = binary(in_range, B::EqCase, E::Literal("1'b1".into()));
+        let index = E::Resize {
+            expr: Box::new(value),
+            width: 64,
+            signed,
+        };
+        let offset = if left <= right {
+            binary(index, B::Sub, literal(left))
+        } else {
+            binary(literal(left), B::Sub, index)
+        };
+        Ok(E::Mux {
+            condition: Box::new(known_valid),
+            then_expr: Box::new(offset),
+            else_expr: Box::new(invalid),
+        })
+    }
+
     pub(super) fn container_call(
         &mut self,
         op: ContainerOp,
@@ -98,6 +149,12 @@ impl Ff<'_, '_> {
         args: &[Option<sv::ir::Expr>],
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
         use ContainerOp::*;
+        if let Position { left, right } = op {
+            let [Some(index)] = args else {
+                return Err(unsupported("fixed array index operand"));
+            };
+            return self.fixed_array_position(index, left, right);
+        }
         if op == Conditional {
             return self.container_conditional(layout, args);
         }
@@ -1157,6 +1214,7 @@ fn operand(op: ContainerOp, index: usize, count: usize) -> Operand {
         | Equal
         | CaseEqual
         | Fixed { .. } => Operand::Container,
+        Position { .. } => Operand::Key,
         New if index == 0 => Operand::Size,
         New => Operand::Container,
         Slice if index == 0 => Operand::Container,
