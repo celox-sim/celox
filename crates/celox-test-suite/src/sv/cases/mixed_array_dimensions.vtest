@@ -1,0 +1,52 @@
+(group mixed_array_dimensions (category types))
+
+(case fixed_dynamic_fixed_dimensions
+  (source "mixed_dimensions.sv" #"
+module Top(output int outer_size, inner_size, rank, sizes, bounds, values, declared);
+  int rows[3][][5];
+  localparam int RANK=$unpacked_dimensions(rows), WIDTH=$size(rows,3);
+  initial begin
+    declared=10*RANK+WIDTH;
+    rows[2]=new[4];
+    rows[2][1][0]=31; rows[2][2][0]=220;
+    rows[0]=new[1]; rows[0][0][0]=17;
+    values=rows[2][1][0]+rows[2][2][0]+rows[0][0][0];
+    outer_size=$size(rows,1); inner_size=$size(rows,3);
+    rank=10*$unpacked_dimensions(rows)+$dimensions(rows);
+    sizes=1000*$size(rows[2],1)+100*$size(rows[1],1)+10*$size(rows[0],1)+$size(rows[2],2);
+    bounds=100*($left(rows,3)+1)+10*$right(rows,3)-$increment(rows,3);
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq outer_size 3) (assert_eq inner_size 5) (assert_eq rank 34)
+  (assert_eq sizes 4015) (assert_eq bounds 141) (assert_eq values 268) (assert_eq declared 35))
+
+(case fixed_array_of_queues
+  (source "queue_rows.sv" #"
+typedef int queue_t[$];
+typedef queue_t pair_t[8:7];
+class Box; pair_t rows; endclass
+module Top(output int copied, independent, sizes);
+  Box first, second;
+  initial begin
+    pair_t local_rows;
+    queue_t incoming[];
+    first=new; second=new;
+    local_rows[8].push_back(9); local_rows[7].push_back(4);
+    local_rows[8].push_front(3);
+    first.rows=local_rows;
+    local_rows[8][0]=17;
+    incoming=new[2];
+    incoming[0]=first.rows[7]; incoming[1]=first.rows[8];
+    local_rows=incoming;
+    incoming[0].delete();
+    second.rows[8].push_back(5);
+    copied=100*first.rows[8][0]+10*first.rows[8][1]+first.rows[7][0];
+    independent=100*local_rows[8][0]+10*local_rows[7][0]+second.rows[8][0];
+    sizes=100*first.rows[8].size()+10*second.rows[8].size()+second.rows[7].size();
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq copied 394) (assert_eq independent 435) (assert_eq sizes 210))

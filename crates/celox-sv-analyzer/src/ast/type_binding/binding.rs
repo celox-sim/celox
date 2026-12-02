@@ -1471,6 +1471,16 @@ fn unpacked_member_defaults(
 ) -> Converted<Option<Vec<(String, Type, Option<Expr>)>>> {
     let mut bound = Vec::with_capacity(fields.len());
     for (name, ty, default) in fields {
+        // A null handle represents an empty dynamic member. A fixed outer
+        // array needs its own allocated storage inside every structure value.
+        if ty
+            .container()
+            .is_some_and(|c| c.fixed.is_some() && c.mixed_dimensions())
+        {
+            return Err(unsupported(
+                "fixed array of dynamic arrays or queues as an unpacked structure member",
+            ));
+        }
         let default = if let Some(root) = default {
             let Some(value) =
                 unpacked_structs::member_default(root, &ty, native, tree, session, context)?

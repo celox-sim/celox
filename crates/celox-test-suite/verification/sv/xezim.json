@@ -29,6 +29,7 @@
     "xezim/latch.json",
     "xezim/literals.json",
     "xezim/mailboxes.json",
+    "xezim/mixed_array_dimensions.json",
     "xezim/operators.json",
     "xezim/packed_structs.json",
     "xezim/procedural.json",

@@ -257,6 +257,28 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                 }
                 "compile_error" | "mismatch" | "runtime_error" => {
                     let (expected_status, phase, diagnostic) = match (tool, name) {
+                        ("icarus", "mixed_array_dimensions::fixed_array_of_queues") => (
+                            "compile_error",
+                            "compile",
+                            "array of queue type is not yet supported",
+                        ),
+                        ("icarus", "mixed_array_dimensions::fixed_dynamic_fixed_dimensions") => (
+                            "compile_error",
+                            "compile",
+                            "Dynamic array of type `11netuarray_t` is not yet supported",
+                        ),
+                        ("verilator", "mixed_array_dimensions::fixed_array_of_queues") => (
+                            "compile_error",
+                            "compile",
+                            "is not an unpacked array, but is in an unpacked array context",
+                        ),
+                        ("verilator", "mixed_array_dimensions::fixed_dynamic_fixed_dimensions") => {
+                            (
+                                "mismatch",
+                                "execute",
+                                "assert_eq inner_size: expected 0x5, got 0x0",
+                            )
+                        }
                         (
                             "verilator",
                             "fork_control::process_program_exit_wakes_sibling_observers",

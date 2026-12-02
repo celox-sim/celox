@@ -1,0 +1,26 @@
+{
+  "cases": [
+    {
+      "category": "Types",
+      "detail": "mixed_array_dimensions::fixed_array_of_queues at 52:3: assert_eq copied: expected 0x18a, got 0x0",
+      "expectation": "Simulation",
+      "name": "mixed_array_dimensions::fixed_array_of_queues",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "mixed_array_dimensions::fixed_dynamic_fixed_dimensions at 22:28: assert_eq inner_size: expected 0x5, got 0x20",
+      "expectation": "Simulation",
+      "name": "mixed_array_dimensions::fixed_dynamic_fixed_dimensions",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}
