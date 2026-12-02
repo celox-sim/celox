@@ -168,7 +168,31 @@ fn constant(
     let value =
         constant_binding::bind_in(id, tree.declarations(), tree, &mut constants, &dimensions)
             .ok()??;
+    tree.functions.check_scanned_calls(&value);
     constants::eval_ast_const_expr(&tree.functions, &value, env)
+}
+
+/// [`constant`] of `id`, or an error if `id` calls a function the scan of the
+/// constant calls missed: where no value means a value the solver chooses,
+/// the miss fails the analysis instead (see
+/// `const_functions::ConstantFunctions::reject_missed`).
+fn constant_or_missed(
+    id: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &Session,
+    env: &ConstEnv,
+) -> Result<Option<i128>, String> {
+    let mut constants = expression_types::constant_session(session);
+    let dimensions = PackedDimensions::new(HashMap::default(), env, &TypeAliases::default());
+    if let Ok(Some(value)) =
+        constant_binding::bind_in(id, tree.declarations(), tree, &mut constants, &dimensions)
+        && let Some(name) = tree.functions.missed_call(&value)
+    {
+        return Err(format!(
+            "a constraint index that calls `{name}`, which the scan of the constant calls missed"
+        ));
+    }
+    Ok(constant(id, tree, session, env))
 }
 
 /// The value of integral constant expression `id` read as unsigned at the
@@ -186,6 +210,7 @@ fn constant_unsigned(
     let bound =
         constant_binding::bind_in(id, tree.declarations(), tree, &mut constants, &dimensions)
             .ok()??;
+    tree.functions.check_scanned_calls(&bound);
     let literal = if let ConstExpr::Function {
         callee: crate::system_functions::Callee::Subroutine(name),
         args,
@@ -624,7 +649,7 @@ fn element_at(
         return Ok(None);
     };
     // A loop variable or another value the solver chooses is no constant.
-    let Some(index) = constant(*index, tree, session, env) else {
+    let Some(index) = constant_or_missed(*index, tree, session, env)? else {
         return Ok(None);
     };
     if (property.rand || property.randc) && !random_array(property, tree, session, env) {

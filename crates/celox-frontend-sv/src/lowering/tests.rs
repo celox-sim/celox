@@ -1008,3 +1008,156 @@ fn a_lookup_of_a_name_no_module_carries_misses() {
     };
     assert!(names.get("other").is_none());
 }
+
+/// Schedule `source` with the scan of constant calls leaving out the
+/// functions named `missed`, as if it had missed them, and with misses
+/// failing the analysis as in a release build.
+fn schedule_missing(
+    source: &str,
+    missed: &str,
+) -> (
+    Result<ScheduledRtlOutput, FrontendError>,
+    Vec<crate::FrontendWarning>,
+) {
+    let mut warnings = Vec::new();
+    let scheduled = schedule_sources_with_options(
+        &[(source, Path::new("top.sv"))],
+        "Top",
+        &[],
+        &[],
+        &[],
+        false,
+        &celox_frontend_core::ParallelScheduleOptions::default(),
+        &FrontendTraceOptions::default(),
+        None,
+        &mut warnings,
+        sv::AnalysisOptions {
+            constant_call_scan_miss: Some(Arc::from(missed)),
+            ..sv::AnalysisOptions::default()
+        },
+    );
+    (scheduled, warnings)
+}
+
+#[test]
+fn a_constant_call_the_scan_missed_costs_a_second_analysis() {
+    // The scan misses `width`, which a constant expression calls: the
+    // analysis with the scan fails, and the design is analyzed again with
+    // every function lowered, which compiles it, with a warning.
+    let (scheduled, warnings) = schedule_missing(
+        "module Top(output logic [width()-1:0] x);
+            function automatic int width(); return 4; endfunction
+            localparam int W = width();
+            assign x = '1;
+        endmodule",
+        "width",
+    );
+    assert!(scheduled.is_ok(), "{:?}", scheduled.err());
+    let missed: Vec<_> = warnings
+        .iter()
+        .filter_map(|warning| match &warning.kind {
+            crate::FrontendWarningKind::ConstantCallScanMiss { error } => Some(error.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(missed.len(), 1, "{warnings:?}");
+    assert!(missed[0].contains("width"), "{}", missed[0]);
+    assert!(warnings[0].to_string().contains("please report"));
+}
+
+#[test]
+fn a_design_that_fails_without_the_scan_too_keeps_its_error() {
+    // An error the scan does not cause is the error of the analysis with
+    // every function lowered, and warns of no miss.
+    let (scheduled, warnings) = schedule_missing(
+        "module Top(output int x);
+            assign x = missing;
+        endmodule",
+        "width",
+    );
+    assert!(scheduled.is_err());
+    assert!(
+        !warnings.iter().any(|warning| matches!(
+            warning.kind,
+            crate::FrontendWarningKind::ConstantCallScanMiss { .. }
+        )),
+        "{warnings:?}"
+    );
+}
+
+/// Schedule `sources` with top `Top` and override `W = call()`.
+fn schedule_overriding(
+    sources: &[(&str, &Path)],
+    call: &str,
+    analysis_options: sv::AnalysisOptions,
+) -> (
+    Result<ScheduledRtlOutput, FrontendError>,
+    Vec<crate::FrontendWarning>,
+) {
+    let mut warnings = Vec::new();
+    let scheduled = schedule_sources_with_parameter_expressions(
+        sources,
+        "Top",
+        &[(
+            "W".to_owned(),
+            sv::ir::ConstExpr::Function {
+                callee: sv::ir::Callee::Subroutine(call.into()),
+                args: Vec::new(),
+                site: None,
+            },
+        )],
+        &[],
+        &[],
+        false,
+        &celox_frontend_core::ParallelScheduleOptions::default(),
+        &FrontendTraceOptions::default(),
+        None,
+        &mut warnings,
+        analysis_options,
+        &[],
+    );
+    (scheduled, warnings)
+}
+
+#[test]
+fn parameter_overrides_that_call_functions_lower_them_all() {
+    // The scan of the constant calls does not see the overrides a caller
+    // supplies; an override that calls a function lowers every function for
+    // constant evaluation, without a miss, so that it is analyzed as with
+    // every function lowered. (Such an override is rejected either way.)
+    let sources = [
+        (
+            "package p;
+                function automatic int w(); int r = 0; for (int i = 0; i < 3; i++) r++; return r; endfunction
+            endpackage",
+            Path::new("p.sv"),
+        ),
+        (
+            "module Top #(parameter int W = 1)(output logic [W-1:0] x);
+                assign x = '1;
+            endmodule",
+            Path::new("top.sv"),
+        ),
+    ];
+    let (scheduled, warnings) =
+        schedule_overriding(&sources, "p::w", sv::AnalysisOptions::default());
+    let (lowered, _) = schedule_overriding(
+        &sources,
+        "p::w",
+        sv::AnalysisOptions {
+            lower_all_constant_functions: true,
+            ..sv::AnalysisOptions::default()
+        },
+    );
+    assert_eq!(
+        scheduled.as_ref().err().map(ToString::to_string),
+        lowered.as_ref().err().map(ToString::to_string)
+    );
+    assert!(
+        !warnings.iter().any(|warning| matches!(
+            warning.kind,
+            crate::FrontendWarningKind::ConstantCallScanMiss { .. }
+        )),
+        "{warnings:?}"
+    );
+}

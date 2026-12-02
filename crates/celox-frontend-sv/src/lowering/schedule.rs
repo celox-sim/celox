@@ -264,7 +264,23 @@ pub fn schedule_sources_with_parameter_expressions_and_latch_policy(
     force_signals: &[String],
 ) -> Result<ScheduledRtlOutput, FrontendError> {
     let mut found = Vec::new();
-    let scheduled = schedule_sources_collecting(
+    let mut trace = trace;
+    // The scan of the constant calls of the sources does not see the
+    // overrides a caller supplies: one that calls a function lowers them all
+    // for constant evaluation.
+    let mut analysis_options = analysis_options;
+    if parameter_overrides
+        .iter()
+        .any(|(_, value)| value.calls_subroutine())
+    {
+        analysis_options.lower_all_constant_functions = true;
+    }
+    let retry_options =
+        (!analysis_options.lower_all_constant_functions).then(|| sv::AnalysisOptions {
+            lower_all_constant_functions: true,
+            ..analysis_options.clone()
+        });
+    let mut scheduled = schedule_sources_collecting(
         sources,
         top,
         parameter_overrides,
@@ -273,12 +289,46 @@ pub fn schedule_sources_with_parameter_expressions_and_latch_policy(
         four_state,
         parallel,
         trace_options,
-        trace,
+        trace.as_deref_mut(),
         allow_inferred_latches,
         &mut found,
         analysis_options,
         force_signals,
     );
+    // The analysis lowers for constant evaluation only the functions the
+    // scan of the sources finds constant expressions may call. Were a
+    // failure caused by a function it missed, the design is analyzed again
+    // with every function lowered, which costs time but gives the result
+    // without the scan, and the miss is reported.
+    if let (Err(error), Some(retry_options)) = (&scheduled, retry_options) {
+        let error = error.to_string();
+        let mut retried = Vec::new();
+        if let Some(trace) = trace.as_deref_mut() {
+            *trace = FrontendTrace::default();
+        }
+        scheduled = schedule_sources_collecting(
+            sources,
+            top,
+            parameter_overrides,
+            ignored_loops,
+            true_loops,
+            four_state,
+            parallel,
+            trace_options,
+            trace,
+            allow_inferred_latches,
+            &mut retried,
+            retry_options,
+            force_signals,
+        );
+        if scheduled.is_ok() {
+            retried.push((
+                crate::FrontendWarningKind::ConstantCallScanMiss { error },
+                None,
+            ));
+        }
+        found = retried;
+    }
     append_error_warnings(&scheduled, &mut found);
     crate::warning::append_unique_warnings(sources, warnings, found);
     scheduled

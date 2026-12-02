@@ -240,9 +240,16 @@ pub(in crate::ast) fn selection_receiver(
     width: usize,
     functions: &const_functions::ConstantFunctions,
     dims: &PackedDimensions,
-) -> Receiver {
+) -> Converted<Receiver> {
     let (lhs, scope) = statements::variable_view(lhs, dims);
     let dims = &*scope;
+    // An element whose width calls a function the scan of the constant calls
+    // missed has no width, and would stream into the selection as a vector.
+    if let LValue::Select { name, .. } = lhs
+        && let Some(shape) = dims.get(name)
+    {
+        functions.reject_missed_in_shape(shape)?;
+    }
     let element = match lhs {
         LValue::Object { .. } => None,
         LValue::Select { name, .. } => dims
@@ -261,11 +268,11 @@ pub(in crate::ast) fn selection_receiver(
             .filter(|element| width > *element && width.is_multiple_of(*element)),
         LValue::Ident(_) => None,
     };
-    Receiver::Fixed(StreamArg {
+    Ok(Receiver::Fixed(StreamArg {
         width,
         bits: None,
         element,
-    })
+    }))
 }
 
 /// The first element and the number of elements that `with [range]` selects

@@ -855,6 +855,12 @@ impl Facts {
     pub(super) fn of(tree: &SyntaxTree) -> &Self {
         &tree.spans().validation
     }
+
+    /// The expressions that are constant values of a scope, and their
+    /// operands (see [`Self::constant_roots`]).
+    pub(super) fn constant_nodes(&self) -> &HashSet<ExprId> {
+        &self.constant_nodes
+    }
 }
 
 /// Validate authored native owners, excluding generate branches until their

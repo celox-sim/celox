@@ -150,6 +150,7 @@ impl Module {
                 Arc::new(symbols),
                 export_symbols,
                 header_ports,
+                revision,
             );
             // A pass that made the declarations of specializations it asked
             // for is made again with them (see `classes::foreign::declare`).
@@ -257,6 +258,7 @@ impl Module {
         imported: Arc<scope::ScopeSymbols>,
         export_symbols: bool,
         header_ports: Option<&port_owners::Selection<'_>>,
+        revision: u64,
     ) -> Result<Self, AnalyzerError> {
         // The scope makes its class specializations until its class methods
         // have signatures.
@@ -336,11 +338,13 @@ impl Module {
             scope.functions(syntax_tree, session, packed_pattern_values)?;
             // The specializations other scopes ask of the package's class
             // templates lower their methods in its scope as it is here (see
-            // `Module::of_specializations`).
+            // `Module::of_specializations`), of the last pass: a pass that
+            // made specializations is made again.
             if scope.is_package
                 && session.foreign.owns(&scope.name)
                 && session.foreign_arguments.is_empty()
                 && !scope.imported.declarations_only
+                && session.foreign.revision() == revision
             {
                 let snapshot = scope.snapshot(syntax_tree);
                 session.foreign.keep_scope(&scope.name, snapshot);

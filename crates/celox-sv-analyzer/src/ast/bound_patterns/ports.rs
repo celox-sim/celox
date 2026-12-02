@@ -329,6 +329,12 @@ pub(super) fn native_value_type_plan(
                             } else {
                                 dimensions::operand_shape(root, tree, session, dims)?
                             };
+                        // A shape whose bounds call a function the scan of
+                        // the constant calls missed has no pattern type, and
+                        // would broadcast a default it holds whole (10.9.2).
+                        if let Some(shape) = &shape {
+                            tree.functions.reject_missed_in_shape(shape)?;
+                        }
                         values.push(ValueType::Known(
                             shape
                                 .filter(|shape| {

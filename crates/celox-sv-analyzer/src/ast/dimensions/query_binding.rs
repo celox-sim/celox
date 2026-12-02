@@ -433,9 +433,26 @@ pub(in crate::ast) fn query_value(
             count.map(|count| integer(count as i128))
         }
         SystemFunction::Size => {
-            let index = dimension
+            let dimension = dimension
                 .map(|value| expr_to_const(session, value))
-                .unwrap_or_else(|| Some(ConstExpr::Literal("1".into())))
+                .unwrap_or_else(|| Some(ConstExpr::Literal("1".into())));
+            // A dimension or a width that calls a function the scan of the
+            // constant calls missed has no value here, and fails the
+            // analysis rather than giving the unknown size of a dimension
+            // out of range (see `ConstantFunctions::reject_missed`).
+            if let Some(dimension) = &dimension {
+                tree.functions.reject_missed(dimension)?;
+            }
+            for width in shape.iter().flat_map(|shape| {
+                shape
+                    .unpacked
+                    .iter()
+                    .map(|d| &d.width)
+                    .chain(shape.packed.iter().map(|d| &d.width))
+            }) {
+                tree.functions.reject_missed(width)?;
+            }
+            let index = dimension
                 .and_then(|value| eval_ast_const_expr(&tree.functions, &value, &context.const_env));
             let width = if let (Some(shape), Some(index)) = (&shape, index) {
                 let index = usize::try_from(index).ok().and_then(|i| i.checked_sub(1));

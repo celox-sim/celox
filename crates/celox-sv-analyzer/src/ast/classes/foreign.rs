@@ -87,6 +87,17 @@ pub(in crate::ast) struct Registry {
     /// analysis left it, which the specializations are linked with (see
     /// `packages::link_specializations`).
     own_states: HashMap<String, Arc<packages::PendingState>>,
+    /// The names of the functions that constant expressions of the design
+    /// may call, if known (see `const_functions::constant_call_names`).
+    constant_calls: Option<Arc<HashSet<String>>>,
+    /// The file the cross-check of [`Self::constant_calls`] reports to, when
+    /// all functions are lowered to check it (see
+    /// `const_functions::ConstantFunctions::check_scanned`).
+    constant_calls_report: Option<Arc<std::path::Path>>,
+    /// Whether a call the scan of [`Self::constant_calls`] missed fails the
+    /// analysis also in a debug build, instead of stopping it (see
+    /// `crate::AnalysisOptions::constant_call_scan_miss`).
+    constant_call_misses_fail: bool,
 }
 
 /// What the analysis of a package that declares class templates made of its
@@ -286,8 +297,32 @@ impl Registry {
     pub fn states(&self) -> &HashMap<String, Arc<crate::ir::Module>> {
         &self.states
     }
-    /// Keep `snapshot`, the scope of package `name` with its declarations
-    /// bound (see [`Self::scopes`]).
+    /// The names of the functions that constant expressions of the design
+    /// may call, if known (see `const_functions::constant_call_names`).
+    pub(in crate::ast) fn constant_calls(&self) -> Option<Arc<HashSet<String>>> {
+        self.constant_calls.clone()
+    }
+    /// Keep `names` as [`Self::constant_calls`], and cross-check them,
+    /// reporting to `report`, if given (see
+    /// `crate::AnalysisOptions::constant_call_check`).
+    pub(in crate::ast) fn set_constant_calls(
+        &mut self,
+        names: HashSet<String>,
+        report: Option<Arc<std::path::Path>>,
+        misses_fail: bool,
+    ) {
+        self.constant_calls = Some(Arc::new(names));
+        self.constant_calls_report = report;
+        self.constant_call_misses_fail = misses_fail;
+    }
+    /// See [`Self::constant_call_misses_fail`].
+    pub(in crate::ast) fn constant_call_misses_fail(&self) -> bool {
+        self.constant_call_misses_fail
+    }
+    /// The file the cross-check of the constant calls reports to, if any.
+    pub(in crate::ast) fn constant_calls_report(&self) -> Option<Arc<std::path::Path>> {
+        self.constant_calls_report.clone()
+    }
     /// Keep `state`, the state of package `name` as its analysis left it
     /// (see [`Self::own_states`]).
     pub(in crate::ast) fn keep_own_state(
@@ -297,6 +332,8 @@ impl Registry {
     ) {
         self.own_states.insert(name.to_owned(), state);
     }
+    /// Keep `snapshot`, the scope of package `name` with its declarations
+    /// bound (see [`Self::scopes`]).
     pub(in crate::ast) fn keep_scope(
         &mut self,
         name: &str,
