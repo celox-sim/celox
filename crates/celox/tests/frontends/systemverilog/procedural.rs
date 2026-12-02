@@ -1749,3 +1749,253 @@ endmodule";
         ["0010"].map(String::from)
     );
 }
+
+#[test]
+fn constant_function_calls_ignore_system_tasks_in_selects() {
+    // A select of a constant expression folds a call of a function that
+    // runs a system task, which a constant function call ignores (IEEE
+    // 1800-2023 13.4.3). xezim 0.11.4 runs them, so this is no shared case.
+    let source = "module Top(output int r, output int s, output int t);
+    function automatic int sh(int x);
+        $display(\"sh %0d\", x);
+        return x;
+    endfunction
+    localparam int Q[4] = '{1, 2, 3, 4};
+    localparam int P = Q[sh(1)];
+    localparam logic [7:0] B = 8'hf0;
+    localparam bit b = B[sh(4)];
+    localparam logic [3:0] N = B[sh(4) +: 4];
+    logic [sh(3):0] w;
+    initial begin r = P; s = b; t = N + $bits(w); $display(\"%0d %0d %0d\", r, s, t); end
+endmodule";
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["2 1 19"].map(String::from)
+    );
+}
+
+#[test]
+fn part_select_bounds_fold_calls_that_run_system_tasks() {
+    // The bounds of a part-select and the width of an indexed one are
+    // constant expressions also in procedural code (IEEE 1800-2023 11.5.1):
+    // a call there is a constant function call, which ignores its system
+    // tasks (13.4.3), while the start of the indexed select runs at run time
+    // and runs them. xezim 0.11.4 rejects calls in part-select bounds, so
+    // this is no shared case.
+    for source in [
+        "module Top(output int r, output int s);
+    function automatic int show(int x);
+        $display(\"show %0d\", x);
+        return x;
+    endfunction
+    logic [7:0] v = 8'h5a;
+    initial begin
+        r = v[{show(3)}:0];
+        s = v[show(1) +: {show(4)}];
+        $display(\"r=%0d s=%0d\", r, s);
+    end
+endmodule",
+        "module Top(output int r, output int s);
+    function automatic int show(int x);
+        $display(\"show %0d\", x);
+        return x;
+    endfunction
+    logic [7:0] v = 8'h5a;
+    initial begin
+        r = v[show(3):0];
+        s = v[show(1) +: show(4)];
+        $display(\"r=%0d s=%0d\", r, s);
+    end
+endmodule",
+    ] {
+        assert_eq!(
+            super::hierarchical_references::displayed(source),
+            ["show 1", "r=10 s=13"].map(String::from)
+        );
+    }
+}
+
+#[test]
+fn select_operands_that_call_functions_across_positions_and_contexts() {
+    // Every position of a select operand, with a call in each form, in each
+    // context. A call in an operand evaluated at run time (a bit or element
+    // index, the start of an indexed select, an index of a nested select)
+    // runs, and runs its function's system tasks once; a call in an operand
+    // that is a constant expression (the bounds of a range, the width of an
+    // indexed select, the index of an instance array) is a constant
+    // function call, which ignores them (IEEE 1800-2023 11.5.1, 13.4.3,
+    // 23.6). `show` and `calc` return their argument, so the values are the
+    // same with either.
+    let positions = [
+        ("m[X]", true, 1, "9"),
+        ("v[X]", true, 1, "1'b0"),
+        ("v[X:0]", false, 3, "4'h3"),
+        ("v[X +: 2]", true, 1, "2'b11"),
+        ("v[1 +: X]", false, 2, "2'b11"),
+        ("mm[1][X]", true, 2, "9"),
+        ("u[X].x", false, 1, "9"),
+    ];
+    // Plain, in a concatenation, in arithmetic, with named arguments in
+    // another order, with a default argument, a static method, a method of
+    // an object.
+    let forms = [
+        "{f}({k})",
+        "{{{f}({k})}}",
+        "({f}({k}) * 2 - {k})",
+        "{f}2(.y(0), .x({k}))",
+        "{f}d({k})",
+        "K::{f}({k})",
+        "obj.{f}({k})",
+    ];
+    for (select, runtime, k, value) in positions {
+        for form in forms {
+            // A method of an object is no constant function (13.4.3), so a
+            // call of one is no operand of a constant expression: no bound,
+            // width or index of an instance array.
+            if !runtime && form.starts_with("obj.") {
+                continue;
+            }
+            for context in ["rvalue", "assign", "compound", "nba"] {
+                let outputs = ["show", "calc"].map(|function| {
+                    let operand = form
+                        .replace("{{", "\u{1}")
+                        .replace("}}", "\u{2}")
+                        .replace("{f}", function)
+                        .replace("{k}", &k.to_string())
+                        .replace('\u{1}', "{")
+                        .replace('\u{2}', "}");
+                    let select = select.replace('X', &operand);
+                    let statement = match context {
+                        "rvalue" => format!("r = {select};"),
+                        "assign" => format!("{select} = {value};"),
+                        "compound" => format!("{select} += 1;"),
+                        _ => format!("{select} <= {value};"),
+                    };
+                    let source = format!(
+                        "class K;
+                            static function int show(int a);
+                                $display(\"show %0d\", a);
+                                return a;
+                            endfunction
+                            static function int calc(int a);
+                                int t = 0;
+                                for (int i = 0; i < a; i++) t++;
+                                return t;
+                            endfunction
+                        endclass
+                        module Sub;
+                            int x = 7;
+                        endmodule
+                        module Top(output int r);
+                            function automatic int show(int a);
+                                $display(\"show %0d\", a);
+                                return a;
+                            endfunction
+                            function automatic int calc(int a);
+                                int t = 0;
+                                for (int i = 0; i < a; i++) t++;
+                                return t;
+                            endfunction
+                            function automatic int show2(int x, int y);
+                                $display(\"show %0d\", x);
+                                return x + y;
+                            endfunction
+                            function automatic int calc2(int x, int y);
+                                int t = 0;
+                                for (int i = 0; i < x; i++) t++;
+                                return t + y;
+                            endfunction
+                            function automatic int showd(int x, int y = 0);
+                                $display(\"show %0d\", x);
+                                return x + y;
+                            endfunction
+                            function automatic int calcd(int x, int y = 0);
+                                int t = 0;
+                                for (int i = 0; i < x; i++) t++;
+                                return t + y;
+                            endfunction
+                            K obj;
+                            logic [7:0] v = 8'h5a;
+                            int m[4] = '{{1, 2, 3, 4}};
+                            int mm[4][4];
+                            Sub u[3]();
+                            initial begin
+                                r = 0;
+                                obj = new;
+                                for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) mm[i][j] = i * 4 + j;
+                                {statement}
+                                #1 $display(\"r=%0d v=%h m=%0d,%0d,%0d,%0d mm=%0d,%0d,%0d u=%0d,%0d\", r, v, m[0], m[1], m[2], m[3], mm[1][1], mm[1][2], mm[1][3], u[0].x, u[1].x);
+                            end
+                        endmodule"
+                    );
+                    (statement, super::hierarchical_references::displayed(&source))
+                });
+                let [(statement, shown), (_, calculated)] = outputs;
+                let shows = shown
+                    .iter()
+                    .filter(|line| line.starts_with("show "))
+                    .count();
+                assert_eq!(shows, usize::from(runtime), "{statement}: {shown:?}");
+                assert_eq!(shown.last(), calculated.last(), "{statement}");
+                assert_eq!(calculated.len(), 1, "{statement}: {calculated:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn assignment_operators_keep_the_constant_bounds_of_their_targets() {
+    // An assignment operator evaluates the runtime index of its target once
+    // (IEEE 1800-2023 11.4.1), while the bounds of a part-select of it stay
+    // constant expressions (11.5.1): their call ignores its system task
+    // (13.4.3). xezim 0.11.4 rejects calls in part-select bounds, so this is
+    // no shared case.
+    let source = "module Top(output int r);
+    int count = 0;
+    int m[4] = '{16, 16, 16, 16};
+    function automatic int next();
+        count++;
+        return 1;
+    endfunction
+    function automatic int show(int x);
+        $display(\"show %0d\", x);
+        return x;
+    endfunction
+    initial begin
+        m[next()][show(3):0] += 1;
+        $display(\"count=%0d m1=%0d\", count, m[1]);
+    end
+endmodule";
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["count=1 m1=17"].map(String::from)
+    );
+}
+
+#[test]
+fn runtime_indices_the_runtime_path_cannot_represent_fold_as_before() {
+    // A call with named arguments whose arguments call functions keeps the
+    // order of their effects only when it is folded: a runtime index that
+    // cannot represent it folds the call, as master does, so its system
+    // task does not run, rather than rejecting the design.
+    let source = "module Top(output int r);
+    function automatic int show2(int x, int y);
+        $display(\"show %0d\", x);
+        return x + y;
+    endfunction
+    function automatic int calc(int a);
+        int t = 0;
+        for (int i = 0; i < a; i++) t++;
+        return t;
+    endfunction
+    logic [7:0] v = 8'h5a;
+    initial begin
+        r = v[show2(.y(calc(0)), .x(1))];
+        $display(\"r=%0d\", r);
+    end
+endmodule";
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["r=1"].map(String::from)
+    );
+}

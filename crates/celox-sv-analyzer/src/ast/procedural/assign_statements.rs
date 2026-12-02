@@ -353,12 +353,19 @@ impl BodyBuilder<'_, '_, '_> {
         // is evaluated once, before both (IEEE 1800-2023 11.4.1).
         let mut prelude = Vec::new();
         let place = matches!(written, LValue::Object { .. });
+        // So is a select of a variable whose index calls a subroutine or a
+        // function with effects (`m[next()] += 1`).
+        let effectful_select = matches!(&written, LValue::Select { msb, lsb, .. }
+            if has_effectful_call(msb) || has_effectful_call(lsb));
         let saved_effects = (
             self.dims.effect_values.clone(),
             self.dims.last_indices.clone(),
         );
         if place && op != "=" {
             self.save_destination(left, true, &mut prelude)?;
+            written = self.native_lvalue(left, false)?.0;
+        } else if effectful_select && op != "=" {
+            self.save_runtime_destination(left, &mut prelude)?;
             written = self.native_lvalue(left, false)?.0;
         }
         if op != "="
@@ -596,7 +603,11 @@ impl BodyBuilder<'_, '_, '_> {
         } else {
             rhs = packed_structs::checked_value(guards, rhs, &self.tree, &self.dims)?;
         }
-        self.emit_assign(written, rhs, nonblocking)
+        // The operands of a select an assignment operator evaluated once,
+        // before its value (11.4.1).
+        prelude.extend(self.emit_assign(written, rhs, nonblocking)?);
+        (self.dims.effect_values, self.dims.last_indices) = saved_effects;
+        Ok(prelude)
     }
 
     /// The statements of `written = rhs`, both before renaming. Every
