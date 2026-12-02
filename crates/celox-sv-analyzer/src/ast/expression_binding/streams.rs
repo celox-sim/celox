@@ -855,6 +855,26 @@ fn pack_fixed(mut value: Expr, width: usize, target: StreamArg) -> Converted<Exp
     Ok(value)
 }
 
+/// Store a formatted string in a fresh byte sequence, in character order
+/// (21.3.3). The destination layout sets the capacity of a bounded queue.
+pub(in crate::ast) fn formatted_byte_sequence(value: Expr, target: &ContainerType) -> Expr {
+    let stream = heap_stream(
+        vec![Item::Dynamic(StreamItem::String, vec![value])],
+        None,
+        false,
+        None,
+    );
+    let bytes = convert(stream, Receiver::Container(target.layout.clone()));
+    match target.fixed_size() {
+        Some(count) => containers::call(
+            system_functions::ContainerOp::New,
+            target.layout.clone(),
+            vec![Expr::Literal(count.to_string()), bytes],
+        ),
+        None => bytes,
+    }
+}
+
 /// Heap stream `stream` converted to `receiver` (11.4.14).
 fn convert(stream: Expr, receiver: Receiver) -> Expr {
     match receiver {
