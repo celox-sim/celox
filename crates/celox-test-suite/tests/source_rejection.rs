@@ -269,3 +269,54 @@ fn procedural_wire_rejections_need_the_matching_net_declaration() {
         &sources
     ));
 }
+
+#[cfg(feature = "icarus")]
+#[test]
+fn enum_name_rejections_require_an_attributed_source_diagnostic() {
+    let sources = [PathBuf::from("enum.sv")];
+    for diagnostic in [
+        "Zero count used in enum name sequence.",
+        "Negative value used in enum name sequence.",
+        "Undefined value used in enum name sequence.",
+        "Duplicate enumeration name 'N2'.",
+    ] {
+        let log = format!("enum.sv:1: error: {diagnostic}");
+        assert!(celox_test_suite::icarus::is_source_rejection(
+            Some(1),
+            &log,
+            &sources
+        ));
+        assert!(!celox_test_suite::icarus::is_source_rejection(
+            Some(139),
+            &log,
+            &sources
+        ));
+        assert!(!celox_test_suite::icarus::is_source_rejection(
+            Some(1),
+            &log,
+            &[]
+        ));
+    }
+}
+
+#[cfg(feature = "verilator")]
+#[test]
+fn duplicate_enum_names_require_a_source_diagnostic_and_source_location() {
+    let sources = [PathBuf::from("enum.sv")];
+    let log = "%Error: enum.sv:1:25: Duplicate declaration of enum value: N2\n        enum.sv:1:19: ... Location of original declaration\n%Error: Exiting due to 1 error(s)";
+    assert!(celox_test_suite::verilator::is_source_rejection(
+        Some(1),
+        log,
+        &sources
+    ));
+    assert!(!celox_test_suite::verilator::is_source_rejection(
+        Some(1),
+        &log.replace("enum.sv:1:19", "other.sv:1:19"),
+        &sources
+    ));
+    assert!(!celox_test_suite::verilator::is_source_rejection(
+        Some(1),
+        &log.replace("Duplicate declaration", "Internal Error"),
+        &sources
+    ));
+}

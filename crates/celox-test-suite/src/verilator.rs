@@ -165,6 +165,8 @@ pub fn is_source_rejection(code: Option<i32>, log: &str, sources: &[PathBuf]) ->
                     || diagnostic
                         == "Assignment between 2-state and 4-state types requires equivalent element types (IEEE 1800-2023 6.22.2, 7.6)"
                     || diagnostic.starts_with("Illegal assignment: Unmatched array sizes in dimension ")
+                    // IEEE 1800-2023 6.19: enumerator identifiers must be unique.
+                    || diagnostic.starts_with("Duplicate declaration of enum value: ")
                     // IEEE 1800-2023 23.3.3.5: an instance array connection width.
                     || (diagnostic.starts_with("Input port connection '")
                         && diagnostic.contains("' as part of a module instance array requires "))
@@ -217,7 +219,11 @@ pub fn is_source_rejection(code: Option<i32>, log: &str, sources: &[PathBuf]) ->
                 return false;
             }
             source_context = true;
-        } else if !(source_context && is_diagnostic_context(line)) {
+        } else if !(source_context
+            && (is_diagnostic_context(line)
+                || source_diagnostic(line.trim_start(), sources)
+                    == Some("... Location of original declaration")))
+        {
             return false;
         }
     }

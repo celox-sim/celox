@@ -68,6 +68,50 @@
     },
     {
       "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:5:24: Too many digits for 1 bit number: '1'hx1'\n    5 |                      S[1'hx1] } e_t;\n      |                        ^~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "types::ranged_enum_large_suffix",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "invalid design was accepted: types::ranged_enum_reject_negative_bound",
+      "expectation": "CompilationError",
+      "name": "types::ranged_enum_reject_negative_bound",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: Internal Error: <case>/source_0.sv:1:26: ../V3Number.cpp:1063: toUInt with 4-state 2'b1x\n    1 | module Top; enum {Unused[2'b1x:3]} unused; endmodule\n      |                          ^~~~~\n                        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n",
+      "expectation": "CompilationError",
+      "name": "types::ranged_enum_reject_unknown_bound",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "invalid design was accepted: types::ranged_enum_reject_zero_count",
+      "expectation": "CompilationError",
+      "name": "types::ranged_enum_reject_zero_count",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Verilator 5.052 rejects an unpacked array argument or assignment pattern item with a narrower element type through \"EXTEND unexpected in assignment to unpacked array\" (EXTENDS for a signed element), a diagnostic about its own width extension rather than the element types, so the run cannot count it as a language rejection. The designs are invalid (IEEE 1800-2023 7.6, 10.8).",
       "expectation": "CompilationError",
       "known_issue": {
