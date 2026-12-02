@@ -29,6 +29,8 @@ pub struct Destination {
 pub enum Target {
     Numeric(Destination),
     String,
+    /// A fixed unpacked byte array, in declared element order.
+    FixedBytes(usize),
 }
 
 pub struct SliceInput<'a> {
@@ -176,11 +178,17 @@ enum Field {
 fn word_field(
     input: &mut impl Input,
     width: Option<usize>,
-    packed_bits: Option<usize>,
+    target: Option<Target>,
     nul_is_space: bool,
 ) -> io::Result<Field> {
     skip_space(input, nul_is_space)?;
     let mut bytes = std::collections::VecDeque::new();
+    let (packed_bits, fixed_bytes) = match target {
+        Some(Target::Numeric(d)) => (Some(d.width), None),
+        Some(Target::FixedBytes(len)) => (None, Some(len)),
+        Some(Target::String) => (None, None),
+        None => (Some(0), None),
+    };
     let capacity = packed_bits.map(|bits| bits.div_ceil(8));
     let mut consumed = 0;
     while consumed < width.unwrap_or(usize::MAX) {
@@ -191,7 +199,7 @@ fn word_field(
             input.unread_byte(byte)?;
             break;
         }
-        if capacity != Some(0) {
+        if capacity != Some(0) && fixed_bytes.is_none_or(|len| bytes.len() < len) {
             if capacity == Some(bytes.len()) {
                 bytes.pop_front();
             }
@@ -202,7 +210,13 @@ fn word_field(
     if consumed == 0 {
         return Ok(Field::Eof);
     }
-    let mut value = BigUint::from_bytes_be(bytes.make_contiguous());
+    // A fixed unpacked array stores the word from its left bound, which is
+    // the least significant byte in the flattened destination (5.9).
+    let mut value = if fixed_bytes.is_some() {
+        BigUint::from_bytes_le(bytes.make_contiguous())
+    } else {
+        BigUint::from_bytes_be(bytes.make_contiguous())
+    };
     if let Some(bits) = packed_bits
         && bits % 8 != 0
         && bytes.len() == bits.div_ceil(8)
@@ -512,7 +526,10 @@ pub fn scan_targets(
         } = directive
         {
             match (code, destinations[assigned]) {
-                (b's', Target::String) => {}
+                (b's', Target::String | Target::FixedBytes(_)) => {}
+                (_, Target::FixedBytes(_)) => {
+                    return Err("scan byte array destination requires %s".into());
+                }
                 (_, Target::String) => return Err("scan string destination requires %s".into()),
                 (code, Target::Numeric(destination)) => {
                     let real = matches!(code, b'e' | b'f' | b'g');
@@ -570,12 +587,7 @@ pub fn scan_targets(
                 };
                 let bits = numeric.map(|d| d.width);
                 let result = match code {
-                    b's' => word_field(
-                        input,
-                        width,
-                        if suppress { Some(0) } else { bits },
-                        nul_is_space,
-                    ),
+                    b's' => word_field(input, width, destination, nul_is_space),
                     b'u' | b'z' => binary_field(
                         input,
                         code == b'z',

@@ -300,3 +300,24 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1))
+
+; 21.3.4.3 and 5.9: fixed byte arrays receive a word in declaration order.
+(case sscanf_fixed_byte_array_words
+  (source "array_words.sv" #"
+module Top(output bit ok, output int picks);
+    byte down[4:2], up[-1:2], rows[2][3];
+    int n, ch;
+    function automatic int pick(); picks++; return 1; endfunction
+    initial begin
+        n=$sscanf("abcdef X! WXYZ","%s %2s %s",down,up,rows[pick()]);
+        ok=n==3 && {down[4],down[3],down[2]}=="abc"
+           && {up[-1],up[0],up[1],up[2]}==32'h58210000
+           && {rows[1][0],rows[1][1],rows[1][2]}=="WXY" && picks==1;
+        n=$sscanf("ABCD","%2S%c",down,ch);
+        ok &= n==2 && {down[4],down[3],down[2]}==24'h414200 && ch==67;
+        n=$sscanf("","%s",down);
+        ok &= n==-1 && {down[4],down[3],down[2]}==24'h414200;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1) (assert_eq picks 1))

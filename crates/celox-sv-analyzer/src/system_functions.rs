@@ -1549,6 +1549,11 @@ pub enum ObjectOp {
     NewEvent,
     /// A streaming concatenation of dynamically sized data, see [`StreamOp`].
     Stream(StreamOp),
+    /// Writable fixed byte array of a formatted scan, flattened with its
+    /// leftmost element in the low byte. The argument is its lvalue.
+    ScanByteArray {
+        width: usize,
+    },
     /// The `%p` text of a container of unpacked structures, see
     /// [`AggregatePattern`].
     Pattern(AggregatePattern),
@@ -1907,6 +1912,7 @@ impl ObjectOp {
     /// Memory arguments changed by a container operation, including traversal's ref index.
     pub fn writes_argument(&self, position: usize) -> bool {
         match self {
+            Self::ScanByteArray { .. } => position == 0,
             Self::ScopeRandomize(program) => position < program.fields.len(),
             Self::Container { op, .. } if op.mutates() => position == 0,
             Self::Container {
@@ -1948,6 +1954,7 @@ impl ObjectOp {
             Self::Load(field) => (field.width as usize, field.signed),
             Self::Unbox(record) => (record.width(), false),
             Self::Stream(op) => op.result_type(),
+            Self::ScanByteArray { width } => (*width, false),
             Self::Coverage(op) => op.result_type(),
             Self::New { .. }
             | Self::ClassOf
@@ -1970,6 +1977,7 @@ impl fmt::Display for ObjectOp {
             Self::Pattern(_) => "assignment pattern text",
             Self::Concat(_) => "unpacked array concatenation",
             Self::Stream(_) => "streaming concatenation",
+            Self::ScanByteArray { .. } => "scan byte array destination",
             Self::New { .. } => "new",
             Self::Load(_) => "property read",
             Self::Store(_) => "property write",

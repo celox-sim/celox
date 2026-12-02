@@ -1294,6 +1294,10 @@
     "sv_binary_output_planes": {
       "title": "The %z binary output writes bval before aval in each word",
       "standard": "IEEE 1800-2023 21.2.1.1 and Figure 38-8"
+    },
+    "sv_scan_fixed_byte_array_output": {
+      "title": "A %s scan into a fixed byte array counts an assignment but leaves the array empty",
+      "standard": "IEEE 1800-2023 21.3.4.3, 5.9"
     }
   },
   "cases": [
@@ -6580,6 +6584,14 @@
       "classification": "xezim_bug",
       "bug": "sv_binary_output_planes",
       "note": "xezim emits 88888888 66666666 cccccccc. The initial %U is correct. The %z field must write aval cccccccc before bval 66666666."
+    },
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_fixed_byte_array_words",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_fixed_byte_array_output",
+      "note": "The first scan reports three assignments but all observed bytes are zero. It also calls the row index function three times."
     }
   ]
 }
