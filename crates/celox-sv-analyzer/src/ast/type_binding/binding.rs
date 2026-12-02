@@ -1118,18 +1118,22 @@ pub(in crate::ast) fn validate_enum_initializers(
     // which shall be unique (6.19), and those of the last one, unless it is
     // not known yet or has X/Z bits.
     let mut values = EnumValues::new(shape.width, shape.signed);
+    let mut names = HashSet::default();
     for item in items {
         let name = normalize_identifier(&item.name.spelling);
+        if !names.insert(name.clone()) {
+            return types::invalid_enumeration(format!("duplicate enumeration member `{name}`"));
+        }
+        if !item.dimensions.is_empty() {
+            return Err(unsupported(format!(
+                "unexpanded ranged enum member `{name}`"
+            )));
+        }
         let Some(value) = item.value else {
             if previous_unknown {
                 return Err(unsupported(format!(
                     "enum member `{name}` cannot implicitly increment an X/Z value"
                 )));
-            }
-            if !item.dimensions.is_empty() {
-                next = None;
-                values.unknown();
-                continue;
             }
             values.increment(&name)?;
             // Keep a value too wide for the numeric environment for the
@@ -1217,11 +1221,6 @@ pub(in crate::ast) fn validate_enum_initializers(
             return Err(unsupported(format!(
                 "enum member `{name}` X/Z value requires an explicit four-state base type"
             )));
-        }
-        if !item.dimensions.is_empty() {
-            next = None;
-            values.unknown();
-            continue;
         }
         if previous_unknown {
             // Preserve masks when a later enumerator refers to this member.
@@ -1403,7 +1402,7 @@ fn enum_values(
     }
     let mut env = context.const_env.clone();
     let mut next = 0i128;
-    let mut values = Vec::new();
+    let mut values = HashSet::default();
     let mut members = Vec::new();
     for item in items {
         if !item.dimensions.is_empty() {
@@ -1441,10 +1440,9 @@ fn enum_values(
             next
         };
         let value = parameters::coerce_const_parameter_value(value, shape.width, shape.signed);
-        if values.contains(&value) {
+        if !values.insert(value) {
             return None;
         }
-        values.push(value);
         let name = normalize_identifier(&item.name.spelling);
         members.push(enums::EnumMember {
             name: name.clone(),

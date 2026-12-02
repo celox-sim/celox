@@ -1914,18 +1914,7 @@ pub(super) fn enum_member_constants_from_items(
             }
             BodyItemKind::Data(id) => match native.data_declaration(id) {
                 DataDeclaration::Variables(declaration)
-                | DataDeclaration::Constructed(declaration) => {
-                    // Ranged enumerators still use the existing declaration-only
-                    // path. This collector cannot expand their generated names;
-                    // do not reject previously accepted unused declarations.
-                    if let DataTypeKind::Enum { items, .. } =
-                        &native.data_type(declaration.data_type).kind
-                        && items.iter().any(|item| !item.dimensions.is_empty())
-                    {
-                        return None;
-                    }
-                    (declaration.data_type, None)
-                }
+                | DataDeclaration::Constructed(declaration) => (declaration.data_type, None),
                 DataDeclaration::Unconverted(_) => return None,
             },
             _ => return None,
@@ -2073,6 +2062,9 @@ pub(super) fn enum_members_of(
     let mut previous_literal: Option<typecheck::IntegralLiteral> = None;
     for new in items {
         let name = instances::normalize_identifier(&new.name.spelling);
+        if constants.types.contains_key(&name) {
+            return types::invalid_enumeration(format!("duplicate enumeration member `{name}`"));
+        }
         if !new.dimensions.is_empty() {
             return Err(unsupported(format!("ranged enum member `{name}`")));
         }
@@ -2175,8 +2167,7 @@ pub(super) fn enum_members_of(
             constants.exprs.insert(name, Expr::Literal(literal));
             continue;
         }
-        let value_type = infer_const_expr_type(&value, &parameter_types_from_const_env(eval_env))
-            .ok_or_else(|| {
+        let value_type = infer_const_expr_type_in(&value, eval_env).ok_or_else(|| {
             AnalyzerError::Unsupported(format!("enum member `{name}` value type"))
         })?;
         let number = number.ok_or_else(|| {
@@ -3068,16 +3059,10 @@ pub(super) fn enum_constant_type(
     env: &ConstEnv,
     aliases: &TypeAliases,
 ) -> Converted<Option<semantic_types::ConstantType>> {
-    let celox_sv_syntax::DataTypeKind::Enum { base, items } =
-        &tree.declarations().data_type(id).kind
+    let celox_sv_syntax::DataTypeKind::Enum { base, .. } = &tree.declarations().data_type(id).kind
     else {
         return Ok(None);
     };
-    // Ranged enumerators require generated names; do not invent a binding
-    // for their unexpanded source identifier in this scalar-only collector.
-    if items.iter().any(|item| !item.dimensions.is_empty()) {
-        return Ok(None);
-    }
     let base = match base {
         Some(id) => type_binding::enum_constant_base(*id, tree, session, env, aliases)?,
         None => type_binding::builtin_type("int", None),

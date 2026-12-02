@@ -162,11 +162,16 @@ pub fn is_source_rejection(code: Option<i32>, log: &str, sources: &[PathBuf]) ->
                     // nonequivalent element types or different sizes.
                     | "Element types are not compatible in array assignment."
                     | "Unpacked dimensions are not compatible in array assignment."
+                    // IEEE 1800-2023 6.19.2: bounds in enum name declarations.
+                    | "Zero count used in enum name sequence."
+                    | "Negative value used in enum name sequence."
+                    | "Undefined value used in enum name sequence."
                     // IEEE 1800-2023 24.3: what a program shall not contain.
                     | "Always statements are not allowed in program blocks."
                     | "Module instantiations are not allowed in program blocks."
             ) || (error.starts_with("A reference to a net or variable (`")
                 && error.ends_with("') is not allowed in a constant expression."))
+                || (error.starts_with("Duplicate enumeration name '") && error.ends_with("'."))
                 || (error.starts_with("Array ") && error.ends_with(" needs an array index here."))
                 // IEEE 1800-2023 5.6.1, 23.9: a duplicate name in one scope.
                 || (error.starts_with('\'')

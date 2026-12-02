@@ -974,3 +974,82 @@ endmodule"#)
   "#)
   (top Top) (run_until 0)
   (assert_eq hits 255) (assert_eq sum 525) (assert_eq product 2375) (assert_eq narrow 15))
+
+(case ranged_enum_methods_and_constants
+  (source "ranged_enum.sv" #"
+    package defs;
+      typedef enum logic [5:0] { Idle, Send[2] = 6'd9, Ack[4:2], Tail = Ack2 + 2 } state_t;
+    endpackage
+    module Top(output bit named, ordered, typed);
+      import defs::*;
+      state_t sending, final_ack;
+      enum int { Phase[2:3] = 20, Phase[1:0] = 30 } phase, previous;
+      initial begin
+        sending = Send1;
+        final_ack = Ack2;
+        phase = Phase2;
+        previous = phase.prev();
+        named = sending.name() == "Send1" && final_ack.name() == "Ack2"
+          && previous.name() == "Phase0";
+        ordered = sending.next() == Ack4 && final_ack.next() == Tail
+          && phase.next(2) == Phase1 && phase.num() == 4;
+        typed = sending.first() == Idle && final_ack.last() == Tail
+          && $bits(Ack3) == 6 && Tail == 15;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq named 1) (assert_eq ordered 1) (assert_eq typed 1))
+
+(case ranged_enum_large_suffix
+  (source "large_suffix.sv" #"
+    module Top(output bit named, output int last);
+      typedef enum { V[128'h10000000000000000:128'h10000000000000001] = 4,
+                     W[160'h100000000000000000000000000000000:160'h100000000000000000000000000000000],
+                     S[1'hx1] } e_t;
+      e_t e, successor;
+      initial begin
+        e = V18446744073709551616;
+        successor = e.next();
+        named = successor.name() == "V18446744073709551617"
+          && W340282366920938463463374607431768211456 == 6;
+        last = S0;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq named 1) (assert_eq last 7))
+
+(case ranged_enum_reject_zero_count
+  (source "zero.sv" "module Top; enum {Unused[0]} unused; endmodule")
+  (top Top) (expect reject))
+
+(case ranged_enum_reject_unknown_bound
+  (source "unknown.sv" "module Top; enum {Unused[2'b1x:3]} unused; endmodule")
+  (top Top) (expect reject))
+
+(case ranged_enum_reject_negative_bound
+  (source "negative.sv" "module Top; enum {Unused[4'shf:0]} unused; endmodule")
+  (top Top) (expect reject))
+
+(case ranged_enum_reject_duplicate_generated_name
+  (source "duplicate.sv" "module Top; enum {N[3], N2=7} unused; endmodule")
+  (top Top) (expect reject))
+
+(case ranged_enum_scalar_sequence
+  (source "sequence.sv" #"
+    module Top(output bit values_ok, iteration_ok);
+      typedef enum { Idle, Move[3] = 4, Back[5:3], Last } state_t;
+      state_t value, next_value;
+      initial begin
+        value = Move2;
+        next_value = value.next();
+        values_ok = Move0 == 4 && Back3 == 9 && Last == 10;
+        iteration_ok = next_value.name() == "Back5" && value.first() == Idle
+          && value.last() == Last && value.num() == 8;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq values_ok 1) (assert_eq iteration_ok 1))
+
+(case ranged_enum_reject_sibling_generated_name
+  (source "sibling.sv" "module Top; typedef enum {N[2]} one; enum {N1=4} two; endmodule")
+  (top Top) (expect reject))

@@ -11,6 +11,7 @@ description = "Source-aware SystemVerilog lexical analysis and preprocessing for
 
 [dependencies]
 fxhash.workspace = true
+num-bigint.workspace = true
 
 [lints]
 workspace = true

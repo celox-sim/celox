@@ -190,6 +190,39 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         );
                     }
                 }
+                "unexpected_accept"
+                    if tool == "verilator"
+                        && matches!(
+                            name,
+                            "types::ranged_enum_reject_negative_bound"
+                                | "types::ranged_enum_reject_zero_count"
+                        ) =>
+                {
+                    assert_eq!(row["phase"], "execute", "{name}");
+                    assert_eq!(
+                        row["detail"],
+                        format!("invalid design was accepted: {name}")
+                    );
+                    assert_eq!(
+                        case.expectation,
+                        celox_test_suite::Expectation::CompilationError
+                    );
+                }
+                "compile_error"
+                    if tool == "verilator" && name == "types::ranged_enum_reject_unknown_bound" =>
+                {
+                    assert_eq!(row["phase"], "compile", "{name}");
+                    assert!(
+                        row["detail"]
+                            .as_str()
+                            .unwrap()
+                            .contains("toUInt with 4-state 2'b1x")
+                    );
+                    assert_eq!(
+                        case.expectation,
+                        celox_test_suite::Expectation::CompilationError
+                    );
+                }
                 // xezim_retained_failures_match_their_review accounts for
                 // each one.
                 "mismatch" | "compile_error" | "runtime_error" | "unexpected_accept"
@@ -198,6 +231,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                     assert!(!row["detail"].as_str().unwrap().is_empty(), "{name}");
                     assert!(row.get("known_issue").is_none(), "{name}");
                     let (phase, expectation) = match status {
+                        "compile_error"
+                            if matches!(
+                                name,
+                                "types::ranged_enum_reject_unknown_bound"
+                                    | "types::ranged_enum_reject_zero_count"
+                            ) =>
+                        {
+                            assert!(
+                                row["detail"]
+                                    .as_str()
+                                    .unwrap()
+                                    .contains("error: enum name sequence 'Unused'")
+                            );
+                            ("compile", celox_test_suite::Expectation::CompilationError)
+                        }
                         "compile_error" => ("compile", celox_test_suite::Expectation::Simulation),
                         "unexpected_accept" => {
                             ("execute", celox_test_suite::Expectation::CompilationError)
@@ -1180,6 +1228,16 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "mismatch",
                             "execute",
                             "assert_eq low_passed: expected 0x1, got 0x2",
+                        ),
+                        ("icarus", "types::ranged_enum_large_suffix") => (
+                            "compile_error",
+                            "compile",
+                            "Unable to bind wire/reg/memory `V18446744073709551616'",
+                        ),
+                        ("verilator", "types::ranged_enum_large_suffix") => (
+                            "compile_error",
+                            "compile",
+                            "Too many digits for 1 bit number",
                         ),
                         ("verilator", "types::type_operator") => (
                             "mismatch",

@@ -123,6 +123,83 @@
     },
     {
       "category": "Types",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 3 descriptions, 0 errors, 0 warnings\nSimulation error: Undeclared identifier 'V18446744073709551616' at <case>/source_0.sv:8:13\n",
+      "expectation": "Simulation",
+      "name": "types::ranged_enum_large_suffix",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "invalid design was accepted: types::ranged_enum_reject_duplicate_generated_name",
+      "expectation": "CompilationError",
+      "name": "types::ranged_enum_reject_duplicate_generated_name",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "invalid design was accepted: types::ranged_enum_reject_negative_bound",
+      "expectation": "CompilationError",
+      "name": "types::ranged_enum_reject_negative_bound",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "invalid design was accepted: types::ranged_enum_reject_sibling_generated_name",
+      "expectation": "CompilationError",
+      "name": "types::ranged_enum_reject_sibling_generated_name",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 1 file(s): 1 descriptions, 0 errors, 0 warnings\nerror: enum name sequence 'Unused' has an undefined (x/z) bound (LRM 1800-2017 §6.19)\n",
+      "expectation": "CompilationError",
+      "name": "types::ranged_enum_reject_unknown_bound",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 1 file(s): 1 descriptions, 0 errors, 0 warnings\nerror: enum name sequence 'Unused' has a negative or zero bound (LRM 1800-2017 §6.19)\n",
+      "expectation": "CompilationError",
+      "name": "types::ranged_enum_reject_zero_count",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 3 descriptions, 0 errors, 0 warnings\nSimulation error: Undeclared identifier 'Move2' at <case>/source_0.sv:6:17\n",
+      "expectation": "Simulation",
+      "name": "types::ranged_enum_scalar_sequence",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "invalid design was accepted: types::rejects_assignment_pattern_item_of_a_narrower_array_type",
       "expectation": "CompilationError",
       "name": "types::rejects_assignment_pattern_item_of_a_narrower_array_type",
