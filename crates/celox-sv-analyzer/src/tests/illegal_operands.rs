@@ -98,3 +98,60 @@ fn rejects_zero_replications_alone_in_a_concatenation() {
             .unwrap_or_else(|error| panic!("{body}: {error}"));
     }
 }
+
+#[test]
+fn array_queries_diagnose_dynamically_sized_array_type_identifiers() {
+    for (function, operand, declaration) in [
+        ("$left", "words", "typedef int words[];"),
+        ("$right", "(words)", "typedef byte words[$:5];"),
+        ("$low", "words", "typedef byte words[int];"),
+        ("$high", "P::queue_t", ""),
+        ("$increment", "words", "typedef P::queue_t words;"),
+        ("$size", "T", ""),
+        ("$dimensions", "P::queue_t", ""),
+        ("$size", "C::Q", "class C; typedef int Q[$]; endclass"),
+        (
+            "$dimensions",
+            "C#(byte)::Q",
+            "class C #(type E = int); typedef E Q[]; endclass",
+        ),
+        (
+            "$unpacked_dimensions",
+            "words",
+            "typedef logic [7:0] words[string];",
+        ),
+    ] {
+        let source = format!(
+            "package P; typedef int queue_t[$]; endpackage
+             module Top #(parameter type T = P::queue_t);
+               {declaration}
+               localparam int N = {function}({operand});
+             endmodule"
+        );
+        let error = analyze_source(&source, Path::new("array_query_types.sv")).unwrap_err();
+        assert!(
+            matches!(&error, AnalyzerError::InvalidSystemTfCall { name, detail }
+                if name == function && detail.contains("dynamically sized array type identifier")),
+            "{function}({operand}): {error}"
+        );
+    }
+}
+
+#[test]
+fn array_queries_distinguish_type_identifiers_from_variables() {
+    let source = r#"
+        package P; typedef int words[$]; words saved; endpackage
+        module Top;
+          import P::*;
+          words values;
+          typedef struct { string label; } row_t;
+          typedef row_t grid_t[2];
+          int n;
+          function int inner(bit [3:0] words);
+            return $size(words);
+          endfunction
+          initial n = inner(3) + $size(values) + $dimensions(P::saved) + $dimensions(grid_t);
+        endmodule
+    "#;
+    analyze_source(source, Path::new("array_query_variables.sv")).unwrap();
+}
