@@ -1,10 +1,10 @@
-//! Integral and real formatted input (IEEE 1800-2023 21.3.4.3).
+//! Integral, real, and string formatted input (IEEE 1800-2023 21.3.4.3).
 //!
-//! Supported conversions are `%d`, `%h`/`%x`, `%o`, `%b`, `%c`, and `%e`/`%f`/`%g`, with
-//! assignment suppression and maximum numeric field widths. `%c` reads one
+//! Supported conversions are `%d`, `%h`/`%x`, `%o`, `%b`, `%c`, `%s`, and `%e`/`%f`/`%g`, with
+//! assignment suppression and maximum field widths. `%c` reads one
 //! byte without skipping whitespace. Numeric assignments retain the low bits
 //! of the destination; radix X/Z digits retain their four-state representation.
-//! Real conversions accept real and shortreal destinations. String, raw binary,
+//! Real conversions accept real and shortreal destinations. Raw binary
 //! and time-format conversions are diagnosed rather than partially interpreted.
 use celox_design::FloatPrecision;
 use num_bigint::BigUint;
@@ -21,6 +21,14 @@ pub trait Input {
 pub struct Destination {
     pub width: usize,
     pub float_precision: Option<FloatPrecision>,
+}
+
+/// A formatted input assignment can store a packed or real value, or a string
+/// whose length is set by the input field.
+#[derive(Clone, Copy, Debug)]
+pub enum Target {
+    Numeric(Destination),
+    String,
 }
 
 pub struct SliceInput<'a> {
@@ -66,7 +74,7 @@ enum Directive {
     Space,
     Literal(u8),
     Percent,
-    Number {
+    Conversion {
         code: u8,
         width: Option<usize>,
         suppress: bool,
@@ -113,12 +121,11 @@ fn format_directives(format: &[u8]) -> Result<Vec<Directive>, String> {
             .to_ascii_lowercase();
         position += 1;
         match code {
-            b'd'|b'h'|b'x'|b'o'|b'b'|b'c'|b'e'|b'f'|b'g'=>{},
-            b's'=>return Err("scan string output conversion %s is unsupported; string variable mutation is unsupported".into()),
-            b't'=>return Err("scan %t requires unsupported $timeformat scaling".into()),
-            _=>return Err(format!("unsupported scan conversion %{}",code as char)),
+            b'd' | b'h' | b'x' | b'o' | b'b' | b'c' | b'e' | b'f' | b'g' | b's' => {}
+            b't' => return Err("scan %t requires unsupported $timeformat scaling".into()),
+            _ => return Err(format!("unsupported scan conversion %{}", code as char)),
         }
-        directives.push(Directive::Number {
+        directives.push(Directive::Conversion {
             code,
             width,
             suppress,
@@ -134,7 +141,7 @@ pub fn validate_format(format: &[u8], destinations: usize) -> Result<(), String>
         .filter(|directive| {
             matches!(
                 directive,
-                Directive::Number {
+                Directive::Conversion {
                     suppress: false,
                     ..
                 }
@@ -163,6 +170,49 @@ enum Field {
     Matched(Value),
     Mismatch,
     Eof,
+}
+/// Read a word, leaving its delimiter in the input. An integral receives
+/// its low bits; an assignment-suppressed field retains no bytes.
+fn word_field(
+    input: &mut impl Input,
+    width: Option<usize>,
+    packed_bits: Option<usize>,
+    nul_is_space: bool,
+) -> io::Result<Field> {
+    skip_space(input, nul_is_space)?;
+    let mut bytes = std::collections::VecDeque::new();
+    let capacity = packed_bits.map(|bits| bits.div_ceil(8));
+    let mut consumed = 0;
+    while consumed < width.unwrap_or(usize::MAX) {
+        let Some(byte) = input.read_byte().unwrap_or(None) else {
+            break;
+        };
+        if whitespace(byte, nul_is_space) {
+            input.unread_byte(byte)?;
+            break;
+        }
+        if capacity != Some(0) {
+            if capacity == Some(bytes.len()) {
+                bytes.pop_front();
+            }
+            bytes.push_back(byte);
+        }
+        consumed += 1;
+    }
+    if consumed == 0 {
+        return Ok(Field::Eof);
+    }
+    let mut value = BigUint::from_bytes_be(bytes.make_contiguous());
+    if let Some(bits) = packed_bits
+        && bits % 8 != 0
+        && bytes.len() == bits.div_ceil(8)
+    {
+        value &= (BigUint::from(1u8) << bits) - 1u8;
+    }
+    Ok(Field::Matched(Value {
+        value,
+        mask: BigUint::default(),
+    }))
 }
 fn field(
     input: &mut impl Input,
@@ -369,14 +419,16 @@ pub fn scan(
     widths: &[usize],
     nul_is_space: bool,
 ) -> Result<Outcome, String> {
-    let destinations = widths
+    let targets: Vec<_> = widths
         .iter()
-        .map(|&width| Destination {
-            width,
-            float_precision: None,
+        .map(|&width| {
+            Target::Numeric(Destination {
+                width,
+                float_precision: None,
+            })
         })
-        .collect::<Vec<_>>();
-    scan_typed(input, format, &destinations, nul_is_space)
+        .collect();
+    scan_targets(input, format, &targets, nul_is_space)
 }
 
 /// Scan typed fields. Suppressed conversions consume input without assigning
@@ -388,24 +440,42 @@ pub fn scan_typed(
     destinations: &[Destination],
     nul_is_space: bool,
 ) -> Result<Outcome, String> {
+    let targets: Vec<_> = destinations.iter().copied().map(Target::Numeric).collect();
+    scan_targets(input, format, &targets, nul_is_space)
+}
+
+/// Scan fields for numeric and string variables. A string field's bytes are
+/// returned in big-endian order in its value; SystemVerilog strings drop NUL.
+pub fn scan_targets(
+    input: &mut impl Input,
+    format: &[u8],
+    destinations: &[Target],
+    nul_is_space: bool,
+) -> Result<Outcome, String> {
     validate_format(format, destinations.len())?;
     let directives = format_directives(format)?;
     let mut assigned = 0;
     for directive in &directives {
-        if let Directive::Number {
+        if let Directive::Conversion {
             code,
             suppress: false,
             ..
         } = directive
         {
-            let real = matches!(code, b'e' | b'f' | b'g');
-            if real != destinations[assigned].float_precision.is_some() {
-                return Err(if real {
-                    "scan real conversion requires a real or shortreal destination"
-                } else {
-                    "scan integral conversion requires an integral destination"
+            match (code, destinations[assigned]) {
+                (b's', Target::String) => {}
+                (_, Target::String) => return Err("scan string destination requires %s".into()),
+                (code, Target::Numeric(destination)) => {
+                    let real = matches!(code, b'e' | b'f' | b'g');
+                    if real != destination.float_precision.is_some() {
+                        return Err(if real {
+                            "scan real conversion requires a real or shortreal destination"
+                        } else {
+                            "scan integral conversion requires an integral destination"
+                        }
+                        .into());
+                    }
                 }
-                .into());
             }
             assigned += 1;
         }
@@ -435,27 +505,35 @@ pub fn scan_typed(
                 Ok(None) => Ok(None),
                 Err(error) => Err(error),
             },
-            Directive::Number {
+            Directive::Conversion {
                 code,
                 width,
                 suppress,
             } => {
-                let result = if matches!(code, b'e' | b'f' | b'g') {
-                    let precision = if suppress {
-                        FloatPrecision::F64
-                    } else {
-                        destinations[target]
-                            .float_precision
-                            .expect("validated real destination")
-                    };
-                    real_field(input, width, precision, nul_is_space)
+                let destination = if suppress {
+                    None
                 } else {
-                    let bits = if suppress {
-                        1
-                    } else {
-                        destinations[target].width
-                    };
-                    field(input, code, width, bits, nul_is_space)
+                    Some(destinations[target])
+                };
+                let numeric = match destination {
+                    Some(Target::Numeric(d)) => Some(d),
+                    _ => None,
+                };
+                let bits = numeric.map(|d| d.width);
+                let result = match code {
+                    b's' => word_field(
+                        input,
+                        width,
+                        if suppress { Some(0) } else { bits },
+                        nul_is_space,
+                    ),
+                    b'e' | b'f' | b'g' => {
+                        let precision = numeric
+                            .and_then(|d| d.float_precision)
+                            .unwrap_or(FloatPrecision::F64);
+                        real_field(input, width, precision, nul_is_space)
+                    }
+                    _ => field(input, code, width, bits.unwrap_or(1), nul_is_space),
                 };
                 match result {
                     Ok(Field::Matched(value)) => {
@@ -535,7 +613,7 @@ mod tests {
     }
     #[test]
     fn format_validation_and_character_width() {
-        for format in [b"%s".as_slice(), b"%t", b"%0d", b"%q"] {
+        for format in [b"%t".as_slice(), b"%0d", b"%q"] {
             assert!(validate_format(format, 1).is_err());
         }
         let mut input = SliceInput::new(b"ab");
