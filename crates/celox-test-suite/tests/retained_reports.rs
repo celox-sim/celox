@@ -298,6 +298,24 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "the design did not finish after run_to_finish",
                         ),
+                        (
+                            "icarus",
+                            "checkers::compilation_unit_event_and_data"
+                            | "checkers::data_clock_and_disabled_implication",
+                        ) => ("compile_error", "compile", "source_0.sv:2: syntax error"),
+                        ("icarus", "checkers::module_scope_cover_instances") => {
+                            ("compile_error", "compile", "source_0.sv:3: syntax error")
+                        }
+                        ("verilator", "checkers::compilation_unit_event_and_data") => (
+                            "compile_error",
+                            "compile",
+                            "syntax error, unexpected posedge",
+                        ),
+                        ("verilator", "checkers::module_scope_cover_instances") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: 'checker' below unit-level",
+                        ),
                         ("icarus", "procedural::dpi_exports_leave_subroutines_unchanged") => {
                             ("compile_error", "compile", "source_0.sv:3: syntax error")
                         }
@@ -546,6 +564,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "semaphores::one_key_admits_one_process_at_a_time") => {
                             ("compile_error", "compile", "semaphore doesn't name a type")
                         }
+                        ("icarus", "checkers::grouped_clocks_and_type_operands") => {
+                            ("compile_error", "compile", "source_0.sv:1: syntax error")
+                        }
+                        ("verilator", "checkers::grouped_clocks_and_type_operands") => (
+                            "compile_error",
+                            "compile",
+                            "syntax error, unexpected negedge",
+                        ),
                         ("icarus", "events::wait_order_actions") => {
                             ("compile_error", "compile", "source_0.sv:3: syntax error")
                         }

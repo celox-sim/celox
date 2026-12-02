@@ -287,6 +287,10 @@ test("every retained baseline accepts only its existing failures", () => {
             ? [
                 "array_locators::array_locator_unique_class_handles",
                 "array_locators::ordering_methods_with_expressions",
+                "checkers::compilation_unit_event_and_data",
+                "checkers::data_clock_and_disabled_implication",
+                "checkers::grouped_clocks_and_type_operands",
+                "checkers::module_scope_cover_instances",
                 "class::body_parameters_are_local",
                 "class::casts_to_class_properties",
                 "class::constrained_enumerations_and_randc",
@@ -574,6 +578,9 @@ test("every retained baseline accepts only its existing failures", () => {
                 "virtual_interfaces::unit_import_package_variables",
               ]
             : [
+                "checkers::compilation_unit_event_and_data",
+                "checkers::grouped_clocks_and_type_operands",
+                "checkers::module_scope_cover_instances",
                 "class::constrained_enumerations_and_randc",
                 "class::constrained_randomize_rand_objects",
                 "class::failing_casts_evaluate_their_sources",

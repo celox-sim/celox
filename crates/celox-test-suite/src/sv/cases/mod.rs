@@ -12,6 +12,10 @@ pub(super) const GROUPS: &[Group] = &[
         text: include_str!("logic_gates.vtest"),
     },
     Group {
+        file: "src/sv/cases/checkers.vtest",
+        text: include_str!("checkers.vtest"),
+    },
+    Group {
         file: "src/sv/cases/concurrent_assertions.vtest",
         text: include_str!("concurrent_assertions.vtest"),
     },

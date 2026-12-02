@@ -841,6 +841,9 @@ ignore = ["sv"]
 [sv]
 backends = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm"]
 
+[sv.groups.checkers]
+add = ["native-image", "interpreter"]
+
 [sv.groups.events]
 add = ["native-image"]
 

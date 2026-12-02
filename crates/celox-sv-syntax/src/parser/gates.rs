@@ -207,8 +207,8 @@ mod tests {
         for declaration in [
             "property p; 1'b1 and 1'b1 or 1'b0; endproperty",
             "sequence s; 1'b1 and 1'b1 or 1'b0; endsequence",
-            "checker c(input a,b); property p; a and b or a; endproperty endchecker",
-            "checker c(input a,b); sequence s; a and b or a; endsequence endchecker",
+            "checker c(input logic a,b); property p; a and b or a; endproperty endchecker",
+            "checker c(input logic a,b); sequence s; a and b or a; endsequence endchecker",
         ] {
             let source = format!(
                 "{declaration} module Top(input a,b, output wire y); and (y,a,b); endmodule"

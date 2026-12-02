@@ -210,6 +210,7 @@ impl Parser<'_> {
                         .iter()
                         .for_each(|variable| insert(declared, &variable.name));
                 }
+                BodyItemKind::CheckerInstance { name, .. } => insert(declared, name),
                 BodyItemKind::Instance(id) => {
                     self.instantiations[id.0]
                         .instances

@@ -27,6 +27,14 @@
       "title": "A module-qualified input port reads X in a function whose formal hides the port name",
       "standard": "IEEE 1800-2023 23.6, 23.8, 13.4.1"
     },
+    "sv_checker_untyped_input": {
+      "title": "An explicit untyped checker input is rejected by the parser",
+      "standard": "IEEE 1800-2023 17.2"
+    },
+    "sv_checker_module_scope": {
+      "title": "An instance cannot resolve a checker declared in its own module",
+      "standard": "IEEE 1800-2023 17.2, 17.3"
+    },
     "E": {
       "title": "An input port's signedness is taken from the connected actual, not from the formal's declaration",
       "standard": "IEEE 1800-2023 23.2.2.1, 23.2.2.3, 23.3.3.2"
@@ -1352,6 +1360,30 @@
       "classification": "xezim_bug",
       "bug": "sv_qualified_module_port_in_function",
       "note": "In Child.capture(input int data), Child.data refers to the 8-bit module input. With connected inputs 3 and 8 and formal argument 2, the expected sums are 5 and 10. xezim 0.11.3 reads X for Child.data in both functions, yielding 28 for both observed outputs. The adjacent module-qualified writes and $bits queries return the expected values."
+    },
+    {
+      "suite": "sv",
+      "name": "checkers::grouped_clocks_and_type_operands",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_checker_untyped_input",
+      "note": "The input formal data is explicitly untyped. The checker_port_item grammar permits this form, but xezim rejects the untyped keyword before compiling the property."
+    },
+    {
+      "suite": "sv",
+      "name": "checkers::data_clock_and_disabled_implication",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_checker_untyped_input",
+      "note": "The first error rejects the explicit untyped formal clk. The checker_port_item grammar allows an untyped input (17.2), and the instance supplies a clock signal. Verilator 5.052 and 5.054 and all seven Celox backends run the guarded implication and perform the packed input conversion."
+    },
+    {
+      "suite": "sv",
+      "name": "checkers::module_scope_cover_instances",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_checker_module_scope",
+      "note": "The checker and both instances parse, then elaboration reports Module 'hit' instantiated but not found. A module can declare a checker and instantiate it at module scope (17.2, 17.3). The positive-edge and negative-edge instances each produce one cover action in Celox."
     },
     {
       "suite": "veryl",
