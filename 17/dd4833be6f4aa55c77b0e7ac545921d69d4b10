@@ -1,1 +1,6 @@
-Sync with the merged formatting and scan work and preserve both sets of reviewed external results.
+Revision history for #5126:
+
+rev 2 (content) 2026-12-02 15:38 UTC — Sync with the merged formatting and scan work and preserve both sets of reviewed external results.
+rev 1 (initial) 2026-12-02 15:38 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5126,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"50bc63ec763184dc45d583fcf1db33fd022dd33c","timestamp_iso":"2026-12-02T15:38:24Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"50bc63ec763184dc45d583fcf1db33fd022dd33c","new_sha":"17dd4833be6f4aa55c77b0e7ac545921d69d4b10","timestamp_iso":"2026-12-02T15:38:24Z","reason":"Sync with the merged formatting and scan work and preserve both sets of reviewed external results.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/50bc63ec763184dc45d583fcf1db33fd022dd33c...17dd4833be6f4aa55c77b0e7ac545921d69d4b10"}]} -->
