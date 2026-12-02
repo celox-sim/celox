@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:20:21: error: no match for ‘operator==’ (operand types are ‘std::__cxx11::basic_string<char>’ and ‘VlUnpacked<std::__cxx11::basic_string<char>, 2>’)",
+      "expectation": "Simulation",
+      "name": "string::fixed_string_array_inside",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:30:27: error: no match for ‘operator==’ (operand types are ‘std::__cxx11::basic_string<char>’ and ‘VlUnpacked<std::__cxx11::basic_string<char>, 2>’)",
+      "expectation": "Simulation",
+      "name": "string::fixed_string_subarray_inside",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "string::assignment_and_display",

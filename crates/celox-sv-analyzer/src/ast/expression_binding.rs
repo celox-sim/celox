@@ -65,6 +65,138 @@ pub(super) use strings::{
     range_bound as string_range_bound, string_value, to_string as string_operand, typed_string,
     unpacked_array,
 };
+/// A fixed array of packed elements stored in the module or procedural frame.
+/// The bounds' directions affect traversal order only, which 11.4.13 leaves open.
+pub(super) struct InsideArray {
+    count: usize,
+    element: ExprType,
+}
+
+impl InsideArray {
+    pub(super) fn of(
+        id: ExprId,
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        dims: &PackedDimensions,
+    ) -> Converted<Self> {
+        let unsupported_array = || unsupported("an unpacked array in the set of inside");
+        let native = tree.declarations();
+        // Fixed class properties are heap containers. Only a variable stored
+        // as packed elements (or a selection of that variable) can be sliced.
+        let mut base = ungroup(id, native);
+        while let ExprKind::Select { expression, .. } = native.expression(base).kind {
+            base = ungroup(expression, native);
+        }
+        let ExprKind::Name(name) = &native.expression(base).kind else {
+            return Err(unsupported_array());
+        };
+        if !dims
+            .get(&instances::normalize_identifier(&name.spelling))
+            .is_some_and(|shape| !shape.unpacked.is_empty())
+        {
+            return Err(unsupported_array());
+        }
+        let mut ty = expression_types::type_of(tree, session, id, native, dims)?;
+        let mut count = 1usize;
+        while let semantic_types::TyData::Array {
+            kind: semantic_types::ArrayKind::Fixed(range),
+            element,
+        } = session.types.data(ty)
+        {
+            let size = usize::try_from(range.size()).map_err(|_| unsupported_array())?;
+            count = count.checked_mul(size).ok_or_else(unsupported_array)?;
+            ty = *element;
+        }
+        let element = match session.types.data(ty) {
+            semantic_types::TyData::Packed(packed) => ExprType {
+                width: usize::try_from(packed.bits()).map_err(|_| unsupported_array())?,
+                signed: packed.signed,
+            },
+            semantic_types::TyData::String => ExprType {
+                width: classes::HANDLE_WIDTH,
+                signed: false,
+            },
+            _ => return Err(unsupported_array()),
+        };
+        // Each element becomes a comparison in the elaborated design.
+        if count > 65_536 {
+            return Err(unsupported(
+                "inside set expansion above 65536 array elements",
+            ));
+        }
+        if count.checked_mul(element.width).is_none() {
+            return Err(unsupported_array());
+        }
+        Ok(Self { count, element })
+    }
+
+    pub(super) fn elements(&self, array: Expr) -> Converted<impl Iterator<Item = Expr> + '_> {
+        // Reusing the expression below must not repeat an effectful call.
+        if inlining::effectful(&array) {
+            return Err(unsupported(
+                "an effectful array expression in the set of inside",
+            ));
+        }
+        Ok((0..self.count).map(move |index| {
+            let offset = index * self.element.width;
+            Expr::Select {
+                expr: Box::new(array.clone()),
+                msb: ConstExpr::Literal((offset + self.element.width - 1).to_string()),
+                lsb: ConstExpr::Literal(offset.to_string()),
+                signed: self.element.signed,
+            }
+        }))
+    }
+}
+
+/// An unpacked array of strings contributes string values to a membership
+/// comparison even when its other operands have integral types.
+pub(super) fn inside_string(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: ExprId,
+    native: &Declarations,
+    dimensions: &PackedDimensions,
+) -> bool {
+    inside_element_type(tree, session, id, native, dimensions)
+        .is_some_and(|ty| matches!(session.types.data(ty), semantic_types::TyData::String))
+}
+
+/// Packed width contributed by a scalar or fixed-array member to an inside set.
+pub(super) fn inside_packed_width(ty: &semantic_types::TyData) -> Option<usize> {
+    let semantic_types::TyData::Packed(packed) = ty else {
+        return None;
+    };
+    usize::try_from(packed.bits()).ok()
+}
+
+/// Size a fill before an inside set is lowered to individual comparisons.
+pub(super) fn size_inside_fill(operand: &mut Expr, width: usize) {
+    if let Expr::Literal(text) = operand
+        && let Some(filled) = casts::resize_unbased_fill_literal_for_cast(text, width, false)
+    {
+        *text = filled;
+    }
+}
+
+pub(super) fn inside_element_type(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: ExprId,
+    native: &Declarations,
+    dimensions: &PackedDimensions,
+) -> Option<semantic_types::TyId> {
+    let mut ty = expression_types::type_of(tree, session, id, native, dimensions).ok()?;
+    while let semantic_types::TyData::Array {
+        kind: semantic_types::ArrayKind::Fixed(_),
+        element,
+    } = session.types.data(ty)
+    {
+        ty = *element;
+    }
+    Some(ty)
+}
+
 fn disagreement() -> AnalyzerError {
     AnalyzerError::Parse("invalid native expression ownership".into())
 }

@@ -2,6 +2,39 @@
   "cases": [
     {
       "category": "Combinational",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:3:27: Expecting expression to be constant, but can't convert a CMETHODHARD 'inside' to constant.\n                               : ... note: In instance 'celox_suite_tb.dut.two'\n    3 |   localparam bit HIT = -2 inside {SET};\n      |                           ^~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:4:7: Expecting expression to be constant, but variable isn't const: 'HIT'\n                              : ... note: In instance 'celox_suite_tb.dut.two'\n    4 |   if (HIT) assign y = 1;\n      |       ^~~\n%Error: <case>/source_0.sv:4:7: Generate If condition must evaluate to constant\n                              : ... note: In instance 'celox_suite_tb.dut.two'\n    4 |   if (HIT) assign y = 1;\n      |       ^~~\n%Error: <case>/source_0.sv:5:17: Duplicate declaration of generate block: 'genblk1'\n                               : ... note: In instance 'celox_suite_tb.dut.two'\n    5 |   else assign y = 0;\n      |                 ^\n        <case>/source_0.sv:4:21: ... Location of original declaration\n    4 |   if (HIT) assign y = 1;\n      |                     ^\n%Error: Exiting due to 4 error(s)\n",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_array_inside_constant",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:1637:69: error: cannot convert ‘unsigned int’ to ‘const VlUnpacked<unsigned char, 2>&’\nVdut___024root__0.cpp:1641:57: error: cannot convert ‘VlUnpacked<VlUnpacked<unsigned char, 2>, 2>’ to ‘IData’ {aka ‘unsigned int’}",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_array_inside_membership",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:61:59: error: cannot convert ‘VlUnpacked<unsigned char, 2>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:119:59: error: cannot convert ‘VlUnpacked<unsigned char, 2>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:169:59: error: cannot convert ‘VlUnpacked<unsigned char, 2>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0__Slow.cpp:69:59: error: cannot convert ‘VlUnpacked<unsigned char, 2>’ to ‘IData’ {aka ‘unsigned int’}",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_subarray_inside_membership",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::always_star_and_edge_sensitive_always_match_the_systemverilog_keywords",
