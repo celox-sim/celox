@@ -802,7 +802,13 @@ fn finish(
             },
         )) {
             portable_detail.push('\n');
-            portable_detail.extend(portable(&log).chars().take(6000));
+            let log = portable(&log);
+            let excerpt = if status == "compile_error" {
+                compiler_excerpt(&log)
+            } else {
+                log.chars().take(6000).collect()
+            };
+            portable_detail.push_str(&excerpt);
         }
     }
     portable_detail = portable_detail.chars().take(8000).collect();
@@ -814,6 +820,30 @@ fn finish(
         row["known_issue"] = issue;
     }
     write_result(directory, row)
+}
+
+/// Verilator's C++ build can emit thousands of characters of make commands
+/// and include traces before the first diagnostic. Keep the compiler errors
+/// in the same form for verbose and quiet builds. The complete log stays in
+/// the case directory.
+fn compiler_excerpt(log: &str) -> String {
+    const LIMIT: usize = 6000;
+    let errors: Vec<_> = log
+        .lines()
+        .filter(|line| {
+            line.contains(": error: ")
+                || line.contains(": fatal error: ")
+                || line.contains("internal compiler error:")
+        })
+        .collect();
+    if errors
+        .iter()
+        .any(|line| line.starts_with("Vdut") && line.contains(".cpp:"))
+    {
+        errors.join("\n").chars().take(LIMIT).collect()
+    } else {
+        log.chars().take(LIMIT).collect()
+    }
 }
 
 /// `text` with the case directory `absolute` written as `<case>`. Verilator
@@ -1044,6 +1074,24 @@ mod incremental_tests {
             assert_eq!(portable_text(&log(path), path), expected);
         }
         assert_eq!(portable_text("  : kept", "/tmp/case"), "  : kept");
+    }
+
+    #[test]
+    fn generated_cpp_errors_are_identical_for_verbose_and_quiet_builds() {
+        let error = "Vdut___024root__0.cpp:14:19: error: missing field";
+        let other = "header.hpp:4:10: fatal error: missing file";
+        let expected = format!("{error}\n{other}");
+        for commands in [
+            "make -C obj".to_owned(),
+            "g++ -I/a/long/include ".repeat(400),
+        ] {
+            let log = format!("{commands}\n{error}\n   14 | field\n{other}\nmake: *** Error 1");
+            assert_eq!(compiler_excerpt(&log), expected);
+        }
+        let infrastructure = format!("{}\ntimeout during build", "command ".repeat(850));
+        assert_eq!(compiler_excerpt(&infrastructure), infrastructure[..6000]);
+        let hdl = "%Error: source.sv:1:2: Unknown identifier";
+        assert_eq!(compiler_excerpt(hdl), hdl);
     }
 
     fn case(text: &str, resolver: crate::StdResolver) -> &'static TestCase {
