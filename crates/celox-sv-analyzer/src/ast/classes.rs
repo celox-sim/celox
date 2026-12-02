@@ -134,10 +134,11 @@ impl Property {
     pub fn sequence(&self) -> bool {
         self.r#type.unpacked_ranges.is_empty()
             && self.r#type.container().is_some_and(|container| {
-                matches!(
-                    container.layout.kind,
-                    ContainerKind::Dynamic | ContainerKind::Queue { .. }
-                )
+                container.fixed.is_none()
+                    && matches!(
+                        container.layout.kind,
+                        ContainerKind::Dynamic | ContainerKind::Queue { .. }
+                    )
             })
     }
 
@@ -1651,7 +1652,8 @@ fn lay_out_shared_class(
             )?;
             // A fixed-size unpacked array is held in a container of its
             // elements (see `Property::storage`).
-            let storage = if ty.unpacked_ranges.is_empty() {
+            let stored = ty.container().filter(|storage| storage.fixed.is_some());
+            let storage = if ty.unpacked_ranges.is_empty() && stored.is_none() {
                 None
             } else {
                 if property.qualifiers.is_static {
@@ -1665,13 +1667,16 @@ fn lay_out_shared_class(
                     return Err(unsupported("randc fixed-size array class property"));
                 }
                 // Its element type keeps its meaning outside the class too.
-                Some(containers::fixed_storage(
-                    &procedural::scoped_type(ty.clone(), env),
-                    &session.types,
-                    tree,
-                    &context,
-                    "class property",
-                )?)
+                match stored {
+                    Some(storage) => Some(storage.clone()),
+                    None => Some(containers::fixed_storage(
+                        &procedural::scoped_type(ty.clone(), env),
+                        &session.types,
+                        tree,
+                        &context,
+                        "class property",
+                    )?),
+                }
             };
             if ty.container().is_some() && property.declaration.constant {
                 return Err(unsupported("const dynamic container class property"));

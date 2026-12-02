@@ -157,6 +157,25 @@ sv_backends! {
 }
 
 sv_backends! {
+    fn fixed_array_copy_applies_inner_queue_bounds(sim) {
+        @setup {
+            let source = r#"module Top(output int result, source_size);
+                int src[2][$], dst[2][$:1];
+                initial begin
+                    src[0].push_back(3); src[0].push_back(7); src[0].push_back(9);
+                    src[1].push_back(5);
+                    dst = src;
+                    result = 1000*dst[0].size() + 100*dst[0][0] + 10*dst[0][1] + dst[1][0];
+                    source_size = src[0].size();
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("bounded_queue_rows.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(2375u32));
+        assert_eq!(sim.get(sim.signal("source_size")), BigUint::from(3u8));
+    }
+
     fn fixed_record_module_storage_exists_before_declaration_initializers(sim) {
         @setup {
             let source = r#"module Top(output int observed);
@@ -847,17 +866,48 @@ fn casts_to_containers_assigned_to_fixed_size_arrays_are_unsupported() {
 }
 
 #[test]
-fn fixed_size_arrays_of_container_typedefs_are_unsupported() {
-    // A fixed-size array whose elements are queues, dynamic or associative
-    // arrays has no lowering yet; declared through a typedef it is rejected
-    // with that reason, as `int a [2][$]` is, rather than typed as an array
-    // of integers.
+fn mixed_array_queries_reject_nested_variable_dimensions_and_dynamic_type_identifiers() {
+    for (decl, query, detail) in [
+        ("int rows[3][][5];", "$size(rows,2)", "variable-sized"),
+        ("int rows[2][$];", "$left(rows,2)", "variable-sized"),
+        (
+            "typedef int queue_t[$]; typedef queue_t rows_t[2];",
+            "$dimensions(rows_t)",
+            "type identifier",
+        ),
+    ] {
+        let source =
+            format!("module Top(output int value); {decl} initial value={query}; endmodule");
+        let error = celox::Simulation::from_sv_sources(
+            vec![(source.as_str(), Path::new("mixed_dimensions.sv"))],
+            "Top",
+        )
+        .build()
+        .expect_err(query)
+        .to_string();
+        assert!(error.contains(detail), "{query}: {error}");
+    }
+}
+
+#[test]
+fn stored_fixed_arrays_of_queues_cannot_be_structure_members() {
+    let source = "typedef int queue_t[$]; typedef queue_t pair_t[2];
+        typedef struct { pair_t rows; } record_t; module Top; record_t r; endmodule";
+    let error = celox::Simulation::from_sv_sources(vec![(source, Path::new("member.sv"))], "Top")
+        .build()
+        .expect_err("the structure cannot allocate its fixed member")
+        .to_string();
+    assert!(
+        error.contains("queues") && error.contains("structure"),
+        "{error}"
+    );
+}
+
+#[test]
+fn fixed_size_arrays_of_associative_array_typedefs_are_unsupported() {
     for body in [
-        "typedef int queue_t [$]; queue_t f [2]; int x; initial x = $size(f);",
-        "typedef int dyn_t []; dyn_t f [2];",
         "typedef int map_t [int]; map_t f [2];",
-        "typedef int queue_t [$]; typedef queue_t pair_t [2]; pair_t f;",
-        "typedef int queue_t [$]; initial begin queue_t f [2]; end",
+        "typedef int map_t [string]; typedef map_t pair_t [2]; pair_t f;",
     ] {
         let source = format!("module Top; {body} endmodule");
         let Err(error) = celox::Simulation::from_sv_sources(

@@ -11,6 +11,10 @@
       "title": "The dimension count for a fixed array type omits its terminal string and selected strings report storage bounds",
       "standard": "IEEE 1800-2023 6.16, 20.7, 20.7.1"
     },
+    "sv_fixed_dimensions_after_dynamic_dimension": {
+      "title": "Array queries skip unpacked dimensions after a dynamic dimension",
+      "standard": "IEEE 1800-2023 7.4, 20.7, 20.7.1"
+    },
     "sv_fixed_record_string_copy": {
       "title": "String members lose their values when copying fixed arrays of unpacked structures",
       "standard": "IEEE 1800-2023 7.6, 13.5.1"
@@ -1354,6 +1358,10 @@
     "sv_coverpoint_with_filter_keeps_no_value": {
       "title": "A bin of the values of its coverpoint that a with expression keeps has no value: bins func[] = b with (myfunc(item)) is never covered, where it has a bin for each value of b for which the function returns true",
       "standard": "IEEE 1800-2023 19.5.1.1"
+    },
+    "sv_copy_fixed_array_of_queues": {
+      "title": "Whole copies of fixed arrays of queues lose their queue contents",
+      "standard": "IEEE 1800-2023 7.4, 7.6, 7.10"
     },
     "sv_set_expression_bins_have_no_value": {
       "title": "A bin whose values are the elements of an array has no value: with localparam int S [3] = '{1, 4, 6}, bins s[] = S is never covered, where it has the bins s[1], s[4] and s[6]",
@@ -2725,6 +2733,22 @@
       "classification": "xezim_bug",
       "bug": "E",
       "note": "The DUT formal(s) `input var logic signed [512-1:0] a` are signed, but the testbench connects unsigned `logic [N:0] i_*` actuals; xezim takes the port's signedness from the actual, so signed operations on the formal run unsigned (assert_eq o: expected 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff). Changing only those actuals to `logic signed` (all other files unchanged) makes the case pass under xezim, so the mismatch is bug E."
+    },
+    {
+      "suite": "sv",
+      "name": "mixed_array_dimensions::fixed_array_of_queues",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_copy_fixed_array_of_queues",
+      "note": "The two queues in the descending source contain {3,9} and {4}. xezim 0.11.3 reads them correctly before assignment but both a local fixed-array copy and the class property copy lose their elements. The shared case reads 0 from the property instead of 394."
+    },
+    {
+      "suite": "sv",
+      "name": "mixed_array_dimensions::fixed_dynamic_fixed_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_dimensions_after_dynamic_dimension",
+      "note": "For int rows[3][][5], dimension 3 has extent 5. xezim 0.11.3 returns 32. An isolated query also reports one unpacked dimension instead of three."
     },
     {
       "suite": "sv",
