@@ -2643,6 +2643,36 @@ fn reads_only(callee: &Callee) -> bool {
 }
 
 impl ConstExpr {
+    /// Whether the expression calls a user subroutine.
+    pub fn calls_subroutine(&self) -> bool {
+        match self {
+            ConstExpr::Literal(_) | ConstExpr::Ident(_) => false,
+            ConstExpr::Select { expr, bit } => expr.calls_subroutine() || bit.calls_subroutine(),
+            ConstExpr::SelectRange { expr, msb, lsb, .. } => {
+                expr.calls_subroutine() || msb.calls_subroutine() || lsb.calls_subroutine()
+            }
+            ConstExpr::Resize { expr, .. } | ConstExpr::Unary { expr, .. } => {
+                expr.calls_subroutine()
+            }
+            ConstExpr::Function { callee, args, .. } => {
+                matches!(callee, Callee::Subroutine(_))
+                    || args.iter().any(ConstExpr::calls_subroutine)
+            }
+            ConstExpr::Binary { left, right, .. } => {
+                left.calls_subroutine() || right.calls_subroutine()
+            }
+            ConstExpr::Mux {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                condition.calls_subroutine()
+                    || then_expr.calls_subroutine()
+                    || else_expr.calls_subroutine()
+            }
+        }
+    }
+
     /// The expression with each identifier `name` replaced by `f(name)`.
     pub(crate) fn map_idents(self, f: &mut impl FnMut(String) -> ConstExpr) -> ConstExpr {
         let mut boxed = |expr: Box<ConstExpr>| Box::new(expr.map_idents(&mut *f));

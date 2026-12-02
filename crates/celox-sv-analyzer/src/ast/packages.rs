@@ -972,6 +972,18 @@ impl Packages {
             declarations_only,
             ..Session::default()
         };
+        if !options.lower_all_constant_functions {
+            let mut names =
+                const_functions::constant_call_names(trees.iter().map(|(tree, _)| *tree));
+            if let Some(missed) = &options.constant_call_scan_miss {
+                names.remove(&**missed);
+            }
+            session.foreign.set_constant_calls(
+                names,
+                options.constant_call_check.clone(),
+                options.constant_call_scan_miss.is_some(),
+            );
+        }
         let mut packages =
             Self::analyze_packages(trees, timescales, needed.map(|(needed, _)| needed), session)?;
         // With the specializations the packages name (25.9).
