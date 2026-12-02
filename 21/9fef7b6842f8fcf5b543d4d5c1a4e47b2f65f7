@@ -1,0 +1,1 @@
+Check typed assignments of opaque arrays to selected packed destinations, and expand fixed chandle arrays in unpacked concatenations with one evaluation of each operand.
