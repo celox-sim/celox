@@ -661,6 +661,39 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "source_0.sv:26: sorry: Overriding the default variable lifetime is not yet supported.",
                         ),
+                        ("icarus", "string_format::format_to_dynamic_byte_arrays_and_queues") => (
+                            "runtime_error",
+                            "execute",
+                            "native testbench exited without reaching $finish",
+                        ),
+                        ("icarus", "string_format::format_to_byte_array_class_properties") => (
+                            "compile_error",
+                            "compile",
+                            "Queues inside classes are not yet supported",
+                        ),
+                        (
+                            "verilator",
+                            "string_format::format_to_dynamic_byte_arrays_and_queues",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "no matching function for call to ‘VL_SFORMAT_NX",
+                        ),
+                        ("verilator", "string_format::format_to_byte_array_class_properties") => (
+                            "compile_error",
+                            "compile",
+                            "no matching function for call to ‘VL_SFORMAT_NX",
+                        ),
+                        ("xezim", "string_format::format_to_dynamic_byte_arrays_and_queues") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq lengths: expected 0x17, got 0x18",
+                        ),
+                        ("xezim", "string_format::format_to_byte_array_class_properties") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq property_bytes: expected 0xff52, got 0x0",
+                        ),
                         ("icarus", "string_format::format_to_fixed_byte_arrays") => (
                             "compile_error",
                             "compile",

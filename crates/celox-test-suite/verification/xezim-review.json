@@ -1247,6 +1247,22 @@
   "cases": [
     {
       "suite": "sv",
+      "name": "string_format::format_to_dynamic_byte_arrays_and_queues",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_format_to_unpacked_byte_array",
+      "note": "Formatting two characters into a dynamic byte array and four into a three-element bounded byte queue gives 24 for 10*a.size()+q.size() in xezim 0.11.3. The expected sizes are 2 and 3."
+    },
+    {
+      "suite": "sv",
+      "name": "string_format::format_to_byte_array_class_properties",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_format_to_unpacked_byte_array",
+      "note": "Formatting the two bytes ff and 52 into a byte queue class property yields zero for the concatenation of its first two elements in xezim 0.11.3."
+    },
+    {
+      "suite": "sv",
       "name": "string_format::format_to_fixed_byte_arrays",
       "status": "mismatch",
       "classification": "xezim_bug",

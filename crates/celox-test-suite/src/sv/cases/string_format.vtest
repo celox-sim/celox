@@ -823,3 +823,54 @@ endmodule
   (assert_eq calls 1)
   (assert_eq row 0xff5200)
   (assert_eq neighbor 9))
+
+(case format_to_dynamic_byte_arrays_and_queues
+  (source "bytes.sv" #"
+module Top(output int lengths, payload, copied, empty);
+    typedef byte unsigned octet;
+    byte a[];
+    octet q[$:2];
+    byte saved[];
+    initial begin
+        a = new[6];
+        $sformat(a, "%0s", "AB");
+        saved = a;
+        $swrite(q, "WXYZ");
+        lengths = 10*a.size() + q.size();
+        payload = {a[0],a[1],q[0],q[2]};
+        $sformat(a, "");
+        $swrite(q, "");
+        empty = a.size() + q.size();
+        copied = {saved[0],saved[1]};
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq lengths 23)
+  (assert_eq payload 0x41425759)
+  (assert_eq copied 0x4142)
+  (assert_eq empty 0))
+
+(case format_to_byte_array_class_properties
+  (source "properties.sv" #"
+module Top(output int property_bytes, fixed_bytes);
+    typedef byte unsigned octet;
+    class Box;
+        byte bytes[$];
+        octet fixed_bytes[5:3];
+    endclass
+    Box b;
+    initial begin
+        b = new;
+        $sformat(b.bytes, "%0s", "\xffR");
+        property_bytes = {b.bytes[0],b.bytes[1]};
+        $sformat(b.fixed_bytes, "%0s", "ABCDEF");
+        fixed_bytes = {b.fixed_bytes[5], b.fixed_bytes[4], b.fixed_bytes[3]};
+        $sformat(b.fixed_bytes, "%0s", "Z");
+        fixed_bytes = fixed_bytes + {b.fixed_bytes[5], b.fixed_bytes[4], b.fixed_bytes[3]};
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq property_bytes 0xff52)
+  (assert_eq fixed_bytes 0x9b4243))

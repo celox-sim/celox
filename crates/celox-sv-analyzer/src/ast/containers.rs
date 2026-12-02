@@ -2448,6 +2448,16 @@ pub(super) fn element_index(
     session: &mut Session,
     dims: &PackedDimensions,
 ) -> Converted<Option<Expr>> {
+    Ok(element_slot(select, tree, session, dims)?.map(|(_, _, index)| index))
+}
+
+/// The container type, receiver and index for a selected whole element.
+pub(super) fn element_slot(
+    select: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Option<(Arc<ContainerType>, Expr, Expr)>> {
     let native = tree.declarations();
     let select = expression_binding::ungroup(select, native);
     let ExprKind::Select {
@@ -2469,7 +2479,7 @@ pub(super) fn element_index(
         session,
         dims,
     )?
-    .map(|(_, index)| index))
+    .map(|(container, index)| (target, container, index)))
 }
 
 /// The element of unpacked structure type that native expression `id`

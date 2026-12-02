@@ -204,13 +204,17 @@ impl BodyBuilder<'_, '_, '_> {
             native,
             &self.dims,
         )?;
-        if property
-            .as_ref()
-            .is_some_and(|(prop, _)| prop.storage.is_some())
+        let sequence =
+            containers::native_type(output, native, &self.tree, self.session, &self.dims)?;
+        if let Some(sequence) = &sequence
+            && (!matches!(
+                sequence.layout.kind,
+                system_functions::ContainerKind::Dynamic
+                    | system_functions::ContainerKind::Queue { .. }
+            ) || sequence.element.keyword.get() != Some("byte")
+                || sequence.layout.width != 8)
         {
-            return Err(unsupported(
-                "formatted output to a fixed array class property",
-            ));
+            return Err(unsupported("formatted output requires a sequence of bytes"));
         }
         let string = match &property {
             Some((property, _)) => {
@@ -227,15 +231,42 @@ impl BodyBuilder<'_, '_, '_> {
         // An integral output takes the string as a string literal assigned
         // to it (IEEE 1800-2023 21.3.3, 5.9): its characters right-justified,
         // the leftmost ones dropped when they do not fit, zeros on the left.
-        let (mut stmts, value) = if string {
-            (Vec::new(), value)
+        let (mut stmts, value) = if string || sequence.is_some() {
+            // Hold the converted value before evaluating the output's receiver or selects.
+            let (mut rendered, ty) = if let Some(sequence) = &sequence {
+                let mut ty = Type::new(TypeKind::Object);
+                ty.packed_ranges.push(PackedRange::new(
+                    ConstExpr::Literal((celox_design::HANDLE_WIDTH - 1).to_string()),
+                    ConstExpr::Literal("0".into()),
+                ));
+                ty.keep_container(Some(sequence.clone()));
+                (
+                    expression_binding::formatted_byte_sequence(value, sequence),
+                    ty,
+                )
+            } else {
+                (
+                    value,
+                    type_binding::builtin_type("string", None).expect("a builtin type"),
+                )
+            };
+            self.rename_expr(&mut rendered);
+            let (source, unique) = self.hidden(ty);
+            let save = Stmt::Assign {
+                lhs: LValue::Ident(unique),
+                rhs: rendered,
+                nonblocking: false,
+            };
+            (vec![save], Expr::Ident(source))
         } else {
             self.string_bits(output, value)?
         };
-        // A string property is stored as a handle; any other output is
+        // String and byte sequence properties are stored as handles. Other outputs are
         // written as an assignment writes its target, a place through its
         // object, after the value (4.9.3).
-        if string && let Some((property, receiver)) = property {
+        if (string || sequence.is_some())
+            && let Some((property, receiver)) = property
+        {
             let handle = expression_binding::object_receiver(
                 &self.tree,
                 self.session,
@@ -250,7 +281,23 @@ impl BodyBuilder<'_, '_, '_> {
             self.dims.effect_values.clone(),
             self.dims.last_indices.clone(),
         );
-        stmts.extend(self.target_write(output, value, false)?);
+        self.save_destination(output, false, &mut stmts)?;
+        if (string || sequence.is_some())
+            && let Some((target, container, index)) =
+                containers::element_slot(output, &self.tree, self.session, &self.dims)?
+        {
+            containers::check_written_storage(output, &self.tree, self.session, &self.dims)?;
+            let mut store = containers::call(
+                system_functions::ContainerOp::Set,
+                target.layout.clone(),
+                vec![container, index, value],
+            );
+            self.rename_expr(&mut store);
+            stmts.push(Stmt::Eval(store));
+        } else {
+            let (written, _) = self.native_lvalue(output, false)?;
+            stmts.extend(self.emit_assign(written, value, false)?);
+        }
         (self.dims.effect_values, self.dims.last_indices) = saved;
         Ok(stmts)
     }

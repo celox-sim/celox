@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:17:22: error: no matching function for call to ‘VL_SFORMAT_NX(int, VlQueue<unsigned char>&, const char [3], int)’\nVdut___024root__0.cpp:21:22: error: no matching function for call to ‘VL_SFORMAT_NX(int, VlQueue<unsigned char, 3>&, const char [5], int)’\nVdut___024root__0.cpp:32:22: error: no matching function for call to ‘VL_SFORMAT_NX(int, VlQueue<unsigned char>&, const char [1], int)’\nVdut___024root__0.cpp:34:22: error: no matching function for call to ‘VL_SFORMAT_NX(int, VlQueue<unsigned char, 3>&, const char [1], int)’",
+      "expectation": "Simulation",
+      "name": "string_format::format_to_dynamic_byte_arrays_and_queues",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut_Top__0.cpp:13:18: error: no matching function for call to ‘VL_SFORMAT_NX(int, VlQueue<unsigned char>&, const char [3], int)’\nVdut_Top__0.cpp:19:18: error: no matching function for call to ‘VL_SFORMAT_NX(int, VlUnpacked<unsigned char, 3>&, const char [7], int)’\nVdut_Top__0.cpp:27:18: error: no matching function for call to ‘VL_SFORMAT_NX(int, VlUnpacked<unsigned char, 3>&, const char [2], int)’",
+      "expectation": "Simulation",
+      "name": "string_format::format_to_byte_array_class_properties",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:25:22: error: no matching function for call to ‘VL_SFORMAT_NX(int, VlUnpacked<unsigned char, 4>&, const char [5], int, char, int, IData&)’\nVdut___024root__0.cpp:27:22: error: no matching function for call to ‘VL_SFORMAT_NX(int, VlUnpacked<unsigned char, 3>&, const char [5], int)’\nVdut___024root__0.cpp:38:22: error: no matching function for call to ‘VL_SFORMAT_NX(int, VlUnpacked<unsigned char, 4>&, const char [1], int)’\nVdut___024root__0.cpp:46:22: error: no matching function for call to ‘VL_SFORMAT_NX(int, VlUnpacked<unsigned char, 3>&, const char [3], int)’",
       "expectation": "Simulation",
       "name": "string_format::format_to_fixed_byte_arrays",
