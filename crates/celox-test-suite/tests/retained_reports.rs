@@ -966,6 +966,9 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "array_locators::ordering_methods_with_expressions") => {
                             ("compile_error", "compile", "syntax error")
                         }
+                        ("icarus", "types::enum_methods_on_packed_array_elements") => {
+                            ("compile_error", "compile", "has no method \"name(...)\"")
+                        }
                         ("icarus", "containers::foreach_enumeration_index_methods") => (
                             "compile_error",
                             "compile",
