@@ -64,11 +64,7 @@ pub(super) fn enter(
                     .into(),
             ));
         }
-        let value = if container.fixed.is_some() {
-            containers::fixed_assignment(id, tree, session, dimensions, container)?
-        } else {
-            containers::assignment(id, tree, session, dimensions, container)?
-        };
+        let value = containers::argument(id, tree, session, dimensions, container)?;
         values.push(value);
         return Ok(());
     }

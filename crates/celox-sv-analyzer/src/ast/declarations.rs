@@ -682,7 +682,12 @@ pub(super) fn signals_from_body_item(
         }
         if !signal.r#type.unpacked_ranges.is_empty() {
             let mut signal = signal;
-            signal.r#type = unpacked_structs::array_storage(signal.r#type)?;
+            let dims = PackedDimensions {
+                const_env: env.clone().into(),
+                ..Default::default()
+            };
+            signal.r#type =
+                unpacked_structs::array_storage(signal.r#type, tree, &session.types, &dims)?;
             signals.push(signal);
             continue;
         }

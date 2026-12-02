@@ -392,7 +392,7 @@ impl ScopeElaboration<'_> {
         // Static locals of the processes that keep their value are variables
         // of the module, initialized once with the declaration initializers.
         let statics: HashMap<String, Type> = body_state.statics.drain(..).collect();
-        let (mut kept, mut static_initializers) = lifetimes::keep_static_locals(
+        let (mut kept, mut local_initializers) = lifetimes::keep_static_locals(
             syntax_tree,
             session,
             &statics,
@@ -419,7 +419,15 @@ impl ScopeElaboration<'_> {
         }
         // Statics of subroutines are initialized first: a run-time
         // initializer of a process local may call the subroutine.
-        static_initializers.splice(0..0, body_state.static_initializers.drain(..));
+        let mut storage_defaults = Vec::new();
+        let mut static_initializers = Vec::new();
+        for init in body_state.static_initializers.drain(..) {
+            match init {
+                procedural::StaticInitializer::StorageDefault(stmt) => storage_defaults.push(stmt),
+                procedural::StaticInitializer::Declaration(stmt) => static_initializers.push(stmt),
+            }
+        }
+        static_initializers.append(&mut local_initializers);
         {
             let kept: HashSet<&str> = kept.iter().map(String::as_str).collect();
             self.locals
@@ -456,6 +464,24 @@ impl ScopeElaboration<'_> {
             self.signals
                 .push(Signal::new(name.clone(), statics[&name].clone()));
         }
+        let initializer = |body, creation_order, synthetic| InitialProcess {
+            creation_order,
+            site: None,
+            condition: None,
+            body,
+            kind: celox_design::ProcessKind::Initializer,
+            validation_body: Vec::new(),
+            synthetic,
+            repeats: false,
+            assertion_actions: false,
+            deadline: None,
+        };
+        if !storage_defaults.is_empty() {
+            // An initializer can call a function that accesses any static
+            // variable of the scope, including its own locals and result.
+            self.initial_processes
+                .insert(0, initializer(storage_defaults, 0, true));
+        }
         if !static_initializers.is_empty() {
             // Declaration initializers run before the other initial blocks.
             let first_block = self
@@ -474,18 +500,7 @@ impl ScopeElaboration<'_> {
                 .unwrap_or(0);
             self.initial_processes.insert(
                 first_block,
-                InitialProcess {
-                    creation_order,
-                    site: None,
-                    condition: None,
-                    body: static_initializers,
-                    kind: celox_design::ProcessKind::Initializer,
-                    validation_body: Vec::new(),
-                    synthetic: false,
-                    repeats: false,
-                    assertion_actions: false,
-                    deadline: None,
-                },
+                initializer(static_initializers, creation_order, false),
             );
         }
         Ok(inline_randomizations)

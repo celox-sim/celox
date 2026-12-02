@@ -1792,3 +1792,73 @@ endmodule
   (assert_eq map_bits 78)
   (assert_eq nested_bits 129)
   (assert_eq after_delete 27))
+
+(case fixed_string_record_array
+  (source "fixed_string_record_array.sv" #"
+module Top(output int copied, changed, bounds, whole_bits, elem_bits);
+  typedef struct { bit valid; string label; } entry_t;
+  typedef struct { entry_t item; string author; } row_t;
+  row_t rows[3:2], copy[0:1];
+  initial begin
+    rows[3].item.label = "abc";
+    rows[2].author = "xy";
+    copy = rows;
+    rows[3].item.label = "d";
+    copied = copy[0].item.label.len() * 10 + copy[1].author.len();
+    changed = rows[3].item.label.len();
+    bounds = 0;
+    foreach (rows[i]) bounds = bounds * 10 + i;
+    whole_bits = $bits(copy);
+    elem_bits = $bits(rows[2]);
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq copied 32) (assert_eq changed 1) (assert_eq bounds 32)
+  (assert_eq whole_bits 42) (assert_eq elem_bits 17))
+
+(case fixed_string_record_array_formals
+  (source "fixed_string_record_array_formals.sv" #"
+module Top(output int copied, via_ref, via_inout, automatic_output, static_output, result_len);
+  typedef struct { string label; } entry_t;
+  typedef entry_t grid_t[3:2];
+  grid_t source, result;
+  function automatic grid_t edit(input grid_t rows);
+    rows[2].label = "copy";
+    return rows;
+  endfunction
+  task automatic mutate(ref grid_t rows);
+    rows[2].label = "ref";
+  endtask
+  task automatic append(inout grid_t rows);
+    rows[2].label = {rows[2].label, "+"};
+  endtask
+  task automatic reset_row(output grid_t rows, input int i);
+    rows[i].label = "auto";
+  endtask
+  task static remember(output grid_t rows, input int i);
+    rows[i].label = "held";
+  endtask
+  function automatic grid_t named(input string value);
+    named[2].label = value;
+  endfunction
+  initial begin
+    source[2].label = "ab";
+    result = edit(source);
+    copied = result[2].label.len() * 10 + source[2].label.len();
+    mutate(source);
+    via_ref = source[2].label.len();
+    append(source);
+    via_inout = source[2].label.len();
+    reset_row(result, 2); reset_row(result, 3);
+    automatic_output = result[2].label.len() * 10 + result[3].label.len();
+    remember(result, 2); remember(result, 3);
+    static_output = result[2].label.len() * 10 + result[3].label.len();
+    result = named("value");
+    result_len = result[2].label.len();
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq copied 42) (assert_eq via_ref 3) (assert_eq via_inout 4)
+  (assert_eq automatic_output 4) (assert_eq static_output 44) (assert_eq result_len 5))

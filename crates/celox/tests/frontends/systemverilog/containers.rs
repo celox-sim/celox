@@ -156,6 +156,144 @@ sv_backends! {
     }
 }
 
+sv_backends! {
+    fn fixed_record_module_storage_exists_before_declaration_initializers(sim) {
+        @setup {
+            let source = r#"module Top(output int observed);
+                typedef struct { string label; } entry_t;
+                function automatic int seed();
+                    rows[0].label = "abc";
+                    return rows[0].label.len();
+                endfunction
+                int token = seed();
+                entry_t rows[2];
+                initial observed = 10*token + rows[0].label.len();
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_module_storage.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("observed")), BigUint::from(33u8));
+    }
+
+    fn fixed_record_initialized_static_local_has_early_storage(sim) {
+        @setup {
+            let source = r#"module Top(output int observed);
+                typedef struct { string label; } entry_t;
+                entry_t base[2];
+                function static int length(input bit write_it);
+                    static entry_t tmp[2] = base;
+                    if (write_it) tmp[0].label = "x";
+                    return tmp[0].label.len();
+                endfunction
+                int early = length(1);
+                initial observed = 10*early + length(0);
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("initialized_static_record.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("observed")), BigUint::from(10u8));
+    }
+
+    fn fixed_record_static_local_exists_before_declaration_initializers(sim) {
+        @setup {
+            let source = r#"module Top(output int first, retained);
+                typedef struct { string label; } entry_t;
+                typedef entry_t grid_t[2];
+                function static grid_t make(input int index, input string label);
+                    entry_t tmp[2];
+                    tmp[index].label = label;
+                    return tmp;
+                endfunction
+                grid_t rows = make(0, "abc");
+                initial begin
+                    grid_t later;
+                    later = make(1, "x");
+                    first = rows[0].label.len();
+                    retained = 10*later[0].label.len() + later[1].label.len();
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_static_local.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("first")), BigUint::from(3u8));
+        assert_eq!(sim.get(sim.signal("retained")), BigUint::from(31u8));
+    }
+
+    fn fixed_record_static_result_exists_before_declaration_initializers(sim) {
+        @setup {
+            let source = r#"module Top(output int first, retained);
+                typedef struct { string label; } entry_t;
+                typedef entry_t grid_t[2];
+                function static grid_t make(input int index, input string label);
+                    make[index].label = label;
+                endfunction
+                grid_t rows = make(0, "abc");
+                initial begin
+                    grid_t later;
+                    later = make(1, "x");
+                    first = rows[0].label.len();
+                    retained = 10*later[0].label.len() + later[1].label.len();
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_static_result.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("first")), BigUint::from(3u8));
+        assert_eq!(sim.get(sim.signal("retained")), BigUint::from(31u8));
+    }
+
+    fn fixed_record_input_copies_dynamic_and_queue_actuals(sim) {
+        @setup {
+            let source = r#"module Top(output int seen, unchanged);
+                typedef struct {string label;} entry_t;
+                entry_t rows[], queue[$], item;
+                task automatic consume(input entry_t data[4:3]);
+                    seen = seen*10 + data[4].label.len();
+                    data[4].label = "private";
+                endtask
+                initial begin
+                    rows=new[2]; rows[0].label="ab"; item.label="xyz"; queue={item,item};
+                    consume(rows); consume(queue);
+                    unchanged=rows[0].label.len()*10+queue[0].label.len();
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_input.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("seen")), BigUint::from(23u8));
+        assert_eq!(sim.get(sim.signal("unchanged")), BigUint::from(23u8));
+    }
+
+    fn fixed_record_input_checks_the_actual_length(sim) {
+        @setup {
+            let source = r#"module Top;
+                typedef struct {string label;} entry_t;
+                entry_t rows[];
+                task automatic consume(input entry_t data[2]); endtask
+                initial begin rows=new[1]; consume(rows); end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_input_length.sv"))], "Top");
+        let error = sim.run_until(0).unwrap_err().to_string();
+        assert!(error.contains("differ in size"), "{error}");
+    }
+
+    fn fixed_record_inout_rejects_a_dynamic_actual_of_another_size(sim) {
+        @setup {
+            let source = r#"module Top(output bit called);
+                typedef struct {string label;} entry_t;
+                entry_t rows[];
+                task automatic change(inout entry_t data[2]); called=1; data[0].label="updated"; endtask
+                initial begin rows=new[1]; change(rows); end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_inout.sv"))], "Top");
+        let error = sim.run_until(0).unwrap_err().to_string();
+        assert!(error.contains("differ in size"), "{error}");
+        assert_eq!(sim.get(sim.signal("called")), BigUint::from(0u8));
+    }
+}
+
 #[test]
 fn dollar_indices_reject_receivers_with_side_effects() {
     // `$` reads the queue's size through the receiver again; with a call in

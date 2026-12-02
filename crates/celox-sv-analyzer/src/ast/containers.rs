@@ -539,6 +539,14 @@ fn shape_holds_container(
     functions: &const_functions::ConstantFunctions,
     env: &ConstEnv,
 ) -> bool {
+    // A fixed array of records with managed members also occupies a
+    // container. Its declared type keeps the fixed dimension.
+    if shape
+        .container()
+        .is_some_and(|storage| storage.fixed.is_some())
+    {
+        return true;
+    }
     let metadata = shape.container().is_some();
     let Some(mut ty) = shape.type_id(table, functions, env) else {
         return metadata;
@@ -943,8 +951,46 @@ pub(super) fn dynamic_array_new(
     }
 }
 
+/// A fixed-size input formal receives a sequence by value. Check its
+/// current length before converting the captured handle (7.6, 13.5.1).
+pub(super) fn argument(
+    root: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+    target: &ContainerType,
+) -> Converted<Expr> {
+    let native = tree.declarations();
+    if let Some(size) = target.fixed_size()
+        && let Some(source) = native_type(root, native, tree, session, dims)?
+        && source.fixed.is_none()
+    {
+        check_fixed_compatible(root, tree, session, dims, target, "fixed-size array input")?;
+        let value = expression_binding::array_value(root, native, tree, session, dims)?;
+        return Ok(convert(
+            checked_fixed_value(value, &source.layout, size),
+            target,
+        ));
+    }
+    assignment(root, tree, session, dims, target)
+}
+
 /// Container assignment is value assignment, whereas object elements are handles.
 pub(super) fn assignment(
+    root: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+    target: &ContainerType,
+) -> Converted<Expr> {
+    if target.fixed.is_some() {
+        return fixed_assignment(root, tree, session, dims, target);
+    }
+    assignment_value(root, tree, session, dims, target)
+}
+
+/// Bind a sequence value before applying any fixed destination length check.
+pub(super) fn assignment_value(
     root: ExprId,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -1242,7 +1288,18 @@ pub(super) fn fixed_assignment(
             }
         },
     }
-    assignment(root, tree, session, dims, target)
+    assignment_value(root, tree, session, dims, target)
+}
+
+/// Keep the source handle after checking its length. The lowerer evaluates
+/// the source just once, including when it is a function or queue method.
+pub(super) fn checked_fixed_value(value: Expr, layout: &ContainerLayout, size: u64) -> Expr {
+    let count = u32::try_from(size).expect("validated fixed array length");
+    call(
+        ContainerOp::Fixed { count },
+        layout.clone(),
+        vec![value.clone(), value],
+    )
 }
 
 /// The container `target` holds of the elements of ordinary fixed-size
@@ -1434,7 +1491,11 @@ pub(super) fn check_written_actual(
     inout: bool,
 ) -> Converted<()> {
     let native = tree.declarations();
-    check_compatible(id, native, tree, session, dims, formal)?;
+    if formal.fixed.is_some() {
+        check_fixed_compatible(id, tree, session, dims, formal, "fixed-size array argument")?;
+    } else {
+        check_compatible(id, native, tree, session, dims, formal)?;
+    }
     let actual = native_type(id, native, tree, session, dims)?
         .ok_or_else(|| unsupported("output or inout container argument that is not a variable"))?;
     let bound = |kind| match kind {
