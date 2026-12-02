@@ -2140,6 +2140,19 @@ pub struct Statement {
     pub tokens: TokenRange,
 }
 
+impl Statement {
+    /// A prefix statement label and a name after `begin` or `fork` denote
+    /// the same block (IEEE 1800-2023 9.3.5).
+    pub fn block_name(&self) -> Option<&Name> {
+        match &self.kind {
+            StatementKind::Block { label, .. } | StatementKind::Parallel { label, .. } => {
+                label.as_ref().or(self.label.as_ref())
+            }
+            _ => None,
+        }
+    }
+}
+
 impl ExprKind {
     /// This node with each expression it holds directly mapped by `map`,
     /// in a fixed order. The types it holds are kept; see

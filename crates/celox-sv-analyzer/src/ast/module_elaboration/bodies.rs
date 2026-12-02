@@ -194,66 +194,65 @@ impl ScopeElaboration<'_> {
                         .map(|subroutine| &**subroutine),
                 ),
             );
-        if disables
-            .targets
-            .iter()
-            .any(|target| disables.ambiguous.contains(target) || !disables.blocks.contains(target))
-            || procedural::external_disables::calls_subroutine_that_needs_its_process(
-                &disables,
-                &needs_their_process,
-            )
-            || procedural::external_disables::pending_children_may_precede(
-                &disables,
-                self.comb_processes
-                    .iter()
-                    .map(|process| process.body.as_slice())
-                    .chain(
-                        self.ff_processes
-                            .iter()
-                            .map(|process| process.body.as_slice()),
-                    )
-                    .chain(
-                        self.initial_processes
-                            .iter()
-                            .map(|process| process.body.as_slice()),
-                    ),
-                &spawns_detached,
-            )
-            || procedural::external_disables::own_process_may_be_named(
-                &disables,
-                self.comb_processes
-                    .iter()
-                    .map(|process| process.body.as_slice())
-                    .chain(
-                        self.ff_processes
-                            .iter()
-                            .map(|process| process.body.as_slice()),
-                    )
-                    .chain(
-                        self.initial_processes
-                            .iter()
-                            .map(|process| process.body.as_slice()),
-                    ),
-                &needs_their_process,
-            )
-            || procedural::external_disables::random_state_may_change(
-                &disables,
-                self.comb_processes
-                    .iter()
-                    .map(|process| process.body.as_slice())
-                    .chain(
-                        self.ff_processes
-                            .iter()
-                            .map(|process| process.body.as_slice()),
-                    )
-                    .chain(
-                        self.initial_processes
-                            .iter()
-                            .map(|process| process.body.as_slice()),
-                    ),
-                &randomizes,
-            )
-        {
+        if let Some(target) = disables.targets.iter().find(|target| {
+            disables.ambiguous.contains(*target) || !disables.blocks.contains(*target)
+        }) {
+            return Err(unsupported(format!(
+                "disable statement targeting `{target}` outside a supported named block"
+            )));
+        }
+        if procedural::external_disables::calls_subroutine_that_needs_its_process(
+            &disables,
+            &needs_their_process,
+        ) || procedural::external_disables::pending_children_may_precede(
+            &disables,
+            self.comb_processes
+                .iter()
+                .map(|process| process.body.as_slice())
+                .chain(
+                    self.ff_processes
+                        .iter()
+                        .map(|process| process.body.as_slice()),
+                )
+                .chain(
+                    self.initial_processes
+                        .iter()
+                        .map(|process| process.body.as_slice()),
+                ),
+            &spawns_detached,
+        ) || procedural::external_disables::own_process_may_be_named(
+            &disables,
+            self.comb_processes
+                .iter()
+                .map(|process| process.body.as_slice())
+                .chain(
+                    self.ff_processes
+                        .iter()
+                        .map(|process| process.body.as_slice()),
+                )
+                .chain(
+                    self.initial_processes
+                        .iter()
+                        .map(|process| process.body.as_slice()),
+                ),
+            &needs_their_process,
+        ) || procedural::external_disables::random_state_may_change(
+            &disables,
+            self.comb_processes
+                .iter()
+                .map(|process| process.body.as_slice())
+                .chain(
+                    self.ff_processes
+                        .iter()
+                        .map(|process| process.body.as_slice()),
+                )
+                .chain(
+                    self.initial_processes
+                        .iter()
+                        .map(|process| process.body.as_slice()),
+                ),
+            &randomizes,
+        ) {
             return Err(unsupported("disable statement"));
         }
         let mut blocks: Vec<_> = disables.blocks.into_iter().collect();

@@ -104,6 +104,28 @@
     },
     {
       "category": "ControlFlow",
+      "detail": "procedural::disable_block_after_wait_fork at 2104:27: assert_eq passed: expected 0x0, got 0x1",
+      "expectation": "Simulation",
+      "name": "procedural::disable_block_after_wait_fork",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "Icarus build exit status: 25; see <case>/build.log\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:7: error: Malformed statement\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Malformed statement\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:12: error: Malformed statement\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:18: Syntax in assignment statement l-value.\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:19: Syntax in assignment statement l-value.\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:20: error: Malformed statement\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:24: error: Invalid module item.\n<case>/source_0.sv:25: syntax error\n<case>/source_0.sv:26: error: Invalid module item.\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Invalid module instantiation\n<case>/testbench.sv:11: error: Invalid module item.\n<case>/testbench.sv:12: error: Repeat timeunit found and the initial timeunit for this scope is missing.\n<case>/testbench.sv:13: error: Repeat timeprecision found and the initial timeprecision for this scope is missing.\n",
+      "expectation": "Simulation",
+      "name": "procedural::disable_prefix_named_block",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:3: syntax error\nI give up.\n",
       "expectation": "Simulation",
       "name": "procedural::dpi_exports_leave_subroutines_unchanged",

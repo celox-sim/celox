@@ -287,6 +287,14 @@
       "title": "A signed member of an unsigned packed struct (`logic signed [3:0] f`) is read as unsigned (zero-extended)",
       "standard": "IEEE 1800-2023 7.2, 7.2.1, 11.8.1"
     },
+    "sv_disable_module_qualified_block": {
+      "title": "Module-qualified disable does not resume the enclosing process of a suspended block",
+      "standard": "IEEE 1800-2023 9.6.2, 23.8"
+    },
+    "sv_disable_function_prefix_block": {
+      "title": "A function does not continue after disabling its prefix-named block",
+      "standard": "IEEE 1800-2023 9.6.2, 13.4"
+    },
     "sv_rest-X32": {
       "title": "In a non-top module, a packed-struct localparam initialized with an assignment pattern (`'{hi:9, lo:6}`, `'{9,6}`, `T'{...}`) is 0 and its members x",
       "standard": "IEEE 1800-2023 10.9.2, 6.20.2, 7.2"
@@ -3212,6 +3220,22 @@
       "classification": "xezim_bug",
       "bug": "sv_rest-X31",
       "note": "`assign signed_member = u.high` where u.high is `logic signed [3:0]` in an unsigned packed struct; the 16-bit output gets 0x0008 instead of 0xfff8 for raw=0x80. The signed whole-struct (struct packed signed) cases pass."
+    },
+    {
+      "suite": "sv",
+      "name": "procedural::disable_module_qualified_suspended_block",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_disable_module_qualified_block",
+      "note": "The first instance has entered its named block. Disabling Worker.job on the first instance must resume its initial process after the block. Its continued output remains zero after the edge."
+    },
+    {
+      "suite": "sv",
+      "name": "procedural::disable_prefix_named_block",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_disable_function_prefix_block",
+      "note": "The disable in choose(2) exits calc, so execution reaches return 19. The separate choose(7) returns 7. xezim produces 7 for their sum instead of 26."
     },
     {
       "suite": "sv",

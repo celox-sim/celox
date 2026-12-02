@@ -89,3 +89,11 @@ fn accepts_end_labels_that_repeat_the_block_name() {
             .unwrap_or_else(|error| panic!("{code}: {error}"));
     }
 }
+
+#[test]
+fn rejects_names_on_both_sides_of_begin_or_fork() {
+    for block in ["a: begin : b end", "a: begin : a end", "a: fork : b join"] {
+        let source = format!("module top; initial {block} endmodule");
+        assert!(parse_error(&source).contains("both a statement label and a name"));
+    }
+}

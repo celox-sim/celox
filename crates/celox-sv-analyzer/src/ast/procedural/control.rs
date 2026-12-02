@@ -2,6 +2,21 @@
 use super::*;
 use celox_sv_syntax::{LoopSyntax, StatementId, StatementKind};
 
+/// A fork creates child processes, which disabling their enclosing
+/// block must also end (9.6.2). `wait fork` and `disable fork` only
+/// operate on the issuing process's existing children.
+fn contains_parallel(items: &[StatementId], native: &celox_sv_syntax::Declarations) -> bool {
+    let mut pending = items.to_vec();
+    while let Some(id) = pending.pop() {
+        let kind = &native.statement(id).kind;
+        if matches!(kind, StatementKind::Parallel { .. }) {
+            return true;
+        }
+        pending.extend(kind.children());
+    }
+    false
+}
+
 fn disagreement() -> AnalyzerError {
     AnalyzerError::Parse("native body control disagrees with validated source_tree coverage".into())
 }
@@ -429,16 +444,14 @@ impl BodyBuilder<'_, '_, '_> {
                     StatementKind::Declaration(declaration) => {
                         output.extend(self.block_item_declaration(declaration)?)
                     }
-                    StatementKind::Parallel {
-                        items, join, label, ..
-                    } => {
+                    StatementKind::Parallel { items, join, .. } => {
                         if join != "join_none"
                             || matches!(self.body, system_functions::Body::Always)
                         {
                             self.allow_timing("fork-join block")?;
                         }
                         self.push_scope();
-                        if let Some(label) = label {
+                        if let Some(label) = native.statement(id).block_name() {
                             jobs.push(self.enter_scope_name(label));
                         }
                         let join = match join.as_str() {
@@ -452,11 +465,12 @@ impl BodyBuilder<'_, '_, '_> {
                         // a process handle for each such branch.
                         let mut handles = Vec::new();
                         for item in items.iter() {
-                            let named = match &native.statement(*item).kind {
-                                StatementKind::Block {
-                                    label: Some(label), ..
-                                } => Some(instances::normalize_identifier(&label.spelling)),
-                                _ => None,
+                            let stmt = native.statement(*item);
+                            let named = if matches!(stmt.kind, StatementKind::Block { .. }) {
+                                stmt.block_name()
+                                    .map(|label| instances::normalize_identifier(&label.spelling))
+                            } else {
+                                None
                             };
                             handles.push(named.map(|label| {
                                 let handle =
@@ -480,7 +494,8 @@ impl BodyBuilder<'_, '_, '_> {
                             handles,
                         });
                     }
-                    StatementKind::Block { label, items, .. } => {
+                    StatementKind::Block { items, .. } => {
+                        let label = native.statement(id).block_name();
                         self.push_scope();
                         if let Some(label) = label {
                             jobs.push(self.enter_scope_name(label));
@@ -492,17 +507,7 @@ impl BodyBuilder<'_, '_, '_> {
                         // as before, and a `disable` naming them stays
                         // unsupported. A candidate no `disable` names
                         // flattens too (see `Job::BlockEnd`).
-                        let named = label.as_ref().filter(|_| {
-                            !native
-                                .tokens
-                                .get(
-                                    native.statement(id).tokens.start
-                                        ..native.statement(id).tokens.end,
-                                )
-                                .into_iter()
-                                .flatten()
-                                .any(|token| !token.is_trivia() && token.text == "fork")
-                        });
+                        let named = label.filter(|_| !contains_parallel(items, native));
                         if let Some(label) = named {
                             let block_id = self.block_id(native.statement(id).tokens.start);
                             self.named_blocks.push((

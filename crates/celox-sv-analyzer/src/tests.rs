@@ -9524,6 +9524,49 @@ fn only_disabled_named_blocks_stay_blocks() {
     ));
 }
 
+#[test]
+fn disable_reports_its_unsupported_or_invalid_target() {
+    for (target, diagnostic) in [
+        ("missing", "disable statement targeting `missing`"),
+        (
+            "group[0].child",
+            "hierarchical disable statement targeting `group[0].child`",
+        ),
+        (
+            "group.child",
+            "hierarchical disable statement targeting `group.child`",
+        ),
+        (
+            "group extra",
+            "expected a single target in disable statement",
+        ),
+    ] {
+        let code = format!("module Top; initial group: begin disable {target}; end endmodule");
+        let error = analyze_source(&code, Path::new("disable.sv")).unwrap_err();
+        assert!(error.to_string().contains(diagnostic), "{target}: {error}");
+    }
+}
+
+#[test]
+fn qualified_disable_requires_a_unique_visible_block_in_the_current_module() {
+    for declarations in [
+        "initial begin : parent begin : work #4; end end",
+        "initial begin int local_var; begin : work #4; end end",
+        "task automatic helper; begin : work #4; end endtask",
+        "initial begin : work #4; end initial begin : other begin : work #4; end end",
+        "initial begin : Top #2; end initial begin : work #4; end",
+    ] {
+        let code = format!("module Top; {declarations} initial #1 disable Top.work; endmodule");
+        let error = analyze_source(&code, Path::new("disable.sv")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("hierarchical disable statement targeting `Top.work`"),
+            "{declarations}: {error}"
+        );
+    }
+}
+
 /// A constant `$timeformat` units number is a time unit from 2 to -15, and
 /// its precision and minimum field width are not negative (IEEE 1800-2023
 /// 20.4.3).

@@ -134,6 +134,28 @@
     },
     {
       "category": "ControlFlow",
+      "detail": "procedural::disable_module_qualified_suspended_block at 2147:17: assert_eq c0: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "procedural::disable_module_qualified_suspended_block",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "procedural::disable_prefix_named_block at 2088:3: assert_eq result: expected 0x1a, got 0x7",
+      "expectation": "Simulation",
+      "name": "procedural::disable_prefix_named_block",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
       "detail": "",
       "expectation": "Simulation",
       "name": "procedural::ff_processes_write_bits_of_separate_array_elements",

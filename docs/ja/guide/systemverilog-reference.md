@@ -30,7 +30,7 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 
 - **検証・設計構造ブロック:** `checker`、`config`、ユーザー定義プリミティブ（UDP）、`specify` ブロック。clocking ブロックは一部に対応します。[clocking ブロック](#clocking-blocks)を参照してください。covergroup は一部に対応します。[カバーグループ](#covergroups)を参照してください。
 - **union と配列・コンテナの混在型:** `tagged` union、unpacked union、packed union の代入パターン、`chandle` の固定長 unpacked 配列（`chandle a[4]`、typedef 経由を含む）、動的コンテナの固定長 unpacked 配列（`int a[2][$]`、typedef 経由を含む）、多次元固定長 unpacked 配列を要素とする動的コンテナ（`int a[][2][3]`）。
-- **制御フロー:** `disable fork` 以外の `disable` 文。宣言初期化子、`final`、`always_comb`、`always_ff` 内の `fork`（これらの文脈にはスケジューラ用のプロセス基盤がありません）。
+- **制御フロー:** task や別インスタンス内のブロックを対象とする `disable` 文。宣言初期化子、`final`、`always_comb`、`always_ff` 内の `fork`（これらの文脈にはスケジューラ用のプロセス基盤がありません）。
 - **集合帰属:** 制約以外の `inside` 式・`case inside` 項目の集合に置いた unpacked 配列（`x inside {arr}`。`arr` の要素を表す、11.4.13）。配列の要素（`x inside {arr[0]}`）と、制約内の配列プロパティは対応しています。
 - **時刻・システムタスク:** `wait_order`、および未実装の IEEE 1800-2023 / Annex D システムタスク・関数。Celox は標準が定義する全タスク・関数名を認識しており、未対応のものは未使用パラメータや関数本体に書かれた場合も含め名前付きで報告します（例: `$q_initialize`）。
 
@@ -126,6 +126,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 | 構文 | 対応 | 未対応 |
 | --- | --- | --- |
+| **名前付きブロックの終了（9.3.4、9.3.5、9.6.2、23.8）** | `disable name` は外側の `begin : name … end` または `name: begin … end` を終了し、ブロック直後の文から実行を再開する。入れ子の条件分岐、case、ループ内でも使える。ブロック内の `wait fork`・`disable fork` にも対応する。一部の外部ブロックや兄弟 fork 分岐も単純名で終了できる。`disable ModuleName.block` は同じモジュール内で名前が一意のモジュールスコープの逐次ブロックを終了する。同じインスタンスの別の initial または通常の always プロセスからも終了できる。対象とモジュールの間にタイミング制御や宣言のない無名逐次ブロックがあってもよい | 並列ブロックを含む外側の逐次ブロックの終了。task、ブロック以外の文のラベル、その他の階層名を対象とする `disable`。モジュール名で修飾した generate・サブルーチン内のブロック、途中に名前付きスコープがあるブロック、名前が競合するブロック |
 | **一般的な `@(...)` イベント式** | 信号、`posedge`/`negedge`/`edge`、ビット/部分/動的選択、純粋関数呼び出しを含む一般式、`iff`（通常の `always`/プロセス内）、static な virtual interface | イベント式中の不純な関数呼び出し。static な task 引数の読み取り |
 | **`@(...)` 内のクラスプロパティ** | `@(posedge h.p)` のような素のプロパティ項目（定数および待ちプロセス自身が書く変数だけを読む `iff` を伴う場合を含む） | 式の一部や関数経由、またはプロパティが保持するコンテナ内のクラスプロパティ。待ちプロセス以外から書かれる変数を読むプロパティ項目の `iff`。プロパティ項目と同じイベントリスト内の一般式項目、または1ビット変数以外の `iff` |
 | **`wait (condition)`** | 一般式、static な virtual interface、およびクラスプロパティ（該当プロパティのストアで再評価。詳細は[イベント実行順序](#timing-semantics)を参照） | static な task 引数・`rand_mode()`・`constraint_mode()` を読む条件。task や副作用のある関数を呼ぶ、または時刻・乱数・mailbox・process を読むクラスプロパティ上の条件 |
