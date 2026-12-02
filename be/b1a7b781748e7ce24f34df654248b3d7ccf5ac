@@ -1,0 +1,1 @@
+Check the size of an inout actual at runtime when a fixed array of string records is copied into the formal.
