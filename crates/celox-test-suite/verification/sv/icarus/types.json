@@ -103,6 +103,17 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 139; see <case>/build.log\n<case>/source_0.sv:5: warning: Extra digits given for sized hex constant.\n<case>/source_0.sv:5: warning: Numeric constant truncated to 1 bits.\n<case>/source_0.sv:8: error: Unable to bind wire/reg/memory `V18446744073709551616' in `celox_suite_tb.dut'\nSegmentation fault (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "types::ranged_enum_large_suffix",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus 13.0 reports that an assignment pattern with unpacked array items assigned to a multidimensional unpacked array is not yet supported (\"Procedural assignment of array or array slice\"), so the run cannot count it as a language rejection. The design is invalid (IEEE 1800-2023 7.6, 10.8).",
       "expectation": "CompilationError",
       "known_issue": {

@@ -556,7 +556,7 @@ impl Parser<'_> {
                 jobs.push(Job::Type(TypeJob::EnumNext { state, item }));
             }
             TypeJob::EnumNext { mut state, item } => {
-                self.enum_members(item, &mut state.items);
+                self.enum_members(item, &mut state.items)?;
                 if self.eat("}") {
                     jobs.push(Job::Type(TypeJob::Finish {
                         start: state.start,
@@ -638,29 +638,52 @@ impl Parser<'_> {
     /// the named constants of the sequence (IEEE 1800-2023 6.19.2):
     /// `name[N]` declares `name0` to `nameN-1` and `name[N:M]` `nameN` to
     /// `nameM`, counting up or down. A value initializes the first of
-    /// them and the others follow it. A range that is not written in
-    /// integral numbers, or that has a negative or unknown one, stays
-    /// as it is and is rejected where the member is used.
-    fn enum_members(&self, item: EnumItem, items: &mut Vec<EnumItem>) {
-        // More constants than any enumeration base type is used for.
-        const LIMIT: u64 = 1 << 16;
+    /// them and the others follow it.
+    fn enum_members(&self, item: EnumItem, items: &mut Vec<EnumItem>) -> Result<()> {
+        use num_bigint::BigUint;
+        const LIMIT: u32 = 1 << 16;
         let Some(dimension) = item.dimensions.first() else {
             items.push(item);
-            return;
+            return Ok(());
         };
-        let numbers: Vec<Option<u64>> = self.tokens[dimension.tokens.start..dimension.tokens.end]
-            .iter()
-            .filter(|token| token.kind == TokenKind::Number)
-            .map(|token| super::numbers::integral_value(&token.text))
-            .collect();
-        let (first, last) = match numbers.as_slice() {
-            [Some(count)] if (1..=LIMIT).contains(count) => (0, count - 1),
-            [Some(first), Some(last)] if first.abs_diff(*last) < LIMIT => (*first, *last),
-            _ => {
-                items.push(item);
-                return;
+        let invalid = || {
+            self.error_at(dimension.tokens, format!(
+            "ranged enum member `{}` requires a positive count or nonnegative, known bounds",
+            item.name.spelling
+        ))
+        };
+        let number = |id: ExprId| {
+            let ExprKind::Literal(text) = &self.expressions[id.0].kind else {
+                return Err(invalid());
+            };
+            super::numbers::integral_value(text).ok_or_else(invalid)
+        };
+        let (first, last) = match dimension.kind {
+            DimensionKind::Index(id) => {
+                let count = number(id)?;
+                if count == BigUint::default() {
+                    return Err(invalid());
+                }
+                (BigUint::default(), count - 1u8)
             }
+            DimensionKind::Range { left, right } => (number(left)?, number(right)?),
+            _ => return Err(invalid()),
         };
+        let descending = first > last;
+        let distance = if descending {
+            &first - &last
+        } else {
+            &last - &first
+        };
+        if distance >= BigUint::from(LIMIT) {
+            return Err(self.unsupported_at(
+                dimension.tokens,
+                format!(
+                    "ranged enum member `{}` generates more than {LIMIT} enumerators",
+                    item.name.spelling
+                ),
+            ));
+        }
         let mut value = item.value;
         let mut index = first;
         loop {
@@ -675,8 +698,13 @@ impl Parser<'_> {
             if index == last {
                 break;
             }
-            index = if first < last { index + 1 } else { index - 1 };
+            if descending {
+                index -= 1u8;
+            } else {
+                index += 1u8;
+            }
         }
+        Ok(())
     }
 }
 
