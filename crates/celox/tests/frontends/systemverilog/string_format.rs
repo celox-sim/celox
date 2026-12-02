@@ -1,5 +1,23 @@
 use super::*;
 
+#[test]
+fn formatted_output_rejects_associative_and_nonbyte_sequences() {
+    for declaration in ["byte a[int]", "int a[]", "logic [7:0] a[$]"] {
+        let rtl =
+            format!(r#"module Top; {declaration}; initial $sformat(a, "%0s", "A"); endmodule"#);
+        let err = celox::Simulator::from_sv_sources(
+            vec![(&rtl, std::path::Path::new("output.sv"))],
+            "Top",
+        )
+        .build_interpreter()
+        .expect_err("an unpacked output must be a byte sequence");
+        assert!(
+            err.to_string().contains("sequence of bytes"),
+            "{declaration}: {err}"
+        );
+    }
+}
+
 sv_backends! {
     // A string literal operand leaves a conditional integral (5.9): `%p`
     // prints it unformatted, not in quotes.
@@ -510,6 +528,44 @@ sv_backends! {
             celox::RuntimeEvent::Display { message: b"package pkg::where".to_vec() },
         ]);
     }
+}
+
+// A formatting task assigns its result to the output after rendering its operands.
+#[test]
+fn formatting_operands_run_before_the_output_receiver_is_selected() {
+    let source = r#"module Top(output bit ok);
+    class Box; byte bytes[$]; string text; endclass
+    Box current, first, other, owners[2]; string words[$];
+    int index, calls, selectors;
+    function automatic int retarget();
+        calls++; current=other; index=1; return 7;
+    endfunction
+    function automatic int select_owner();
+        selectors++; return index;
+    endfunction
+    initial begin
+        first=new; other=new; owners[0]=first; owners[1]=other;
+        current=first;
+        $sformat(current.bytes,"%0d",retarget());
+        ok=first.bytes.size()==0 && other.bytes.size()==1 && other.bytes[0]=="7";
+        index=0;
+        $swrite(owners[select_owner()].bytes,"%0d",retarget()+1);
+        ok &= first.bytes.size()==0 && other.bytes[0]=="8" && selectors==1;
+        current=first;
+        $sformat(current.text,"%0d",retarget());
+        ok &= first.text=="" && other.text=="7";
+        words.push_back("keep"); words.push_back("replace"); index=0;
+        $sformat(words[select_owner()],"%0d",retarget()+2);
+        ok &= words[0]=="keep" && words[1]=="9" && calls==4 && selectors==2;
+    end
+endmodule
+"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("receiver.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
+    sim.run_until(0).unwrap();
+    assert_eq!(sim.get(sim.signal("ok")), 1u8.into());
 }
 
 /// A property's owner is captured before the operands of a container method
