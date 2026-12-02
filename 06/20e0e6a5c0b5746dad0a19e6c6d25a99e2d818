@@ -1,1 +1,6 @@
-CI exposed an obsolete rejection test for constant inside sets. Verify the correctly folded three-bit results in both state modes.
+Revision history for #5098:
+
+rev 2 (content) 2026-12-02 10:29 UTC — CI exposed an obsolete rejection test for constant inside sets. Verify the correctly folded three-bit results in both state modes.
+rev 1 (initial) 2026-12-02 10:29 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5098,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"23e26c8115efb2088f7279b1bc26145bfc70278c","timestamp_iso":"2026-12-02T10:29:06Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"23e26c8115efb2088f7279b1bc26145bfc70278c","new_sha":"0620e0e6a5c0b5746dad0a19e6c6d25a99e2d818","timestamp_iso":"2026-12-02T10:29:06Z","reason":"CI exposed an obsolete rejection test for constant inside sets. Verify the correctly folded three-bit results in both state modes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/23e26c8115efb2088f7279b1bc26145bfc70278c...0620e0e6a5c0b5746dad0a19e6c6d25a99e2d818"}]} -->
