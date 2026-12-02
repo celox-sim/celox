@@ -1293,13 +1293,36 @@ pub(super) fn fixed_assignment(
 
 /// Keep the source handle after checking its length. The lowerer evaluates
 /// the source just once, including when it is a function or queue method.
-pub(super) fn checked_fixed_value(value: Expr, layout: &ContainerLayout, size: u64) -> Expr {
+fn checked_fixed_value(value: Expr, layout: &ContainerLayout, size: u64) -> Expr {
     let count = u32::try_from(size).expect("validated fixed array length");
     call(
         ContainerOp::Fixed { count },
         layout.clone(),
         vec![value.clone(), value],
     )
+}
+
+/// Check the length of a captured source before a fixed-size assignment or
+/// inout copy-in (7.6). On a mismatch, raise the heap's array size error
+/// and run any caller-specific recovery, such as returning from the task.
+pub(super) fn guard_fixed_size(
+    source: Expr,
+    layout: &ContainerLayout,
+    size: u64,
+    matched: Vec<Stmt>,
+    mut mismatch: Vec<Stmt>,
+) -> Stmt {
+    let len = call(ContainerOp::Size, layout.clone(), vec![source.clone()]);
+    mismatch.insert(0, Stmt::Eval(checked_fixed_value(source, layout, size)));
+    Stmt::If {
+        condition: Expr::Binary {
+            left: Box::new(len),
+            op: BinaryOp::Eq,
+            right: Box::new(Expr::Literal(size.to_string())),
+        },
+        then_body: matched,
+        else_body: mismatch,
+    }
 }
 
 /// The container `target` holds of the elements of ordinary fixed-size
@@ -1603,11 +1626,10 @@ fn check_compatible(
     })
 }
 
-/// Check that value `id` of a fixed-size array may be assigned to, or
-/// compared with, the fixed-size array class property `target` holds: an
-/// array of as many elements of an equivalent type (IEEE 1800-2023 6.22.2,
-/// 7.6).
-fn check_fixed_compatible(
+/// Check the static assignment compatibility of the source with a stored
+/// fixed-size target (IEEE 1800-2023 6.22.2, 7.6). For a dynamic source,
+/// its length is checked when the assignment executes.
+pub(super) fn check_fixed_compatible(
     id: ExprId,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -1620,7 +1642,7 @@ fn check_fixed_compatible(
         .map_err(|_| unsupported(format!("{context} from a value of unknown type")))?;
     let ty = target.fixed_type().expect("a fixed-size array");
     let target = semantic_types::of_type(&mut session.types, &tree.functions, &ty, &dims.const_env)
-        .ok_or_else(|| unsupported("type of a fixed-size array class property"))?;
+        .ok_or_else(|| unsupported("type of a stored fixed-size array"))?;
     assignments::check_types(tree, session, dims, source, target, &|| context.into())
 }
 
