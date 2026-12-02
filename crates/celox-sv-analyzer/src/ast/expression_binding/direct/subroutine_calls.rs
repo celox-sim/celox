@@ -317,7 +317,11 @@ fn enter_system_call(
             if scope.is_none() {
                 dimensions::validate_data_operand(argument, function, tree, &context)?;
             }
-            jobs.push(Job::Finish(Finish::Bits, 1, Some(context.clone())));
+            jobs.push(Job::Finish(
+                Finish::Bits(argument),
+                1,
+                Some(context.clone()),
+            ));
             jobs.push(Job::Enter(argument, None, Some(context)));
             return Ok(None);
         }

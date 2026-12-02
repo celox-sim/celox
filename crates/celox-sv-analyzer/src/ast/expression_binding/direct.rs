@@ -661,7 +661,7 @@ enum Finish {
     /// A conditional; with the layout of the container that receives it
     /// when its condition may be ambiguous, see [`containers::conditional`].
     Mux(Option<crate::system_functions::ContainerLayout>),
-    Bits,
+    Bits(ExprId),
     Concat,
     Call {
         name: String,

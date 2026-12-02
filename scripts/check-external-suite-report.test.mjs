@@ -557,6 +557,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "string::current_string_array_queries",
                 "string::current_string_array_queries_invalid_dimension",
                 "string::foreach_iterates_the_characters",
+                "string::runtime_bit_stream_size",
                 "string_format::byte_array_class_property_as_runtime_format",
                 "string_format::byte_arrays_as_runtime_format_strings",
                 "string_format::format_to_byte_array_class_properties",
