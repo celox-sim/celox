@@ -255,6 +255,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                     assert_eq!(row["phase"], phase, "{name}");
                     assert_eq!(case.expectation, expectation, "{name}");
                 }
+                "unexpected_accept"
+                    if tool == "verilator"
+                        && name == "operators::parameter_reduction_rejects_real" =>
+                {
+                    assert_eq!(row["phase"], "execute", "{name}");
+                    assert_eq!(
+                        row["detail"],
+                        format!("invalid design was accepted: {name}")
+                    );
+                    assert_eq!(
+                        case.expectation,
+                        celox_test_suite::Expectation::CompilationError
+                    );
+                    assert!(row.get("known_issue").is_none());
+                }
                 "compile_error" | "mismatch" | "runtime_error" => {
                     let (expected_status, phase, diagnostic) = match (tool, name) {
                         (

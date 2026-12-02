@@ -471,7 +471,6 @@ const UNSUPPORTED_CONSTRUCT_ISSUES: &[(&str, u32)] = &[
     ("iff-qualified always_ff event", 452),
     ("nonblocking assignment inside always_comb", 453),
     ("genvar update operator", 455),
-    ("reduction operator in parameter expression", 456),
     ("gate primitive instantiation", 457),
     ("undriven net declaration", 460),
     ("non-integer module parameter override", 461),

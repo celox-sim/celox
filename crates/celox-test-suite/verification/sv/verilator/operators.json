@@ -152,6 +152,17 @@
     },
     {
       "category": "Operators",
+      "detail": "invalid design was accepted: operators::parameter_reduction_rejects_real",
+      "expectation": "CompilationError",
+      "name": "operators::parameter_reduction_rejects_real",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "",
       "expectation": "Simulation",
       "name": "operators::preserves_disjoint_slice_writes_in_merged_always_ff_processes",

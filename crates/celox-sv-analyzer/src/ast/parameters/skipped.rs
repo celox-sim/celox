@@ -1481,6 +1481,16 @@ pub(in crate::ast) fn needs_selected(
         }
         match &native.expression(id).kind {
             ExprKind::Cast { .. } => return true,
+            // A reduction uses its operand's self-determined width and all its
+            // four-state bits, even when the surrounding parameter is wider.
+            ExprKind::Unary { operator, .. }
+                if matches!(
+                    operator.as_str(),
+                    "&" | "|" | "^" | "~&" | "~|" | "~^" | "^~"
+                ) =>
+            {
+                return true;
+            }
             // The complement of a name has the width of what the name
             // denotes, which only the typed evaluation knows.
             ExprKind::Unary {
@@ -1534,14 +1544,6 @@ fn validate_operators(
             ExprKind::Concatenation(parts) | ExprKind::Replication { expressions: parts, .. } if parts.is_empty())
         {
             return Err(unsupported("empty parameter concatenation"));
-        }
-        if let ExprKind::Unary { operator, .. } = &native.expression(id).kind
-            && matches!(
-                operator.as_str(),
-                "&" | "|" | "^" | "~&" | "~|" | "~^" | "^~"
-            )
-        {
-            return Err(unsupported("reduction operator in parameter expression"));
         }
         jobs.extend(children(id, native));
     }

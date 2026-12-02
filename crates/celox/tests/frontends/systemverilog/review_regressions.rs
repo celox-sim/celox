@@ -5825,15 +5825,6 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
-            "reduction operator in parameter expression",
-            r#"
-            module Top #(parameter logic [3:0] P = 4'hf, parameter FLAG = &P)
-                       (output logic y);
-                assign y = FLAG;
-            endmodule
-        "#,
-        ),
-        (
             "gate primitive instantiation",
             r#"
             module Top(input logic a, b, output logic y); tran (y, a); endmodule

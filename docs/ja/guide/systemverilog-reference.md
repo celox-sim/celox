@@ -281,7 +281,6 @@ covergroup（19 節）は型です。モジュール、interface、program、パ
   - enum の packed 配列の要素に対する enum メソッド（`first`、`next` など）（[#2417](https://github.com/celox-sim/celox/issues/2417)）。
   - ベクタ範囲外に出る定数部分選択の読み取り、および配列要素や内側 packed 次元の宣言範囲を出る定数部分選択の書き込み（[#88](https://github.com/celox-sim/celox/issues/88)）。素の packed ベクタへの一部範囲外定数書き込み（例: `logic [7:0] q` への `q[9:6] = v` で範囲内の `q[7:6]` のみに書く）と全ての実行時選択は標準に従います。
   - packed 構造体のメンバである構造体の packed 配列における、要素メンバへの実行時部分選択および要素選択（`s.regs[i].q[j +: 4]` など）。
-  - パラメータ式中の縮約演算子（[#456](https://github.com/celox-sim/celox/issues/456)）。
   - 型演算子（6.23）: 型参照と値の比較、型に対する `case` の範囲項目、ポートを読む式や generate ブロック内の式への `type(...)` 適用。
   - `$typename` <a id="type-names"></a>（20.6.1）: 一意な綴りを持たない型に対して処理系生成名を作らず拒否します。匿名 enum・構造体・union、soft/tagged union、unpacked 配列メンバを持つ unpacked 構造体、enum や符号付き typedef の packed 配列、整数でない値パラメータを持つクラス、`$typename(a + b)` のような名前やデータ型でない被演算子が該当します。20.6.1 に規則のない virtual interface 型は宣言どおり出力します（`virtual bus_if`、`virtual bus_if.mp`、`virtual bus_if#(8, 4)`）。
   - 展開時定数としての集約型パラメータ: unpacked 配列型のパラメータは開始時から値を持ちます。1次元配列パラメータの要素（および要素型が符号付き名前付き型の packed 配列でない限りその packed 次元の選択）が展開時定数になるのは、要素が127ビット以下かつ X/Z 無しの packed 整数で配列要素数が4,096以下の場合のみです。packed 構造体パラメータのメンバは127ビット超または X/Z を含まない限り展開時定数です。配列全体および上記以外の要素・メンバは展開時に必要な定数としては使えません。

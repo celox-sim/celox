@@ -1083,6 +1083,10 @@
       "title": "Type references are compared and sized wrongly: `logic` and `bit` vectors of one width match, `type(4'(x))` is one bit wide, and a case on a type reference selects a nonmatching arm",
       "standard": "IEEE 1800-2023 6.22.1, 6.23"
     },
+    "sv_reduction_on_real_parameter": {
+      "title": "A reduction operator accepts a real parameter as its operand",
+      "standard": "IEEE 1800-2023 11.3.1, Table 11-1, 11.4.9"
+    },
     "sv_real_to_integral_class_properties": {
       "title": "A real value assigned to an integral class property is stored unconverted: with `int value`, `m.b.value = 5.5` and `$cast(m.b.value, 7.5)` leave 5.5 and 7.5 in the property instead of rounding to 6 and 8",
       "standard": "IEEE 1800-2023 6.12.1, 6.24.2, 10.7"
@@ -3033,6 +3037,14 @@
       "status": "runtime_error",
       "classification": "lrm_ambiguous",
       "note": "`always @* if (mem[0][0] == 0) q = 1;` with `logic [7:0] mem[0:1][0:1]`: the case expects a write to mem[1][1] to wake the process; xezim makes it sensitive to mem[0][0] only (q stays 0); Icarus and Verilator wake it. Reading 1: 9.4.2.2 adds 'all net and variable identifiers' read, i.e. the whole mem (always_comb, 9.2.2.2.1, is the one limited to longest static prefixes). Reading 2: 9.4.2 requires event expressions to be singular, so @(mem) of an unpacked array is not a legal event expression and the only legal implicit event is the singular select mem[0][0]."
+    },
+    {
+      "suite": "sv",
+      "name": "operators::parameter_reduction_rejects_real",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_reduction_on_real_parameter",
+      "note": "The operand of a unary reduction must be integral (Table 11-1). With a real local parameter R = 3.0, xezim 0.11.3 accepts localparam P = &R and elaborates the module without a diagnostic."
     },
     {
       "suite": "sv",
