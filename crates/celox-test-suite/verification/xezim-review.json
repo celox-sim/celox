@@ -747,6 +747,18 @@
       "title": "fork children do not observe updates to their shared automatic iff gate",
       "standard": "IEEE 1800-2023 6.21, 9.3.2, 9.4.2.3"
     },
+    "sv_delayed_continuous_concat": {
+      "title": "A delayed continuous assignment to a concatenation leaves its output unknown",
+      "standard": "IEEE 1800-2023 10.3.3, 11.4.12"
+    },
+    "sv_gate_array_inertial": {
+      "title": "Updating a second bit of a gate instance array postpones the first bit of a pending transition",
+      "standard": "IEEE 1800-2023 28.3.6, 28.16"
+    },
+    "sv_tristate_gate_turnoff": {
+      "title": "A three-state gate misses its turn-off before a pending rise would arrive",
+      "standard": "IEEE 1800-2023 28.6, 28.16, Table 28-9"
+    },
     "sv_iff_automatic_clock": {
       "title": "A wait on an automatic clock keeps an enabled iff gate after the gate was cleared",
       "standard": "IEEE 1800-2023 9.4.2.3"
@@ -1278,6 +1290,14 @@
     "sv_specialization_static_initializers_lazy": {
       "title": "A static member initializer of a parameterized class specialization runs at the specialization's first use, not before any initial or always procedure starts",
       "standard": "IEEE 1800-2023 6.8, 8.25"
+    },
+    "sv_bidir_switch_control_delays": {
+      "title": "Bidirectional switch controls ignore their turn-on and turn-off delays",
+      "standard": "IEEE 1800-2023 28.8"
+    },
+    "sv_udp_array_transition_delays": {
+      "title": "A UDP instance array shares pending events and uses its rise delay for falling outputs",
+      "standard": "IEEE 1800-2023 29.8, 28.3.6, 28.16"
     }
   },
   "cases": [
@@ -3204,6 +3224,22 @@
     },
     {
       "suite": "sv",
+      "name": "logic_gates::bidirectional_switch_control_delay",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_bidir_switch_control_delays",
+      "note": "The active-high and active-low switches connect immediately at tick 4 and disconnect immediately at tick 8. Their control delays require connection at tick 7 and disconnection at tick 10."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::udp_delayed_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_udp_array_transition_delays",
+      "note": "The low bit stays at zero at tick 11 after an independent input rise at tick 6 with delay four. Both outputs fall at tick 18 after the tick 14 input change despite the two-tick fall delay."
+    },
+    {
+      "suite": "sv",
       "name": "operators::parameter_reduction_rejects_real",
       "status": "unexpected_accept",
       "classification": "xezim_bug",
@@ -4293,11 +4329,43 @@
     },
     {
       "suite": "sv",
+      "name": "timing::delayed_concatenated_outputs",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_delayed_continuous_concat",
+      "note": "After d has driven 0 for four ticks, hi still contains unknown bits. The concatenated target of the assignment has a two-tick fall delay."
+    },
+    {
+      "suite": "sv",
+      "name": "timing::delayed_mixed_state_concatenation",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_delayed_continuous_concat",
+      "note": "In the standalone trace, the delayed concatenations stay at their initial values. At tick 16 the all-bit destination is still 00 and the mixed bit/logic destination is still 0x. Both should have received 01 at tick 15."
+    },
+    {
+      "suite": "sv",
       "name": "timing::direct_reads_settle_waiting_processes",
       "status": "mismatch",
       "classification": "xezim_bug",
       "bug": "sv_hier-X31",
       "note": "seen=1 (expected 2). The design does wait (go); seen = 1; #0; seen = 2. The settle after the write lets the settler program ack while the design's #0 continuation (Inactive region) is still pending, which 4.5 forbids: Reactive runs only when [Active ... Post-Observed] is empty. The settle mechanism triggers this, but the defect is xezim's: the standalone repro (no suite code) shows the program running before the #0 continuation once a program has already run in that time step. Without the earlier settle, xezim orders it correctly. Icarus agrees with xezim but treats program blocks as modules."
+    },
+    {
+      "suite": "sv",
+      "name": "timing::gate_array_independent_pending_transitions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_gate_array_inertial",
+      "note": "Two buf instances have a rise delay of five. Bit zero rises at tick 5 and bit one at tick 7, so the outputs are 01 at tick 10. The array still reads 00."
+    },
+    {
+      "suite": "sv",
+      "name": "timing::gate_transition_delays",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_tristate_gate_turnoff",
+      "note": "After a scheduled five-tick rise, disabling bufif1 cancels that rise and schedules Z with a two-tick turn-off. The output reads 0 when Z is due."
     },
     {
       "suite": "sv",

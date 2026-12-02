@@ -312,10 +312,10 @@ fn validate_body_items(
                     .assign_statement(*id)
                     .delay
                     .as_ref()
-                    .is_some_and(|delay| delay.values.len() != 1) =>
+                    .is_some_and(|delay| !(1..=3).contains(&delay.values.len())) =>
             {
                 return Err(unsupported(
-                    "delayed continuous assignment with rise/fall/turn-off delays",
+                    "invalid number of delayed continuous assignment values",
                 ));
             }
             BodyItemKind::Net(id)
@@ -323,10 +323,10 @@ fn validate_body_items(
                     .net_declaration(*id)
                     .delay
                     .as_ref()
-                    .is_some_and(|delay| delay.values.len() != 1) =>
+                    .is_some_and(|delay| !(1..=3).contains(&delay.values.len())) =>
             {
                 return Err(unsupported(
-                    "delayed continuous assignment with rise/fall/turn-off delays",
+                    "invalid number of delayed continuous assignment values",
                 ));
             }
             BodyItemKind::Region(items)
