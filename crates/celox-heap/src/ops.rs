@@ -252,7 +252,8 @@ const _: () = assert!(
 /// `range(start, finish, flags)`: the addresses the next
 /// [`MEMORY_FILE_LOAD`] loads from and toward, as signed integers; `flags`
 /// has bit 0 when either has an unknown bit and bit 1 when either is beyond
-/// a signed 64-bit integer (IEEE 1800-2023 21.4).
+/// a signed 64-bit integer (IEEE 1800-2023 21.4). For a sequence bits 2 and
+/// above hold its length at the call.
 pub const MEMORY_FILE_RANGE: u64 = 160;
 /// `load(descriptor, source)`: load the file named by `source` (parameter 0)
 /// or the literal memory data in `source` (parameter 1), through the reader (see

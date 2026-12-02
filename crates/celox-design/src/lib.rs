@@ -476,8 +476,10 @@ impl MemoryFileLoad {
                 )
             }
             MemoryFileAddressing::Offset { start, depth } => (start, depth.checked_sub(1)?),
-            // An associative array is written by stores of its elements.
-            MemoryFileAddressing::Associative { .. } => return None,
+            // Heap containers are written by stores of their elements.
+            MemoryFileAddressing::Associative { .. } | MemoryFileAddressing::Sequence { .. } => {
+                return None;
+            }
         };
         if width == 0 || first > last {
             return None;
@@ -541,6 +543,15 @@ pub enum MemoryFileAddressing {
     Associative {
         address_bits: u32,
         signed: bool,
+        start: Option<i128>,
+        finish: Option<i128>,
+    },
+    /// A sequence stored in a heap container. At execution the reader resolves
+    /// its live length into a range. Fixed array properties retain the declared
+    /// address of position zero and the direction of subsequent positions.
+    Sequence {
+        left: i128,
+        descending: bool,
         start: Option<i128>,
         finish: Option<i128>,
     },
