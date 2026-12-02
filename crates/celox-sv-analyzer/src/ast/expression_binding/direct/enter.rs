@@ -36,7 +36,7 @@ pub(super) fn enter(
     }
     // A parameter of another instance that a hierarchical name denotes is
     // read as its value there (IEEE 1800-2023 23.6).
-    if let Some(literal) = hierarchical_constant(id, native, tree, session, dimensions) {
+    if let Some((literal, _)) = hierarchical_constant(id, native, tree, session, dimensions) {
         values.push(Expr::Literal(literal));
         return Ok(());
     }
@@ -959,7 +959,7 @@ pub(super) fn hierarchical_constant(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
-) -> Option<String> {
+) -> Option<(String, Type)> {
     let constants = &scope::imported(tree).hierarchical_constants;
     let id = ungroup(id, native);
     if constants.is_empty()

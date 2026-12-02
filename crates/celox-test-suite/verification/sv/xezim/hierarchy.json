@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Hierarchy",
+      "detail": "hierarchy::hierarchical_parameter_packed_dimensions reads checks with unknown bits in a two-state run",
+      "expectation": "Simulation",
+      "name": "hierarchy::hierarchical_parameter_packed_dimensions",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 4 descriptions, 0 errors, 0 warnings\nerror: <case>/source_0.sv:24:19: error: hierarchical name 'a.row[1].i' does not resolve: 'i' is not declared in 'celox_suite_tb.dut.a.row[1]' (searched from 'celox_suite_tb.dut'; IEEE 1800-2023 §23.8)\n<case>/source_0.sv:25:25: error: hierarchical name 'b.unused_scope[2].j' does not resolve: 'unused_scope' is not declared in 'celox_suite_tb.dut.b' (searched from 'celox_suite_tb.dut'; IEEE 1800-2023 §23.8)\n",
       "expectation": "Simulation",
       "name": "hierarchy::reads_parameters_of_generated_blocks",

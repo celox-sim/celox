@@ -1732,7 +1732,7 @@ impl<'a> Elaborator<'a, '_> {
             // Each active loop block declares a localparam named after its
             // genvar, including a block with no items (IEEE 1800-2023 27.4).
             if let Some((name, _)) = index {
-                self.record_parameter(&scope, name);
+                self.record_parameter(&scope, name, Default::default());
             }
             if !block_parameters.is_empty() {
                 for parameter in &scope.parameters {
@@ -1740,25 +1740,8 @@ impl<'a> Elaborator<'a, '_> {
                     {
                         continue;
                     }
-                    // Hierarchical reads of literals currently support a scalar
-                    // or one descending packed dimension with a zero right bound.
-                    let supported = match parameter.packed_ranges() {
-                        [] => true,
-                        [range] => {
-                            let eval = |bound| {
-                                constants::eval_ast_const_expr(
-                                    &self.tree.functions,
-                                    bound,
-                                    &scope.env,
-                                )
-                            };
-                            eval(&range.right) == Some(0)
-                                && eval(&range.left).is_some_and(|left| left >= 0)
-                        }
-                        _ => false,
-                    };
-                    if supported {
-                        self.record_parameter(&scope, parameter.name());
+                    if let Some(layout) = parameter.packed_layout(&self.tree, &scope.env) {
+                        self.record_parameter(&scope, parameter.name(), layout);
                     }
                 }
             }
@@ -1766,7 +1749,12 @@ impl<'a> Elaborator<'a, '_> {
         Ok(scope)
     }
 
-    fn record_parameter(&mut self, scope: &Scope, name: &str) {
+    fn record_parameter(
+        &mut self,
+        scope: &Scope,
+        name: &str,
+        layout: crate::ir::PackedParameterLayout,
+    ) {
         if let Some(Expr::Literal(literal)) = scope.literals.get(name)
             && literal.contains('\'')
         {
@@ -1776,7 +1764,13 @@ impl<'a> Elaborator<'a, '_> {
                 .map(|component| component.replace(' ', ""))
                 .collect();
             path.push(name.to_owned());
-            self.scopes.parameters.insert(path, literal.clone());
+            self.scopes.parameters.insert(
+                path,
+                crate::ir::GeneratedParameter {
+                    literal: literal.clone(),
+                    layout,
+                },
+            );
         }
     }
 }

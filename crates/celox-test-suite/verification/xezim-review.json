@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_hierarchical_generate_parameter_packed_selects": {
+      "title": "Packed selects of hierarchical generate-block local parameters return unknown bits",
+      "standard": "IEEE 1800-2023 7.4.5, 23.6, 27.2"
+    },
     "GENVAR_IMPLICIT_LOCALPARAM_HIERARCHY": {
       "title": "Hierarchical reads of the implicit local parameter of a generate loop are rejected",
       "standard": "IEEE 1800-2023 27.4, 23.6"
@@ -1245,6 +1249,14 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "hierarchy::hierarchical_parameter_packed_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_hierarchical_generate_parameter_packed_selects",
+      "note": "For a.g.S[-2] and b.g.Rows[row][5], xezim 0.11.3 reads X even though S is 4'b0110 and Rows is 8'h6d. In the same design the module-level selects and ascendant range yield their expected values. Verilator 5.052 returns 63 and 59 for the two combined checks."
+    },
     {
       "suite": "sv",
       "name": "hierarchy::reads_parameters_of_generated_blocks",

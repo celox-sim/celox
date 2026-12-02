@@ -148,13 +148,48 @@ pub type GeneratedParameterLiterals = Arc<GenerateScopes>;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct GenerateScopes {
-    pub(crate) parameters: crate::HashMap<Vec<String>, String>,
+    pub(crate) parameters: crate::HashMap<Vec<String>, GeneratedParameter>,
     pub(crate) roots: fxhash::FxHashSet<String>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct GeneratedParameter {
+    pub literal: String,
+    pub layout: PackedParameterLayout,
+}
+
+/// Packed coordinates and element type of an integral parameter in one specialization.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PackedParameterLayout {
+    pub(crate) ranges: Vec<(i128, i128)>,
+    pub(crate) two_state: bool,
+    pub(crate) signed_element_depth: Option<usize>,
+}
+
+impl PackedParameterLayout {
+    pub fn value_type(&self, width: usize, signed: bool) -> ast::Type {
+        let implicit = [(width as i128 - 1, 0)];
+        let ranges = if self.ranges.is_empty() {
+            &implicit
+        } else {
+            self.ranges.as_slice()
+        };
+        let kind = if self.two_state {
+            ast::TypeKind::Bit
+        } else {
+            ast::TypeKind::Logic
+        };
+        ast::Type::resolved(kind, signed, self.signed_element_depth, ranges, &[])
+    }
+}
+
 impl GenerateScopes {
+    pub fn parameter(&self, path: &[String]) -> Option<&GeneratedParameter> {
+        self.parameters.get(path)
+    }
+
     pub fn literal(&self, path: &[String]) -> Option<&str> {
-        self.parameters.get(path).map(String::as_str)
+        self.parameter(path).map(|p| p.literal.as_str())
     }
 
     pub fn declares(&self, component: &str) -> bool {
@@ -762,6 +797,7 @@ pub struct Parameter {
     value: Option<ConstExpr>,
     declaration_value: Option<ConstExpr>,
     packed_ranges: Vec<PackedRange>,
+    packed_layout: Option<PackedParameterLayout>,
     resolved_value: Option<i128>,
     resolved_literal: Option<String>,
     resolved_width: Option<usize>,
@@ -786,6 +822,7 @@ impl Parameter {
             value,
             declaration_value: None,
             packed_ranges: Vec::new(),
+            packed_layout: None,
             resolved_value,
             resolved_literal,
             resolved_width,
@@ -799,10 +836,16 @@ impl Parameter {
         mut self,
         value: Option<ConstExpr>,
         packed_ranges: Vec<PackedRange>,
+        packed_layout: Option<PackedParameterLayout>,
     ) -> Self {
         self.declaration_value = value;
         self.packed_ranges = packed_ranges;
+        self.packed_layout = packed_layout;
         self
+    }
+
+    pub fn packed_layout(&self) -> Option<&PackedParameterLayout> {
+        self.packed_layout.as_ref()
     }
 
     /// The default with native constant-function expression bodies expanded,

@@ -149,6 +149,7 @@ fn publish(
                         )
                     })
                     .collect(),
+                parameter.packed_layout(tree, &constants),
             );
             if imported {
                 imported_parameters.push(parameter);
