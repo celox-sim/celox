@@ -9,6 +9,7 @@ pub(super) fn index_value(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<ConstExpr> {
+    chandles::check_scalar(id, native, tree, session, dimensions)?;
     let value = bind_value(id, native, tree, session, dimensions, None)?;
     if real_value(&value, dimensions) {
         return Err(unsupported("real-valued select index"));

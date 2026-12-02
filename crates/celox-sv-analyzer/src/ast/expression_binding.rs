@@ -21,8 +21,9 @@ pub(super) mod value_selects;
 pub(super) use calls::{statement as call_statement, statement_root as call_statement_root};
 pub(super) use chandles::{
     check_assignment as check_chandle_assignment, check_equality as check_chandle_equality,
-    check_memory as check_chandle_memory, check_target as check_chandle_target, holds_chandle,
-    native_chandle, read as check_chandle_read, type_holds_chandle,
+    check_memory as check_chandle_memory, check_scalar as check_chandle_array_operand,
+    check_target as check_chandle_target, holds_chandle, native_chandle,
+    read as check_chandle_read, type_holds_chandle,
 };
 pub(super) use direct::bind_argument;
 pub(super) use direct::interface_member_name;
@@ -39,7 +40,7 @@ pub(super) use format_patterns::{
     pattern as format_pattern, pattern_argument as format_pattern_argument, rewrite_format,
     rewrite_template, scoped_template,
 };
-pub(super) use lvalues::{net_lvalue, variable_lvalue};
+pub(super) use lvalues::{integral_net_lvalue, net_lvalue, variable_lvalue};
 pub(super) use objects::{
     Cast as ObjectCast, Receiver as ObjectReceiver,
     aggregate_property as object_aggregate_property, call_method as object_call_method,
@@ -54,7 +55,7 @@ pub(super) use objects::{
     static_rand_mode as object_static_rand_mode, this as object_this,
 };
 pub(super) use streams::{
-    Receiver as StreamReceiver, Unpack as StreamUnpack, fixed_from_container,
+    Receiver as StreamReceiver, Unpack as StreamUnpack, fixed_chandle_item, fixed_from_container,
     formatted_byte_sequence, free as stream_free, is_stream, pack as pack_stream,
     take as stream_take, unpack as stream_unpack,
 };
@@ -74,11 +75,10 @@ pub(super) fn bind(
 ) -> Converted<Expr> {
     bind_value(root, tree.declarations(), tree, session, dimensions, None)
 }
-/// The value of an assignment pattern without a type assigned to a
-/// selection, such as `m[i] = '{x: 1, y: 5}` or `m[i] = c ? '{x: 1, y: 5} :
-/// v`: the pattern takes the type of the selected element (IEEE 1800-2023
-/// 10.8, 10.9). `None` for any other assignment.
-pub(super) fn selected_pattern(
+/// Bind a selected destination for values whose type depends on its
+/// context: assignment patterns take the selected element type (10.8,
+/// 10.9), and fixed chandle arrays may only be copied to compatible arrays.
+pub(super) fn selected_assignment(
     left: ExprId,
     right: ExprId,
     lhs: &LValue,
@@ -105,7 +105,14 @@ pub(super) fn selected_pattern(
         LValue::Object { select, .. } => matches!(**select, LValue::Select { .. }),
         LValue::Ident(_) => false,
     };
-    if !selected || !direct::reaches_untyped_pattern(right, native) {
+    // A selected chandle array receives a value in its own array type,
+    // even a fill literal. A packed selection must also check an opaque
+    // array source against the selected type.
+    if !selected
+        || (!direct::reaches_untyped_pattern(right, native)
+            && chandles::array_operand(left, native, tree, session, dimensions).is_none()
+            && chandles::array_operand(right, native, tree, session, dimensions).is_none())
+    {
         return Ok(None);
     }
     // A selected target's type is the select typing's (`target_type`).
@@ -188,6 +195,20 @@ pub(super) fn expression(
         },
     )
 }
+
+/// A scalar chandle can be tested as a Boolean. An unpacked array of
+/// handles has no Boolean conversion (6.14, 7.6).
+pub(super) fn condition(
+    id: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Expr> {
+    let native = tree.declarations();
+    chandles::check_scalar(id, native, tree, session, dims)?;
+    bind_chandle_value(id, native, tree, session, dims, None)
+}
+
 pub(super) fn value(
     root: ExprId,
     native: &Declarations,

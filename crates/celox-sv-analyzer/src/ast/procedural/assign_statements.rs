@@ -31,6 +31,13 @@ impl BodyBuilder<'_, '_, '_> {
                         "concatenation assignment to a tagged union member",
                     ));
                 }
+                expression_binding::check_chandle_array_operand(
+                    id,
+                    native,
+                    &self.tree,
+                    self.session,
+                    &self.dims,
+                )?;
                 self.reject_tagged_integral_target(id)?;
                 let target = expression_binding::variable_lvalue(
                     id,
@@ -80,6 +87,19 @@ impl BodyBuilder<'_, '_, '_> {
         deferred_destination_checks: Option<&mut Vec<Expr>>,
     ) -> Result<Vec<Stmt>, AnalyzerError> {
         let (left, right) = native;
+        // A compound assignment reads both operands as arithmetic or bitwise
+        // values before writing the result (11.4.1).
+        if op != "=" {
+            for operand in [left, right] {
+                expression_binding::check_chandle_array_operand(
+                    operand,
+                    self.syntax().declarations(),
+                    &self.tree,
+                    self.session,
+                    &self.dims,
+                )?;
+            }
+        }
         // A pattern predicate in the value is prepared first, so the
         // conversion below substitutes its result (12.6.3).
         self.prepare_pattern_values(left)?;
@@ -206,6 +226,15 @@ impl BodyBuilder<'_, '_, '_> {
             return Ok(stmts);
         }
         if let Some(parts) = self.concat_lvalue(left)? {
+            if op == "=" {
+                expression_binding::check_chandle_array_operand(
+                    right,
+                    self.syntax().declarations(),
+                    &self.tree,
+                    self.session,
+                    &self.dims,
+                )?;
+            }
             let places = parts
                 .iter()
                 .any(|(_, part)| matches!(part, LValue::Object { .. }));
@@ -379,7 +408,16 @@ impl BodyBuilder<'_, '_, '_> {
             self.session,
             &self.dims,
         )?;
-        let mut rhs = if op == "="
+        let mut rhs = if chandle {
+            expression_binding::bind_chandle_value(
+                right,
+                self.syntax().declarations(),
+                &self.tree,
+                self.session,
+                &self.dims,
+                None,
+            )?
+        } else if op == "="
             && let Some((_, ty)) = &member_context
         {
             let mut shape = procedural::dimensions_from_type(ty);
@@ -460,18 +498,26 @@ impl BodyBuilder<'_, '_, '_> {
                 self.session,
                 &self.dims,
             )
-            && containers::held_array(
+            && (matches!(
+                self.tree
+                    .declarations()
+                    .expression(expression_binding::ungroup(
+                        right,
+                        self.syntax().declarations()
+                    ))
+                    .kind,
+                celox_sv_syntax::ExprKind::Concatenation(_)
+            ) || containers::held_array(
                 right,
                 self.syntax().declarations(),
                 &self.tree,
                 self.session,
                 &self.dims,
             )
-            .is_some()
+            .is_some())
         {
-            // A fixed-size unpacked array, also a selected element of an
-            // array of them, takes the elements of a dynamically sized one
-            // (IEEE 1800-2023 7.6).
+            // Bind an array concatenation or dynamically sized source in
+            // the selected array's element type (7.6, 10.10).
             expression_binding::bind_value(
                 right,
                 self.syntax().declarations(),
@@ -481,7 +527,7 @@ impl BodyBuilder<'_, '_, '_> {
                 Some(&target),
             )?
         } else if op == "="
-            && let Some(value) = expression_binding::selected_pattern(
+            && let Some(value) = expression_binding::selected_assignment(
                 left,
                 right,
                 &written,

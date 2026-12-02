@@ -936,6 +936,7 @@ pub(super) fn assignment(
         let DimensionKind::Index(size) = dimension.kind else {
             return Err(unsupported("dynamic array size"));
         };
+        expression_binding::check_chandle_array_operand(size, native, tree, session, dims)?;
         let size = expression_binding::value(size, native, tree, session, dims)?;
         let init = match initializer {
             // `'{default: v}` gives each of the `size` elements the value
@@ -1059,6 +1060,14 @@ pub(super) fn assignment(
                     check_compatible(id, native, tree, session, dims, target)?;
                     parts.push(Some(item.layout.clone()));
                     values.push(expression_binding::value(id, native, tree, session, dims)?);
+                }
+                None if concatenation
+                    && let Some(value) = expression_binding::fixed_chandle_item(
+                        id, tree, session, dims, target,
+                    )? =>
+                {
+                    parts.push(Some(target.layout.clone()));
+                    values.push(value);
                 }
                 _ => {
                     parts.push(None);
@@ -1667,6 +1676,7 @@ fn index_value_in(
     target: &ContainerType,
 ) -> Converted<Expr> {
     let native = tree.declarations();
+    expression_binding::check_chandle_array_operand(id, native, tree, session, dims)?;
     // A class index takes handles of its class or a derived one.
     if let Some(class) = target.key_class(&session.types).filter(|_| {
         matches!(
