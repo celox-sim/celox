@@ -191,6 +191,7 @@ impl Ff<'_, '_> {
                     &[object, enabled],
                 )
             }
+            ObjectOp::ArrayDimension => unreachable!("handled by array_dimension"),
             ObjectOp::Container { .. } => unreachable!("handled by container_call"),
             ObjectOp::Locator(_) => unreachable!("handled by locator"),
             ObjectOp::Pattern(_) => unreachable!("handled by aggregate_pattern"),
@@ -454,6 +455,7 @@ impl Ff<'_, '_> {
         self.b.emit(SIRInstruction::Slice(value, result, 0, width));
         let (temp, name) = self.m.temp("object", width, signed, false);
         let kind = match op {
+            ObjectOp::ArrayDimension => unreachable!("handled by array_dimension"),
             ObjectOp::Container { .. } => unreachable!("handled by container_call"),
             ObjectOp::Locator(_) => unreachable!("handled by locator"),
             ObjectOp::Pattern(_) => unreachable!("handled by aggregate_pattern"),

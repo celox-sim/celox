@@ -104,8 +104,9 @@ pub(super) fn expr_is_two_state(
             ObjectOp::Unbox(record) => !record.fields.iter().any(|field| field.four_state),
             // An invalid dimension or an empty associative array can produce X
             // independently of the element type (20.7).
-            ObjectOp::Container {
-                op: ContainerOp::Dimension | ContainerOp::LowestKey | ContainerOp::HighestKey,
+            ObjectOp::ArrayDimension
+            | ObjectOp::Container {
+                op: ContainerOp::LowestKey | ContainerOp::HighestKey,
                 ..
             } => false,
             ObjectOp::Container { op, layout } => {

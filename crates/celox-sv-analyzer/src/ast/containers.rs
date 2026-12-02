@@ -2479,10 +2479,7 @@ pub(super) fn query(
         });
     }
     Ok(Some(Expr::Call {
-        callee: Callee::Object(Box::new(ObjectOp::Container {
-            op: ContainerOp::Dimension,
-            layout: target.layout.clone(),
-        })),
+        callee: Callee::Object(Box::new(ObjectOp::ArrayDimension)),
         args,
         arg_order: Vec::new(),
     }))

@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_fixed_string_array_dimensions": {
+      "title": "The dimension count for a fixed array type omits its terminal string and selected strings report storage bounds",
+      "standard": "IEEE 1800-2023 6.16, 20.7, 20.7.1"
+    },
     "sv_class_handle_query_dimensions": {
       "title": "Array queries assign a packed dimension to a class handle",
       "standard": "IEEE 1800-2023 6.4, 8.4 and 20.7"
@@ -1409,6 +1413,30 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "system_functions::fixed_string_array_missing_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_size_runtime_dimension",
+      "note": "A runtime selector outside the dimensions of a fixed array of strings returns known storage bounds in xezim. For string names[2] with n = 3, xezim reports a size of 1024 instead of an unknown integer."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::fixed_string_array_query_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_string_array_dimensions",
+      "note": "The typedef string names_t[4:3][2:4] has three dimensions and two unpacked dimensions. xezim reports two of each, and gives a selected five-character string size 1024 with bounds [1023:0]."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::fixed_string_array_rejects_inner_dimension",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_array_inner_queries",
+      "note": "The second dimension of string names[2] is a variable-size string. xezim accepts $size(names, 2) and prints 1024, although querying an inner variable-size dimension is an error (IEEE 1800-2023 20.7.1)."
+    },
     {
       "suite": "sv",
       "name": "class::fixed_class_handle_array_dimensions",

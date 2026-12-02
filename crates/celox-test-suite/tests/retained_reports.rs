@@ -191,13 +191,16 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                     }
                 }
                 "unexpected_accept"
-                    if tool == "verilator"
-                        && matches!(
-                            name,
-                            "containers::inner_dimension_variable_size_is_illegal"
-                                | "types::ranged_enum_reject_negative_bound"
-                                | "types::ranged_enum_reject_zero_count"
-                        ) =>
+                    if matches!(tool, "icarus" | "verilator")
+                        && name
+                            == "system_functions::fixed_string_array_rejects_inner_dimension"
+                        || tool == "verilator"
+                            && matches!(
+                                name,
+                                "containers::inner_dimension_variable_size_is_illegal"
+                                    | "types::ranged_enum_reject_negative_bound"
+                                    | "types::ranged_enum_reject_zero_count"
+                            ) =>
                 {
                     assert_eq!(row["phase"], "execute", "{name}");
                     assert_eq!(
@@ -2543,6 +2546,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile_error",
                             "compile",
                             "Under node VARREF 'a' has no expected width",
+                        ),
+                        ("icarus", "system_functions::fixed_string_array_missing_dimensions") => (
+                            "runtime_error",
+                            "execute",
+                            "native testbench exited without reaching $finish",
+                        ),
+                        ("icarus", "system_functions::fixed_string_array_query_dimensions") => (
+                            "compile_error",
+                            "compile",
+                            "Type names are not valid expressions here.",
+                        ),
+                        ("verilator", "system_functions::fixed_string_array_query_dimensions") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq string_ok: expected 0x1, got 0x0",
                         ),
                         _ => panic!("unreviewed failure: {tool} {name}: {status}"),
                     };
