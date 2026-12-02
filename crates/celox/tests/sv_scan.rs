@@ -188,6 +188,31 @@ fn fscanf_resizes_byte_sequences_without_losing_file_nuls() {
 }
 
 #[test]
+fn fscanf_reads_strengths_and_preserves_the_mismatching_byte() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("strengths.txt");
+    std::fs::write(&path, b"  St1 HiZ!Sm?").unwrap();
+    let rtl = format!(
+        r#"module Top(output bit ok);
+        int fd,n,ch; logic a,b;
+        initial begin
+            fd=$fopen("{}", "r"); n=$fscanf(fd,"%v %v%c",a,b,ch);
+            ok=n==3 && a===1'b1 && b===1'bz && ch==33;
+            n=$fscanf(fd,"%v",a); ch=$fgetc(fd);
+            ok &= n==0 && a===1'b1 && ch==63;
+            $fclose(fd);
+        end endmodule"#,
+        path.display()
+    );
+    let mut sim = Simulation::from_sv_sources(vec![(&rtl, Path::new("strengths.sv"))], "Top")
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("ok")), 1u8.into());
+}
+
+#[test]
 fn fscanf_reads_native_binary_words_and_interleaved_vpi_masks() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("records.bin");
