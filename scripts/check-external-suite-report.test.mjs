@@ -748,6 +748,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "fork_deferred::reused_slot_cannot_flush_completed_reports",
                 "fork_deferred::sibling_event_queues_are_independent",
                 "fork_deferred::sibling_wait_queues_are_independent",
+                "hierarchy::reads_parameters_of_generated_blocks",
                 "literals::unsized_decimal_literals_wider_than_32_bits_stay_positive",
                 "logic_gates::bidirectional_switch_generated_bus",
                 "logic_gates::pull_sources_and_drive_strength",

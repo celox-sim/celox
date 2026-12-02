@@ -34,7 +34,7 @@ struct Entry {
     overrides: HashMap<String, ConstExpr>,
     env: ConstEnv,
     aliases: TypeAliases,
-    items: Vec<Item>,
+    items: ElaboratedItems,
     /// How many call sites the elaboration allocated.
     sites: usize,
 }
@@ -65,8 +65,8 @@ pub(super) fn items(
     env: &ConstEnv,
     aliases: &TypeAliases,
     literal_use: LiteralUse,
-    elaborate: impl FnOnce(&mut Session) -> Result<Vec<Item>, AnalyzerError>,
-) -> Result<Vec<Item>, AnalyzerError> {
+    elaborate: impl FnOnce(&mut Session) -> Result<ElaboratedItems, AnalyzerError>,
+) -> Result<ElaboratedItems, AnalyzerError> {
     #[cfg(test)]
     let elaborate = |session: &mut Session| {
         tests::ELABORATIONS.with(|count| count.set(count.get() + 1));
@@ -106,7 +106,7 @@ pub(super) fn items(
     let sites = first_site..session.next_call_site;
     // Effectful calls the items retain must get new sites when they are
     // elaborated again.
-    if !sites.is_empty() && sites::refer_to(&items, sites.clone()) {
+    if !sites.is_empty() && sites::refer_to(&items.items, sites.clone()) {
         return Ok(items);
     }
     if let Some(window) = session

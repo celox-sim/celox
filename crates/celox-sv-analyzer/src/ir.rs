@@ -142,6 +142,32 @@ pub fn check_carried(module: &str, pruned: &[String], name: &str) {
     }
 }
 
+/// Integral parameter literals of the active generate blocks, by their
+/// qualified names within one specialization (IEEE 1800-2023 27.2, 27.4).
+pub type GeneratedParameterLiterals = Arc<GenerateScopes>;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct GenerateScopes {
+    pub(crate) parameters: crate::HashMap<Vec<String>, String>,
+    pub(crate) roots: fxhash::FxHashSet<String>,
+}
+
+impl GenerateScopes {
+    pub fn literal(&self, path: &[String]) -> Option<&str> {
+        self.parameters.get(path).map(String::as_str)
+    }
+
+    pub fn declares(&self, component: &str) -> bool {
+        self.roots.contains(component)
+            || component
+                .strip_suffix(']')
+                .and_then(|indexed| indexed.rsplit_once('['))
+                .is_some_and(|(name, index)| {
+                    index.parse::<i128>().is_ok() && self.roots.contains(name)
+                })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
     id: ModuleId,
@@ -161,6 +187,7 @@ pub struct Module {
     declaration_subroutines: Vec<Subroutine>,
     dpi_imports: Vec<DpiImport>,
     imported_parameters: Vec<Parameter>,
+    generated_parameters: GeneratedParameterLiterals,
     interface_scope_names: Vec<String>,
     interface_handles: Vec<InterfaceHandle>,
     home_handles: Vec<InterfaceHandle>,
@@ -446,6 +473,7 @@ impl Module {
             dpi_imports: Vec::new(),
             imported_parameters: Vec::new(),
             program: false,
+            generated_parameters: Default::default(),
             interface_scope_names: Vec::new(),
             interface_handles: Vec::new(),
             home_handles: Vec::new(),
@@ -496,6 +524,18 @@ impl Module {
     /// Elaborated interface instance and port scopes, including empty interfaces.
     pub fn interface_scope_names(&self) -> &[String] {
         &self.interface_scope_names
+    }
+
+    pub fn generated_parameters(&self) -> &GeneratedParameterLiterals {
+        &self.generated_parameters
+    }
+
+    pub(crate) fn with_generated_parameters(
+        mut self,
+        parameters: GeneratedParameterLiterals,
+    ) -> Self {
+        self.generated_parameters = parameters;
+        self
     }
 
     pub(crate) fn with_interface_scope_names(mut self, names: Vec<String>) -> Self {

@@ -651,6 +651,12 @@ impl Scope {
     }
 }
 
+#[derive(Clone, Default)]
+pub(super) struct ElaboratedItems {
+    pub items: Vec<Item>,
+    pub parameters: crate::ir::GeneratedParameterLiterals,
+}
+
 struct Elaborator<'a, 'b> {
     /// The context of the scope being elaborated, whose constant functions
     /// change with the imports of each generate block.
@@ -662,6 +668,8 @@ struct Elaborator<'a, 'b> {
     remaining: usize,
     functions: HashMap<String, Function>,
     items: Vec<Item>,
+    scopes: crate::ir::GenerateScopes,
+    keep_parameters: bool,
 }
 
 /// Elaborations of the module being analyzed, see [`memoize`].
@@ -673,6 +681,15 @@ pub(super) fn items(
     env: &ConstEnv,
     aliases: &TypeAliases,
 ) -> Result<Vec<Item>, AnalyzerError> {
+    Ok(items_and_parameters(tree, session, env, aliases)?.items)
+}
+
+pub(super) fn items_and_parameters(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    env: &ConstEnv,
+    aliases: &TypeAliases,
+) -> Result<ElaboratedItems, AnalyzerError> {
     items_with_literal_use(tree, session, env, aliases, LiteralUse::All)
 }
 
@@ -684,7 +701,7 @@ pub(super) fn subroutine_items(
     env: &ConstEnv,
     aliases: &TypeAliases,
 ) -> Result<Vec<Item>, AnalyzerError> {
-    items_with_literal_use(
+    Ok(items_with_literal_use(
         tree,
         session,
         env,
@@ -694,7 +711,8 @@ pub(super) fn subroutine_items(
         } else {
             LiteralUse::Subroutines
         },
-    )
+    )?
+    .items)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -710,7 +728,7 @@ fn items_with_literal_use(
     env: &ConstEnv,
     aliases: &TypeAliases,
     literal_use: LiteralUse,
-) -> Result<Vec<Item>, AnalyzerError> {
+) -> Result<ElaboratedItems, AnalyzerError> {
     memo::items(tree, session, env, aliases, literal_use, |session| {
         elaborate(tree, session, env, aliases, literal_use)
     })
@@ -722,7 +740,7 @@ fn elaborate(
     env: &ConstEnv,
     aliases: &TypeAliases,
     literal_use: LiteralUse,
-) -> Result<Vec<Item>, AnalyzerError> {
+) -> Result<ElaboratedItems, AnalyzerError> {
     let parameters = parameters_from_scope(tree, session, aliases, env, &tree.parameter_overrides)?;
     let references = parameter_literal_references(tree, literal_use)?;
     let mut literals = parameters::parameter_value_env_for_references(
@@ -755,6 +773,8 @@ fn elaborate(
         remaining: MAX_GENERATE_LOOP_EXPANSION,
         functions,
         items: Vec::new(),
+        scopes: Default::default(),
+        keep_parameters: literal_use == LiteralUse::All,
     };
     let is_package = tree
         .scope_handle()
@@ -767,7 +787,10 @@ fn elaborate(
     } else {
         elaborator.elaborate_root(scope, literal_use)?;
     }
-    Ok(elaborator.items)
+    Ok(ElaboratedItems {
+        items: elaborator.items,
+        parameters: Arc::new(elaborator.scopes),
+    })
 }
 
 fn parameter_literal_references(
@@ -1705,7 +1728,56 @@ impl<'a> Elaborator<'a, '_> {
                 );
             }
         }
+        if self.keep_parameters {
+            // Each active loop block declares a localparam named after its
+            // genvar, including a block with no items (IEEE 1800-2023 27.4).
+            if let Some((name, _)) = index {
+                self.record_parameter(&scope, name);
+            }
+            if !block_parameters.is_empty() {
+                for parameter in &scope.parameters {
+                    if !block_parameters.contains(parameter.name()) || parameter.floating.is_some()
+                    {
+                        continue;
+                    }
+                    // Hierarchical reads of literals currently support a scalar
+                    // or one descending packed dimension with a zero right bound.
+                    let supported = match parameter.packed_ranges() {
+                        [] => true,
+                        [range] => {
+                            let eval = |bound| {
+                                constants::eval_ast_const_expr(
+                                    &self.tree.functions,
+                                    bound,
+                                    &scope.env,
+                                )
+                            };
+                            eval(&range.right) == Some(0)
+                                && eval(&range.left).is_some_and(|left| left >= 0)
+                        }
+                        _ => false,
+                    };
+                    if supported {
+                        self.record_parameter(&scope, parameter.name());
+                    }
+                }
+            }
+        }
         Ok(scope)
+    }
+
+    fn record_parameter(&mut self, scope: &Scope, name: &str) {
+        if let Some(Expr::Literal(literal)) = scope.literals.get(name)
+            && literal.contains('\'')
+        {
+            let mut path: Vec<String> = scope
+                .blocks
+                .iter()
+                .map(|component| component.replace(' ', ""))
+                .collect();
+            path.push(name.to_owned());
+            self.scopes.parameters.insert(path, literal.clone());
+        }
     }
 }
 

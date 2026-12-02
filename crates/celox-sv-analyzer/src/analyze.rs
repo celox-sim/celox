@@ -320,6 +320,7 @@ fn publish(
                 .map(|subroutine| lent.published().publish(subroutine))
                 .collect(),
         )
+        .with_generated_parameters(module.generated_parameters().clone())
         .with_interface_scope_names(module.interface_scope_names().to_vec())
         .with_interface_handles(module.interface_handles().to_vec())
         .with_home_handles(module.home_handles().to_vec())
