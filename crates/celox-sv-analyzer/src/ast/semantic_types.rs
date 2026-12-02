@@ -541,8 +541,6 @@ impl EnumDeclaration {
     /// The element of a packed type of `dimensions` packed dimensions that
     /// is this enumerated type, or a packed array of it if it has more
     /// dimensions than the enumerated type (7.4.1), declared in `table`.
-    /// The members of an anonymous enumeration tell an array of it apart
-    /// from another of its bits by none.
     pub(super) fn element(&self, table: &mut TyTable, dimensions: usize) -> PackedElement {
         let array = dimensions > self.dims;
         let declared = self
@@ -559,7 +557,7 @@ impl EnumDeclaration {
             }
             decl => Decl::AnonymousEnum {
                 decl,
-                domain: self.domain.clone().filter(|_| !array),
+                domain: self.domain.clone(),
             },
         };
         PackedElement::Enum { decl, array }

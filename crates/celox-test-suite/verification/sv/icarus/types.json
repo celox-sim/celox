@@ -13,6 +13,17 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 9; see <case>/build.log\n<case>/source_0.sv:12: error: Object celox_suite_tb.dut.states[i] has no method \"name(...)\".\n<case>/source_0.sv:12: error: Object celox_suite_tb.dut.bank[i]['sd0]['sd2] has no method \"name(...)\".\n<case>/source_0.sv:13: error: Object celox_suite_tb.dut.states['sd0] has no method \"next(...)\".\n<case>/source_0.sv:13: error: Object celox_suite_tb.dut.bank[i]['sd0]['sd1] has no method \"prev(...)\".\n<case>/source_0.sv:14: error: Object celox_suite_tb.dut.states['sd1] has no method \"num(...)\".\n<case>/source_0.sv:14: error: Object celox_suite_tb.dut.states['sd1] has no method \"last(...)\".\n<case>/source_0.sv:15: error: Object celox_suite_tb.dut.anonymous_states['sd0] has no method \"first(...)\".\n<case>/source_0.sv:15: error: Object celox_suite_tb.dut.anonymous_states['sd1] has no method \"next(...)\".\n<case>/source_0.sv:17: error: Object celox_suite_tb.dut.states['sd0] has no method \"name(...)\".\n9 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "types::enum_methods_on_packed_array_elements",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus build exit status: 8; see <case>/build.log\n:0: Sorry: Queue of type `9netenum_t` is not yet supported.\n:0: Sorry: Queue of type `9netenum_t` is not yet supported.\n<case>/source_0.sv:81: error: Unable to bind parameter `HIGH3' in `celox_suite_tb.dut.$unm_blk_10'\n:0: error: queue bound must be constant.\n<case>/source_0.sv:23: error: Unable to bind wire/reg/memory `HIGH' in `celox_suite_tb.dut.pick'\n<case>/source_0.sv:69: error: Unable to bind wire/reg/memory `Q' in `celox_suite_tb.dut.$unm_blk_8'\n<case>/source_0.sv:76: error: Unable to bind wire/reg/memory `HIGH2' in `celox_suite_tb.dut.$unm_blk_9'\n<case>/source_0.sv:83: error: Unable to bind wire/reg/memory `LOW3' in `celox_suite_tb.dut.$unm_blk_10'\n8 error(s) during elaboration.\n",
       "expectation": "Simulation",
       "name": "types::local_typedefs",

@@ -1388,9 +1388,7 @@ fn enum_values(
     ty: &Type,
 ) -> Option<Arc<enums::EnumDomain>> {
     let data = native.data_type(id);
-    if !data.packed_dimensions.is_empty() {
-        return None;
-    }
+    // The selected element of a packed array keeps its enum domain (7.4.1).
     let DataTypeKind::Enum { items, .. } = &data.kind else {
         return None;
     };

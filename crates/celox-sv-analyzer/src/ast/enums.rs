@@ -184,8 +184,7 @@ mod tests {
 pub(super) struct Enumeration {
     /// The type is an enumerated type or a packed array of one.
     pub(super) enumeration: bool,
-    /// The type is a packed array of an enumerated type, whose elements'
-    /// methods are not supported.
+    /// The type is a packed array of an enumerated type.
     pub(super) packed: bool,
     /// The members of an enumerated type that is no array, if resolved.
     pub(super) domain: Option<std::sync::Arc<EnumDomain>>,
