@@ -62,8 +62,8 @@ pub(super) use streams::{
 pub(super) use strings::{
     alias_name, array_elements as string_array_elements, bit_size as string_bit_size,
     call as string_call, fixed_array_element as fixed_string_array_element,
-    method as string_method, native_string, string_value, to_string as string_operand,
-    typed_string, unpacked_array,
+    method as string_method, native_string, reject_dynamic_size_calls, string_value,
+    to_string as string_operand, typed_string, unpacked_array,
 };
 fn disagreement() -> AnalyzerError {
     AnalyzerError::Parse("invalid native expression ownership".into())

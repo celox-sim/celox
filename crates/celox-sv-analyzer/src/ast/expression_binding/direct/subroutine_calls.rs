@@ -307,7 +307,16 @@ fn enter_system_call(
                 | ExprKind::Cast { .. }
                 | ExprKind::Call { .. }
         );
-        if ordinary {
+        if ordinary
+            || matches!(
+                native.expression(argument).kind,
+                ExprKind::Pattern {
+                    target: Some(_),
+                    ..
+                }
+            ) && unpacked_structs::value_struct(argument, native, tree, session, dimensions)
+                .is_some()
+        {
             let context = match &scope {
                 Some(scope) => scope.clone(),
                 None => Arc::new(dimensions::query_context_for_operand(

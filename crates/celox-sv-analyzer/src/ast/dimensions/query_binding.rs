@@ -158,7 +158,7 @@ fn builtin_type(id: celox_sv_syntax::TypeId, native: &celox_sv_syntax::Declarati
 /// that nothing around the operand declares otherwise (IEEE 1800-2023
 /// 20.6.2, 23.9). The scope's own typedefs are in the tables when their
 /// names are, which bind them before any operand names them.
-fn bound_type_operand(
+pub(super) fn bound_type_operand(
     root: ExprId,
     tree: &AnalysisContext<'_>,
     context: &PackedDimensions,
@@ -371,6 +371,15 @@ pub(in crate::ast) fn query_value(
             .map(Some);
     }
     let mut shape = shape(argument, tree, session, &context)?;
+    if function == SystemFunction::Bits
+        && let Some(shape) = &shape
+        && shape.unpacked.is_empty()
+        && let Some(aggregate) = shape.unpacked_struct_in(&session.types).cloned()
+        && let Some(value) =
+            structure_bit_size(&aggregate, argument, None, tree, session, &context)?
+    {
+        return Ok(Some(value));
+    }
     if function == SystemFunction::Bits
         && let Some(shape) = &shape
         && shape.string
