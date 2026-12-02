@@ -82,6 +82,29 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1))
 
+(case ferror_writes_string_properties_and_elements
+  (source "ferror_places.sv" #"
+module Top(output bit ok);
+  class ErrorInfo;
+    string description;
+  endclass
+  ErrorInfo info;
+  string entries[$];
+  int status, index;
+  initial begin
+    info = new;
+    info.description = "old";
+    entries.push_back("first");
+    entries.push_back("second");
+    status = $ferror(32'h8000_0001, info.description);
+    ok = status == 0 && info.description == "";
+    status = $ferror(32'h8000_0001, entries[index++]);
+    ok &= status == 0 && index == 1 && entries[0] == "" && entries[1] == "second";
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
 (case strobe_reads_after_nba
   (source "strobe_nba.sv" #"
 module Top(output int value);

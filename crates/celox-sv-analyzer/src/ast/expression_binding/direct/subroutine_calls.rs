@@ -948,9 +948,14 @@ pub(super) fn finish_system_call(
             // writes as an assignment does (21.3.4.3).
             // The scan writes it through the place, with the
             // place's checks (see `place_output`).
+            // File and scan outputs use the same checked places as assignments.
             if matches!(
                 function,
-                SystemFunction::Sscanf | SystemFunction::Fscanf | SystemFunction::QFull
+                SystemFunction::Sscanf
+                    | SystemFunction::Fscanf
+                    | SystemFunction::QFull
+                    | SystemFunction::Fgets
+                    | SystemFunction::Ferror
             ) && function.writes_argument(position)
                 && let Some(id) = args.get(position).copied().flatten()
             {
