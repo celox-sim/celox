@@ -24,6 +24,61 @@
     },
     {
       "category": "Sequential",
+      "detail": "specparams::module_path_cancelled_leading_edge at 271:41: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "specparams::module_path_cancelled_leading_edge",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "specparams::module_path_four_state at 205:40: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "specparams::module_path_four_state",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "specparams::module_path_inertial at 161:18: assert_eq y: expected 0x0, got 0x1",
+      "expectation": "Simulation",
+      "name": "specparams::module_path_inertial",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:5: error: Syntax error in specify block\n",
+      "expectation": "Simulation",
+      "name": "specparams::module_path_rounding",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "specparams::module_path_transition_tables at 250:42: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "specparams::module_path_transition_tables",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "invalid design was accepted: specparams::reject_assignment_to_instance_parameter",
       "expectation": "CompilationError",
       "name": "specparams::reject_assignment_to_instance_parameter",
@@ -101,6 +156,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_internal_module_path_source",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_internal_module_path_source",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_module_path_delay_count",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_module_path_delay_count",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "invalid design was accepted: specparams::reject_nonconstant_mintypmax_arm",
       "expectation": "CompilationError",
       "name": "specparams::reject_nonconstant_mintypmax_arm",
@@ -139,6 +216,17 @@
       "name": "specparams::reject_procedural_write",
       "phase": "compile",
       "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "specparams::scalar_module_paths at 143:37: assert_eq y: expected 0x0, got 0x1",
+      "expectation": "Simulation",
+      "name": "specparams::scalar_module_paths",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

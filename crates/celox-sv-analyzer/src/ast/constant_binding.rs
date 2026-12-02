@@ -190,7 +190,7 @@ fn bind_in_context(
             Job::Enter(id) => match &native.expression(id).kind {
                 ExprKind::Group(inner) => jobs.push(Job::Enter(*inner)),
                 ExprKind::MinTypMax { typical, .. }
-                    if validation::Facts::specparam_default(tree, native.expression(id).tokens) =>
+                    if validation::Facts::timing_value(tree, native.expression(id).tokens) =>
                 {
                     jobs.push(Job::Enter(*typical))
                 }
