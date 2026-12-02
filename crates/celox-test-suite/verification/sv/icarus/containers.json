@@ -711,6 +711,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 14; see <case>/build.log\n<case>/source_0.sv:7: Sorry: Dynamic array of type `11netuarray_t` is not yet supported.\n<case>/source_0.sv:7: Sorry: Queue of type `11netuarray_t` is not yet supported.\n<case>/source_0.sv:10: sorry: Subroutine ports with unpacked dimensions are not yet supported.\n<case>/source_0.sv:11: warning: returning 'bx for out of bounds array access value[2][-1].\n<case>/source_0.sv:12: warning: returning 'bx for out of bounds array access value[1][0].\n<case>/source_0.sv:17: warning: ignoring out of bounds l-value array access flat[2][-1].\n<case>/source_0.sv:17: warning: ignoring out of bounds l-value array access flat[2][0].\n<case>/source_0.sv:17: warning: ignoring out of bounds l-value array access flat[1][-1].\n<case>/source_0.sv:18: error: the type of the variable 'flat' doesn't match the context type.\n<case>/source_0.sv:18:      : variable type=netvector_t:bool unsigned[71:0]\n<case>/source_0.sv:18:      : context type=11netuarray_t\n<case>/source_0.sv:19: error: Array shifted needs an array index here.\n<case>/source_0.sv:19: error: Got 0 indices, expecting 1 to index the property field.\n<case>/source_0.sv:19: error: the type of the variable 'flat' doesn't match the context type.\n<case>/source_0.sv:19:      : variable type=netvector_t:bool unsigned[71:0]\n<case>/source_0.sv:19:      : context type=11netuarray_t\n<case>/source_0.sv:20: error: the type of the variable 'held[index()]' doesn't match the context type.\n<case>/source_0.sv:20:      : variable type=dynamic array of netvector_t:logic unsigned\n<case>/source_0.sv:20:      : context type=11netuarray_t\n<case>/source_0.sv:20: warning: ignoring out of bounds l-value array access flat[2][0].\n<case>/source_0.sv:21: warning: returning 'bx for out of bounds array access copy[2][-1].\n<case>/source_0.sv:21: warning: returning 'bx for out of bounds array access copy[2][0].\n<case>/source_0.sv:21: warning: returning 'bx for out of bounds array access copy[1][-1].\n<case>/source_0.sv:22: error: Got 0 indices, expecting 1 to index the property field.\n<case>/source_0.sv:22: error: Array copy needs an array index here.\n<case>/source_0.sv:22: error: Array flat needs an array index here.\n<case>/source_0.sv:23: error: Array shifted needs an array index here.\n<case>/source_0.sv:23: error: The expression 'q.pop_front()' cannot be implicitly cast to the target type.\n<case>/source_0.sv:24: error: Array copy needs an array index here.\n14 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::multidimensional_fixed_variable_copies",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

@@ -773,15 +773,20 @@ pub(in crate::ast) fn fixed_from_container(
     let elements = || {
         unsupported("assignment of a dynamically sized array to a fixed-size one of these elements")
     };
-    if target.string
+    if container
+        .element
+        .container()
+        .is_some_and(|inner| inner.fixed.is_some())
+        || target.string
         || target.real
         || objects::shape_class(target, tree, session, dims).is_some()
         || unpacked_structs::holds_struct(target, tree, session, dims)
         || virtual_interfaces::holds_virtual_interface(target, tree, session, dims)
         || chandles::holds_chandle(target)
     {
-        return element_reads(value, container, target, tree, &session.types, dims)?
-            .ok_or_else(elements);
+        let array = array_compatibility::unpacked_array_sizes(&tree.functions, target, dims)
+            .ok_or_else(elements)?;
+        return fixed_row_reads(value, container, &array.dims, &session.types);
     }
     if chandles::type_holds_chandle(&container.element) {
         return Err(chandle());
@@ -798,47 +803,43 @@ pub(in crate::ast) fn fixed_from_container(
     ))
 }
 
-/// Container `source` of type `container` assigned to the one-dimensional
-/// fixed-size array `target` element by element, as [`ContainerOp::Fixed`]:
-/// the value of the elements read from the container, each to the target's
-/// element at the same index from the left, the last one in the least
-/// significant position as in an assignment pattern (10.9.1).
-fn element_reads(
+/// Read a fixed destination in its flattened storage order. Each container
+/// is evaluated once, including when the source is an indexed expression.
+fn fixed_row_reads(
     source: Expr,
     container: &ContainerType,
-    target: &VariableDimensions,
-    tree: &AnalysisContext<'_>,
+    sizes: &[usize],
     table: &semantic_types::TyTable,
-    dims: &PackedDimensions,
-) -> Converted<Option<Expr>> {
-    if target.unpacked.len() != 1 {
-        return Ok(None);
+) -> Converted<Expr> {
+    let shape = || unsupported("matching fixed-size array dimensions for element reads");
+    let (&count, rest) = sizes.split_first().ok_or_else(shape)?;
+    let count =
+        u32::try_from(count).map_err(|_| unsupported("fixed-size array of too many elements"))?;
+    let mut reads = Vec::new();
+    for at in (0..count).rev() {
+        let get = containers::call(
+            ContainerOp::Get,
+            container.layout.clone(),
+            vec![source.clone(), Expr::Literal(at.to_string())],
+        );
+        let read = if rest.is_empty() {
+            containers::element_read(container, table, get)
+        } else if let Some(inner) = container
+            .element
+            .container()
+            .filter(|inner| inner.fixed.is_some())
+        {
+            fixed_row_reads(get, inner, rest, table)?
+        } else {
+            return Err(shape());
+        };
+        reads.push(read);
     }
-    let Some(array) = array_compatibility::unpacked_array_sizes(&tree.functions, target, dims)
-    else {
-        return Ok(None);
-    };
-    let count = u32::try_from(array.dims[0])
-        .map_err(|_| unsupported("fixed-size array of too many elements"))?;
-    let reads = (0..count)
-        .rev()
-        .map(|at| {
-            containers::element_read(
-                container,
-                table,
-                containers::call(
-                    ContainerOp::Get,
-                    container.layout.clone(),
-                    vec![source.clone(), Expr::Literal(at.to_string())],
-                ),
-            )
-        })
-        .collect();
-    Ok(Some(containers::call(
+    Ok(containers::call(
         ContainerOp::Fixed { count },
         container.layout.clone(),
         vec![source, Expr::Concat(reads)],
-    )))
+    ))
 }
 
 /// The stream `value` of fixed-size data `width` bits wide, which fits
