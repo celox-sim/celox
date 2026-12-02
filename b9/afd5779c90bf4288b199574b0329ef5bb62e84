@@ -1,0 +1,1 @@
+Preserve constant packed-range bounds when capturing event-controlled assignment destinations.
