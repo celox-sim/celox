@@ -40,6 +40,12 @@ pub(super) fn unsupported(construct: impl Into<String>) -> sv::AnalyzerError {
     sv::AnalyzerError::Unsupported(construct.into())
 }
 
+/// Declared addressing and element constraints of a fixed unpacked memory.
+struct FixedMemory<'a> {
+    bounds: Vec<(i128, i128)>,
+    enumeration: Option<&'a sv::ast::Type>,
+}
+
 /// The variables and subroutines of the module being lowered.
 pub(super) struct ProcModule<'a> {
     pub variables: &'a mut HashMap<SourceVarId, SvVariable>,
@@ -94,8 +100,7 @@ pub(super) struct ProcModule<'a> {
     /// The continuous assignments `$event[k] = expr` of the event
     /// expressions the module's processes wait on, by target.
     pub event_assignments: Vec<(SourceVarId, Vec<sv::ir::Stmt>)>,
-    /// The declared bounds of each unpacked dimension, by variable.
-    unpacked_bounds: HashMap<SourceVarId, Vec<(i128, i128)>>,
+    fixed_memories: HashMap<SourceVarId, FixedMemory<'a>>,
     /// Where the warnings found while lowering go. A process lowered more
     /// than once repeats its warnings; the frontend reports each once.
     warnings: &'a mut Vec<crate::warning::PendingWarning>,
@@ -272,7 +277,7 @@ impl<'a> ProcModule<'a> {
     /// The lowering state of `module`, whose tables `tables` are.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        module: &sv::ir::Module,
+        module: &'a sv::ir::Module,
         tables: &ModuleTables,
         variables: &'a mut HashMap<SourceVarId, SvVariable>,
         name_to_id: &'a mut VariableNames,
@@ -309,7 +314,7 @@ impl<'a> ProcModule<'a> {
                     .iter()
                     .map(|local| (local.name.as_str(), &local.r#type)),
             );
-        let mut unpacked_bounds = HashMap::default();
+        let mut fixed_memories = HashMap::default();
         for (name, r#type) in declarations {
             let Some(&id) = name_to_id.get(name) else {
                 continue;
@@ -320,7 +325,13 @@ impl<'a> ProcModule<'a> {
                 .map(|range| super::unpacked_range_bounds(range, constants, parameter_types))
                 .collect();
             if let Some(bounds) = bounds.filter(|bounds| !bounds.is_empty()) {
-                unpacked_bounds.insert(id, bounds);
+                fixed_memories.insert(
+                    id,
+                    FixedMemory {
+                        bounds,
+                        enumeration: r#type.enumeration(),
+                    },
+                );
             }
         }
         let forceable: HashMap<_, _> = variables
@@ -383,7 +394,7 @@ impl<'a> ProcModule<'a> {
             function_sites: FunctionSites::default(),
             box_changes: Vec::new(),
             event_assignments: Vec::new(),
-            unpacked_bounds,
+            fixed_memories,
             warnings,
             calls: None,
             requesting_subroutines: Default::default(),
