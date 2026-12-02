@@ -4,3 +4,5 @@ rev 2 (content) 2026-12-02 05:25 UTC — Validate all specify mintypmax operands
 rev 1 (initial) 2026-12-02 05:25 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":5083,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"b175599c2bfc5b042dcde1903c773c44e6bece4a","timestamp_iso":"2026-12-02T05:25:43Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"b175599c2bfc5b042dcde1903c773c44e6bece4a","new_sha":"0402e92904391b1525d1f4caa2e8c9ad83d2051f","timestamp_iso":"2026-12-02T05:25:43Z","reason":"Validate all specify mintypmax operands and honor procedural enum shadowing identified in review.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b175599c2bfc5b042dcde1903c773c44e6bece4a...0402e92904391b1525d1f4caa2e8c9ad83d2051f"}]} -->
+
+Apply all-arm validation to module-body specparams and honor procedure-local package imports after review.
