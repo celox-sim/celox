@@ -497,6 +497,40 @@ pub enum PortStyle {
     Wildcard,
 }
 
+/// A library cell in a configuration (IEEE 1800-2023 33.4.1).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LibraryCell {
+    pub library: Option<Name>,
+    pub cell: Name,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConfigSelector {
+    Default,
+    Cell(LibraryCell),
+    Instance(Vec<Name>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConfigBinding {
+    Libraries(Vec<Name>),
+    Use {
+        cell: Option<LibraryCell>,
+        /// None leaves parameters intact, while `#()` restores all defaults (33.4.3).
+        parameters: Option<Vec<Argument>>,
+        configuration: bool,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Configuration {
+    pub name: Name,
+    pub localparams: Vec<ParameterDeclarationId>,
+    pub design: Vec<LibraryCell>,
+    pub rules: Vec<(ConfigSelector, ConfigBinding)>,
+    pub tokens: TokenRange,
+}
+
 /// Stable handle for a design unit declared directly in a source file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct SourceUnitId(pub(crate) usize);
