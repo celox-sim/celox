@@ -74,6 +74,7 @@ pub(in crate::lowering) fn system_task_kind(task: sv::ir::SystemTask) -> Option<
         | SystemTask::Readmem(_)
         | SystemTask::Sreadmem(_)
         | SystemTask::Writemem(_)
+        | SystemTask::WritememContainer(..)
         | SystemTask::Fclose
         | SystemTask::Fflush
         | SystemTask::Fdisplay(_)

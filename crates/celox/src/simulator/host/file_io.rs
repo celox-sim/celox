@@ -110,6 +110,150 @@ impl<B: SimBackend> Simulator<B> {
         Ok(())
     }
 
+    /// Snapshot the selected words and write them through this simulator's file system.
+    fn write_memory_file(
+        &mut self,
+        site: &HostRequestSite<SignalRef>,
+        values: &[(BigUint, BigUint)],
+        path: String,
+    ) -> Result<(), Halt> {
+        let error = |message| {
+            Halt::Error(SimulatorErrorCode::Runtime {
+                message,
+                signals: Vec::new(),
+            })
+        };
+        let address = |index: usize| -> Result<i128, Halt> {
+            let (value, mask) = &values[index];
+            if *mask != BigUint::default() {
+                return Err(error("$writemem address contains X or Z".into()));
+            }
+            let mut value = num_bigint::BigInt::from(value.clone());
+            let arg = &site.args[index];
+            if arg.signed && arg.width > 0 && value.bit(arg.width as u64 - 1) {
+                value -= num_bigint::BigInt::from(1u8) << arg.width;
+            }
+            value
+                .try_into()
+                .map_err(|_| error("$writemem address exceeds supported range".into()))
+        };
+        let given_start = (site.args.len() > 2).then(|| address(2)).transpose()?;
+        let given_finish = (site.args.len() > 3).then(|| address(3)).transpose()?;
+        let metadata = || error("invalid memory metadata".into());
+        let handle = || values[1].0.iter_u64_digits().next().unwrap_or(0) as celox_heap::Handle;
+        let (left, right, word_width, sequence, key_mask) = match site.strings.as_slice() {
+            [kind, width] if kind == "sequence" => (
+                0,
+                self.backend.heap().sequence_len(handle()) as i128 - 1,
+                width,
+                true,
+                None,
+            ),
+            [kind, left, right, width] if kind == "fixed" => (
+                left.parse().map_err(|_| metadata())?,
+                right.parse().map_err(|_| metadata())?,
+                width,
+                true,
+                None,
+            ),
+            [kind, key_width, signed, width] if kind == "associative" => {
+                let bits: u32 = key_width.parse().map_err(|_| metadata())?;
+                if !(1..=64).contains(&bits) {
+                    return Err(metadata());
+                }
+                let count = 1i128 << bits;
+                let low = if signed.parse().map_err(|_| metadata())? {
+                    -count / 2
+                } else {
+                    0
+                };
+                (low, low + count - 1, width, false, Some((count - 1) as u64))
+            }
+            [left, right, width] => (
+                left.parse().map_err(|_| metadata())?,
+                right.parse().map_err(|_| metadata())?,
+                width,
+                false,
+                None,
+            ),
+            _ => return Err(metadata()),
+        };
+        let width = word_width.parse().map_err(|_| metadata())?;
+        let empty = site.strings[0] == "sequence" && right < 0;
+        let low = left.min(right);
+        let high = left.max(right);
+        let start = given_start.unwrap_or(low);
+        let finish = given_finish.unwrap_or(high);
+        if empty && (given_start.is_some() || given_finish.is_some())
+            || !(low..=high).contains(&start)
+            || !(low..=high).contains(&finish)
+        {
+            return Err(error("$writemem address outside array bounds".into()));
+        }
+        let words: Vec<_> = if empty {
+            Vec::new()
+        } else if sequence || key_mask.is_some() {
+            // Fixed array properties use their declared left bound at storage offset zero.
+            let (start, finish) = if sequence {
+                (start.abs_diff(left) as i128, finish.abs_diff(left) as i128)
+            } else {
+                (start, finish)
+            };
+            let mut words: Vec<_> = self
+                .backend
+                .heap()
+                .memory_words(handle(), start.min(finish)..=start.max(finish))
+                .map(|(index, value, mask)| {
+                    (
+                        key_mask.map(|bits| index & bits),
+                        BigUint::from(value),
+                        BigUint::from(mask),
+                    )
+                })
+                .collect();
+            if start > finish {
+                words.reverse();
+            }
+            words
+        } else {
+            let mask = (BigUint::from(1u8) << width) - BigUint::from(1u8);
+            (0..=start.abs_diff(finish))
+                .map(|offset| {
+                    let index = if start <= finish {
+                        start + offset as i128
+                    } else {
+                        start - offset as i128
+                    };
+                    let shift = index.abs_diff(left) as usize * width;
+                    (
+                        None,
+                        (&values[1].0 >> shift) & &mask,
+                        (&values[1].1 >> shift) & &mask,
+                    )
+                })
+                .collect()
+        };
+        self.files_mut()
+            .write_memory_entries(
+                path,
+                site.operation == 5,
+                words.iter().map(|(index, value, mask)| {
+                    (
+                        *index,
+                        DisplayFormatArg {
+                            value,
+                            mask: Some(mask),
+                            width,
+                            signed: false,
+                            is_string: false,
+                            float_precision: None,
+                        },
+                    )
+                }),
+            )
+            .map_err(|err| error(format!("$writemem: {err}")))
+    }
+
     pub(crate) fn run_file_io_request(
         &mut self,
         site: &HostRequestSite<SignalRef>,
@@ -318,75 +462,7 @@ impl<B: SimBackend> Simulator<B> {
             }
             4 | 5 => {
                 let path = string(0)?;
-                let left: i128 = site.strings[0]
-                    .parse()
-                    .map_err(|_| error("invalid memory metadata".into()))?;
-                let right: i128 = site.strings[1]
-                    .parse()
-                    .map_err(|_| error("invalid memory metadata".into()))?;
-                let width: usize = site.strings[2]
-                    .parse()
-                    .map_err(|_| error("invalid memory metadata".into()))?;
-                let address = |index: usize| -> Result<i128, Halt> {
-                    let (value, mask) = &values[index];
-                    if *mask != BigUint::default() {
-                        return Err(error("$writemem address contains X or Z".into()));
-                    }
-                    let mut value = num_bigint::BigInt::from(value.clone());
-                    let arg = &site.args[index];
-                    if arg.signed && arg.width > 0 && value.bit(arg.width as u64 - 1) {
-                        value -= num_bigint::BigInt::from(1u8) << arg.width;
-                    }
-                    value
-                        .try_into()
-                        .map_err(|_| error("$writemem address exceeds supported range".into()))
-                };
-                let start = if site.args.len() > 2 {
-                    address(2)?
-                } else {
-                    left.min(right)
-                };
-                let finish = if site.args.len() > 3 {
-                    address(3)?
-                } else {
-                    left.max(right)
-                };
-                if start < left.min(right)
-                    || start > left.max(right)
-                    || finish < left.min(right)
-                    || finish > left.max(right)
-                {
-                    return Err(error("$writemem address outside array bounds".into()));
-                }
-                let mask = (BigUint::from(1u8) << width) - BigUint::from(1u8);
-                let words: Vec<_> = (0..=start.abs_diff(finish))
-                    .map(|offset| {
-                        let index = if start <= finish {
-                            start + offset as i128
-                        } else {
-                            start - offset as i128
-                        };
-                        let shift = index.abs_diff(left) as usize * width;
-                        (
-                            (&values[1].0 >> shift) & &mask,
-                            (&values[1].1 >> shift) & &mask,
-                        )
-                    })
-                    .collect();
-                self.files_mut()
-                    .write_memory_with_backend(
-                        path,
-                        site.operation == 5,
-                        words.iter().map(|(value, mask)| DisplayFormatArg {
-                            value,
-                            mask: Some(mask),
-                            width,
-                            signed: false,
-                            is_string: false,
-                            float_precision: None,
-                        }),
-                    )
-                    .map_err(|err| error(format!("$writemem: {err}")))?;
+                self.write_memory_file(site, &values, path)?;
             }
             _ => return Err(error("unknown file I/O request".into())),
         }

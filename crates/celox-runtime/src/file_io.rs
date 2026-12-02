@@ -643,6 +643,16 @@ impl FileIo {
         binary: bool,
         words: impl IntoIterator<Item = DisplayFormatArg<'a>>,
     ) -> io::Result<()> {
+        self.write_memory_entries(path, binary, words.into_iter().map(|word| (None, word)))
+    }
+
+    /// Write an optional hexadecimal address directive before each memory word (21.5.3).
+    pub fn write_memory_entries<'a>(
+        &mut self,
+        path: impl AsRef<Path>,
+        binary: bool,
+        words: impl IntoIterator<Item = (Option<u64>, DisplayFormatArg<'a>)>,
+    ) -> io::Result<()> {
         let id = self
             .backend
             .open(path.as_ref(), FileMode::parse("w").unwrap())?;
@@ -659,16 +669,23 @@ impl FileIo {
         words: impl IntoIterator<Item = DisplayFormatArg<'a>>,
     ) -> io::Result<()> {
         let mut file = File::create(path)?;
-        write_memory_words(&mut file, binary, words)
+        write_memory_words(
+            &mut file,
+            binary,
+            words.into_iter().map(|word| (None, word)),
+        )
     }
 }
 
 fn write_memory_words<'a>(
     file: &mut impl Write,
     binary: bool,
-    words: impl IntoIterator<Item = DisplayFormatArg<'a>>,
+    words: impl IntoIterator<Item = (Option<u64>, DisplayFormatArg<'a>)>,
 ) -> io::Result<()> {
-    for word in words {
+    for (address, word) in words {
+        if let Some(address) = address {
+            writeln!(file, "@{address:x}")?;
+        }
         file.write_all(&format_sv_display_arg(
             &word,
             if binary { 'b' } else { 'h' },

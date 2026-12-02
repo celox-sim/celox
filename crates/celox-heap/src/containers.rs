@@ -575,7 +575,7 @@ impl Heap {
     }
 
     /// The number of elements of sequence `handle`; 0 for the empty one.
-    pub(crate) fn sequence_len(&self, handle: Handle) -> usize {
+    pub fn sequence_len(&self, handle: Handle) -> usize {
         match self
             .container(handle)
             .as_deref()
@@ -583,6 +583,42 @@ impl Heap {
         {
             Some(Contents::Sequence(elements)) => elements.len(),
             _ => 0,
+        }
+    }
+
+    /// Packed words in an inclusive range in ascending address order.
+    /// Associative addresses are bit patterns; absent entries are skipped.
+    pub fn memory_words(
+        &self,
+        handle: Handle,
+        range: std::ops::RangeInclusive<i128>,
+    ) -> Box<dyn Iterator<Item = (u64, u64, u64)> + '_> {
+        let Some(container) = self.containers.get(&handle) else {
+            return Box::new(std::iter::empty());
+        };
+        match &container.contents {
+            Contents::Sequence(elements) => {
+                let low = (*range.start()).max(0);
+                let high = (*range.end()).min(elements.len() as i128 - 1);
+                Box::new((low..=high).map(|index| {
+                    let word = &elements[index as usize];
+                    (index as u64, word.value, word.mask)
+                }))
+            }
+            Contents::Associative(elements) => {
+                let layout = Layout(container.layout);
+                let sign_bit = if layout.0 & (1 << 44) != 0 {
+                    1 << 63
+                } else {
+                    0
+                };
+                let keys =
+                    layout.key(self, *range.start() as u64)..=layout.key(self, *range.end() as u64);
+                Box::new(elements.range(keys).filter_map(move |(key, word)| {
+                    let Key::Integer(key) = key else { return None };
+                    Some((key ^ sign_bit, word.value, word.mask))
+                }))
+            }
         }
     }
 
