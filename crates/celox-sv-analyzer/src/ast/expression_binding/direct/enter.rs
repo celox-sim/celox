@@ -710,6 +710,12 @@ fn enter_kind(
         ExprKind::ArrayMethodWith { .. } => {
             return Err(unsupported("array method with expression"));
         }
+        ExprKind::MinTypMax { typical, .. }
+            if configuration_parameters::contains_expression(native, id) =>
+        {
+            jobs.push(Job::Enter(*typical, target, scope.clone()));
+            return Ok(());
+        }
         ExprKind::MinTypMax { .. } => return Err(unsupported("mintypmax expression")),
         _ => return Err(unsupported("primary expression")),
     };

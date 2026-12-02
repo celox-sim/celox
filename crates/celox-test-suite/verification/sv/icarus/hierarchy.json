@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:6: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::unselected_configuration",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::drives_omitted_and_open_child_inputs_with_z",

@@ -54,27 +54,32 @@ For features with partial support, each table states both the **Supported** subs
 
 ### Design configurations {#configurations}
 
-Select a SystemVerilog configuration with `--top Run:config` or pass
-`"work.Run:config"` to `from_sv_sources`. All input files belong to
-the default library `work`. A module can share the configuration's name.
+For a pure SystemVerilog design, select a configuration as the top with
+`--top Run:config` or supply `"work.Run:config"` to `from_sv_sources`.
+A module and a configuration may share a name. The `design` statement selects
+one or more top-level modules. Source files belong to the default library
+`work` (IEEE 1800-2023 33.3, 33.4.1).
 
 ```systemverilog
 config Run;
+  localparam int TestWidth = 16;
   design work.Top;
   default liblist work;
   cell work.Model use work.FastModel;
+  instance Top.probe use work.FastModel #(.WIDTH(TestWidth));
 endconfig
 ```
 
-The `design` statement can select several top-level modules. The `cell`
-rule binds authored instances of `Model` to `FastModel` before the compiler
-resolves their parameters and port connections (IEEE 1800-2023 33.4.1).
-
-An `instance` rule takes precedence over a `cell` rule. For example,
-`instance Top.left.u use work.DebugModel;` selects `DebugModel` for
-`Top.left.u`. Other instances of the same parent keep their usual children.
-A path follows the selected implementation at each level. Generate blocks,
-instance arrays and replacements with interface ports are unsupported.
+This binds instances of `Model` to `FastModel` and sets `WIDTH` to 16 on
+`Top.probe`. An `instance` rule takes precedence over a `cell` rule.
+Each instance keeps its authored name and port connections. A named
+parameter assignment takes precedence over a `defparam` at the same level.
+Use `.WIDTH()` to restore one default or `#()` to restore every default
+(33.4.3). The configuration can reference its own literal local parameters
+and parameters of the immediate parent. A `min:typ:max` expression in an
+override selects its typical value. An explicit `-G` value overrides a
+configuration assignment to the single top. Library mapping files, nested
+configurations and instance paths through generate blocks or arrays are unsupported.
 
 ### Hierarchical references {#hierarchical-references}
 

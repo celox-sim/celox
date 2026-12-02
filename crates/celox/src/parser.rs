@@ -782,6 +782,15 @@ pub fn parse_sv(
     } else {
         (sources, top)
     };
+    let configured_parameters;
+    let parameter_overrides = if let Some(configuration) = &analysis_options.configuration
+        && tops.len() == 1
+    {
+        configured_parameters = configuration.top_parameters(top, parameter_overrides);
+        &configured_parameters
+    } else {
+        parameter_overrides
+    };
     let frontend_trace_options = trace_opts.frontend(diagnostics);
     let mut frontend_trace = celox_frontend_core::FrontendTrace::default();
     let mut schedule_options = crate::optimizer::parallel_schedule_options(optimize_options);

@@ -2143,3 +2143,19 @@ endmodule
   (top Top) (run_until 1)
   (assert_eq left_state 4) (assert_eq right_state 9)
   (assert_eq left 33) (assert_eq right 38))
+
+; Configuration declarations coexist with a normal elaboration (33.4).
+; The rule and its local parameter apply only when the configuration is selected.
+(case unselected_configuration
+  (source "design.sv" #"
+module Leaf(output int y); assign y=3; endmodule
+module Alternate #(parameter int V=12)(output int y); assign y=V; endmodule
+module Top(output int y); Leaf u(y); endmodule
+config Other;
+  localparam int V = 44;
+  design work.Top;
+  default liblist work;
+  instance Top.u use Alternate .V(V);
+endconfig : Other
+"#)
+  (top Top) (eval) (assert_eq y 3))

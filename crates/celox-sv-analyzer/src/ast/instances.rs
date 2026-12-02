@@ -17,6 +17,7 @@ pub(super) fn instances_from_scope(
     let mut instances = Vec::new();
     let mut views = generate::ScopeViews::new(packed_dimensions);
     let mut defparams = Vec::new();
+    let mut configured_values = HashMap::default();
     for item in &active {
         if let celox_sv_syntax::BodyItemKind::Defparam(assignments) =
             &syntax_tree.declarations().body_item(item.id).kind
@@ -51,8 +52,24 @@ pub(super) fn instances_from_scope(
             interfaces,
             &mut instances,
         )?;
-        for instance in &mut instances[start..] {
+        for (index, instance) in instances[start..].iter_mut().enumerate() {
             instance.name = item.instance_name(&instance.name);
+            if let Some(assignments) = interfaces.configuration_assignments(
+                (item.id, index),
+                native,
+                syntax_tree.declarations(),
+            ) {
+                let values = configuration_parameters::child_values(
+                    assignments,
+                    instance.module_name(),
+                    interfaces,
+                    syntax_tree,
+                    session,
+                    &item.env,
+                    dimensions,
+                )?;
+                configured_values.insert(instance.name.clone(), values);
+            }
             for connection in &mut instance.port_connections {
                 connection.map_expressions(|expr| {
                     let mut expr = substitute_expr_constants_with_parameter_literals(
@@ -81,6 +98,17 @@ pub(super) fn instances_from_scope(
             &mut views,
             &mut instances,
         )?;
+    }
+    // At the same hierarchy level a configuration takes precedence over
+    // both authored overrides and defparams (33.4.3).
+    if !configured_values.is_empty() {
+        for instance in &mut instances {
+            let Some(values) = configured_values.remove(&instance.name) else {
+                continue;
+            };
+            let formal_parameters = interfaces.get(instance.module_name());
+            configuration_parameters::apply(instance, values, formal_parameters);
+        }
     }
     Ok(instances)
 }
@@ -267,7 +295,7 @@ fn apply_defparam<'a>(
 }
 
 /// Make the value of an override a constant of the scope that gives it.
-fn resolve_override(
+pub(super) fn resolve_override(
     override_: &mut ParameterOverride,
     syntax_tree: &AnalysisContext<'_>,
     session: &mut Session,
