@@ -172,6 +172,23 @@ endmodule
   (top Top) (run_until 4) (assert_eq value 1)
   (expect_output "new=0\nnew=1\nnew=1\n"))
 
+(case fmonitor_tracks_string_changes
+  (source "fmonitor_strings.sv" #"
+module Top;
+  string text;
+  initial begin
+    text = "one";
+    $fmonitor(1, "[%s]", text);
+    #1 text = "scratch"; text = "two";
+    #1 text = "two";
+    #1 text = "";
+    #1 $finish;
+  end
+endmodule
+"#)
+  (top Top) (run_to_finish)
+  (expect_output "[one]\n[two]\n[]\n"))
+
 (case fmonitor_is_independent_of_console_monitor_off
   (source "fmonitor_stdout.sv" #"
 module Top(output int value);

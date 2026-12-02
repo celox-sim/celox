@@ -6,21 +6,19 @@ impl Ff<'_, '_> {
     fn watch_monitor_variable(
         &mut self,
         task: sv::ir::SystemTask,
-        file: bool,
         id: SourceVarId,
         watched: &mut Vec<SourceVarId>,
         registration: &mut Vec<celox_design::HostRequestValue<SourceVarId>>,
     ) -> Result<(), sv::AnalyzerError> {
         let variable = self.m.var(id);
-        if (file && variable.value_kind == celox_design::ValueKind::StrRef)
-            || !variable.array_dims.is_empty()
+        if !variable.array_dims.is_empty()
             || !matches!(
                 variable.value_kind,
                 celox_design::ValueKind::Bits | celox_design::ValueKind::StrRef
             )
         {
             return Err(unsupported(format!(
-                "`{task}` requires whole static scalar variables (file monitors currently require numeric variables)"
+                "`{task}` requires whole static scalar variables"
             )));
         }
         if !watched.contains(&id) {
@@ -180,13 +178,7 @@ impl Ff<'_, '_> {
                             .m
                             .id(name)
                             .ok_or_else(|| unsupported(format!("`{task}` argument")))?;
-                        self.watch_monitor_variable(
-                            task,
-                            file,
-                            id,
-                            &mut watched,
-                            &mut registration,
-                        )?;
+                        self.watch_monitor_variable(task, id, &mut watched, &mut registration)?;
                     }
                     Expr::Literal(_) => {}
                     Expr::Call {
