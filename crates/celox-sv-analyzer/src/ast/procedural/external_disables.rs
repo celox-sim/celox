@@ -86,10 +86,10 @@ impl BodyBuilder<'_, '_, '_> {
             // A block in a fork that a loop or an enclosing fork around the
             // fork can start again may run in two processes at once.
             for statement in &scoped {
-                let celox_sv_syntax::StatementKind::Block {
-                    label: Some(label), ..
-                } = &statement.kind
-                else {
+                if !matches!(statement.kind, celox_sv_syntax::StatementKind::Block { .. }) {
+                    continue;
+                }
+                let Some(label) = statement.block_name() else {
                     continue;
                 };
                 let label = instances::normalize_identifier(&label.spelling);
@@ -127,23 +127,17 @@ impl BodyBuilder<'_, '_, '_> {
             }
             for statement in scoped {
                 match &statement.kind {
-                    celox_sv_syntax::StatementKind::Block {
-                        label: Some(label), ..
-                    } => blocks
-                        .entry(instances::normalize_identifier(&label.spelling))
-                        .or_default()
-                        .push(statement.tokens),
+                    celox_sv_syntax::StatementKind::Block { .. } => {
+                        if let Some(label) = statement.block_name() {
+                            blocks
+                                .entry(instances::normalize_identifier(&label.spelling))
+                                .or_default()
+                                .push(statement.tokens);
+                        }
+                    }
                     celox_sv_syntax::StatementKind::Disable(tokens) => {
-                        let mut words = native
-                            .tokens
-                            .get(tokens.start..tokens.end)
-                            .into_iter()
-                            .flatten()
-                            .filter(|token| !token.is_trivia())
-                            .map(|token| token.text.as_str())
-                            .skip_while(|word| *word == "disable");
-                        if let Some(name) = words.next()
-                            && !matches!(words.next(), Some("." | "::"))
+                        if let Ok(name) = disable_target::resolve(native, *tokens)
+                            && name != "fork"
                         {
                             disables.push((instances::normalize_identifier(name), tokens.start));
                         }

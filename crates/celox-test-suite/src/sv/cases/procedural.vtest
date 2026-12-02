@@ -2052,3 +2052,115 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq done 1)
   (expect_output "10\n"))
+
+(case disable_prefix_named_block
+  (source "prefix.sv" #"
+module Top(output int n, calls, result, output bit late);
+  function automatic int choose(input int x);
+    calc: begin
+      repeat (3) begin
+        case (x)
+          2: disable calc;
+          default: return x;
+        endcase
+      end
+    end : calc
+    return 19;
+  endfunction
+  initial begin
+    n=0;
+    calls=0;
+    outer: begin
+      for (int i=0; i<4; i++) begin
+        for (int j=0; j<4; j++) begin
+          n++;
+          if (j==1) disable outer;
+        end
+      end
+      late=1;
+    end : outer
+    result=choose(2)+choose(7);
+    calls++;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq n 2) (assert_eq late 0)
+  (assert_eq result 26) (assert_eq calls 1))
+
+(case disable_block_after_wait_fork
+  (source "after_wait_fork.sv" #"
+module Top(output int q, output bit passed);
+  initial begin
+    fork begin #2 q=3; end join_none
+    begin : check
+      wait fork;
+      if (q==3) disable check;
+      q=99;
+    end
+    passed=1;
+  end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq passed 0)
+  (run_until 2) (assert_eq q 3) (assert_eq passed 1))
+
+; With no pending children either form of process control completes immediately.
+(case disable_block_with_fork_controls
+  (source "fork_controls.sv" #"
+module Top(output int q);
+  initial begin
+    q=1;
+    begin : done
+      wait fork;
+      disable fork;
+      if (q==1) disable done;
+      q=99;
+    end
+    q++;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq q 2))
+
+; A module-qualified block binds to the issuing instance even when two
+; instances of that module are active (IEEE 1800-2023 9.6.2, 23.8).
+(case disable_module_qualified_suspended_block
+  (source "qualified.sv" #"
+module Worker(input bit stop, output bit entered, wrote, continued);
+  initial begin
+    #2;
+    begin : job
+      entered=1;
+      #8 wrote=1;
+    end
+    continued=1;
+  end
+  always @(posedge stop) disable Worker.job;
+endmodule
+module Top(input bit stop0, stop1, output bit e0, w0, c0, e1, w1, c1);
+  Worker a(stop0, e0, w0, c0), b(stop1, e1, w1, c1);
+endmodule
+"#)
+  (top Top)
+  (run_until 1) (set stop1 1) (assert_eq c1 0)
+  (run_until 3) (assert_eq e0 1) (assert_eq e1 1)
+  (set stop0 1) (assert_eq c0 1) (assert_eq c1 0)
+  (run_until 10) (assert_eq w0 0) (assert_eq w1 1) (assert_eq c1 1))
+
+(case disable_module_qualified_lexical_block
+  (source "self.sv" #"
+module Top(output int n, result);
+  initial begin
+    n=0;
+    begin : work
+      repeat (4) begin
+        n++;
+        if (n==2) disable Top.work;
+      end
+      n=99;
+    end
+    result=n+10;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq n 2) (assert_eq result 12))

@@ -14,6 +14,7 @@ mod class_methods;
 mod control;
 pub(in crate::ast) mod covergroup_sites;
 pub(super) mod covergroup_subroutines;
+mod disable_target;
 mod display_formats;
 mod effects;
 pub(super) mod external_disables;
