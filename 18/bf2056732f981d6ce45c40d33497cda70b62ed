@@ -1,0 +1,1 @@
+Preserve a nested definition visible from an instantiation when applying library cell bindings (review 4766865515).
