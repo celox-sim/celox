@@ -4,3 +4,5 @@ rev 2 (rebase) 2026-12-02 18:50 UTC — Rebase after #5145 merged the shared ext
 rev 1 (initial) 2026-12-02 18:50 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":5151,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"1243dd47d3a1fb4df0a1c40993ed3d4cb6dbb014","timestamp_iso":"2026-12-02T18:50:23Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"1243dd47d3a1fb4df0a1c40993ed3d4cb6dbb014","new_sha":"50a989e2c3a00a1f369ff3ae829265d755ec8a7c","timestamp_iso":"2026-12-02T18:50:23Z","reason":"Rebase after #5145 merged the shared external comparison expectations. Preserve the formatted NUL byte case on the new baseline.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/1243dd47d3a1fb4df0a1c40993ed3d4cb6dbb014...50a989e2c3a00a1f369ff3ae829265d755ec8a7c"}]} -->
+
+Replay after the #5118 scan time unit fix.
