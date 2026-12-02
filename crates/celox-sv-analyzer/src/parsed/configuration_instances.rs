@@ -6,11 +6,17 @@ use celox_sv_syntax::{BodyItemId, BodyItemKind, DataTypeKind, Declarations, Unit
 
 type UnitDeclarations<'a> = (&'a Unit, &'a Declarations);
 
+struct ChildCell {
+    key: (BodyItemId, usize),
+    authored: String,
+    bound: String,
+}
+
 fn child(
     (unit, native): UnitDeclarations<'_>,
     name: &str,
     path: &[String],
-) -> Result<((BodyItemId, usize), String), AnalyzerError> {
+) -> Result<ChildCell, AnalyzerError> {
     let mut items = unit.items.clone();
     let mut generated = false;
     while let Some(id) = items.pop() {
@@ -30,10 +36,13 @@ fn child(
                                 path.join(".")
                             )));
                         }
-                        return Ok((
-                            (id, index),
-                            crate::normalize_identifier(&declaration.name.spelling),
-                        ));
+                        return Ok(ChildCell {
+                            key: (id, index),
+                            authored: crate::normalize_identifier(
+                                &native.tokens[declaration.tokens.start].text,
+                            ),
+                            bound: crate::normalize_identifier(&declaration.name.spelling),
+                        });
                     }
                 }
             }
@@ -128,7 +137,7 @@ pub(super) fn specialize(
             } else {
                 generated_root.map(str::to_owned)
             };
-            let (key, default, original) = if let Some(parent) = &parent {
+            let (key, default, original, authored) = if let Some(parent) = &parent {
                 let owner = plan
                     .modules
                     .get(parent)
@@ -138,16 +147,20 @@ pub(super) fn specialize(
                         "configuration path through a cell other than a module: `{owner}`"
                     ))
                 })?;
-                let (key, original) = child(*unit, instance, prefix)?;
+                let ChildCell {
+                    key,
+                    authored,
+                    bound: original,
+                } = child(*unit, instance, prefix)?;
                 let default = plan
                     .modules
                     .get(parent)
                     .and_then(|p| p.children.get(&key))
                     .unwrap_or(&original)
                     .clone();
-                (Some(key), default, original)
+                (Some(key), default, original, authored)
             } else {
-                (None, instance.clone(), instance.clone())
+                (None, instance.clone(), instance.clone(), instance.clone())
             };
             if units
                 .get(&original)
@@ -160,8 +173,18 @@ pub(super) fn specialize(
             }
             let rule = rules.get(prefix);
             let selected = rule
-                .and_then(|r| r.target.as_ref())
+                .map(|rule| rule.target.as_ref().unwrap_or(&authored))
                 .filter(|target| *target != &original);
+            if let Some(target) = selected
+                && !units
+                    .get(target)
+                    .is_some_and(|(unit, _)| unit.kind.is_module_like())
+            {
+                return Err(AnalyzerError::InvalidConfiguration(format!(
+                    "instance `{}` cannot find module or program `work.{target}`",
+                    prefix.join(".")
+                )));
+            }
             if let Some(target) = selected
                 && (has_interface_ports(&original) || has_interface_ports(target))
             {
