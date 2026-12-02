@@ -96,6 +96,9 @@ pub(super) fn unbounded_endpoint(
 /// selection, such as `m[i] = '{x: 1, y: 5}` or `m[i] = c ? '{x: 1, y: 5} :
 /// v`: the pattern takes the type of the selected element (IEEE 1800-2023
 /// 10.8, 10.9). `None` for any other assignment.
+///
+/// Bind assignment patterns and tagged union expressions in the selected
+/// destination's type, including inside conditional arms (10.8, 10.9, 11.9).
 pub(super) fn selected_pattern(
     left: ExprId,
     right: ExprId,
@@ -123,7 +126,7 @@ pub(super) fn selected_pattern(
         LValue::Object { select, .. } => matches!(**select, LValue::Select { .. }),
         LValue::Ident(_) => false,
     };
-    if !selected || !direct::reaches_untyped_pattern(right, native) {
+    if !selected || !direct::needs_assignment_context(right, native) {
         return Ok(None);
     }
     // A selected target's type is the select typing's (`target_type`).

@@ -816,8 +816,8 @@ fn array_member_selection(
 }
 
 /// The offset and type of member path `members` in an element of a fixed
-/// array variable `name`. A member of a tagged union is rejected: its tag is
-/// checked only in a variable of its own (see `member_access`).
+/// array variable `name`. Its tag checks are bound by `member_context`.
+/// A void member has no data to select.
 pub(in crate::ast) fn element_member<'a>(
     name: &str,
     members: &[String],
@@ -832,11 +832,8 @@ pub(in crate::ast) fn element_member<'a>(
         let Some(member) = level.iter().find(|candidate| &candidate.name == member) else {
             break;
         };
-        if member.is_tagged() {
-            return Err(unsupported(format!(
-                "member `{}` of a tagged union element of an unpacked array",
-                path()
-            )));
+        if member.is_void() {
+            return Err(unsupported("access to a void tagged union member"));
         }
         level = &member.r#type.members;
     }

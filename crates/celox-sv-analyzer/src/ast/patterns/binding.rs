@@ -272,10 +272,8 @@ fn select<'a>(
     }
     if !shape.members.is_empty() {
         let members = &shape.members;
-        if members.iter().any(packed_structs::PackedMember::is_tagged)
-            || (members.len() > 1 && members.iter().all(|member| member.offset() == 0))
-        {
-            return Err(unsupported("assignment pattern for a packed union"));
+        if members[0].in_union() {
+            return Err(AnalyzerError::UnionAssignmentPattern);
         }
         let values = match kind {
             NativeKind::List => {
@@ -550,6 +548,28 @@ pub(in crate::ast) fn bind_native(
                         default: true,
                         check: false,
                     }));
+                    continue;
+                }
+                // A nondefault item receives the selected member or element's
+                // type (10.8). Bind a tagged union before querying its operand
+                // in isolation: its tag and payload require that context (11.9).
+                if !default
+                    && !pattern
+                    && shape.unpacked.is_empty()
+                    && shape.packed.len() == 1
+                    && shape
+                        .members
+                        .first()
+                        .is_some_and(packed_structs::PackedMember::is_tagged)
+                {
+                    values.push(expression_binding::bind_value(
+                        id,
+                        native,
+                        tree,
+                        session,
+                        dims,
+                        Some(&shape),
+                    )?);
                     continue;
                 }
                 // A default that is not broadcast to the elements is an

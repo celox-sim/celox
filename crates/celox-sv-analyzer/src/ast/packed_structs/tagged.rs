@@ -110,11 +110,22 @@ pub(in crate::ast) fn member_guards(
     if path.len() < 2 || !root.unpacked.is_empty() || root.packed.len() != 1 {
         return Ok(None);
     }
-    let mut members = &root.members;
+    element_guards(&root.members, &path[1..], || Ok(base.clone()))
+}
+
+/// Check the tags crossed in a packed value, binding its base only when a
+/// member has a tag to check. Array elements, including dynamically indexed
+/// ones, carry the same tag layout as standalone variables (7.3.2).
+pub(in crate::ast) fn element_guards(
+    mut members: &[PackedMember],
+    path: &[String],
+    mut value: impl FnMut() -> Converted<Expr>,
+) -> Converted<Option<(Vec<Expr>, Type)>> {
+    let mut base = None;
     let mut offset = 0;
     let mut guards = Vec::new();
     let mut result = None;
-    for name in &path[1..] {
+    for name in path {
         let Some(member) = members.iter().find(|m| &m.name == name) else {
             return Ok(None);
         };
@@ -124,6 +135,10 @@ pub(in crate::ast) fn member_guards(
         if let Some(tag) = &member.tag {
             if tag.tag_width > 0 {
                 let lsb = offset + tag.payload_width;
+                let base = match &base {
+                    Some(base) => base,
+                    None => base.insert(value()?),
+                };
                 guards.push(Expr::Binary {
                     left: Box::new(Expr::Select {
                         expr: Box::new(base.clone()),

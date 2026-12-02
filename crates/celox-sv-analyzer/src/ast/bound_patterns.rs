@@ -428,13 +428,8 @@ impl BoundPattern {
                     .map(|member| shape.member_shape(&session.types, &member.name, &member.r#type)),
             );
         } else if !shape.members.is_empty() {
-            if shape
-                .members
-                .iter()
-                .any(packed_structs::PackedMember::is_tagged)
-                || (shape.members.len() > 1 && shape.members.iter().all(|m| m.offset() == 0))
-            {
-                return Err(unsupported("assignment pattern for a packed union"));
+            if shape.members[0].in_union() {
+                return Err(AnalyzerError::UnionAssignmentPattern);
             }
             keys = shape
                 .members

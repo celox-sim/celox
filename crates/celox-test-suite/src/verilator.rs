@@ -158,6 +158,7 @@ pub fn is_source_rejection(code: Option<i32>, log: &str, sources: &[PathBuf]) ->
             let reviewed = source_diagnostic(error, sources).is_some_and(|diagnostic| {
                 diagnostic
                     == "Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)"
+                    || diagnostic == "Assignment pattern cannot be used for union (IEEE 1800-2023 10.9)"
                     // IEEE 1800-2023 6.22.2 and 7.6: unpacked arrays of
                     // nonequivalent element types or different sizes.
                     || diagnostic

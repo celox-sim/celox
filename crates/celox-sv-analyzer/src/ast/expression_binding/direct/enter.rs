@@ -298,6 +298,8 @@ fn check_received(
         virtual_interfaces::check_array_assignment(tree, session, id, native, dimensions, &ty)?;
     }
     if let Some(shape) = target.as_deref()
+        && shape.unpacked.is_empty()
+        && shape.packed.len() == 1
         && shape
             .members
             .first()
@@ -307,6 +309,12 @@ fn check_received(
             ExprKind::Group(_) | ExprKind::Conditional { .. } | ExprKind::Tagged { .. }
         )
     {
+        if matches!(
+            native.expression(id).kind,
+            ExprKind::Pattern { target: None, .. }
+        ) {
+            return Err(AnalyzerError::UnionAssignmentPattern);
+        }
         let actual = if let ExprKind::Cast { target, .. } = native.expression(id).kind {
             cast_shape(target, native, tree, session, dimensions)?
                 .and_then(|shape| shape.pattern_type(&tree.functions, dimensions))

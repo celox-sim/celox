@@ -287,7 +287,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             .contains("Queue of type `queue of")
                     );
                 }
-                "compile_error" | "mismatch" | "runtime_error" => {
+                "compile_error" | "mismatch" | "runtime_error" | "unexpected_accept" => {
                     let (expected_status, phase, diagnostic) = match (tool, name) {
                         (
                             "icarus",
@@ -696,6 +696,31 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("verilator", "events::wait_order_persistent_and_aliases") => {
                             ("compile_error", "compile", "Unsupported: wait_order")
                         }
+                        ("icarus", "unions::packed_union_as_pattern_element") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:9: error: Syntax error in continuous assignment",
+                        ),
+                        ("icarus", "unions::packed_union_tagged_pattern_elements") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5: error: Syntax error in typedef clause.",
+                        ),
+                        ("icarus", "unions::rejects_packed_union_as_pattern_target") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5: error: Syntax error in continuous assignment",
+                        ),
+                        ("verilator", "unions::packed_union_tagged_pattern_elements") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: void (for tagged unions)",
+                        ),
+                        ("verilator", "unions::rejects_packed_union_as_pattern_target") => (
+                            "unexpected_accept",
+                            "execute",
+                            "invalid design was accepted: unions::rejects_packed_union_as_pattern_target",
+                        ),
                         ("icarus", "events::events_of_class_objects") => {
                             ("compile_error", "compile", "Invalid class item")
                         }
@@ -2442,7 +2467,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         row["detail"].as_str().unwrap().contains(diagnostic),
                         "{name}"
                     );
-                    assert_eq!(case.expectation, celox_test_suite::Expectation::Simulation);
+                    let expected = match (tool, name) {
+                        (
+                            "icarus" | "verilator",
+                            "unions::rejects_packed_union_as_pattern_target",
+                        ) => celox_test_suite::Expectation::CompilationError,
+                        _ => celox_test_suite::Expectation::Simulation,
+                    };
+                    assert_eq!(case.expectation, expected, "{name}");
                     assert!(row.get("known_issue").is_none(), "{name}");
                     assert!(celox_test_suite::sv::verification::known_issue(tool, name).is_none());
                 }

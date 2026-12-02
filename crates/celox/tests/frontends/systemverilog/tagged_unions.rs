@@ -2,13 +2,23 @@ use super::*;
 
 #[test]
 fn inactive_member_read_and_write_report_runtime_errors() {
-    for statement in ["y = item.Full;", "item.Full = 8'hff;"] {
+    for statement in [
+        "y = item.Full;",
+        "item.Full = 8'hff;",
+        "y = row[i].Full;",
+        "row[i].Full[3:0] = 4'hf;",
+        "row[i].Full[3:0] = '{1'b1, 1'b0, 1'b1, 1'b0};",
+    ] {
         let source = format!(
             r#"
             module Top(output logic [7:0] y);
-                union tagged packed {{ void Empty; logic [7:0] Full; }} item;
+                typedef union tagged packed {{ void Empty; logic [7:0] Full; }} value_t;
+                value_t item, row[2];
+                int i;
                 initial begin
+                    i = 1;
                     item = tagged Empty;
+                    row = '{{tagged Full 8'h42, tagged Empty}};
                     {statement}
                 end
             endmodule

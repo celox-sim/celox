@@ -144,3 +144,66 @@ endmodule
     (assert_eq value (& e 255))
     (assert_eq extended e)
     (assert_eq member_extended me)))
+
+; A default descends into a structure, and assigns a packed union member as
+; one value, including a union with a single structure view (10.9.2, 7.3.1).
+(case packed_union_as_pattern_element
+  (source "pattern_element.sv" #"
+module Top(input logic [7:0] raw, output logic [7:0] filled, named, first, second);
+  typedef struct packed {logic [3:0] hi, lo;} pair_t;
+  typedef union packed {pair_t halves;} overlay_t;
+  typedef struct packed {overlay_t word_value; logic [7:0] other;} bundle_t;
+  overlay_t source_value, row[2];
+  bundle_t from_default, from_name;
+  assign source_value=raw;
+  assign from_default='{default:raw};
+  assign from_name=bundle_t'{word_value:source_value, other:8'hdd};
+  assign row='{source_value, overlay_t'(~raw)};
+  assign filled=from_default.word_value.halves;
+  assign named=from_name.word_value.halves;
+  assign first=row[0];
+  assign second=row[1];
+endmodule
+"#)
+  (top Top)
+  (for (v n) (list (0x17 0xe8) (0xa5 0x5a) (0x90 0x6f))
+    (modify (set raw v))
+    (assert_eq filled v) (assert_eq named v) (assert_eq first v) (assert_eq second n)))
+
+(case rejects_packed_union_as_pattern_target
+  (source "pattern_target.sv" #"
+module Top(input bit [7:0] raw, output bit [7:0] value);
+  typedef union packed {bit [7:0] bits_view;} overlay_t;
+  overlay_t item;
+  assign item=overlay_t'{bits_view:raw};
+  assign value=item.bits_view;
+endmodule
+"#)
+  (top Top) (expect reject))
+
+(case packed_union_tagged_pattern_elements
+  (source "pattern_tags.sv" #"
+module Top(input logic signed [3:0] value, input bit index,
+           output logic signed [7:0] from_named, from_array,
+           output logic [7:0] changed, neighbor);
+  typedef union tagged packed {void Empty; logic signed [7:0] Number;} number_t;
+  typedef struct packed {number_t number; bit used;} bundle_t;
+  bundle_t b;
+  number_t row[2];
+  always_comb begin
+    b=bundle_t'{number:tagged Number value, used:1'b1};
+    row='{tagged Empty, tagged Number value};
+    from_named=b.number.Number;
+    from_array=row[1].Number;
+    row[0]=tagged Number 8'h53;
+    row[index].Number[3:0]='{1'b1, 1'b0, 1'b1, 1'b0};
+    changed=row[index].Number;
+    neighbor=row[!index].Number;
+  end
+endmodule
+"#)
+  (top Top)
+  (for (v i extended patched other) (list (2 0 2 0x5a 2) (9 1 0xf9 0xfa 0x53) (15 0 0xff 0x5a 0xff))
+    (modify (set value v) (set index i))
+    (assert_eq from_named extended) (assert_eq from_array extended)
+    (assert_eq changed patched) (assert_eq neighbor other)))

@@ -695,6 +695,10 @@
       "title": "A tagged union expression as an arm of the conditional operator loses its payload",
       "standard": "IEEE 1800-2023 11.9, 11.4.11"
     },
+    "sv_union_pattern_target": {
+      "title": "An assignment pattern is accepted for a packed union destination",
+      "standard": "IEEE 1800-2023 10.9"
+    },
     "sv_new-X11": {
       "title": "The time-0 value of a continuous assignment through a function that fills a local unpacked array in a loop is all ones",
       "standard": "IEEE 1800-2023 10.3.2, 13.4"
@@ -4757,6 +4761,22 @@
       "status": "mismatch",
       "classification": "adapter_two_state_semantics",
       "note": "For base = 5, `rp <= part[base+:2]` reads the out-of-range bit part[6]; part is a 4-state `logic`, so that bit reads x (11.5.1) and rp_q[1] is x, while the two-state contract gives 0. The script checks only bit 0 there, so the run used to pass with the unknown bit unchecked; a two-state read now rejects unknown bits. xezim has no two-state mode for 4-state types."
+    },
+    {
+      "suite": "sv",
+      "name": "unions::packed_union_tagged_pattern_elements",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_new-X9",
+      "note": "The tagged Number expression cannot bind its identifier payload inside the named structure assignment pattern."
+    },
+    {
+      "suite": "sv",
+      "name": "unions::rejects_packed_union_as_pattern_target",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_union_pattern_target",
+      "note": "The typed union assignment pattern names bits_view. Only arrays and structures may be assignment pattern destinations."
     },
     {
       "suite": "sv",

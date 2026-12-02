@@ -139,6 +139,13 @@ mod verilator {
     use celox_test_suite::verilator::is_source_rejection;
 
     #[test]
+    fn union_assignment_pattern_diagnostic_rejects_the_authored_source() {
+        let log = "%Error: source_0.sv:5:24: Assignment pattern cannot be used for union (IEEE 1800-2023 10.9)\n%Error: Exiting due to 1 error(s)";
+        assert!(is_source_rejection(Some(1), log, &["source_0.sv".into()]));
+        assert!(!is_source_rejection(Some(1), log, &["different.sv".into()]));
+    }
+
+    #[test]
     fn retained_negative_diagnostic_is_a_source_rejection() {
         let report: serde_json::Value = celox_test_suite::verification::read_report(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("verification/verilator.json"),
