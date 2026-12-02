@@ -1,1 +1,6 @@
-Capture the string case selector before a range-label function can change its value, with an executable regression for PR 5089.
+Revision history for #5089:
+
+rev 2 (content) 2026-12-02 06:38 UTC — Capture the string case selector before a range-label function can change its value, with an executable regression for PR 5089.
+rev 1 (initial) 2026-12-02 06:38 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5089,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"177ef47a172b4041e799858d51b00a950ee2c1d8","timestamp_iso":"2026-12-02T06:38:19Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"177ef47a172b4041e799858d51b00a950ee2c1d8","new_sha":"5892ca3c97c74e97dd3541e6d5d1634de8bc1dff","timestamp_iso":"2026-12-02T06:38:19Z","reason":"Capture the string case selector before a range-label function can change its value, with an executable regression for PR 5089.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/177ef47a172b4041e799858d51b00a950ee2c1d8...5892ca3c97c74e97dd3541e6d5d1634de8bc1dff"}]} -->
