@@ -94,6 +94,7 @@ fn publish(
                     Some(ast::Expr::Literal(value)) if value == "$"
                 )),
             );
+            let floating = parameter.floating_value(literal.as_ref(), session);
             let resolved_literal = match &literal {
                 Some(ast::Expr::Literal(text)) => Some(text.clone()),
                 _ => None,
@@ -150,6 +151,7 @@ fn publish(
                     })
                     .collect(),
                 parameter.packed_layout(tree, &constants),
+                floating,
             );
             if imported {
                 imported_parameters.push(parameter);

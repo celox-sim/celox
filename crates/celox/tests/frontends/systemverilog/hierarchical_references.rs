@@ -849,6 +849,36 @@ fn parameters_of_other_instances_are_no_constant_expressions() {
 }
 
 #[test]
+fn hierarchical_real_parameters_keep_ieee_payloads_and_types() {
+    let source = r#"
+        module Child;
+            localparam real Infinity = $bitstoreal(64'h7ff0000000000000);
+            if (1) begin : g
+                localparam real Nan = $bitstoreal(64'h7ff8000000001234);
+                localparam shortreal Half = 0.5;
+            end
+        endmodule
+        module Top(output bit passed);
+            Child c();
+            assign passed = $realtobits(c.Infinity) == 64'h7ff0000000000000
+                         && $realtobits(c.g.Nan) == 64'h7ff8000000001234
+                         && type(c.Infinity) == type(real) && type(c.g.Half) == type(shortreal);
+        endmodule
+    "#;
+    let mut sim = Simulator::from_sv_sources(vec![(source, Path::new("real.sv"))], "Top")
+        .build_interpreter()
+        .unwrap();
+    sim.eval_comb().unwrap();
+    assert_eq!(sim.get(sim.signal("passed")), 1u32.into());
+
+    let error = build_error(
+        "module Child; parameter real P=1.0; endmodule
+        module Top(output logic y); Child c(); assign y=c.P[0]; endmodule",
+    );
+    assert!(error.contains("select of a real parameter"), "{error}");
+}
+
+#[test]
 fn packed_parameter_selects_preserve_the_element_type_of_the_declaration() {
     let source = r#"
         module Child;

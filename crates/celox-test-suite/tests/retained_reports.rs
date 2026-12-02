@@ -869,6 +869,19 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq independent: expected 0x1, got 0x0",
                         ),
+                        ("icarus", "hierarchy::hierarchical_real_parameters") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq typed: expected 0x1, got 0x0",
+                        ),
+                        (
+                            "icarus" | "verilator" | "xezim",
+                            "hierarchy::hierarchical_shortreal_parameters",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq rounded: expected 0x1, got 0x0",
+                        ),
                         ("icarus", "hierarchy::hierarchical_parameter_packed_dimensions") => (
                             "compile_error",
                             "compile",

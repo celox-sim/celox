@@ -36,8 +36,21 @@ pub(super) fn enter(
     }
     // A parameter of another instance that a hierarchical name denotes is
     // read as its value there (IEEE 1800-2023 23.6).
-    if let Some((literal, _)) = hierarchical_constant(id, native, tree, session, dimensions) {
-        values.push(Expr::Literal(literal));
+    if let Some((literal, ty)) = hierarchical_constant(id, native, tree, session, dimensions) {
+        let bits = Expr::Literal(literal);
+        let value = match ty.kind() {
+            TypeKind::Real | TypeKind::Shortreal => Expr::Call {
+                callee: Callee::System(if ty.kind() == TypeKind::Shortreal {
+                    SystemFunction::Bitstoshortreal
+                } else {
+                    SystemFunction::Bitstoreal
+                }),
+                args: vec![Some(bits)],
+                arg_order: Vec::new(),
+            },
+            _ => bits,
+        };
+        values.push(value);
         return Ok(());
     }
     unpacked_structs::check_operands(id, native, tree, session, dimensions)?;
