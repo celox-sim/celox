@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_foreach_dynamic_array_fixed_row_bounds": {
+      "title": "foreach iterates the wrong bounds for a fixed-size row in a dynamic array",
+      "standard": "IEEE 1800-2023 7.4.2, 12.7.3"
+    },
     "sv_class_multidimensional_property_foreach": {
       "title": "foreach visits one element of a multidimensional fixed-size class property",
       "standard": "IEEE 1800-2023 7.4.2, 12.7.3"
@@ -1285,6 +1289,14 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "containers::foreach_fixed_row_bounds",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_foreach_dynamic_array_fixed_row_bounds",
+      "note": "The two named indices visit two rows of three integers, including negative row indices. xezim 0.11.3 reports 64 visits instead of six."
+    },
     {
       "suite": "sv",
       "name": "class::multidimensional_fixed_properties",

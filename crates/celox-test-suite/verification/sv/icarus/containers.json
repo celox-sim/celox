@@ -689,6 +689,17 @@
         "reason": "Icarus 13.0 reports a syntax error (\"Malformed statement\") for an array ordering method called on a fixed-size array of a package named through its package, such as pkg::seq.sort(). IEEE 1800-2023 7.12.2 defines the ordering methods of unpacked arrays, and 26.3 permits naming a package item by its package. Verilator 5.054 passes the case.",
         "upstream": []
       }
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 139; see <case>/build.log\n<case>/source_0.sv:6: Sorry: Queue of type `11netuarray_t` is not yet supported.\n<case>/source_0.sv:5: Sorry: Dynamic array of type `11netuarray_t` is not yet supported.\n<case>/source_0.sv:8: sorry: Multi-index foreach loops not supported.\nSegmentation fault (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "containers::foreach_fixed_row_bounds",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

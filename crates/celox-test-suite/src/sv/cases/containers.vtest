@@ -2705,3 +2705,30 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1))
+
+; IEEE 1800-2023 12.7.3. Fixed rows keep their declared index order inside
+; dynamic containers. An omitted outer index does not multiply the visits.
+(case foreach_fixed_row_bounds
+  (source "foreach_fixed_row_bounds.sv" #"
+module Top(output int visits, order, skipped, empty, descending);
+    typedef int row_t[-2:0];
+    typedef bit rev_t[4:2];
+    row_t rows[];
+    rev_t reversed[$];
+    initial begin
+        foreach (rows[,j]) empty = empty * 10 + j + 3;
+        rows = new[2];
+        foreach (rows[i,j]) begin
+            visits++;
+            rows[i][j] = j + 3;
+            order = order * 10 + rows[i][j];
+        end
+        foreach (rows[,j]) skipped = skipped * 10 + j + 3;
+        reversed.push_back('{1, 0, 1});
+        foreach (reversed[i,j]) descending = descending * 10 + j;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq visits 6) (assert_eq order 123123) (assert_eq skipped 123)
+  (assert_eq empty 123) (assert_eq descending 432))
