@@ -289,7 +289,23 @@ impl ScopeElaboration<'_> {
             &mut self.signals,
             &mut self.comb_processes,
         )?;
+        let path_delays = if only_classes.is_none() && !self.imported.declarations_only {
+            module_paths::collect(
+                syntax_tree,
+                session,
+                &self.packed_dimensions,
+                &self.ports,
+                &self.instances,
+                &self.subroutines,
+                &self.initial_processes,
+                &self.ff_processes,
+                &self.comb_processes,
+            )?
+        } else {
+            HashMap::default()
+        };
         continuous_delays::lower(
+            &path_delays,
             syntax_tree,
             &session.types,
             &self.packed_dimensions,

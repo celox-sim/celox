@@ -140,6 +140,42 @@ fn specparam_failure(tool: &str, name: &str) -> Option<(&'static str, &'static s
     }
     let case = name.strip_prefix("specparams::")?;
     Some(match (tool, case) {
+        (
+            "icarus",
+            "module_path_cancelled_leading_edge"
+            | "module_path_four_state"
+            | "module_path_transition_tables",
+        ) => ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0"),
+        ("icarus", "module_path_inertial" | "scalar_module_paths") => {
+            ("mismatch", "execute", "assert_eq y: expected 0x0, got 0x1")
+        }
+        ("icarus", "module_path_rounding") => {
+            ("compile_error", "compile", "Syntax error in specify block")
+        }
+        ("icarus", "reject_internal_module_path_source" | "reject_module_path_delay_count") => (
+            "unexpected_accept",
+            "execute",
+            "invalid design was accepted: ",
+        ),
+        ("verilator", "module_path_inertial") => {
+            ("mismatch", "execute", "assert_eq y: expected 0x0, got 0x1")
+        }
+        ("verilator", "module_path_rounding" | "scalar_module_paths") => {
+            ("compile_error", "compile", "has no member named")
+        }
+        ("verilator", "reject_internal_module_path_source" | "reject_module_path_delay_count") => (
+            "unexpected_accept",
+            "execute",
+            "invalid design was accepted: ",
+        ),
+        ("xezim", "module_path_cancelled_leading_edge" | "module_path_transition_tables") => {
+            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+        }
+        ("xezim", "reject_internal_module_path_source" | "reject_module_path_delay_count") => (
+            "unexpected_accept",
+            "execute",
+            "invalid design was accepted: ",
+        ),
         ("icarus", "local_enumerators_shadow_later_specparam") => {
             ("compile_error", "compile", "Segmentation fault")
         }

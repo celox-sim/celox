@@ -102,11 +102,13 @@ fn rejects_zero_replications_alone_in_a_concatenation() {
 #[test]
 fn specify_mintypmax_rejects_illegal_real_operands_in_each_arm() {
     for value in ["(1.0 ==? 1):2:3", "1:(1.0 !=? 2):3", "1:2:(~3.0)"] {
-        for declaration in [
-            format!("specparam D = {value};"),
-            format!("specify specparam D = {value}; endspecify"),
+        for module in [
+            format!("module Top; specparam D = {value}; endmodule"),
+            format!("module Top; specify specparam D = {value}; endspecify endmodule"),
+            format!(
+                "module Top(input wire a, output wire y); assign y=a; specify (a=>y)=({value}); endspecify endmodule"
+            ),
         ] {
-            let module = format!("module Top; {declaration} endmodule");
             let error = analyze_source(&module, Path::new("timing.sv")).unwrap_err();
             assert!(
                 matches!(
