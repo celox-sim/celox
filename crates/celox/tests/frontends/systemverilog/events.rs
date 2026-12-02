@@ -344,6 +344,32 @@ endmodule
     }
 }
 
+/// Pending event triggers keep their remaining count and captured handle across checkpoints.
+#[test]
+fn controlled_event_triggers_survive_checkpoint() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output bit seen);
+    event a,b;
+    initial begin ->> repeat(2) @a b; ->> #1 a; ->> #4 a; end
+    initial begin @b; seen=1; end
+endmodule"#;
+    let mut sim = simulation(source).build().unwrap();
+    sim.run_until(1).unwrap();
+    assert!(matches!(
+        sim.save_state(),
+        Err(celox::StateError::Objects(_))
+    ));
+    let saved = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        sim.restore(&saved).unwrap();
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(sim.signal("seen")), 0u8.into());
+        sim.run_until(5).unwrap();
+        assert_eq!(sim.get(sim.signal("seen")), 1u8.into());
+        sim.save_state().unwrap();
+    }
+}
+
 /// Forms of named events that Celox does not implement are rejected.
 /// An in-memory checkpoint preserves the next expected event, including
 /// while the waiter is suspended. A missing failure action reports $error.
@@ -383,8 +409,8 @@ endmodule"#;
 fn unsupported_named_event_forms_are_rejected() {
     for (body, construct) in [
         (
-            "event e; initial ->> #1 e;",
-            "delayed nonblocking event trigger",
+            "event e; initial ->> @* e;",
+            "implicit nonblocking event trigger control",
         ),
         (
             "event e; logic c; initial @(e or posedge c);",

@@ -149,7 +149,10 @@ impl<B: SimBackend> SimulationState<B> {
         if let Some(native) = &self.native {
             first = first.min(native.next);
         }
-        let mut other = u64::MAX;
+        let mut other = pending
+            .delayed_events
+            .first_key_value()
+            .map_or(u64::MAX, |(&time, _)| time);
         for &Reverse((time, process)) in self.process_wakeups.iter() {
             if scheduler.wake.get(process).is_some_and(Option::is_some)
                 && !self.writes_observed(scheduler, process)

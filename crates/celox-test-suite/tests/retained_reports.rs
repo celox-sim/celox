@@ -587,6 +587,49 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "events::events_of_class_objects") => {
                             ("compile_error", "compile", "Invalid class item")
                         }
+                        ("icarus", "event_triggers::controlled_nba_trigger_event_lists") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:4: sorry: ->> with event control is not currently supported.",
+                        ),
+                        ("icarus", "event_triggers::controlled_nba_trigger_repeat") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:9: sorry: ->> with repeat event control is not currently supported.",
+                        ),
+                        ("icarus", "event_triggers::controlled_nba_trigger_repeat_unknown") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: sorry: ->> with repeat event control is not currently supported.",
+                        ),
+                        ("icarus", "event_triggers::controlled_nba_trigger_wide_delay") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: vvp.tgt sorry: ->> is not currently supported.",
+                        ),
+                        ("icarus", "event_triggers::controlled_nba_triggers") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:6: sorry: ->> with event control is not currently supported.",
+                        ),
+                        ("verilator", "event_triggers::controlled_nba_trigger_event_lists") => {
+                            ("mismatch", "execute", "assert_eq n: expected 0x1, got 0x0")
+                        }
+                        ("verilator", "event_triggers::controlled_nba_trigger_repeat") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "event_triggers::controlled_nba_trigger_wide_delay") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq done: expected 0x1, got 0x0",
+                        ),
+                        ("verilator", "event_triggers::controlled_nba_triggers") => (
+                            "compile_error",
+                            "compile",
+                            "Assignment to and from event in statically scheduled context.",
+                        ),
                         ("icarus", "events::triggered_state_lasts_until_time_advances") => (
                             "compile_error",
                             "compile",

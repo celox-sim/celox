@@ -785,6 +785,7 @@ impl ProcModule<'_> {
                                 | celox_design::ProcessOp::SetRandstate
                                 | celox_design::ProcessOp::SemaphoreNew
                                 | celox_design::ProcessOp::Trigger
+                                | celox_design::ProcessOp::TriggerOnEvent
                                 | celox_design::ProcessOp::TriggerNonblocking
                                 | celox_design::ProcessOp::Kill
                                 | celox_design::ProcessOp::Resume

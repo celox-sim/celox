@@ -147,6 +147,7 @@ impl<B: SimBackend> SimulationState<B> {
         if matches!(
             op,
             ProcessOp::Trigger
+                | ProcessOp::TriggerOnEvent
                 | ProcessOp::TriggerNonblocking
                 | ProcessOp::WaitOrder
                 | ProcessOp::WaitOrderSucceeded
@@ -404,6 +405,7 @@ impl<B: SimBackend> SimulationState<B> {
             }
             ProcessOp::Observe
             | ProcessOp::Trigger
+            | ProcessOp::TriggerOnEvent
             | ProcessOp::TriggerNonblocking
             | ProcessOp::WaitOrder
             | ProcessOp::WaitOrderSucceeded
@@ -447,13 +449,21 @@ impl<B: SimBackend> SimulationState<B> {
         let valid = match op {
             ProcessOp::WaitEvent | ProcessOp::WaitOrder => !request.args.is_empty(),
             ProcessOp::WaitOrderSucceeded => request.args.is_empty(),
+            ProcessOp::TriggerNonblocking => matches!(request.args.len(), 1 | 2),
+            ProcessOp::TriggerOnEvent => request.args.len() >= 3,
             _ => request.args.len() == 1,
         };
         if !valid || request.results.len() != 1 {
             return Err(SimulatorErrorCode::InternalError.into());
         }
-        let mut handles: Vec<u32> = request
-            .args
+        let event_args = if op == ProcessOp::TriggerNonblocking {
+            &request.args[..1]
+        } else if op == ProcessOp::TriggerOnEvent {
+            &request.args[1..]
+        } else {
+            &request.args[..]
+        };
+        let mut handles: Vec<u32> = event_args
             .iter()
             .map(|arg| executor.backend().get_as(arg.id))
             .collect();
@@ -473,7 +483,62 @@ impl<B: SimBackend> SimulationState<B> {
             }
             ProcessOp::TriggerNonblocking => {
                 if handles[0] != 0 {
-                    self.process_state.nba_events.push(handles[0]);
+                    let delay = request
+                        .args
+                        .get(1)
+                        .map_or(0u64, |arg| executor.backend().get_as(arg.id));
+                    if delay == 0 {
+                        self.process_state.nba_events.push(handles[0]);
+                    } else {
+                        let time = now.checked_add(delay).ok_or_else(|| {
+                            error("nonblocking event delay overflows simulation time")
+                        })?;
+                        self.process_state
+                            .delayed_events
+                            .entry(time)
+                            .or_default()
+                            .push(handles[0]);
+                    }
+                }
+                false
+            }
+            ProcessOp::TriggerOnEvent => {
+                let target = handles[0];
+                let count = &request.args[0];
+                let (remaining, mask) = executor.backend().get_four_state(count.id);
+                let immediate = remaining.bits() == 0
+                    || mask.bits() != 0
+                    || (count.signed && remaining.bit((count.width - 1) as u64));
+                if target != 0 && immediate {
+                    self.process_state.nba_events.push(target);
+                } else if target != 0 {
+                    let mut sources = handles.split_off(1);
+                    sources.retain(|&source| source != 0);
+                    sources.sort_unstable();
+                    sources.dedup();
+                    if !sources.is_empty() {
+                        let state = &mut self.process_state;
+                        let id = state.next_trigger_id;
+                        state.next_trigger_id = id
+                            .checked_add(1)
+                            .ok_or_else(|| error("event trigger count overflow"))?;
+                        for &source in &sources {
+                            state
+                                .events
+                                .entry(source)
+                                .or_default()
+                                .nba_triggers
+                                .insert(id);
+                        }
+                        state.armed_triggers.insert(
+                            id,
+                            crate::timing::ArmedEventTrigger {
+                                target,
+                                sources,
+                                remaining,
+                            },
+                        );
+                    }
                 }
                 false
             }
@@ -562,7 +627,9 @@ impl<B: SimBackend> SimulationState<B> {
                                 && activation.control.observed_events.contains(&handle)))
                 })
             });
-            !event.waiters.is_empty() || event.triggered == Some(now)
+            !event.waiters.is_empty()
+                || !event.nba_triggers.is_empty()
+                || event.triggered == Some(now)
         });
     }
 
@@ -576,6 +643,32 @@ impl<B: SimBackend> SimulationState<B> {
         let event = self.process_state.events.entry(handle).or_default();
         event.triggered = Some(now);
         let waiters = std::mem::take(&mut event.waiters);
+        for id in std::mem::take(&mut event.nba_triggers) {
+            let state = &mut self.process_state;
+            let trigger = state
+                .armed_triggers
+                .get_mut(&id)
+                .expect("registered event trigger");
+            trigger.remaining -= 1u8;
+            if trigger.remaining.bits() != 0 {
+                state
+                    .events
+                    .get_mut(&handle)
+                    .unwrap()
+                    .nba_triggers
+                    .insert(id);
+                continue;
+            }
+            let trigger = state.armed_triggers.remove(&id).unwrap();
+            state.nba_events.push(trigger.target);
+            for source in trigger.sources {
+                if source != handle
+                    && let Some(other) = state.events.get_mut(&source)
+                {
+                    other.nba_triggers.remove(&id);
+                }
+            }
+        }
         let mut still_waiting = Vec::new();
         for process in waiters {
             let Some(activation) = self.process_state.activations.get_mut(process) else {
