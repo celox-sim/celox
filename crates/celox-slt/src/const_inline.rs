@@ -11,7 +11,7 @@ use std::fmt::{Debug, Display};
 use std::hash::Hash;
 
 use num_bigint::BigUint;
-use num_traits::Zero;
+use num_traits::{ToPrimitive, Zero};
 
 use celox_design::{BinaryOp, BitAccess, UnaryOp};
 
@@ -37,11 +37,13 @@ fn is_const_expr<A: Clone + Eq + Hash>(node: NodeId, arena: &SLTNodeArena<A>) ->
     }
 }
 
-/// Evaluate a constant expression tree to a (payload, mask, width) triple.
+/// Evaluate a constant tree when this pass implements its operations. An
+/// unevaluated operation must survive even within a two-state conversion,
+/// which would turn an invented unknown into a known zero.
 fn eval_const_expr<A: Clone + Eq + Hash + Debug>(
     node: NodeId,
     arena: &SLTNodeArena<A>,
-) -> (BigUint, BigUint, usize) {
+) -> Option<(BigUint, BigUint, usize)> {
     let width = get_width(node, arena);
     let width_mask = if width > 0 {
         (BigUint::from(1u32) << width) - 1u32
@@ -49,7 +51,7 @@ fn eval_const_expr<A: Clone + Eq + Hash + Debug>(
         BigUint::from(0u32)
     };
 
-    match arena.get(node) {
+    Some(match arena.get(node) {
         SLTNode::Constant(val, msk, _, _) => (val.clone(), msk.clone(), width),
         SLTNode::Concat(parts) => {
             let mut payload = BigUint::zero();
@@ -57,7 +59,7 @@ fn eval_const_expr<A: Clone + Eq + Hash + Debug>(
             // Parts are ordered most significant first. Preserve both planes:
             // a surrounding ToTwoState must clear only actual X/Z bits.
             for (part, part_width) in parts {
-                let (value, unknown, _) = eval_const_expr(*part, arena);
+                let (value, unknown, _) = eval_const_expr(*part, arena)?;
                 let part_mask = (BigUint::from(1u8) << part_width) - 1u8;
                 payload = (payload << part_width) | (value & &part_mask);
                 mask = (mask << part_width) | (unknown & part_mask);
@@ -65,7 +67,7 @@ fn eval_const_expr<A: Clone + Eq + Hash + Debug>(
             (payload, mask, width)
         }
         SLTNode::Slice { expr, access } => {
-            let (val, msk, _) = eval_const_expr(*expr, arena);
+            let (val, msk, _) = eval_const_expr(*expr, arena)?;
             let slice_w = access.msb - access.lsb + 1;
             let slice_mask = (BigUint::from(1u32) << slice_w) - 1u32;
             (
@@ -75,11 +77,14 @@ fn eval_const_expr<A: Clone + Eq + Hash + Debug>(
             )
         }
         SLTNode::Binary(l, op, r) => {
-            let (lv, lm, _) = eval_const_expr(*l, arena);
-            let (rv, rm, _) = eval_const_expr(*r, arena);
-            // Only handle 2-state (mask==0) for safety
-            if lm != BigUint::from(0u32) || rm != BigUint::from(0u32) {
-                return (BigUint::from(0u32), width_mask.clone(), width); // unknown
+            let (lv, lm, lw) = eval_const_expr(*l, arena)?;
+            let (rv, rm, rw) = eval_const_expr(*r, arena)?;
+            if !lm.is_zero() || !rm.is_zero() {
+                return None;
+            }
+            // Leave context-dependent operand extension to normal lowering.
+            if lw != rw && !matches!(op, BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Float { .. }) {
+                return None;
             }
             let result = match op {
                 BinaryOp::Float { op, precision } => {
@@ -93,32 +98,24 @@ fn eval_const_expr<A: Clone + Eq + Hash + Debug>(
                 BinaryOp::And => &lv & &rv,
                 BinaryOp::Or => &lv | &rv,
                 BinaryOp::Xor => &lv ^ &rv,
+                BinaryOp::Mul => &lv * &rv,
                 BinaryOp::Add => (&lv + &rv) & &width_mask,
                 BinaryOp::Sub => {
                     // Two's complement subtraction
                     let total = (&width_mask + 1u32) + &lv - &rv;
                     total & &width_mask
                 }
-                BinaryOp::Shl => {
-                    if let Some(shift) = rv.to_u64_digits().first().copied() {
-                        (&lv << shift as usize) & &width_mask
-                    } else {
-                        BigUint::from(0u32)
-                    }
-                }
-                BinaryOp::Shr => {
-                    if let Some(shift) = rv.to_u64_digits().first().copied() {
-                        &lv >> shift as usize
-                    } else {
-                        BigUint::from(0u32)
-                    }
-                }
-                _ => return (BigUint::from(0u32), width_mask.clone(), width),
+                BinaryOp::Shl | BinaryOp::Shr => match rv.to_usize().filter(|&shift| shift < lw) {
+                    Some(shift) if *op == BinaryOp::Shl => lv << shift,
+                    Some(shift) => lv >> shift,
+                    None => BigUint::zero(),
+                },
+                _ => return None,
             };
             (result & &width_mask, BigUint::from(0u32), width)
         }
         SLTNode::Unary(op, inner) => {
-            let (v, m, inner_width) = eval_const_expr(*inner, arena);
+            let (v, m, inner_width) = eval_const_expr(*inner, arena)?;
             if let UnaryOp::Float {
                 op: float_op,
                 precision,
@@ -130,7 +127,7 @@ fn eval_const_expr<A: Clone + Eq + Hash + Debug>(
                         | celox_design::FloatUnaryOp::FromUnsigned { .. }
                 ) {
                     let known = &v & (((BigUint::from(1u8) << inner_width) - 1u8) ^ &m);
-                    return (
+                    return Some((
                         BigUint::from(celox_design::eval_float_unary(
                             *float_op,
                             *precision,
@@ -138,15 +135,15 @@ fn eval_const_expr<A: Clone + Eq + Hash + Debug>(
                         )),
                         BigUint::from(0u8),
                         width,
-                    );
+                    ));
                 }
             }
             if matches!(op, UnaryOp::ToTwoState) {
-                return (
+                return Some((
                     v & (&width_mask ^ (&m & &width_mask)),
                     BigUint::from(0u32),
                     width,
-                );
+                ));
             }
             if matches!(op, UnaryOp::LogicNot | UnaryOp::Or) {
                 let inner_width_mask = if inner_width > 0 {
@@ -179,10 +176,10 @@ fn eval_const_expr<A: Clone + Eq + Hash + Debug>(
                     }
                     _ => unreachable!(),
                 };
-                return (BigUint::from(value), BigUint::from(mask), width);
+                return Some((BigUint::from(value), BigUint::from(mask), width));
             }
             if m != BigUint::from(0u32) {
-                return (BigUint::from(0u32), width_mask.clone(), width);
+                return None;
             }
             let result = match op {
                 UnaryOp::Float { op, precision } => BigUint::from(celox_design::eval_float_unary(
@@ -212,13 +209,12 @@ fn eval_const_expr<A: Clone + Eq + Hash + Debug>(
                         .min(inner_width);
                     BigUint::from(zeros)
                 }
-                _ => return (BigUint::from(0u32), width_mask.clone(), width),
+                _ => return None,
             };
             (result & &width_mask, BigUint::from(0u32), width)
         }
-        SLTNode::ForFoldGroup { .. } => (BigUint::from(0u32), width_mask, width),
-        _ => (BigUint::from(0u32), width_mask, width),
-    }
+        _ => return None,
+    })
 }
 
 /// A fully-resolved constant value for one variable.
@@ -291,7 +287,7 @@ pub fn inline_constant_variables<A: Clone + Eq + Hash + Debug + Display>(
 
     // 2. Build the combined constant value for each constant variable.
     let mut const_vars: HashMap<A, ConstVar> = HashMap::default();
-    for (var, entries) in &const_candidates {
+    'candidate: for (var, entries) in &const_candidates {
         // Determine total width from the entries.
         let total_width: usize = entries
             .iter()
@@ -306,7 +302,9 @@ pub fn inline_constant_variables<A: Clone + Eq + Hash + Debug + Display>(
         let mut mask = BigUint::from(0u32);
 
         for &(access, expr) in entries {
-            let (val, msk, _) = eval_const_expr(expr, arena);
+            let Some((val, msk, _)) = eval_const_expr(expr, arena) else {
+                continue 'candidate;
+            };
             let entry_width = access.msb - access.lsb + 1;
             let entry_mask_bits: BigUint = (BigUint::from(1u32) << entry_width) - 1u32;
             payload |= (&val & &entry_mask_bits) << access.lsb;
@@ -677,7 +675,7 @@ mod tests {
                 if inlined {
                     let expected = if access.lsb == 2 { 3u8 } else { 13u8 };
                     assert_eq!(
-                        super::eval_const_expr(path.expr, &arena),
+                        super::eval_const_expr(path.expr, &arena).unwrap(),
                         (expected.into(), 0u8.into(), access.msb - access.lsb + 1)
                     );
                 } else {
@@ -728,7 +726,7 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(
-            eval_const_expr(sum, &arena),
+            eval_const_expr(sum, &arena).unwrap(),
             (BigUint::from(3.5f32.to_bits()), 0u8.into(), 32)
         );
         let comparison = arena
@@ -742,7 +740,7 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(
-            eval_const_expr(comparison, &arena),
+            eval_const_expr(comparison, &arena).unwrap(),
             (1u8.into(), 0u8.into(), 1)
         );
         let integer = arena
@@ -758,7 +756,7 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(
-            eval_const_expr(integer, &arena),
+            eval_const_expr(integer, &arena).unwrap(),
             (4u8.into(), 0u8.into(), 8)
         );
     }
@@ -776,14 +774,14 @@ mod tests {
             .alloc(SLTNode::Concat(vec![(high, 8), (low, 4)]))
             .unwrap();
         assert_eq!(
-            eval_const_expr(concat, &arena),
+            eval_const_expr(concat, &arena).unwrap(),
             (0xabdu32.into(), 0x486u32.into(), 12),
         );
         let converted = arena
             .alloc(SLTNode::Unary(UnaryOp::ToTwoState, concat))
             .unwrap();
         assert_eq!(
-            eval_const_expr(converted, &arena),
+            eval_const_expr(converted, &arena).unwrap(),
             (0xa39u32.into(), 0u32.into(), 12),
         );
         let wide_low = arena
@@ -793,7 +791,7 @@ mod tests {
             .alloc(SLTNode::Concat(vec![(concat, 12), (wide_low, 128)]))
             .unwrap();
         assert_eq!(
-            eval_const_expr(wide, &arena),
+            eval_const_expr(wide, &arena).unwrap(),
             (
                 (BigUint::from(0xabdu32) << 128) | BigUint::from(0xdu32),
                 (BigUint::from(0x486u32) << 128) | BigUint::from(0x6u32),
@@ -892,7 +890,7 @@ mod tests {
         ] {
             let node = arena.alloc(SLTNode::Unary(op, value)).unwrap();
             assert_eq!(
-                eval_const_expr(node, &arena),
+                eval_const_expr(node, &arena).unwrap(),
                 (BigUint::from(expected), BigUint::from(0u8), 4),
             );
         }
@@ -913,7 +911,7 @@ mod tests {
         for op in [UnaryOp::CountLeadingZeros, UnaryOp::CountTrailingZeros] {
             let node = arena.alloc(SLTNode::Unary(op, zero)).unwrap();
             assert_eq!(
-                eval_const_expr(node, &arena),
+                eval_const_expr(node, &arena).unwrap(),
                 (BigUint::from(8u8), BigUint::from(0u8), 4),
             );
         }
@@ -954,11 +952,11 @@ mod tests {
             .alloc(SLTNode::Unary(UnaryOp::Or, known_one_and_x))
             .unwrap();
         assert_eq!(
-            eval_const_expr(known_not, &arena),
+            eval_const_expr(known_not, &arena).unwrap(),
             (BigUint::from(0u8), BigUint::from(0u8), 1),
         );
         assert_eq!(
-            eval_const_expr(known_or, &arena),
+            eval_const_expr(known_or, &arena).unwrap(),
             (BigUint::from(1u8), BigUint::from(0u8), 1),
         );
 
@@ -966,7 +964,7 @@ mod tests {
             for op in [UnaryOp::LogicNot, UnaryOp::Or] {
                 let node = arena.alloc(SLTNode::Unary(op, inner)).unwrap();
                 assert_eq!(
-                    eval_const_expr(node, &arena),
+                    eval_const_expr(node, &arena).unwrap(),
                     (BigUint::from(1u8), BigUint::from(1u8), 1),
                     "{op:?}",
                 );
