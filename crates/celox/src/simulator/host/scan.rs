@@ -1,7 +1,7 @@
 use super::*;
 use celox_design::{HostRequestSite, ValueKind};
 use celox_runtime::Halt;
-use celox_runtime::scan::{Input, SliceInput};
+use celox_runtime::scan::{Destination, Input, SliceInput, Target};
 use num_bigint::BigUint;
 use num_traits::{ToPrimitive, Zero};
 
@@ -63,9 +63,15 @@ impl<B: SimBackend> Simulator<B> {
             };
             let destinations = site.results[1..]
                 .iter()
-                .map(|value| celox_runtime::scan::Destination {
-                    width: value.width,
-                    float_precision: value.float_precision,
+                .map(|value| {
+                    if value.value_kind == ValueKind::StrRef {
+                        Target::String
+                    } else {
+                        Target::Numeric(Destination {
+                            width: value.width,
+                            float_precision: value.float_precision,
+                        })
+                    }
                 })
                 .collect::<Vec<_>>();
             let outcome = if site.operation == 0 {
@@ -88,7 +94,7 @@ impl<B: SimBackend> Simulator<B> {
                 } else {
                     source.as_slice()
                 };
-                celox_runtime::scan::scan_typed(
+                celox_runtime::scan::scan_targets(
                     &mut SliceInput::new(source),
                     format,
                     &destinations,
@@ -96,7 +102,7 @@ impl<B: SimBackend> Simulator<B> {
                 )
             } else {
                 let descriptor = source.to_u32().unwrap_or_default();
-                celox_runtime::scan::scan_typed(
+                celox_runtime::scan::scan_targets(
                     &mut FileInput {
                         files: self.files_mut(),
                         descriptor,
@@ -110,7 +116,10 @@ impl<B: SimBackend> Simulator<B> {
             count = outcome.count;
             for (target, value) in site.results[1..].iter().zip(outcome.values) {
                 if let Some(value) = value {
-                    if self.backend.layout().four_state && target.id.is_4state {
+                    if target.value_kind == ValueKind::StrRef {
+                        let handle = self.backend.heap_mut().intern(&value.value.to_bytes_be());
+                        self.backend.set(target.id, handle);
+                    } else if self.backend.layout().four_state && target.id.is_4state {
                         self.backend
                             .set_four_state(target.id, value.value, value.mask);
                     } else {

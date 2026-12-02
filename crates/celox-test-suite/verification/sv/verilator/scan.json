@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "scan::sscanf_string_and_packed_fields at 252:3: assert_eq words_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_string_and_packed_fields",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:23:42: error: cannot convert ‘VlUnpacked<unsigned char, 3>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:41:29: error: cannot convert ‘VlUnpacked<unsigned char, 4>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:53:42: error: cannot convert ‘VlQueue<unsigned char>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:63:42: error: cannot convert ‘VlQueue<unsigned char>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:74:42: error: cannot convert ‘VlQueue<unsigned char>’ to ‘IData’ {aka ‘unsigned int’}",
       "expectation": "Simulation",
       "name": "scan::sscanf_unpacked_byte_sequences",

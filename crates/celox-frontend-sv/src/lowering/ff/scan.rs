@@ -94,10 +94,28 @@ impl Ff<'_, '_> {
                     unsupported("scan destination must be an integral, real or shortreal variable")
                 })?
             };
-            let (id, name) = self.m.temp("scan_value", width, false, precision.is_none());
-            self.m.variables.get_mut(&id).expect("scan temporary").float = precision;
+            let value_kind = match lvalues.parts.as_slice() {
+                [one]
+                    if self
+                        .m
+                        .id(one.name())
+                        .is_some_and(|id| self.m.var(id).value_kind == ValueKind::StrRef) =>
+                {
+                    ValueKind::StrRef
+                }
+                _ => ValueKind::Bits,
+            };
+            let (id, name) = self.m.temp(
+                "scan_value",
+                width,
+                false,
+                precision.is_none() && value_kind == ValueKind::Bits,
+            );
+            let variable = self.m.variables.get_mut(&id).expect("scan temporary");
+            variable.float = precision;
+            variable.value_kind = value_kind;
             results.push(HostRequestValue {
-                value_kind: ValueKind::Bits,
+                value_kind,
                 float_precision: precision,
                 id,
                 width,

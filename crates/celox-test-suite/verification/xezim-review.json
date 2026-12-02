@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_scan_repeats_string_destination_index": {
+      "title": "$sscanf evaluates the index of a string array destination repeatedly",
+      "standard": "IEEE 1800-2023 21.3.4.3"
+    },
     "sv_sscanf_unpacked_byte_source": {
       "title": "$sscanf reads incorrect fields from an unpacked byte array",
       "standard": "IEEE 1800-2023 21.3.4.3"
@@ -1253,6 +1257,22 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_string_and_packed_fields",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_rest-X15",
+      "note": "The scan beginning with %*s returns 0 and leaves all outputs unchanged in xezim 0.11.3. The following %3s, %c and %S should assign three fields."
+    },
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_selected_strings",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_repeats_string_destination_index",
+      "note": "A direct xezim 0.11.3 probe reports a scan count of 3 and a selector call count of 3. The selected array element stays empty while the class property and queue element receive the second and third words."
+    },
     {
       "suite": "sv",
       "name": "scan::sscanf_unpacked_byte_sequences",
