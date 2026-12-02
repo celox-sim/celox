@@ -590,3 +590,65 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 16) (assert_eq ok 1))
+
+; IEEE 1800-2023 28.10 and 28.12. A gate's strength competes with each
+; constant pull driver, including default pull and explicit overrides.
+(case pull_sources_and_drive_strength
+  (source "pull.sv" #"
+module Top(input logic a, output wire y, z, w, output wire [2:0] v);
+  pullup (y);
+  pulldown (strong0) bias(z);
+  pullup (weak0, supply1) (w);
+  pulldown bias_bus[2:0](v);
+  buf (strong0, strong1) (y,a);
+  not (weak0, weak1) (z,a), (w,a);
+endmodule
+"#)
+  (top Top)
+  (for a_value (list 0 1)
+    (modify (set a a_value))
+    (assert_eq y a_value)
+    (assert_eq z 0)
+    (assert_eq w 1)
+    (assert_eq v 0)))
+
+; Data is {Z,X,1,0}. An unknown enable still passes Z when the data is Z.
+(case mos_switch_tables
+  (four_state)
+  (source "mos.sv" #"
+module Top(input wire [3:0] d, input wire n,p,
+           output wire [3:0] yn,yp,yc,rn,rp,rc);
+  nmos ndev[3:0](yn,d,n);
+  pmos pdev[3:0](yp,d,p);
+  cmos cdev[3:0](yc,d,n,p);
+  rnmos nr[3:0](rn,d,n);
+  rpmos pr[3:0](rp,d,p);
+  rcmos cr[3:0](rc,d,n,p);
+endmodule
+"#)
+  (top Top)
+  (for (nv nm pv pm nval nmask pval pmask cval cmask)
+    (list (1 0 1 0 6 12 0 15 6 12)
+          (0 0 0 0 0 15 6 12 6 12)
+          (0 0 1 0 0 15 0 15 0 15)
+          (1 1 1 0 7 15 0 15 7 15)
+          (0 1 0 0 7 15 6 12 6 12)
+          (0 0 0 1 0 15 7 15 7 15))
+    (modify (set d (fourstate 6 12)) (set n (fourstate nv nm)) (set p (fourstate pv pm)))
+    (assert_eq yn (fourstate nval nmask)) (assert_eq rn (fourstate nval nmask))
+    (assert_eq yp (fourstate pval pmask)) (assert_eq rp (fourstate pval pmask))
+    (assert_eq yc (fourstate cval cmask)) (assert_eq rc (fourstate cval cmask))))
+
+(case three_state_gate_high_impedance_strength
+  (four_state)
+  (source "highz.sv" #"
+module Top(input wire [1:0] a,en, output wire [1:0] y,n);
+  bufif1 (highz1,strong0) buffers[1:0](y,a,en);
+  notif1 (highz0,strong1) inverters[1:0](n,a,en);
+endmodule
+"#)
+  (top Top)
+  (modify (set a 1) (set en 3)) (assert_eq y (fourstate 0 1)) (assert_eq n (fourstate 2 1))
+  (modify (set en (fourstate 3 3))) (assert_eq y (fourstate 2 3)) (assert_eq n (fourstate 2 3))
+  (modify (set a (fourstate 2 3)) (set en 3)) (assert_eq y (fourstate 3 3)) (assert_eq n (fourstate 3 3))
+  (modify (set en 0)) (assert_eq y (fourstate 0 3)) (assert_eq n (fourstate 0 3)))
