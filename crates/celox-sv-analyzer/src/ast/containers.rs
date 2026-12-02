@@ -2344,33 +2344,64 @@ fn query(
             value, 32, true,
         ))));
     }
-    if matches!(
-        target.layout.kind,
-        ContainerKind::Associative { string: true, .. }
-    ) {
-        return Err(unsupported("array query on a string associative dimension"));
-    }
-    if matches!(target.layout.kind, ContainerKind::Associative { .. }) && name.spelling != "$size" {
-        return Err(unsupported("associative bound query"));
-    }
-    let mut size = || -> Converted<Expr> {
+    let largest_index = if let ContainerKind::Associative {
+        key_width, signed, ..
+    } = target.layout.kind
+    {
+        let key = target.key_id(&session.types).or_else(|| {
+            semantic_types::of_type(
+                &mut session.types,
+                &tree.functions,
+                target.key.as_ref()?,
+                &dims.const_env,
+            )
+        });
+        if !key
+            .is_some_and(|key| matches!(session.types.data(key), semantic_types::TyData::Packed(_)))
+        {
+            return Err(AnalyzerError::InvalidSystemTfCall {
+                name: name.spelling.clone(),
+                detail: "an associative dimension requires an integral index for an array query"
+                    .into(),
+            });
+        }
+        // The greatest possible index is independent of allocation. Only
+        // its low 32 bits contribute to the signed integer result (20.7).
+        let magnitude_bits = (key_width.unwrap_or(32) - u32::from(signed)).min(32);
+        Some((1i128 << magnitude_bits) - 1)
+    } else {
+        None
+    };
+    let mut read = |op| -> Converted<Expr> {
         Ok(call(
-            ContainerOp::Size,
+            op,
             target.layout.clone(),
             vec![expression_binding::value(
                 base, native, tree, session, dims,
             )?],
         ))
     };
-    Ok(Some(match name.spelling.as_str() {
-        "$size" => size()?,
-        "$left" | "$low" => Expr::Literal("32'sd0".into()),
-        "$increment" => Expr::Literal("32'shffffffff".into()),
-        _ => Expr::Binary {
-            left: Box::new(size()?),
-            op: BinaryOp::Sub,
-            right: Box::new(Expr::Literal("1".into())),
+    Ok(Some(match function {
+        SystemFunction::Size => read(ContainerOp::Size)?,
+        SystemFunction::ArrayQuery(ArrayQuery::Low) if largest_index.is_some() => {
+            read(ContainerOp::LowestKey)?
+        }
+        SystemFunction::ArrayQuery(ArrayQuery::High) if largest_index.is_some() => {
+            read(ContainerOp::HighestKey)?
+        }
+        SystemFunction::ArrayQuery(ArrayQuery::Left | ArrayQuery::Low) => {
+            Expr::Literal("32'sd0".into())
+        }
+        SystemFunction::ArrayQuery(ArrayQuery::Increment) => Expr::Literal("32'shffffffff".into()),
+        SystemFunction::ArrayQuery(ArrayQuery::Right | ArrayQuery::High) => match largest_index {
+            Some(max) => Expr::Literal(format_typed_parameter_literal(max, 32, true)),
+            None => Expr::Binary {
+                left: Box::new(read(ContainerOp::Size)?),
+                op: BinaryOp::Sub,
+                right: Box::new(Expr::Literal("1".into())),
+            },
         },
+        _ => unreachable!(),
     }))
 }
 

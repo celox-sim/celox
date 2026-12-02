@@ -307,6 +307,20 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unpacked structs not supported.",
                         ),
+                        (
+                            "icarus",
+                            "containers::integral_associative_bounds"
+                            | "containers::integral_associative_bounds_when_empty",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Type names are not valid expressions here.",
+                        ),
+                        ("verilator", "containers::integral_associative_bounds") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq declared_ok: expected 0x1, got 0x0",
+                        ),
                         ("icarus", "containers::inner_fixed_dimension_queries") => (
                             "compile_error",
                             "compile",
