@@ -1407,7 +1407,8 @@ pub(super) fn indexed_parameter_indices(
 
 /// Already-bound range coordinates; syntax/source ownership remains outside
 /// declared-dimension clipping, stride and unknown-base value semantics.
-pub(super) enum ParameterRange {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ParameterRange {
     Bounds(ConstExpr, ConstExpr),
     Indexed {
         base: ConstExpr,
