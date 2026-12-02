@@ -1,6 +1,1 @@
-Revision history for #5062:
-
-rev 2 (content) 2026-12-02 04:30 UTC — Address review of scalar system-function argument checks and type context for selected chandle array concatenations; add typed analyzer coverage and verify distinct C pointers in a selected row.
-rev 1 (initial) 2026-12-02 04:30 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":5062,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"bcff3928685b4864307df43a2c07276c75856c08","timestamp_iso":"2026-12-02T04:30:19Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"bcff3928685b4864307df43a2c07276c75856c08","new_sha":"afcd065187b5869a275dd3631579b50e85bf5446","timestamp_iso":"2026-12-02T04:30:19Z","reason":"Address review of scalar system-function argument checks and type context for selected chandle array concatenations; add typed analyzer coverage and verify distinct C pointers in a selected row.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/bcff3928685b4864307df43a2c07276c75856c08...afcd065187b5869a275dd3631579b50e85bf5446"}]} -->
+Check typed assignments of opaque arrays to selected packed destinations, and expand fixed chandle arrays in unpacked concatenations with one evaluation of each operand.
