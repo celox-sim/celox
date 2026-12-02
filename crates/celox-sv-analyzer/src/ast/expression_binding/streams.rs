@@ -855,9 +855,9 @@ fn pack_fixed(mut value: Expr, width: usize, target: StreamArg) -> Converted<Exp
     Ok(value)
 }
 
-/// An unpacked byte format is read in declared element order (21.3.3).
+/// Read an unpacked byte sequence in declared order for formatted I/O (21.3.3, 21.3.4.3).
 /// Use the already-bound operand so its subscripts and calls run once.
-pub(super) fn byte_array_format(
+pub(super) fn byte_array_stream(
     id: ExprId,
     value: &Expr,
     tree: &AnalysisContext<'_>,
@@ -871,11 +871,11 @@ pub(super) fn byte_array_format(
     let semantic_types::TyData::Array { kind, element } = session.types.data(ty) else {
         return Ok(None);
     };
-    let invalid_format = || unsupported("format argument is not a one-dimensional byte sequence");
+    let invalid_sequence = || unsupported("expected a one-dimensional byte sequence");
     if matches!(kind, semantic_types::ArrayKind::Associative { .. })
         || !matches!(session.types.data(*element), semantic_types::TyData::Packed(packed) if packed.keyword == Some("byte") && packed.bits() == 8)
     {
-        return Err(invalid_format());
+        return Err(invalid_sequence());
     }
     let fixed = match kind {
         semantic_types::ArrayKind::Fixed(range) => Some(range.size()),
@@ -887,7 +887,7 @@ pub(super) fn byte_array_format(
         let width = fixed
             .and_then(|size| usize::try_from(size).ok())
             .and_then(|count| count.checked_mul(8))
-            .ok_or_else(invalid_format)?;
+            .ok_or_else(invalid_sequence)?;
         vec![Item::Fixed(
             value.clone(),
             StreamArg {
@@ -897,10 +897,23 @@ pub(super) fn byte_array_format(
             },
         )]
     };
-    Ok(Some(convert(
-        heap_stream(items, None, false, None),
-        Receiver::String,
-    )))
+    Ok(Some(heap_stream(items, None, false, None)))
+}
+
+/// Capture a byte stream for `$sscanf`, including NUL bytes that a conversion
+/// to the SystemVerilog `string` type would strip (21.3.4.3, 6.16).
+pub(super) fn scan_bytes(stream: Expr) -> Expr {
+    let layout = ContainerLayout {
+        kind: ContainerKind::Dynamic,
+        width: 8,
+        signed: false,
+        two_state: true,
+        handle: None,
+        enum_values: None,
+        key_enum_values: None,
+        fixed_elements: None,
+    };
+    convert(stream, Receiver::Container(layout))
 }
 
 /// Store a formatted string in a fresh byte sequence, in character order
@@ -924,7 +937,7 @@ pub(in crate::ast) fn formatted_byte_sequence(value: Expr, target: &ContainerTyp
 }
 
 /// Heap stream `stream` converted to `receiver` (11.4.14).
-fn convert(stream: Expr, receiver: Receiver) -> Expr {
+pub(super) fn convert(stream: Expr, receiver: Receiver) -> Expr {
     match receiver {
         Receiver::Fixed(target) => fixed(stream, target, StreamSize::Fits),
         Receiver::Assignment(target) => fixed(stream, target, StreamSize::Assignment),

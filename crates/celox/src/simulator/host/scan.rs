@@ -71,18 +71,22 @@ impl<B: SimBackend> Simulator<B> {
             let outcome = if site.operation == 0 {
                 // Packed strings are right-aligned; leading zero padding is
                 // outside their textual contents, including for %c.
-                let source = if site.args[0].value_kind == ValueKind::StrRef {
-                    self.backend
+                let source = match site.args[0].value_kind {
+                    ValueKind::ObjRef => self
+                        .backend
+                        .heap()
+                        .sequence_bytes(source.to_u32().unwrap_or_default()),
+                    ValueKind::StrRef => self
+                        .backend
                         .heap()
                         .string(source.to_u32().unwrap_or_default())
-                        .to_vec()
-                } else {
-                    source.to_bytes_be()
+                        .to_vec(),
+                    ValueKind::Bits => source.to_bytes_be(),
                 };
-                let source = if site.args[0].value_kind == ValueKind::StrRef {
-                    source.as_slice()
-                } else {
+                let source = if site.args[0].value_kind == ValueKind::Bits {
                     trim_packed_padding(&source)
+                } else {
+                    source.as_slice()
                 };
                 celox_runtime::scan::scan_typed(
                     &mut SliceInput::new(source),

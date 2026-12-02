@@ -1183,6 +1183,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "containers::element_part_selects") => {
                             ("compile_error", "compile", "Unpacked structs not supported")
                         }
+                        ("icarus", "scan::sscanf_unpacked_byte_sequences") => (
+                            "compile_error",
+                            "compile",
+                            "Array rows[pick()] needs 2 indices",
+                        ),
+                        ("verilator", "scan::sscanf_unpacked_byte_sequences") => (
+                            "compile_error",
+                            "compile",
+                            "cannot convert ‘VlUnpacked<unsigned char, 3>’",
+                        ),
+                        ("xezim", "scan::sscanf_unpacked_byte_sequences") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq fixed_ok: expected 0x1, got 0x0",
+                        ),
                         ("icarus", "scan::sscanf_class_property_outputs") => {
                             ("compile_error", "compile", "is not an input port")
                         }

@@ -1115,10 +1115,10 @@ pub(in crate::ast) fn format(
     }
     if !literal
         && let (Some(&id), Some(value)) = (ids.first(), operands.first_mut())
-        && let Some(text) =
-            streams::byte_array_format(id, value, tree, session, native, dimensions)?
+        && let Some(stream) =
+            streams::byte_array_stream(id, value, tree, session, native, dimensions)?
     {
-        *value = text;
+        *value = streams::convert(stream, streams::Receiver::String);
     }
     // A format read at run time names the scope here in its `%m` there.
     let scope = (!literal)
