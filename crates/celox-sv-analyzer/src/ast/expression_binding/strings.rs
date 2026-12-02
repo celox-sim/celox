@@ -71,6 +71,48 @@ pub(in crate::ast) fn string_value(expr: &Expr, dimensions: &PackedDimensions) -
     }
 }
 
+/// The bit-stream size of a string expression. A query may read its current
+/// contents, but may not invoke a function returning a string (20.6.2).
+pub(in crate::ast) fn bit_size(
+    argument: ExprId,
+    value: Expr,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Expr> {
+    let native = tree.declarations();
+    // Inspect the authored calls before a constant result, such as
+    // `$typename` inside a concatenation, loses its callee in the bound IR.
+    let mut pending = vec![argument];
+    while let Some(id) = pending.pop() {
+        let dynamic_call = match &native.expression(id).kind {
+            ExprKind::Call { .. } => {
+                id == argument || native_string(tree, session, id, native, dimensions)
+            }
+            ExprKind::Member { .. } => {
+                method(tree, session, id, native, dimensions)
+                    .is_some_and(|(op, _)| op.returns_string())
+                    || enum_name(tree, session, id, native, dimensions)
+                    || returns_string(tree, session, id, native, dimensions)
+            }
+            _ => false,
+        };
+        if dynamic_call {
+            return Err(AnalyzerError::InvalidSystemTfCall {
+                name: "$bits".into(),
+                detail: "a function returning a string has a dynamically sized result".into(),
+            });
+        }
+        pending.extend(parameters::skipped::children(id, native));
+    }
+    if !rereadable(&value) {
+        return Err(unsupported(
+            "$bits of a dynamically sized string expression with side effects",
+        ));
+    }
+    Ok(call(StringOp::BitSize, vec![value]))
+}
+
 /// A call of string operation `op`.
 pub(in crate::ast) fn call(op: StringOp, args: Vec<Expr>) -> Expr {
     Expr::Call {

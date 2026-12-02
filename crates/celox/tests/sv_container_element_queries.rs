@@ -202,3 +202,31 @@ fn bits_observes_container_changes_in_continuous_and_procedural_queries() {
     "#;
     assert_eq!(display(source, false), ["48 0 33", "24 24"]);
 }
+
+#[test]
+fn bits_rejects_string_types_and_dynamic_function_results() {
+    for operand in [
+        "string",
+        "text_t",
+        "make_text()",
+        "s.toupper()",
+        "s.toupper",
+        "{s, s.substr(0, 1)}",
+        "{s, $typename(int)}",
+        "{s, e.name}",
+        "q.pop_front()",
+        "q.pop_back",
+    ] {
+        let source = format!(
+            "module Top; typedef string text_t; enum {{ A, B }} e; string s, q[$]; function string make_text(); return s; endfunction initial $display(\"%0d\", $bits({operand})); endmodule"
+        );
+        let result =
+            Simulation::from_sv_sources(vec![(source.as_str(), Path::new("queries.sv"))], "Top")
+                .build();
+        assert!(result.is_err(), "accepted {operand}");
+    }
+    let source = "module Top; string s; localparam int N = $bits(s); initial $display(\"%0d\", N); endmodule";
+    Simulation::from_sv_sources(vec![(source, Path::new("queries.sv"))], "Top")
+        .build()
+        .expect_err("a dynamic string has no constant width");
+}

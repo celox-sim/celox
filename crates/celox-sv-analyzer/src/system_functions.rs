@@ -937,6 +937,8 @@ pub enum StringOp {
     ICompare,
     /// `str.len()` (6.16.1).
     Len,
+    /// `$bits(str)`: eight bits for each current character (20.6.2).
+    BitSize,
     /// `str.getc(i)` and `str[i]` (6.16.3).
     Getc,
     /// `str.putc(i, c)` and `str[i] = c` (6.16.2), as the updated string.
@@ -993,7 +995,9 @@ impl StringOp {
     /// A character is a `byte`, which is signed (6.16, 6.11).
     pub fn result_type(&self) -> (usize, bool) {
         match self {
-            Self::Compare | Self::ICompare | Self::Len | Self::Atoi(_) => (32, true),
+            Self::Compare | Self::ICompare | Self::Len | Self::BitSize | Self::Atoi(_) => {
+                (32, true)
+            }
             Self::Getc => (8, true),
             // A `real` is carried in 64 payload bits (6.12).
             Self::Atoreal => (64, false),
@@ -1044,6 +1048,7 @@ impl fmt::Display for StringOp {
             Self::Compare => "compare",
             Self::ICompare => "icompare",
             Self::Len => "len",
+            Self::BitSize => "$bits",
             Self::Getc => "getc",
             Self::Putc => "putc",
             Self::Substr => "substr",

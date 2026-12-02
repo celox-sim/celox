@@ -421,6 +421,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::runtime_bit_stream_size at 609:3: assert_eq empty_bits: expected 0x0, got 0x1",
+      "expectation": "Simulation",
+      "name": "string::runtime_bit_stream_size",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

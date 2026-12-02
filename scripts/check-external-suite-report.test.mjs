@@ -529,6 +529,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "semaphores::one_key_admits_one_process_at_a_time",
                 "semaphores::try_get_takes_only_available_keys",
                 "string::foreach_iterates_the_characters",
+                "string::runtime_bit_stream_size",
                 "string_format::byte_array_class_property_as_runtime_format",
                 "string_format::byte_arrays_as_runtime_format_strings",
                 "string_format::format_to_byte_array_class_properties",

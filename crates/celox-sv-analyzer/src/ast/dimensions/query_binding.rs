@@ -363,12 +363,19 @@ pub(in crate::ast) fn query_value(
     {
         return Ok(Some(value));
     }
+    if function == SystemFunction::Bits
+        && expression_binding::native_string(tree, session, argument, native, &context)
+    {
+        let value = expression_binding::bind(argument, tree, session, &context)?;
+        return expression_binding::string_bit_size(argument, value, tree, session, &context)
+            .map(Some);
+    }
     let mut shape = shape(argument, tree, session, &context)?;
     if function == SystemFunction::Bits
-        && shape
-            .as_ref()
-            .and_then(|shape| shape.container())
-            .is_some_and(|c| c.fixed.is_none())
+        && shape.as_ref().is_some_and(|shape| {
+            shape.container().is_some_and(|c| c.fixed.is_none())
+                || shape.string && shape.unpacked.is_empty()
+        })
     {
         return Err(AnalyzerError::InvalidSystemTfCall {
             name: "$bits".into(),
@@ -1128,6 +1135,22 @@ pub(in crate::ast) fn shape(
                         expression,
                         dimension,
                     } => {
+                        // A character selected from a string has the fixed type
+                        // byte regardless of its current length (6.16).
+                        if let DimensionKind::Index(index) = dimension.kind
+                            && expression_binding::native_string(
+                                tree,
+                                session,
+                                *expression,
+                                native,
+                                context,
+                            )
+                        {
+                            expression_binding::bind(*expression, tree, session, context)?;
+                            validate_index(index, tree, session, context)?;
+                            values.push(scalar(8, true, true));
+                            continue;
+                        }
                         // An element of a dynamic array, a queue or an
                         // associative array has the element type of the
                         // container, whatever the index, which a query

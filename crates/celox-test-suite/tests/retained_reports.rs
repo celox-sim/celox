@@ -672,6 +672,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "class::members_of_call_results") => {
                             ("compile_error", "compile", "source_0.sv:17: syntax error")
                         }
+                        ("icarus", "string::runtime_bit_stream_size") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq empty_bits: expected 0x0, got 0x1",
+                        ),
                         ("icarus", "containers::runtime_bit_stream_size") => {
                             ("compile_error", "compile", "Malformed statement")
                         }
