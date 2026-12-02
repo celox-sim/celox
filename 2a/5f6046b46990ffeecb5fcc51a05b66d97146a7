@@ -1,0 +1,6 @@
+Revision history for #5091:
+
+rev 2 (content) 2026-12-02 06:56 UTC — Cover the parent-scope lookup example from PR 5091 review under IEEE 1800-2023 23.8 steps b and c.
+rev 1 (initial) 2026-12-02 06:56 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5091,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"17d30bf9ce13377c80816c6361df8343e946c35b","timestamp_iso":"2026-12-02T06:56:31Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"17d30bf9ce13377c80816c6361df8343e946c35b","new_sha":"d91a1e661f04f55d2d01cd34499bbef5d720ab04","timestamp_iso":"2026-12-02T06:56:31Z","reason":"Cover the parent-scope lookup example from PR 5091 review under IEEE 1800-2023 23.8 steps b and c.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/17d30bf9ce13377c80816c6361df8343e946c35b...d91a1e661f04f55d2d01cd34499bbef5d720ab04"}]} -->
