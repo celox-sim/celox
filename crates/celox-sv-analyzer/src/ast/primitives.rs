@@ -14,56 +14,104 @@ use super::*;
 use crate::procedural::{EventEdge, EventItemBase, LoopKind};
 use celox_sv_syntax::{LogicGate, LogicGateInstance, Primitive};
 
-/// The sequential UDP that the gate kind `kind` names, if any.
-pub(super) fn sequential<'a>(
+/// The UDP that the gate kind `kind` names, if any.
+pub(super) fn primitive<'a>(
     native: &'a celox_sv_syntax::Declarations,
     kind: &str,
 ) -> Option<&'a Primitive> {
     native
         .primitives
         .iter()
-        .find(|primitive| primitive.sequential && primitive.name.value() == kind)
+        .find(|primitive| primitive.name.value() == kind)
 }
 
 /// The name of the instance, or of an unnamed one by where it is.
-fn base(gate: &LogicGate, instance: &LogicGateInstance) -> String {
+pub(super) fn base(gate: &LogicGate, instance: &LogicGateInstance, index: usize) -> String {
     // `%` starts no identifier of the source (see `continuous_delays`).
-    match &instance.name {
+    let name = match &instance.name {
         Some(name) => format!("%{}", instances::normalize_identifier(&name.spelling)),
         None => format!("%{}${}", gate.kind, instance.tokens.start),
-    }
+    };
+    format!("{name}${index}")
 }
 
 /// The variable that holds the state of `instance`.
-pub(super) fn state_name(gate: &LogicGate, instance: &LogicGateInstance) -> String {
-    format!("{}$state", base(gate, instance))
+pub(super) fn state_name(base: &str) -> String {
+    format!("{base}$state")
 }
 
-/// The variable that holds the previous value of input `input` of
-/// `instance`.
-fn previous_name(gate: &LogicGate, instance: &LogicGateInstance, input: usize) -> String {
-    format!("{}$input{input}", base(gate, instance))
+pub(super) fn delayed_name(base: &str) -> String {
+    format!("{base}$delayed")
 }
 
-/// The variables of the instances `gate` of sequential UDP `primitive`,
-/// or of the one `selected` names.
+fn previous_name(base: &str, input: usize) -> String {
+    format!("{base}$input{input}")
+}
+
 pub(super) fn signals(
-    gate: &LogicGate,
+    base: &str,
     primitive: &Primitive,
+    delayed: bool,
     selected: Option<&str>,
     signals: &mut Vec<Signal>,
 ) {
-    for instance in &gate.instances {
-        let names = std::iter::once(state_name(gate, instance)).chain(
-            (0..primitive.ports.len().saturating_sub(1))
-                .map(|input| previous_name(gate, instance, input)),
-        );
-        for name in names {
-            if selected.is_none_or(|selected| selected == name) {
-                signals.push(Signal::new(name, Type::new(TypeKind::Logic)));
-            }
+    let mut add = |name| {
+        if selected.is_none_or(|selected| selected == name) {
+            signals.push(Signal::new(name, Type::new(TypeKind::Logic)));
+        }
+    };
+    if primitive.sequential {
+        add(state_name(base));
+        for input in 0..primitive.ports.len().saturating_sub(1) {
+            add(previous_name(base, input));
         }
     }
+    if delayed {
+        add(delayed_name(base));
+    }
+}
+
+/// Scalar ports of each UDP, ordered from the right-hand instance index
+/// (IEEE 1800-2023 29.8 and 28.3.6).
+pub(super) fn inputs(
+    gate: &LogicGate,
+    instance: &LogicGateInstance,
+    count: usize,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Vec<Vec<Expr>>> {
+    let mut lanes = vec![Vec::new(); count];
+    for &id in instance.terminals.iter().skip(1) {
+        let value = expression_binding::value(id, tree.declarations(), tree, session, dimensions)?;
+        let width = expr_static_width(tree, &value, dimensions);
+        match width {
+            Some(1) => {
+                for lane in &mut lanes {
+                    lane.push(value.clone());
+                }
+            }
+            Some(width) if width == count => {
+                // Normalize a terminal with an ascending or offset range before selecting its bit.
+                let vector = Expr::Resize {
+                    expr: Box::new(value),
+                    width,
+                    signed: false,
+                };
+                for (index, lane) in lanes.iter_mut().enumerate() {
+                    let bit = ConstExpr::Literal(index.to_string());
+                    lane.push(Expr::Select {
+                        expr: Box::new(vector.clone()),
+                        msb: bit.clone(),
+                        lsb: bit,
+                        signed: false,
+                    });
+                }
+            }
+            _ => return Err(comb_process::gate_width_error(gate, count, width)),
+        }
+    }
+    Ok(lanes)
 }
 
 fn is(value: &Expr, bit: &str) -> Expr {
@@ -168,14 +216,13 @@ fn is_level(symbol: &str) -> bool {
 /// `primitive`, whose inputs are `inputs`.
 pub(super) fn process(
     primitive: &Primitive,
-    gate: &LogicGate,
-    instance: &LogicGateInstance,
+    base: &str,
     inputs: Vec<Expr>,
     initial: Expr,
 ) -> Vec<Stmt> {
-    let state = Expr::Ident(state_name(gate, instance));
+    let state = Expr::Ident(state_name(base));
     let previous: Vec<Expr> = (0..inputs.len())
-        .map(|input| Expr::Ident(previous_name(gate, instance, input)))
+        .map(|input| Expr::Ident(previous_name(base, input)))
         .collect();
     let assign = |name: String, rhs: Expr| Stmt::Assign {
         lhs: LValue::Ident(name),
@@ -260,8 +307,8 @@ pub(super) fn process(
                 right: Box::new(previous[changed].clone()),
             },
             then_body: vec![
-                assign(state_name(gate, instance), next),
-                assign(previous_name(gate, instance, changed), input.clone()),
+                assign(state_name(base), next),
+                assign(previous_name(base, changed), input.clone()),
             ],
             else_body: Vec::new(),
         });
@@ -269,13 +316,11 @@ pub(super) fn process(
     // The inputs start as x: the values they take before the process first
     // waits are changes it sees then.
     body.push(wait);
-    let mut stmts = vec![assign(state_name(gate, instance), initial)];
-    stmts.extend((0..inputs.len()).map(|input| {
-        assign(
-            previous_name(gate, instance, input),
-            Expr::Literal("1'bx".into()),
-        )
-    }));
+    let mut stmts = vec![assign(state_name(base), initial)];
+    stmts.extend(
+        (0..inputs.len())
+            .map(|input| assign(previous_name(base, input), Expr::Literal("1'bx".into()))),
+    );
     stmts.push(Stmt::Loop {
         kind: LoopKind::Forever,
         init: Vec::new(),
