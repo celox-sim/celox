@@ -317,6 +317,10 @@ impl Item {
         )
     }
 
+    pub fn shadows(&self, name: &str) -> bool {
+        self.shadowed.contains(name)
+    }
+
     pub fn name(&self, name: &str) -> String {
         if let Some(name) = name.strip_prefix(OUTER_BINDING) {
             return name.to_string();

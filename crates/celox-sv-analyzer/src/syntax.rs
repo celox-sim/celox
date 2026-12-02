@@ -299,7 +299,23 @@ mod tests {
     }
 
     #[test]
-    fn inert_specparams_do_not_become_value_parameters() {
+    fn specify_timing_items_retain_their_unsupported_diagnostic() {
+        for timing in ["if (clk) (a => y) = D;", "$setup(a, posedge clk, D);"] {
+            let code = format!(
+                "module M(input a, clk, output y); assign y=a; specify specparam D=1; {timing} endspecify endmodule"
+            );
+            let path = Path::new("timing.sv");
+            parse_source(&code, path).unwrap();
+            let err = crate::analyze_source(&code, path).unwrap_err();
+            assert!(
+                matches!(&err, AnalyzerError::Unsupported(reason) if reason.contains("specify block")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn specparams_cannot_initialize_value_parameters() {
         let path = Path::new("specparams.sv");
         let code = "module M; specparam delay=50; endmodule";
         parse_source(code, path).unwrap();
@@ -310,7 +326,7 @@ mod tests {
         ] {
             let error = crate::analyze_source(code, path).unwrap_err();
             assert!(
-                matches!(error, AnalyzerError::Unsupported(ref reason) if reason == "specparam in value parameter"),
+                matches!(error, AnalyzerError::InvalidSpecparamUse { ref name, reason: "used in a value parameter initializer" } if name == "delay"),
                 "{error}"
             );
         }

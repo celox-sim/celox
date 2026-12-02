@@ -432,6 +432,8 @@ pub struct ParameterDeclarationId(pub(crate) usize);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParameterDeclaration {
+    /// A module-body timing constant declaration (IEEE 1800-2023 6.20.5).
+    pub specparam: bool,
     pub parameters: Vec<Parameter>,
     pub tokens: TokenRange,
 }
@@ -826,6 +828,14 @@ pub struct GenerateCaseArm {
     pub body: BodyItemId,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SpecifyBlock {
+    /// The first timing item whose simulation semantics await elaborator
+    /// support. An unselected module may contain such items.
+    pub unsupported: Option<String>,
+    pub declarations: Vec<ParameterDeclarationId>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BodyItemKind {
     Data(DataDeclarationId),
@@ -837,6 +847,8 @@ pub enum BodyItemKind {
     LogicGate(Box<LogicGate>),
     /// `defparam` assignments (IEEE 1800-2023 23.10.1).
     Defparam(Vec<DefparamAssignment>),
+    /// Specify block with its privately scoped parameters (30.3).
+    Specify(SpecifyBlock),
     Procedure(ProcedureId),
     Subroutine(SubroutineId),
     TypeAlias(TypeAliasId),
