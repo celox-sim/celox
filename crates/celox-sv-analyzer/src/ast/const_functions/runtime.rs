@@ -220,6 +220,10 @@ impl<'a> RuntimeConstantFunctions<'a> {
                     .collect(),
             ),
             errors: Arc::default(),
+            // The table of the IR's functions, all of them.
+            scanned: None,
+            report: None,
+            misses_fail: false,
         };
         RuntimeConstantTable { functions }
     }

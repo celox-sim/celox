@@ -101,6 +101,22 @@ pub struct AnalysisOptions {
     /// module's `always_ff` processes, a diagnostic: the form is lowered
     /// and checked beside the units that run, which it leaves unchanged.
     pub ff_next_state_report: Option<std::sync::Arc<std::path::Path>>,
+    /// A file to which the analysis reports the functions constant
+    /// evaluation uses that its scan of constant calls did not find, a
+    /// cross-check of the scan: all functions are lowered for constant
+    /// evaluation, as without it, and such a call is reported instead of
+    /// stopping with an internal error.
+    pub constant_call_check: Option<std::sync::Arc<std::path::Path>>,
+    /// Lower every function for constant evaluation, as without the scan of
+    /// the constant calls of the sources. The frontend analyzes a design so
+    /// again when its analysis with the scan fails, in case the scan missed
+    /// a function a constant expression calls.
+    pub lower_all_constant_functions: bool,
+    /// A test switch: the scan of the constant calls leaves out the
+    /// functions of this name. A constant expression that calls one fails
+    /// the analysis, as in a release build, instead of stopping it with an
+    /// internal error as debug builds do.
+    pub constant_call_scan_miss: Option<std::sync::Arc<str>>,
     /// Keep eligible register updates in the combinational dataflow graph
     /// until the frontend schedules their edge evaluations.
     pub ff_next_state: bool,

@@ -145,7 +145,7 @@ pub(super) fn expression(
                     })?,
                 &tree.functions,
                 dimensions,
-            ),
+            )?,
         };
         return streams::pack(root, Some(receiver), native, tree, session, dimensions);
     }

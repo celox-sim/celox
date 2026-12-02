@@ -98,6 +98,13 @@ pub enum FrontendWarningKind {
     /// IEEE 1800-2023 24.7 ignores.
     #[error("`$exit` outside a program block is ignored")]
     ExitOutsideProgram,
+    /// The analysis failed with the scan of the constant calls of the
+    /// sources and succeeded with every function lowered for constant
+    /// evaluation: the scan missed a function a constant expression calls.
+    #[error(
+        "the scan of constant function calls missed a function, so the design was analyzed again with every function lowered for constant evaluation; please report this as a Celox bug, with the design. The analysis with the scan failed with: {error}"
+    )]
+    ConstantCallScanMiss { error: String },
     /// A variable that only several `always @*` blocks write is a temporary
     /// of each block, so its writes do not wake the other blocks as IEEE
     /// 1800-2023 9.4.2.2 requires. Applied only when the diagnostic is not
@@ -338,6 +345,7 @@ impl miette::Diagnostic for FrontendWarning {
             FrontendWarningKind::NoCoverageDatabase { .. } => "no_coverage_database",
             FrontendWarningKind::CovergroupBinValue { .. } => "covergroup_bin_value",
             FrontendWarningKind::IncludeTrailingSemicolon => "include_trailing_semicolon",
+            FrontendWarningKind::ConstantCallScanMiss { .. } => "constant_call_scan_miss",
         }))
     }
 
@@ -370,6 +378,9 @@ impl miette::Diagnostic for FrontendWarning {
             }
             FrontendWarningKind::ExitOutsideProgram => {
                 "end the simulation with `$finish`, or remove the call"
+            }
+            FrontendWarningKind::ConstantCallScanMiss { .. } => {
+                "the simulation is unaffected; only the analysis took longer. Please report the design at https://github.com/celox-sim/celox/issues"
             }
             FrontendWarningKind::ForcedSpecialization { .. } => {
                 "the instances no force names never set the controls; their writes only check them"

@@ -244,6 +244,9 @@ impl BodyBuilder<'_, '_, '_> {
         }
         let item = self.declare("$celox_sort_item", item_type);
         let (key, key_type) = self.ordering_key(predicate, &iterator, &element, &item, record)?;
+        // A key type whose bounds call a function the scan of the constant
+        // calls missed has no width, and would be ordered at 32 bits.
+        self.tree.functions.reject_missed_in_type(&key_type)?;
         let key_layout = ContainerLayout {
             kind: ContainerKind::Queue { capacity: 0 },
             width: if key_type.kind() == TypeKind::String {

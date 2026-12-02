@@ -6773,3 +6773,58 @@ sv_backends! {
         assert_eq!(sim.get(sim.signal("v")), BigUint::from(6u8));
     }
 }
+
+#[test]
+fn static_class_functions_of_packages_are_constant_functions() {
+    // A constant expression of a module calls a static function of a class
+    // of a package (IEEE 1800-2023 8.10, 13.4.3): it is lowered for constant
+    // evaluation because a constant expression names it.
+    let package = "package p;
+        class C;
+            static function int width(); return helper() + 2; endfunction
+            static function int unused(); return 9; endfunction
+        endclass
+        function automatic int helper(); return 3; endfunction
+    endpackage";
+    let top = "module Top(output int o);
+        localparam int B = p::C::width();
+        initial o = B;
+    endmodule";
+    let mut sim = celox::Simulation::from_sv_sources(
+        vec![(package, Path::new("p.sv")), (top, Path::new("top.sv"))],
+        "Top",
+    )
+    .build()
+    .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("o")), 5u32.into());
+}
+
+#[test]
+fn class_parameters_in_procedural_code_call_constant_functions() {
+    // A value parameter of a class specialization is a constant expression
+    // also in a method body (IEEE 1800-2023 8.25, 13.4.3), so the function
+    // it calls is lowered for constant evaluation.
+    let package = "package p;
+        function automatic int meth(); return 12; endfunction
+    endpackage";
+    let top = "class C #(int N = 1);
+            static function int n(); return N; endfunction
+        endclass
+        class D;
+            static function int m();
+                return C#(p::meth())::n();
+            endfunction
+        endclass
+        module Top(output int o);
+            initial o = D::m();
+        endmodule";
+    let mut sim = celox::Simulation::from_sv_sources(
+        vec![(package, Path::new("p.sv")), (top, Path::new("top.sv"))],
+        "Top",
+    )
+    .build()
+    .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("o")), 12u32.into());
+}
