@@ -1,0 +1,9 @@
+Revision history for #5154:
+
+rev 3 (rebase) 2026-12-02 20:04 UTC
+rev 2 (rebase) 2026-12-02 18:49 UTC — Rebase the stack after prerequisite #5145 landed on master.
+rev 1 (initial) 2026-12-02 18:49 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5154,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"6c9186bfb46f296c00f8f3090918571f4711b732","timestamp_iso":"2026-12-02T18:49:27Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"6c9186bfb46f296c00f8f3090918571f4711b732","new_sha":"6c30326f02be6c71aafed627b9abcda5f809f054","timestamp_iso":"2026-12-02T18:49:27Z","reason":"Rebase the stack after prerequisite #5145 landed on master.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/6c9186bfb46f296c00f8f3090918571f4711b732...6c30326f02be6c71aafed627b9abcda5f809f054"},{"number":3,"change_type":"rebase","old_sha":"6c30326f02be6c71aafed627b9abcda5f809f054","new_sha":"8a45aff76d7cb7b9fe935b09fa4af59e204e14cb","timestamp_iso":"2026-12-02T20:04:17Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/6c30326f02be6c71aafed627b9abcda5f809f054...8a45aff76d7cb7b9fe935b09fa4af59e204e14cb"}]} -->
+
+Address size-query review findings on the original PRs and replay dependent commits.
