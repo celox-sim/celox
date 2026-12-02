@@ -32,6 +32,10 @@ impl Module {
         AnalysisContext::unspecialized(syntax).with_functions(self.constant_functions.clone())
     }
 
+    pub(crate) fn generated_parameters(&self) -> &crate::ir::GeneratedParameterLiterals {
+        &self.generated_parameters
+    }
+
     pub(crate) fn interface_scope_names(&self) -> &[String] {
         &self.interface_scope_names
     }
