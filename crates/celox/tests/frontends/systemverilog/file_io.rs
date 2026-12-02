@@ -1,6 +1,31 @@
 use super::*;
 
 sv_backends! {
+    fn memory_file_literals_select_their_address_range(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join("input.hex");
+            let output = dir.path().join("output.bin");
+            std::fs::write(&input, b"12 34").unwrap();
+            let source = format!(r#"module Top(output bit ok);
+                timeunit 1ps; timeprecision 1ps;
+                bit [7:0] mem[64:67];
+                initial begin
+                    foreach (mem[i]) mem[i] = 8'hee;
+                    #1;
+                    $readmemh("""{}""", mem, "B", "\x41");
+                    ok = mem[64] == 'hee && mem[65] == 'h34
+                        && mem[66] == 'h12 && mem[67] == 'hee;
+                    $writememb("""{}""", mem, "A", "B");
+                end
+            endmodule"#, input.display(), output.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source, Path::new("packed_address.sv"))], "Top");
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+        assert_eq!(std::fs::read(&output).unwrap(), b"00110100\n00010010\n");
+    }
+
     fn closing_standard_streams_twice_is_a_runtime_error(sim) {
         @setup {
             let source = r#"module Top(output bit done);
