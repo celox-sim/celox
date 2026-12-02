@@ -98,6 +98,36 @@ impl Parser<'_> {
         }
         Ok(assignments)
     }
+    /// Normalize the single-strength form of a pull source to a pair. The
+    /// opposite polarity never drives its net (IEEE 1800-2023 28.10).
+    pub(super) fn pull_strength(&mut self, up: bool) -> Result<Option<DriveStrength>> {
+        if self.peek() != "(" || !strength(self.nth(1)) {
+            return Ok(None);
+        }
+        let start = self.at;
+        if self.nth(2) == ")" {
+            let value = self.nth(1);
+            if value.starts_with("highz") || !value.ends_with(if up { '1' } else { '0' }) {
+                return Err(self.error("invalid strength for pull source"));
+            }
+            let first = value.to_owned();
+            self.at += 3;
+            return Ok(Some(DriveStrength {
+                first,
+                second: if up { "pull0" } else { "pull1" }.into(),
+                tokens: self.range(start),
+            }));
+        }
+        let pair = self.drive_strength()?;
+        if let Some(pair) = &pair
+            && (pair.first.starts_with("highz")
+                || pair.second.starts_with("highz")
+                || pair.first.ends_with('1') == pair.second.ends_with('1'))
+        {
+            return Err(self.error_at(pair.tokens, "invalid strength pair for pull source"));
+        }
+        Ok(pair)
+    }
     pub(super) fn drive_strength(&mut self) -> Result<Option<DriveStrength>> {
         Ok(if self.peek() == "(" && strength(self.nth(1)) {
             let start = self.at;

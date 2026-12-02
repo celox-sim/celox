@@ -94,7 +94,11 @@ fn comb_processes_from_item(
                 process.condition = condition.clone();
                 process.drive_strength = process
                     .drive_strength
-                    .or(drive_strength(gate.strength.as_ref())?);
+                    .or(drive_strength(gate.strength.as_ref())?)
+                    .or_else(|| {
+                        (!gate.user_defined && matches!(gate.kind.as_str(), "pullup" | "pulldown"))
+                            .then_some(crate::ir::DriveStrength::PULL)
+                    });
                 process.three_state_gate = is_three_state_gate(gate);
                 processes.push(substitute_process_constants_with_parameter_literals(
                     syntax_tree,
@@ -256,30 +260,12 @@ fn logic_gate_processes(
     {
         return primitive_processes(primitive, gate, tree, session, dimensions);
     }
-    if gate.strength.is_some() || gate.delay.is_some() {
-        return Err(unsupported("gate primitive instantiation"));
+    if gate.delay.is_some() {
+        return Err(unsupported(
+            "gate primitive instantiation with a propagation delay",
+        ));
     }
-    let (op, identity, invert) = match gate.kind.as_str() {
-        "and" | "buf" => (BinaryOp::BitAnd, "1'b1", false),
-        "nand" | "not" => (BinaryOp::BitAnd, "1'b1", true),
-        "or" => (BinaryOp::BitOr, "1'b0", false),
-        "nor" => (BinaryOp::BitOr, "1'b0", true),
-        "xor" => (BinaryOp::BitXor, "1'b0", false),
-        "xnor" => (BinaryOp::BitXor, "1'b0", true),
-        "bufif0" | "bufif1" => (BinaryOp::BitAnd, "1'b1", false),
-        "notif0" | "notif1" => (BinaryOp::BitAnd, "1'b1", true),
-        _ => return Err(unsupported("gate primitive instantiation")),
-    };
-    // The outputs of `buf` and `not` are all terminals but the last.
     let n_output = matches!(gate.kind.as_str(), "buf" | "not");
-    // A three-state gate drives its data input, as `buf` or `not` does,
-    // while its control input is 1 (`bufif1`, `notif1`) or 0 (`bufif0`,
-    // `notif0`), and z while it is the other value (28.6, Table 28-5).
-    let enabled_by = match gate.kind.as_str() {
-        "bufif1" | "notif1" => Some(true),
-        "bufif0" | "notif0" => Some(false),
-        _ => None,
-    };
     let mut processes = Vec::new();
     for instance in &gate.instances {
         let count = gate_instance_count(instance, tree, session, dimensions)?;
@@ -303,57 +289,71 @@ fn logic_gate_processes(
             }),
             _ => None,
         };
-        let mismatch = |width| Err(gate_width_error(gate, count, width));
         let outputs = if n_output {
             instance.terminals.len() - 1
         } else {
             1
         };
-        let (outputs, mut inputs) = instance.terminals.split_at(outputs);
-        let mut control = None;
-        if enabled_by.is_some() {
-            let [data, enable] = inputs else {
-                return Err(AnalyzerError::Parse(format!(
-                    "{} gate without one data and one control terminal",
-                    gate.kind
-                )));
+        let (outputs, inputs) = instance.terminals.split_at(outputs);
+        let mut inputs = inputs.iter().map(|&id| {
+            let expr =
+                expression_binding::value(id, tree.declarations(), tree, session, dimensions)?;
+            let width = expr_static_width(tree, &expr, dimensions);
+            widen(expr, width).ok_or_else(|| gate_width_error(gate, count, width))
+        });
+        let not = |expr| Expr::Unary {
+            op: UnaryOp::BitNot,
+            expr: Box::new(expr),
+        };
+        let binary = |op, left, right| Expr::Binary {
+            op,
+            left: Box::new(left),
+            right: Box::new(right),
+        };
+        let (mut rhs, control) = if is_three_state_gate(gate) {
+            // Switches pass Z. A logic buffer maps it to X (Tables 28-5 and 28-6).
+            let mut next = || {
+                inputs
+                    .next()
+                    .ok_or_else(|| unsupported("missing gate input"))?
             };
-            let enable =
-                expression_binding::value(*enable, tree.declarations(), tree, session, dimensions)?;
-            let width = expr_static_width(tree, &enable, dimensions);
-            let Some(enable) = widen(enable, width) else {
-                return mismatch(width);
+            let data = next()?;
+            let control = next()?;
+            let data = match gate.kind.as_str() {
+                "bufif0" | "bufif1" => binary(
+                    BinaryOp::BitAnd,
+                    replicate(Expr::Literal("1'b1".into())),
+                    data,
+                ),
+                "notif0" | "notif1" => not(data),
+                _ => data,
             };
-            control = Some(enable);
-            inputs = std::slice::from_ref(data);
-        }
-        let mut rhs = replicate(Expr::Literal(identity.into()));
-        for &input in inputs {
-            let input =
-                expression_binding::value(input, tree.declarations(), tree, session, dimensions)?;
-            let width = expr_static_width(tree, &input, dimensions);
-            let Some(input) = widen(input, width) else {
-                return mismatch(width);
+            let control = match gate.kind.as_str() {
+                "bufif0" | "notif0" | "pmos" | "rpmos" => not(control),
+                // Parallel N and P channels pass the same data (28.9).
+                "cmos" | "rcmos" => binary(BinaryOp::BitOr, control, not(next()?)),
+                _ => control,
             };
-            rhs = Expr::Binary {
-                left: Box::new(rhs),
-                op,
-                right: Box::new(input),
+            (data, Some(control))
+        } else {
+            let (op, identity, invert) = match gate.kind.as_str() {
+                "and" | "buf" | "pullup" => (BinaryOp::BitAnd, "1'b1", false),
+                "nand" | "not" => (BinaryOp::BitAnd, "1'b1", true),
+                "or" | "pulldown" => (BinaryOp::BitOr, "1'b0", false),
+                "nor" => (BinaryOp::BitOr, "1'b0", true),
+                "xor" => (BinaryOp::BitXor, "1'b0", false),
+                "xnor" => (BinaryOp::BitXor, "1'b0", true),
+                _ => return Err(unsupported("gate primitive instantiation")),
             };
-        }
-        if invert {
-            rhs = Expr::Unary {
-                op: UnaryOp::BitNot,
-                expr: Box::new(rhs),
-            };
-        }
-        // A control input of x or z gives L, H or x (Table 28-5): with the
-        // high impedance of a disabled gate, the conditional operator
-        // yields x for the 0, 1 or x of the data (11.4.11), the value of L
-        // and H on a net with no other driver. Such a gate is the only
-        // driver of its net (see `is_three_state_gate`). Each
-        // instance of an array has its own condition.
-        if let (Some(control), Some(enabled_by)) = (control, enabled_by) {
+            let rhs = inputs
+                .try_fold(replicate(Expr::Literal(identity.into())), |rhs, input| {
+                    input.map(|input| binary(op, rhs, input))
+                })?;
+            (if invert { not(rhs) } else { rhs }, None)
+        };
+        // An unknown enable merges the driven value with high impedance:
+        // L/H read X on a single-driver net, while Z remains Z.
+        if let Some(control) = control {
             let bit = |expr: &Expr, bit: usize| {
                 if count == 1 {
                     expr.clone()
@@ -366,19 +366,37 @@ fn logic_gate_processes(
                     }
                 }
             };
+            let high_z = drive_strength(gate.strength.as_ref())?.and_then(|strength| {
+                if strength.zero == 0 {
+                    Some("1'b0")
+                } else if strength.one == 0 {
+                    Some("1'b1")
+                } else {
+                    None
+                }
+            });
             let mut instances = (0..count)
                 .rev()
                 .map(|index| {
-                    let high_impedance = Expr::Literal("1'bz".into());
-                    let (then_expr, else_expr) = if enabled_by {
-                        (bit(&rhs, index), high_impedance)
-                    } else {
-                        (high_impedance, bit(&rhs, index))
+                    let data = bit(&rhs, index);
+                    // A high-impedance drive strength releases this data level
+                    // even when the enable is unknown (28.6, 28.11).
+                    let data = match high_z {
+                        Some(level) => Expr::Mux {
+                            condition: Box::new(binary(
+                                BinaryOp::EqCase,
+                                data.clone(),
+                                Expr::Literal(level.into()),
+                            )),
+                            then_expr: Box::new(Expr::Literal("1'bz".into())),
+                            else_expr: Box::new(data),
+                        },
+                        None => data,
                     };
                     Expr::Mux {
                         condition: Box::new(bit(&control, index)),
-                        then_expr: Box::new(then_expr),
-                        else_expr: Box::new(else_expr),
+                        then_expr: Box::new(data),
+                        else_expr: Box::new(Expr::Literal("1'bz".into())),
                     }
                 })
                 .collect::<Vec<_>>();
@@ -483,7 +501,16 @@ fn is_three_state_gate(gate: &celox_sv_syntax::LogicGate) -> bool {
     !gate.user_defined
         && matches!(
             gate.kind.as_str(),
-            "bufif0" | "bufif1" | "notif0" | "notif1"
+            "bufif0"
+                | "bufif1"
+                | "notif0"
+                | "notif1"
+                | "nmos"
+                | "pmos"
+                | "rnmos"
+                | "rpmos"
+                | "cmos"
+                | "rcmos"
         )
 }
 
