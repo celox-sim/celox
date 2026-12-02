@@ -1,0 +1,6 @@
+Revision history for #5053:
+
+rev 2 (content) 2026-12-02 02:36 UTC — Handle the reviewed configuration parameter-expression grammar and compiler directives at item boundaries.
+rev 1 (initial) 2026-12-02 02:36 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5053,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f64e4f4710fb7ec95efb0aaf25bd5f124ef3a17a","timestamp_iso":"2026-12-02T02:36:18Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"f64e4f4710fb7ec95efb0aaf25bd5f124ef3a17a","new_sha":"f3ba9be28b47b7e1d250bc79a77a9f611627e1fb","timestamp_iso":"2026-12-02T02:36:18Z","reason":"Handle the reviewed configuration parameter-expression grammar and compiler directives at item boundaries.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f64e4f4710fb7ec95efb0aaf25bd5f124ef3a17a...f3ba9be28b47b7e1d250bc79a77a9f611627e1fb"}]} -->
