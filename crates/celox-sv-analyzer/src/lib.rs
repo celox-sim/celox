@@ -21,6 +21,7 @@ pub mod analyze;
 pub mod ast;
 pub mod ir;
 mod parsed;
+pub use parsed::configuration::ConfigurationPlan;
 pub mod procedural;
 mod source_tree;
 pub mod symbol;
@@ -78,6 +79,8 @@ pub struct AnalysisOptions {
     /// several top-level modules (IEEE 1800-2023 23.3.1), see
     /// `celox_frontend_sv::top_level_root_source`. It stands for `$root`.
     pub generated_root: bool,
+    /// An explicitly selected configuration for this elaboration (33.4).
+    pub configuration: Option<std::sync::Arc<ConfigurationPlan>>,
     /// Treat a variable that only several `always @*` blocks write, each
     /// before it reads it, and that nothing else reads, as a temporary of
     /// each block, instead of a variable whose writes wake the other blocks
@@ -158,6 +161,8 @@ pub enum AnalyzerError {
     /// the text names the rule.
     #[error("invalid bind directive: {0}")]
     InvalidBind(String),
+    #[error("Invalid SystemVerilog configuration: {0}")]
+    InvalidConfiguration(String),
     /// An embedded covergroup variable is assigned only in the `new` method
     /// of the class that declares the covergroup (IEEE 1800-2023 19.4).
     #[error(
