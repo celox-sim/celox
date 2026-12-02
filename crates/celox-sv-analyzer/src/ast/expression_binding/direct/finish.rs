@@ -280,9 +280,9 @@ pub(super) fn finish_value(
             order,
             system,
         } => {
-            if let Some(function) = system {
+            if let Some((function, call)) = system {
                 finish_system_call(
-                    function, name, args, operands, native, tree, session, dimensions,
+                    call, function, name, args, operands, native, tree, session, dimensions,
                 )?
             } else {
                 finish_subroutine_call(

@@ -1061,6 +1061,18 @@ pub(super) fn precision_steps_per_tick(
     divisor(node, tree, Timescales::precision_steps_per_tick_in_unit)
 }
 
+/// Decimal exponent of the lexical time unit relative to the simulation tick.
+pub(super) fn scope_unit_power(
+    node: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+) -> Converted<i32> {
+    divisor(node, tree, |design, at, unit| {
+        let scale =
+            scope_at(&unit.scopes, &unit.parents, at).map_or(unit.scale, |i| unit.scopes[i].scale);
+        Some(scale.unit - design.global_precision())
+    })
+}
+
 /// The power of ten seconds of the simulation's time unit, the global time
 /// precision (3.14.3), in which `%t` reports by default (20.4.3, Table
 /// 20-3).

@@ -124,3 +124,46 @@ fn mismatched_destination_types_are_diagnosed() {
         assert!(format!("{:?}", sim.run_until(0).unwrap_err()).contains(expected));
     }
 }
+
+#[test]
+fn fscanf_time_uses_the_declaring_scope_and_leaves_the_delimiter() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("time.txt");
+    std::fs::write(&input, b"10.345Q -1.2 4e1").unwrap();
+    let source = format!(
+        r#"
+        package Reader;
+            timeunit 1us/1ps;
+            function automatic real read_time(int fd, string format);
+                real value;
+                int count;
+                count = $fscanf(fd, format, value);
+                return value;
+            endfunction
+        endpackage
+        module Top(output bit ok);
+            timeunit 1ns/1ps;
+            int fd, count;
+            real value;
+            initial begin
+                fd = $fopen("{}", "r");
+                $timeformat(-3, 2, " ms", 10);
+                value = Reader::read_time(fd, "%6t");
+                ok = value == 10350.0 && $fgetc(fd) == 81;
+                $timeformat(-9, 1, "ns", 0);
+                count = $fscanf(fd, "%*t%T", value);
+                ok &= count == 1 && value == 40.0;
+                count = $fscanf(fd, "%t", value);
+                ok &= count == -1 && value == 40.0;
+                $fclose(fd);
+            end
+        endmodule
+    "#,
+        input.display()
+    );
+    let mut sim = Simulation::from_sv_sources(vec![(&source, Path::new("time.sv"))], "Top")
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(0).unwrap();
+    assert_eq!(sim.get(sim.signal("ok")), 1u8.into());
+}

@@ -720,6 +720,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "scan::sscanf_fixed_byte_array_words",
                 "scan::sscanf_strength_fields",
                 "scan::sscanf_string_and_packed_fields",
+                "scan::sscanf_time_format_and_scope",
                 "scan::sscanf_unpacked_byte_sequences",
                 "stochastic_queues::fifo_lifo_and_status",
                 "stochastic_queues::statistics_follow_simulation_time",

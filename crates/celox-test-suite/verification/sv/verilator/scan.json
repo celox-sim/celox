@@ -77,6 +77,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "scan::sscanf_time_format_and_scope at 324:55: assert_eq format_rounds: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_time_format_and_scope",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

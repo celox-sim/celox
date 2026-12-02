@@ -582,12 +582,15 @@ impl TimeFormat {
     /// The format that the value `arg` of the design's format variable
     /// holds (`celox_design::time_format`).
     pub(super) fn of(arg: &RuntimeEventArgValue) -> Self {
+        Self::from_bits(&runtime_event_words_to_biguint(&arg.values, arg.width))
+    }
+
+    pub(super) fn from_bits(bits: &BigUint) -> Self {
         use celox_design::time_format::{
             FIELD_WIDTH, PRECISION, SET, SUFFIX, SUFFIX_BYTES, SUFFIX_LENGTH, UNITS,
         };
-        let bits = runtime_event_words_to_biguint(&arg.values, arg.width);
         let field = |offset: usize, width: usize| -> BigUint {
-            (&bits >> offset) & ((BigUint::from(1u8) << width) - 1u8)
+            (bits >> offset) & ((BigUint::from(1u8) << width) - 1u8)
         };
         if !bits.bit(SET as u64) {
             return Self::default();
