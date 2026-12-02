@@ -480,6 +480,22 @@ impl Container {
 }
 
 impl Heap {
+    /// Store bytes in a two-state dynamic byte array, retaining every NUL.
+    pub fn byte_sequence(&mut self, bytes: &[u8]) -> Handle {
+        let layout = Layout(parameter(8, true, 0, 0, 0, false, false, false));
+        let mut result = Container::empty(layout);
+        result.contents = Contents::Sequence(
+            bytes
+                .iter()
+                .map(|&byte| Element {
+                    value: u64::from(byte),
+                    mask: 0,
+                })
+                .collect(),
+        );
+        self.publish_container(result, true)
+    }
+
     /// Copy the bytes of a byte array or queue in element order, including NUL.
     pub fn sequence_bytes(&self, handle: Handle) -> Vec<u8> {
         match self

@@ -23,10 +23,23 @@ impl<B: SimBackend> Simulator<B> {
             .collect();
         let process_scope = self.process_scope(site.process.index());
         let message = format_message(site, &values, process_scope, timestamp, self.backend.heap());
-        let handle = self.backend.heap_mut().intern(&message);
+        let handle = format_result(
+            self.backend.heap_mut(),
+            site.results[0].value_kind,
+            &message,
+        );
         self.backend.set(site.results[0].id, handle);
         self.dirty = true;
         Ok(())
+    }
+}
+
+/// Keep all rendered bytes when the task writes an integral or byte array.
+pub(super) fn format_result(heap: &mut celox_heap::Heap, kind: ValueKind, message: &[u8]) -> u32 {
+    if kind == ValueKind::ObjRef {
+        heap.byte_sequence(message)
+    } else {
+        heap.intern(message)
     }
 }
 

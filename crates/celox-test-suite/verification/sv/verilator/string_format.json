@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:20:22: error: no matching function for call to ‘VL_SFORMAT_NX(int, VlUnpacked<unsigned char, 4>&, std::__cxx11::basic_string<char>, int)’\nVdut___024root__0.cpp:29:22: error: no matching function for call to ‘VL_SFORMAT_NX(int, VlQueue<unsigned char>&, std::__cxx11::basic_string<char>, int)’\nVdut___024root__0.cpp:31:22: error: no matching function for call to ‘VL_SFORMAT_NX(int, VlQueue<unsigned char>&, std::__cxx11::basic_string<char>, int)’",
+      "expectation": "Simulation",
+      "name": "string_format::formatted_output_keeps_nul_bytes",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:26:71: error: cannot convert ‘VlUnpacked<unsigned char, 3>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:35:42: error: cannot convert ‘VlUnpacked<unsigned char, 3>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:49:53: error: cannot convert ‘VlQueue<unsigned char>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:53:74: error: cannot convert ‘VlQueue<unsigned char>’ to ‘IData’ {aka ‘unsigned int’}",
       "expectation": "Simulation",
       "name": "string_format::byte_arrays_as_runtime_format_strings",

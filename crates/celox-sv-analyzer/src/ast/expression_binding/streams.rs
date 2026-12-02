@@ -918,24 +918,23 @@ pub(super) fn byte_array_stream(
 /// Capture a byte stream for `$sscanf`, including NUL bytes that a conversion
 /// to the SystemVerilog `string` type would strip (21.3.4.3, 6.16).
 pub(super) fn scan_bytes(stream: Expr) -> Expr {
-    let layout = ContainerLayout {
-        kind: ContainerKind::Dynamic,
-        width: 8,
-        signed: false,
-        two_state: true,
-        handle: None,
-        enum_values: None,
-        key_enum_values: None,
-        fixed_elements: None,
-    };
-    convert(stream, Receiver::Container(layout))
+    convert(
+        stream,
+        Receiver::Container(ContainerLayout::byte_sequence()),
+    )
 }
 
 /// Store a formatted string in a fresh byte sequence, in character order
 /// (21.3.3). The destination layout sets the capacity of a bounded queue.
 pub(in crate::ast) fn formatted_byte_sequence(value: Expr, target: &ContainerType) -> Expr {
     let stream = heap_stream(
-        vec![Item::Dynamic(StreamItem::String, vec![value])],
+        vec![Item::Dynamic(
+            StreamItem::Container {
+                layout: ContainerLayout::byte_sequence(),
+                range: None,
+            },
+            vec![value],
+        )],
         None,
         false,
         None,

@@ -819,6 +819,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                                 "assert_eq property_ok: expected 0x1, got 0x0",
                             )
                         }
+                        ("icarus", "string_format::formatted_output_keeps_nul_bytes") => (
+                            "runtime_error",
+                            "execute",
+                            "native testbench exited without reaching $finish",
+                        ),
+                        ("verilator", "string_format::formatted_output_keeps_nul_bytes") => (
+                            "compile_error",
+                            "compile",
+                            "no matching function for call to ‘VL_SFORMAT_NX",
+                        ),
+                        ("xezim", "string_format::formatted_output_keeps_nul_bytes") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq fixed_ok: expected 0x1, got 0x0",
+                        ),
                         ("icarus", "string_format::format_to_fixed_byte_arrays") => (
                             "compile_error",
                             "compile",
