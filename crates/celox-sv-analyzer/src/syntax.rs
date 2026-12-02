@@ -300,7 +300,10 @@ mod tests {
 
     #[test]
     fn specify_timing_items_retain_their_unsupported_diagnostic() {
-        for timing in ["if (clk) (a => y) = D;", "$setup(a, posedge clk, D);"] {
+        for timing in [
+            "if (clk) (posedge a => (y : a)) = D;",
+            "$setup(a, posedge clk, D);",
+        ] {
             let code = format!(
                 "module M(input a, clk, output y); assign y=a; specify specparam D=1; {timing} endspecify endmodule"
             );
@@ -389,6 +392,16 @@ mod tests {
                 "inputs outside its declared paths",
             ),
             ("assign y=a|b;", "(a=>y)=2; (b=>y)=3;", "unequal delays"),
+            (
+                "assign y=a|b;",
+                "if (b) (a=>y)=2; (b=>y)=2;",
+                "conditional module paths from multiple sources",
+            ),
+            (
+                "assign y=a;",
+                "if (a+b) (a=>y)=2;",
+                "conditional module path guard",
+            ),
             ("assign #1 y=a;", "(a=>y)=2;", "distributed driver delay"),
         ] {
             let code = format!(

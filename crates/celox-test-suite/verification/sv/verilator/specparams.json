@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:18:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__c__DOT__R’; did you mean ‘celox_suite_tb__DOT__dut__DOT__c__DOT__a’?\nVdut___024root__0__Slow.cpp:19:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__c__DOT__F’; did you mean ‘celox_suite_tb__DOT__dut__DOT__c__DOT__a’?\nVdut__Syms__Slow.cpp:36:36: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__c__DOT__F’; did you mean ‘celox_suite_tb__DOT__dut__DOT__c__DOT__a’?\nVdut__Syms__Slow.cpp:37:36: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__c__DOT__R’; did you mean ‘celox_suite_tb__DOT__dut__DOT__c__DOT__a’?",
+      "expectation": "Simulation",
+      "name": "specparams::conditional_module_path_selection",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-REALCVT: <case>/source_0.sv:4:20: Implicit conversion of real to integer; expected integral input to REPLICATE\n                                         : ... note: In instance 'celox_suite_tb.dut'\n    4 |   assign repeated={TIMES{4'b1010}};\n      |                    ^~~~~\n                  ... For warning description see https://verilator.org/warn/REALCVT?v=5.052\n                  ... Use \"/* verilator lint_off REALCVT */\" and lint_on around source to disable this message.\n%Error: <case>/source_0.sv:4:25: Replication value isn't a constant.\n                               : ... note: In instance 'celox_suite_tb.dut'\n    4 |   assign repeated={TIMES{4'b1010}};\n      |                         ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Warning-WIDTHEXPAND: <case>/source_0.sv:4:18: Operator ASSIGNW expects 8 bits on the Assign RHS, but Assign RHS's REPLICATE generates 4 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n    4 |   assign repeated={TIMES{4'b1010}};\n      |                  ^\n                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=5.052\n                      ... Use \"/* verilator lint_off WIDTHEXPAND */\" and lint_on around source to disable this message.\n%Error: <case>/source_0.sv:5:28: First value of [a:b] isn't a constant, maybe you want +: or -:\n                               : ... note: In instance 'celox_suite_tb.dut'\n    5 |   assign selected=repeated[HIGH:3];\n      |                            ^~~~\n%Warning-SELRANGE: <case>/source_0.sv:5:27: [1:3] Slice range has ascending bit ordering, perhaps you wanted [3:1]\n                                          : ... note: In instance 'celox_suite_tb.dut'\n    5 |   assign selected=repeated[HIGH:3];\n      |                           ^\n                   ... For warning description see https://verilator.org/warn/SELRANGE?v=5.052\n                   ... Use \"/* verilator lint_off SELRANGE */\" and lint_on around source to disable this message.\n%Error: Exiting due to 2 error(s)\n",
       "expectation": "Simulation",
       "name": "specparams::expression_ranges",
