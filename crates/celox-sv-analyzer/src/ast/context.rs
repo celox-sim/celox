@@ -2,7 +2,7 @@
 
 use super::*;
 
-type SpecifyIndexChecks = HashMap<celox_sv_syntax::ExprId, Result<(), &'static str>>;
+type SpecifyIndexChecks = HashMap<celox_sv_syntax::ExprId, Converted<()>>;
 
 /// Syntax and specialization bindings for one scope within an analysis session.
 /// Child modules share the session and receive their own parameter bindings.

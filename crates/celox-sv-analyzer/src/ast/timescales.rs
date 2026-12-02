@@ -1211,6 +1211,28 @@ pub(super) fn constant_delay(
     dimensions: &PackedDimensions,
     invalid: impl Fn() -> AnalyzerError,
 ) -> Converted<u64> {
+    constant_propagation_ticks(id, tree, session, dimensions, false, invalid)
+}
+
+/// Module path delays clamp negative values to zero (30.5.1).
+pub(super) fn module_path_delay(
+    id: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<u64> {
+    let invalid = || unsupported("nonconstant or overflowing module path delay");
+    constant_propagation_ticks(id, tree, session, dimensions, true, invalid)
+}
+
+fn constant_propagation_ticks(
+    id: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    negative_to_zero: bool,
+    invalid: impl Fn() -> AnalyzerError,
+) -> Converted<u64> {
     let native = tree.declarations();
     let mut id = expression_binding::ungroup(id, native);
     if let celox_sv_syntax::ExprKind::MinTypMax { typical, .. } = native.expression(id).kind {
@@ -1224,8 +1246,16 @@ pub(super) fn constant_delay(
             return Ok(ticks);
         }
     }
-    let Some(expr) = constant_binding::bind_in(id, native, tree, session, dimensions)? else {
-        return Err(invalid());
+    let expr = match constant_binding::bind_in(id, native, tree, session, dimensions)? {
+        Some(expr) => expr,
+        None if negative_to_zero => {
+            // A typed assignment pattern acquires its packed value from its
+            // target. The module path validator has checked its value operands.
+            let value = expression_binding::bind(id, tree, session, dimensions)?;
+            selects::indexed_expression_value(tree, session, value, dimensions)
+                .ok_or_else(&invalid)?
+        }
+        None => return Err(invalid()),
     };
     let numeric = expr.clone().into();
     if typecheck::const_expr_has_real_type(&numeric) {
@@ -1238,6 +1268,9 @@ pub(super) fn constant_delay(
         ) else {
             return Err(invalid());
         };
+        if negative_to_zero && value < 0.0 {
+            return Ok(0);
+        }
         if !value.is_finite() || value < 0.0 {
             return Err(invalid());
         }
@@ -1245,6 +1278,13 @@ pub(super) fn constant_delay(
     }
     let divisor = time_divisor(id, tree)?;
     eval_ast_const_expr(&tree.functions, &expr, &dimensions.const_env)
+        .map(|value| {
+            if negative_to_zero {
+                value.max(0)
+            } else {
+                value
+            }
+        })
         .and_then(|value| u64::try_from(value).ok())
         .and_then(|value| value.checked_mul(divisor))
         .ok_or_else(invalid)

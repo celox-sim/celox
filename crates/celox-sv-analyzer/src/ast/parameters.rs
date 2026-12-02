@@ -474,12 +474,17 @@ pub(super) fn const_expr_from_i128(value: i128) -> ConstExpr {
 
 /// Elaborate an IEEE 1800-2023 30.3 specify block in its private block
 /// name space (3.13). Only its timing items can consume the local values.
-pub(super) fn validate_specify_block(
-    block: &celox_sv_syntax::SpecifyBlock,
+pub(super) fn specify_block_paths<'a>(
+    block: &'a celox_sv_syntax::SpecifyBlock,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
-) -> Converted<()> {
+) -> Converted<
+    Vec<(
+        &'a celox_sv_syntax::ModulePath,
+        continuous_delays::PathDelay,
+    )>,
+> {
     let declarations = &block.declarations;
     let native = tree.declarations();
     let mut names = HashSet::default();
@@ -502,26 +507,32 @@ pub(super) fn validate_specify_block(
         .flat_map(|declaration| &declaration.parameters)
         .map(|parameter| (parameter.name.value(), parameter.tokens.end))
         .collect();
+    // A named key reads a value only when its target makes it an array index
+    // (10.9). The assignment-pattern binder makes that decision.
+    let check_name = |scoped: &mut AnalysisContext<'_>, id, check: Converted<()>| {
+        if validation::Facts::named_pattern_key(tree, id) {
+            Arc::make_mut(scoped.specify_index_checks.get_or_insert_with(Arc::default))
+                .insert(id, check);
+            Ok(())
+        } else {
+            check
+        }
+    };
     let validate_names =
         |scoped: &mut AnalysisContext<'_>, range, forbidden: &HashSet<&str>, reason| {
             for id in tree.spans().expressions.within(&[range]) {
                 let Some(name) = validation::Facts::of(tree).bare_value_name(native, id) else {
                     continue;
                 };
-                if validation::Facts::named_pattern_key(tree, id) {
-                    let check = if forbidden.contains(name) {
-                        Err(reason)
-                    } else {
-                        Ok(())
-                    };
-                    Arc::make_mut(scoped.specify_index_checks.get_or_insert_with(Arc::default))
-                        .insert(id, check);
-                } else if forbidden.contains(name) {
-                    return Err(AnalyzerError::InvalidSpecparamUse {
+                let check = if forbidden.contains(name) {
+                    Err(AnalyzerError::InvalidSpecparamUse {
                         name: name.into(),
                         reason,
-                    });
-                }
+                    })
+                } else {
+                    Ok(())
+                };
+                check_name(scoped, id, check)?;
             }
             Ok(())
         };
@@ -636,7 +647,84 @@ pub(super) fn validate_specify_block(
             unavailable.remove(name);
         }
     }
-    Ok(())
+    if block.paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    available.const_env = env.constants.into();
+    available.parameter_values.extend(env.literals);
+    let mut ticks = |delay| {
+        let tokens = native.expression(delay).tokens;
+        let invalid = |name| AnalyzerError::NonConstantExpression {
+            construct: "module path delay, which permits literals and specparams".into(),
+            name,
+        };
+        let facts = validation::Facts::of(tree);
+        let expressions = tree.spans().expressions.within(&[tokens]);
+        let type_operands: HashSet<_> = expressions
+            .iter()
+            .filter_map(|&id| match native.expression(id).kind {
+                celox_sv_syntax::ExprKind::Cast { target, .. }
+                | celox_sv_syntax::ExprKind::Pattern {
+                    target: Some(target),
+                    ..
+                } => Some(expression_binding::ungroup(target, native)),
+                _ => None,
+            })
+            .collect();
+        for id in expressions {
+            let expression = native.expression(id);
+            // A type name supplies the conversion, whereas a parameter used
+            // as a cast width contributes a value to the delay (6.24.1, 30.5).
+            if type_operands.contains(&id)
+                && expression_binding::native_name(tree, id, native)
+                    .is_some_and(|name| available.type_aliases.contains_key(&name))
+            {
+                continue;
+            }
+            if let celox_sv_syntax::ExprKind::Member {
+                separator, name, ..
+            } = &expression.kind
+                && separator == "::"
+                && !facts.namespace_qualifiers.contains(&id)
+            {
+                // Package and class constants can initialize specparams, but only
+                // literals and specparams can supply the path delay itself (30.5).
+                let qualified = expression_binding::native_name(tree, id, native)
+                    .unwrap_or_else(|| name.value().into());
+                return Err(invalid(qualified));
+            }
+            if let Some(name) = facts.bare_value_name(native, id) {
+                let check = if names.contains(name) {
+                    Ok(())
+                } else {
+                    match module_specparams.get(name) {
+                        Some(end) if expression.tokens.start >= *end => Ok(()),
+                        Some(_) => Err(AnalyzerError::InvalidSpecparamUse {
+                            name: name.into(),
+                            reason: "referenced before its declaration",
+                        }),
+                        None => Err(invalid(name.into())),
+                    }
+                };
+                check_name(&mut scoped, id, check)?;
+            }
+        }
+        validate_timing_value(delay, &scoped, session, &available, &HashSet::default())?;
+        timescales::module_path_delay(delay, &scoped, session, &available)
+    };
+    block
+        .paths
+        .iter()
+        .map(|path| {
+            let values = path
+                .delays
+                .iter()
+                .copied()
+                .map(&mut ticks)
+                .collect::<Converted<Vec<_>>>()?;
+            Ok((path, continuous_delays::PathDelay::new(&values)?))
+        })
+        .collect()
 }
 
 /// Validate all alternatives before selecting a timing constant's typical value.

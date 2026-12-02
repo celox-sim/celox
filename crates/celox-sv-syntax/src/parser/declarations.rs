@@ -1367,7 +1367,7 @@ impl Parser<'_> {
                 "specparam" => self
                     .parameter_declaration()
                     .map(|id| block.declarations.push(id)),
-                "(" => Err(self.unsupported("specify block with a module path")),
+                "(" => self.simple_module_path().map(|path| block.paths.push(path)),
                 "if" | "ifnone" => {
                     Err(self.unsupported("specify block with a conditional module path"))
                 }
@@ -1415,6 +1415,70 @@ impl Parser<'_> {
             }
             self.at += 1;
         }
+    }
+
+    fn simple_module_path(&mut self) -> Result<ModulePath> {
+        self.expect("(")?;
+        if matches!(self.peek(), "posedge" | "negedge" | "edge") {
+            return Err(self.unsupported("specify block with an edge-sensitive module path"));
+        }
+        let source = self.name()?;
+        if !(self.eat("=>") || self.eat("*>")) {
+            return Err(self
+                .unsupported("module path with selected, multiple or polarized source terminals"));
+        }
+        if self.peek() == "(" {
+            return Err(self.unsupported("specify block with an edge-sensitive module path"));
+        }
+        let destination = self.name()?;
+        if !self.eat(")") {
+            return Err(
+                self.unsupported("module path with selected or multiple destination terminals")
+            );
+        }
+        self.expect("=")?;
+        // Parentheses around one expression are ordinary expression syntax.
+        // Strip the outer pair only for a list, so (A+B)*C still parses.
+        let mut grouped_list = false;
+        if self.peek() == "(" {
+            let mut depth = 0;
+            for &index in &self.indices[self.at..] {
+                match self.tokens[index].text.as_str() {
+                    "(" | "{" | "[" => depth += 1,
+                    ")" | "}" | "]" => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    "," if depth == 1 => {
+                        grouped_list = true;
+                        break;
+                    }
+                    ";" => break,
+                    _ => {}
+                }
+            }
+        }
+        if grouped_list {
+            self.expect("(")?;
+        }
+        let mut delays = vec![self.constant_parameter_expression()?];
+        while self.eat(",") {
+            delays.push(self.constant_parameter_expression()?);
+        }
+        if grouped_list {
+            self.expect(")")?;
+        }
+        if !matches!(delays.len(), 1 | 2 | 3 | 6 | 12) {
+            return Err(self.error("module path requires 1, 2, 3, 6 or 12 delay expressions"));
+        }
+        self.expect(";")?;
+        Ok(ModulePath {
+            source,
+            destination,
+            delays,
+        })
     }
 
     pub(super) fn parameter_declaration(&mut self) -> Result<ParameterDeclarationId> {
