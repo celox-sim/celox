@@ -734,6 +734,26 @@ pub fn parse_sv(
     };
     // Several top-level modules are instantiated by one root that stands
     // for `$root` (IEEE 1800-2023 23.3.1); one top is the root itself.
+    // The explicit :config suffix distinguishes the config namespace from
+    // modules, which may use the same name (33.4.1.1). An escaped module
+    // name can itself contain a colon.
+    let configured;
+    let tops = if !top.starts_with('\\')
+        && let Some(name) = top.strip_suffix(":config")
+        && tops.len() <= 1
+    {
+        let plan = celox_frontend_sv::configuration_plan(
+            sources,
+            name,
+            analysis_options.first_duplicate_module,
+        )
+        .map_err(sv_analysis_error)?;
+        configured = std::sync::Arc::new(plan);
+        analysis_options.configuration = Some(configured.clone());
+        configured.tops.as_slice()
+    } else {
+        tops
+    };
     let root_name;
     let root_source;
     let mut joint_sources;

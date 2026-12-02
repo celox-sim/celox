@@ -1,5 +1,7 @@
 //! Reusable syntax and module metadata for hierarchy specialization.
 
+pub(crate) mod configuration;
+
 use std::path::{Path, PathBuf};
 
 use fxhash::FxHashMap as HashMap;
@@ -230,7 +232,6 @@ impl ParsedSource {
         roots: Option<&[&str]>,
         options: crate::AnalysisOptions,
     ) -> Result<Packages, AnalyzerError> {
-        let first_duplicate_module = options.first_duplicate_module;
         let trees: Vec<_> = sources
             .iter()
             .map(|source| (source.tree.as_ref(), source.path.as_path()))
@@ -314,17 +315,8 @@ impl ParsedSource {
                     })
                 })
             {
-                let sources = sources
-                    .iter()
-                    .map(|source| (source.code.as_ref(), source.path.as_path()))
-                    .collect::<Vec<_>>();
                 packages.interface_plan = std::sync::Arc::new(
-                    ast::interfaces::plan_interfaces_of_first_modules(
-                        &sources,
-                        &[],
-                        first_duplicate_module,
-                    )?
-                    .0,
+                    Self::plan_interfaces_with_member_paths(sources, &[])?.0,
                 );
             }
             packages.build_virtual_interface_calls()?;
