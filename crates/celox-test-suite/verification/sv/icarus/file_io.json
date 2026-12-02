@@ -1,0 +1,26 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
+      "expectation": "Simulation",
+      "name": "file_io::fgets_reports_failure_for_selected_packed_buffers",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "native testbench failed: signal: 6 (SIGABRT); see runtime.log and protocol.log\nvpi sorry: property is not implementedvvp: vpi_string.cc:60: virtual int __vpiStringVar::vpi_get(int): Assertion `false' failed.\ntimeout: the monitored command dumped core\n",
+      "expectation": "Simulation",
+      "name": "file_io::fmonitor_tracks_string_changes",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}
