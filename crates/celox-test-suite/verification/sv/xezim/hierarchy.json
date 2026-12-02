@@ -145,6 +145,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "hierarchy::module_qualified_signals_with_shadowing at 2122:3: assert_eq left: expected 0x21, got 0x1c",
+      "expectation": "Simulation",
+      "name": "hierarchy::module_qualified_signals_with_shadowing",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "hierarchy::named_array_parameters_follow_caller_specialization at 690:3: assert_eq a: expected 0xfdfb, got 0x0",
       "expectation": "Simulation",
       "name": "hierarchy::named_array_parameters_follow_caller_specialization",

@@ -500,7 +500,9 @@ impl Names {
     }
 
     fn rename_name(&self, name: &mut String) {
-        if let Some(unique) = self.lookup(name) {
+        if name.starts_with(scope::QUALIFIED_MODULE_SIGNAL) {
+            name.drain(..scope::QUALIFIED_MODULE_SIGNAL.len());
+        } else if let Some(unique) = self.lookup(name) {
             *name = unique.to_string();
         }
     }
@@ -1287,6 +1289,21 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
         unique: Option<String>,
         packed_count: usize,
     ) -> ScopeEntry {
+        // A qualified reference can still select the enclosing module signal
+        // after this declaration hides its simple name (IEEE 1800-2023 23.6).
+        if !self.tree.imported.local_aliases.is_empty()
+            && let Some(shape) = self.dims.get(source)
+            && !self.names.binds(source)
+        {
+            let qualified = format!("{}{source}", scope::QUALIFIED_MODULE_SIGNAL);
+            let shape = shape.clone();
+            if let Some(signed) = self.dims.expression_signedness.get(source).copied() {
+                self.dims
+                    .expression_signedness
+                    .insert(qualified.clone(), signed);
+            }
+            self.dims.insert(qualified, shape);
+        }
         let keys = parameters::binding_keys(source, &self.dims.const_env, packed_count);
         ScopeEntry {
             source: source.to_string(),

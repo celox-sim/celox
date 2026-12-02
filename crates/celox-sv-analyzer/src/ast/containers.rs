@@ -663,9 +663,8 @@ pub(super) fn native_type(
     if matches!(native.expression(ungrouped).kind, ExprKind::Member { .. })
         && let Some(name) = expression_binding::alias_name(tree, session, id, native, dims)
         && let Some(shape) = scope::imported(tree)
-            .interface_members
-            .get(&name)
-            .and_then(|binding| dims.get(binding))
+            .member_binding(&name, dims)
+            .and_then(|binding| dims.get(&binding))
     {
         return Ok(shape.container().cloned());
     }

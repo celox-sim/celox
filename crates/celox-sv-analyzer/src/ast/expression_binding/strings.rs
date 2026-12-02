@@ -244,9 +244,9 @@ pub(in crate::ast) fn native_string(
     if let Some(name) = alias {
         let imported = scope::imported(tree);
         if imported
-            .interface_members
-            .get(&name)
-            .or_else(|| imported.aliases.get(&name))
+            .member_binding(&name, dimensions)
+            .as_deref()
+            .or_else(|| imported.aliases.get(&name).map(String::as_str))
             .and_then(|binding| dimensions.get(binding))
             .is_some_and(|ty| ty.string && ty.unpacked.is_empty())
         {
@@ -376,9 +376,9 @@ pub(in crate::ast) fn fixed_array_element(
     name.and_then(|name| {
         dimensions.get(&name).or_else(|| {
             imported
-                .interface_members
-                .get(&name)
-                .or_else(|| imported.aliases.get(&name))
+                .member_binding(&name, dimensions)
+                .as_deref()
+                .or_else(|| imported.aliases.get(&name).map(String::as_str))
                 .and_then(|binding| dimensions.get(binding))
         })
     })

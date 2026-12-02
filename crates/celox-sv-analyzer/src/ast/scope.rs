@@ -10,6 +10,10 @@
 
 use super::*;
 
+/// Marks an already bound module signal during procedural name resolution.
+/// A NUL cannot occur in a source identifier; this prefix never reaches the IR.
+pub(super) const QUALIFIED_MODULE_SIGNAL: &str = "\0module:";
+
 /// The symbols of a scope, independent of the syntax they came from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ScopeSymbols {
@@ -268,6 +272,24 @@ pub(super) fn split_marker(key: &str) -> Option<(&str, &str)> {
 }
 
 impl ScopeSymbols {
+    /// The signal bound to a hierarchical or interface path in this scope.
+    /// A qualified reference to this module keeps the module declaration's
+    /// storage and shape when a local declaration hides its simple name.
+    pub(super) fn member_binding(
+        &self,
+        path: &str,
+        dimensions: &PackedDimensions,
+    ) -> Option<Cow<'_, str>> {
+        let name = self.interface_members.get(path)?;
+        if self.local_aliases.contains(path) {
+            let qualified = format!("{QUALIFIED_MODULE_SIGNAL}{name}");
+            if dimensions.get(&qualified).is_some() {
+                return Some(Cow::Owned(qualified));
+            }
+        }
+        Some(Cow::Borrowed(name))
+    }
+
     /// The subroutine of another instance that hierarchical name `path`
     /// calls (IEEE 1800-2023 23.8).
     pub(super) fn hierarchical_subroutine(&self, path: &str) -> Option<&HierarchicalSubroutine> {
