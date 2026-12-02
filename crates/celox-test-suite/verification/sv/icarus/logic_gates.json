@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Combinational",
+      "detail": "logic_gates::bidirectional_switch_control_delay at 731:28: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "logic_gates::bidirectional_switch_control_delay",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
       "detail": "Icarus rejects a primitive output connected to a bit member of a packed structure variable as a non-default-strength driver. IEEE 1800-2023 6.5 includes primitive outputs to independent structure elements and automatic assignment conversion; Verilator 5.052 accepts the standalone source in lint mode. The case retains its two-state conversion assertions.",
       "expectation": "Simulation",
       "known_issue": {
@@ -20,6 +31,17 @@
       "name": "logic_gates::scalar_two_state_member",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:13: sorry: UDPs with a range (drivers [1:0]) are not supported.\n1 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "logic_gates::udp_delayed_array",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

@@ -1,0 +1,26 @@
+{
+  "cases": [
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::bidirectional_switch_control_delay at 731:28: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "logic_gates::bidirectional_switch_control_delay",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::udp_delayed_array at 595:28: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "logic_gates::udp_delayed_array",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}
