@@ -4,8 +4,8 @@
 //! expanded before elaboration. The nearest visible declaration supplies the
 //! body. Each typed formal casts its actual, and an omitted actual takes the
 //! formal's default (11.12, 13.5.4). Free names resolve in the declaring scope,
-//! including a generate loop's implicit index parameter. A call whose nested
-//! scope redeclares such a name is rejected.
+//! including a generate loop's implicit index parameter. Nested scopes keep
+//! module signals qualified and use the declaring specialization's parameters.
 //!
 //! Nothing is expanded in what follows the name of a covergroup, which the
 //! element does not bind: a name there may be a formal, a coverpoint or
@@ -23,6 +23,21 @@ struct Expansion {
     call: ExprId,
     declaration: usize,
     actuals: Vec<Option<ExprId>>,
+    /// Free names whose declaring module a block around this call hides.
+    qualified: Vec<Capture>,
+}
+
+enum Capture {
+    Parameter(celox_sv_syntax::ParameterId, celox_sv_syntax::Name),
+    Signal {
+        module: celox_sv_syntax::Name,
+        signal: celox_sv_syntax::Name,
+    },
+}
+
+/// Private parameter name that cannot be written in SystemVerilog source.
+pub(super) fn parameter_alias(name: &str) -> String {
+    format!("\0let_parameter:{name}")
 }
 
 /// Expand the calls of the `let` declarations of `tree`.
@@ -38,7 +53,13 @@ pub(crate) fn expand(tree: &mut SyntaxTree) -> Converted<()> {
             continue;
         }
         let context = AnalysisContext::unspecialized(&scoped);
+        let first = expansions.len();
         plan(&context, &mut claimed, &mut expansions)?;
+        for capture in expansions[first..].iter().flat_map(|e| &e.qualified) {
+            if let Capture::Parameter(id, _) = capture {
+                Arc::make_mut(&mut tree.let_parameters).insert(*id);
+            }
+        }
     }
     let native = tree.declarations();
     if let Some(declaration) = (0..native.lets.len())
@@ -55,8 +76,9 @@ pub(crate) fn expand(tree: &mut SyntaxTree) -> Converted<()> {
     expansions.sort_by_key(|expansion| native.expression(expansion.call).tokens.start);
     // The arenas' index is built again once every call is expanded.
     let mut native = tree.declarations_mut();
+    let mut protected = HashSet::default();
     for expansion in &expansions {
-        apply(&mut native, expansion);
+        apply(&mut native, expansion, &mut protected);
     }
     Ok(())
 }
@@ -114,6 +136,54 @@ fn visible_let(
     };
     let inside = (binding.scope != tree.root_unit()?.tokens).then_some(binding.scope);
     Ok((!dimensions::hides_scope_item(tree, at, name, inside)?).then_some(*binding))
+}
+
+/// Look up a signal or scalar value parameter in the declaring module before a nested scope can
+/// hide it. A generate region shares its surrounding scope (27.3).
+fn module_value(
+    unit: &celox_sv_syntax::Unit,
+    native: &Declarations,
+    wanted: &str,
+) -> Option<Capture> {
+    if let Some(parameter) = unit.parameters.iter().flatten().chain(&unit.body_parameters).find(|parameter| {
+        name(&parameter.name) == wanted
+            && matches!(&parameter.kind, celox_sv_syntax::ParameterKind::Value { dimensions, .. } if dimensions.is_empty())
+    }) {
+        return Some(Capture::Parameter(parameter.id, parameter.name.clone()));
+    }
+    for port in &unit.ports {
+        if let celox_sv_syntax::PortKind::Named(declared) = &port.kind
+            && name(declared) == wanted
+        {
+            return Some(Capture::Signal {
+                module: unit.name.clone(),
+                signal: declared.clone(),
+            });
+        }
+    }
+    let mut items = unit.items.clone();
+    while let Some(id) = items.pop() {
+        let signals = match &native.body_item(id).kind {
+            BodyItemKind::Region(children) => {
+                items.extend(children);
+                continue;
+            }
+            BodyItemKind::Data(id) => match native.data_declaration(*id) {
+                celox_sv_syntax::DataDeclaration::Variables(data)
+                | celox_sv_syntax::DataDeclaration::Constructed(data) => &data.variables,
+                _ => continue,
+            },
+            BodyItemKind::Net(id) => &native.net_declaration(*id).variables,
+            _ => continue,
+        };
+        if let Some(signal) = signals.iter().find(|signal| name(&signal.name) == wanted) {
+            return Some(Capture::Signal {
+                module: unit.name.clone(),
+                signal: signal.name.clone(),
+            });
+        }
+    }
+    None
 }
 
 /// The calls of the `let` declarations among the items of the element of
@@ -247,11 +317,16 @@ fn plan(
         };
         let index = binding.index;
         let declaration = &native.lets[index];
-        // In a body, a formal of that `let` is no call.
-        if lets.iter().any(|other| {
-            let other = &native.lets[other.index];
-            contains(other.tokens, at) && other.ports.iter().any(|port| name(&port.name) == called)
-        }) {
+        // A nested call binds its free names before the containing let's
+        // formals are substituted into the enclosing expression (11.12).
+        let enclosing = lets
+            .iter()
+            .map(|entry| &native.lets[entry.index])
+            .find(|other| contains(other.tokens, at));
+        let is_formal = |wanted: &str| {
+            enclosing.is_some_and(|other| other.ports.iter().any(|port| name(&port.name) == wanted))
+        };
+        if is_formal(&called) {
             continue;
         }
         if at.start < declaration.tokens.end {
@@ -280,9 +355,19 @@ fn plan(
                 });
             }
         }
+        let mut qualified = Vec::new();
         let inside = (binding.scope != unit.tokens).then_some(binding.scope);
         for hidden in &free[&index] {
-            if dimensions::hides_scope_item(tree, at, hidden, inside)? {
+            if is_formal(hidden) || dimensions::hides_scope_item(tree, at, hidden, inside)? {
+                if unit.kind == UnitKind::Module
+                    && binding.scope == unit.tokens
+                    && let Some(value) = module_value(unit, native, hidden)
+                    && (matches!(value, Capture::Parameter(..))
+                        || !dimensions::hides_scope_item(tree, at, &name(&unit.name), None)?)
+                {
+                    qualified.push(value);
+                    continue;
+                }
                 return Err(unsupported(format!(
                     "call of `let` `{called}`, whose body names `{hidden}`, which a scope around \
                      the call declares again"
@@ -293,6 +378,7 @@ fn plan(
             call: id,
             declaration: index,
             actuals,
+            qualified,
         });
     }
     Ok(())
@@ -376,16 +462,66 @@ fn free_names(
 }
 
 /// Replace the call of `expansion` with the parenthesized body of its `let`.
-fn apply(native: &mut Declarations, expansion: &Expansion) {
+fn apply(native: &mut Declarations, expansion: &Expansion, protected: &mut HashSet<ExprId>) {
     let declaration = native.lets[expansion.declaration].clone();
-    let mut replacements = HashMap::default();
+    let mut qualified = HashMap::default();
+    let tokens = native.expression(expansion.call).tokens;
+    for capture in &expansion.qualified {
+        let (original, value) = match capture {
+            Capture::Parameter(_, parameter) => {
+                let mut alias = parameter.clone();
+                alias.spelling = parameter_alias(&name(parameter));
+                (
+                    parameter,
+                    native.push_expression(Expr {
+                        kind: ExprKind::Name(alias),
+                        tokens,
+                    }),
+                )
+            }
+            Capture::Signal { module, signal } => {
+                let scope = native.push_expression(Expr {
+                    kind: ExprKind::Name(module.clone()),
+                    tokens,
+                });
+                let value = native.push_expression(Expr {
+                    kind: ExprKind::Member {
+                        expression: scope,
+                        separator: ".".into(),
+                        name: signal.clone(),
+                    },
+                    tokens,
+                });
+                (signal, value)
+            }
+        };
+        // A later let may have a formal named after the declaring module.
+        // The reference already denotes its declaration as a whole.
+        protected.insert(value);
+        qualified.insert(name(original), value);
+    }
+    let mut replacements = qualified.clone();
     for (port, actual) in declaration.ports.iter().zip(&expansion.actuals) {
-        let actual = actual.or(port.default).expect("the call is checked");
+        // A written actual belongs to the caller. A default and a formal's
+        // type belong to the declaration (11.12).
+        let actual = actual.unwrap_or_else(|| {
+            let default = port.default.expect("the call is checked");
+            if qualified.is_empty() {
+                default
+            } else {
+                substitute(native, default, &qualified, protected)
+            }
+        });
         // A typed formal converts its actual as an assignment would; an
         // untyped one is the parenthesized actual (11.12).
         let tokens = native.expression(actual).tokens;
         let replacement = match port.data_type {
             Some(data_type) => {
+                let data_type = if qualified.is_empty() {
+                    data_type
+                } else {
+                    substitute_type(native, data_type, &qualified, protected)
+                };
                 let target = native.push_expression(Expr {
                     kind: ExprKind::Type(data_type),
                     tokens,
@@ -405,7 +541,7 @@ fn apply(native: &mut Declarations, expansion: &Expansion) {
         };
         replacements.insert(name(&port.name), replacement);
     }
-    let body = substitute(native, declaration.body, &replacements);
+    let body = substitute(native, declaration.body, &replacements, protected);
     native.expression_mut(expansion.call).kind = ExprKind::Group(body);
 }
 
@@ -417,6 +553,7 @@ fn substitute(
     native: &mut Declarations,
     id: ExprId,
     replacements: &HashMap<String, ExprId>,
+    protected: &HashSet<ExprId>,
 ) -> ExprId {
     enum Step {
         Enter(ExprId),
@@ -426,6 +563,7 @@ fn substitute(
     let mut results: Vec<ExprId> = Vec::new();
     while let Some(step) = steps.pop() {
         match step {
+            Step::Enter(id) if protected.contains(&id) => results.push(id),
             Step::Enter(id) => {
                 let node = native.expression(id);
                 match &node.kind {
@@ -435,7 +573,8 @@ fn substitute(
                     }
                     ExprKind::Type(data_type) => {
                         let (data_type, tokens) = (*data_type, node.tokens);
-                        let substituted = substitute_type(native, data_type, replacements);
+                        let substituted =
+                            substitute_type(native, data_type, replacements, protected);
                         results.push(if substituted == data_type {
                             id
                         } else {
@@ -481,6 +620,7 @@ fn substitute_type(
     native: &mut Declarations,
     id: TypeId,
     replacements: &HashMap<String, ExprId>,
+    protected: &HashSet<ExprId>,
 ) -> TypeId {
     let data_type = native.data_type(id).clone();
     let (mut expressions, mut types) = (Vec::new(), Vec::new());
@@ -496,11 +636,11 @@ fn substitute_type(
     );
     let substituted_expressions = expressions
         .iter()
-        .map(|child| substitute(native, *child, replacements))
+        .map(|child| substitute(native, *child, replacements, protected))
         .collect::<Vec<_>>();
     let substituted_types = types
         .iter()
-        .map(|child| substitute_type(native, *child, replacements))
+        .map(|child| substitute_type(native, *child, replacements, protected))
         .collect::<Vec<_>>();
     if substituted_expressions == expressions && substituted_types == types {
         return id;
