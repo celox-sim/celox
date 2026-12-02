@@ -2125,6 +2125,7 @@ pub enum StatementKind {
     /// `-> e;` or `->> [control] e;` (IEEE 1800-2023 15.5.1).
     EventTrigger {
         nonblocking: bool,
+        repeat_count: Option<ExprId>,
         control: Option<TimingControlId>,
         target: ExprId,
     },
