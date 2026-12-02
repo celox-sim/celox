@@ -480,6 +480,20 @@ impl Container {
 }
 
 impl Heap {
+    /// Copy the bytes of a byte array or queue in element order, including NUL.
+    pub fn sequence_bytes(&self, handle: Handle) -> Vec<u8> {
+        match self
+            .containers
+            .get(&handle)
+            .map(|container| &container.contents)
+        {
+            Some(Contents::Sequence(elements)) => {
+                elements.iter().map(|element| element.value as u8).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// The number of elements of sequence `handle`; 0 for the empty one.
     pub(crate) fn sequence_len(&self, handle: Handle) -> usize {
         match self

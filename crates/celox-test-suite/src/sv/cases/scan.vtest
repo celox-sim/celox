@@ -198,3 +198,32 @@
   (assert_eq a0 7) (assert_eq a1 5) (assert_eq c0 8)
   (assert_eq c1 9) (assert_eq d0 4) (assert_eq d1 0) (assert_eq e0 3) (assert_eq bits 0x0a)
   (assert_eq counts 8))
+
+(case sscanf_unpacked_byte_sequences
+  (source "byte_source.sv" #"
+module Top(output bit fixed_ok, dynamic_ok, output int picks);
+    typedef byte unsigned octet;
+    octet rows[2][6:3];
+    byte text[-2:0], q[$], a[];
+    int n, first, second;
+    function automatic int pick(); return ++picks; endfunction
+    initial begin
+        text[-2]="7"; text[-1]=0; text[0]="8";
+        n=$sscanf(text,"%d%d",first,second);
+        fixed_ok=n==2 && first==7 && second==8;
+        rows[1][6]=0; rows[1][5]="A"; rows[1][4]="B"; rows[1][3]=8'hff;
+        n=$sscanf(rows[pick()],"%cAB%c",first,second);
+        fixed_ok &= n==2 && first==0 && second==255;
+        q.push_back("4"); q.push_back("2");
+        n=$sscanf(q,"%d",first);
+        dynamic_ok=n==1 && first==42;
+        a=new[3]; a[0]="1"; a[1]=0; a[2]="9";
+        n=$sscanf(a,"%d%d",first,second);
+        dynamic_ok &= n==2 && first==1 && second==9;
+        q.delete(); first=99; n=$sscanf(q,"%d",first);
+        dynamic_ok &= n==-1 && first==99;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq fixed_ok 1) (assert_eq dynamic_ok 1) (assert_eq picks 1))

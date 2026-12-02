@@ -19,6 +19,12 @@ impl Ff<'_, '_> {
             let argument = argument
                 .as_ref()
                 .ok_or_else(|| unsupported("omitted scan source/format"))?;
+            let byte_source = position == 0
+                && function == sv::ir::SystemFunction::Sscanf
+                && matches!(argument,
+                    Expr::Call { callee: sv::ir::Callee::Object(op), .. }
+                        if matches!(op.as_ref(), sv::ir::ObjectOp::Stream(sv::ir::StreamOp::ToContainer(_)))
+                );
             let argument = self.hoist(argument)?;
             let width = self
                 .m
@@ -33,7 +39,9 @@ impl Ff<'_, '_> {
             } else {
                 width
             };
-            let value_kind = if self.m.expr_is_string(&argument) {
+            let value_kind = if byte_source {
+                ValueKind::ObjRef
+            } else if self.m.expr_is_string(&argument) {
                 ValueKind::StrRef
             } else {
                 ValueKind::Bits
@@ -45,7 +53,7 @@ impl Ff<'_, '_> {
                 false,
                 value_kind == ValueKind::Bits,
             )?;
-            // Keep captured strings rooted across the host-request suspension.
+            // Keep captured byte sequences and strings rooted across the host-request suspension.
             self.m
                 .variables
                 .get_mut(&id)
