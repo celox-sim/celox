@@ -2182,6 +2182,100 @@ fn time_format_suffix_keeps_its_nul_bytes() {
     assert_eq!(written, b"7ns\x00x|7\x00ns|7|".to_vec());
 }
 
+#[test]
+fn time_format_runtime_suffix_limits_and_capture_order() {
+    let source = r#"
+        module Top(output logic y);
+            string suffix;
+            bit [279:0] raw_suffix;
+            int calls;
+            function automatic int change_suffix();
+                suffix = "later";
+                calls++;
+                return 0;
+            endfunction
+            initial begin
+                suffix = "0123456789abcdefghijklmnopqrstuv";
+                $timeformat(-9, 0, suffix, change_suffix());
+                $write("%t|", 32'd7);
+                raw_suffix = 24'h410042;
+                $timeformat(-9, 0, raw_suffix, 0);
+                $write("%t|", 32'd7);
+                raw_suffix = 24'h410000;
+                $timeformat(-9, 0, raw_suffix, 0);
+                $write("%t|%0d", 32'd7, calls);
+            end
+            assign y = 1'b0;
+        endmodule
+    "#;
+    let mut sim = initial_simulation(source);
+    sim.step().unwrap();
+    let bytes: Vec<_> = bare(sim.drain_runtime_events())
+        .into_iter()
+        .flat_map(|event| match event {
+            celox::RuntimeEvent::Write { message } => message,
+            event => panic!("{event:?}"),
+        })
+        .collect();
+    assert_eq!(bytes, b"70123456789abcdefghijklmnopqrstuv|7A\0B|7A\0\0|1");
+    for decl in ["string", "bit [279:0]"] {
+        let source = format!(
+            r#"module Top(output bit y);
+            {decl} suffix;
+            initial begin
+                suffix = "0123456789abcdefghijklmnopqrstuvw";
+                $timeformat(-9, 0, suffix, 0);
+            end
+        endmodule"#
+        );
+        let mut sim = initial_simulation(&source);
+        assert!(
+            sim.step()
+                .unwrap_err()
+                .to_string()
+                .contains("suffix longer than 32")
+        );
+    }
+}
+
+#[test]
+fn time_format_captures_precision_in_its_numeric_context() {
+    let source = r#"module Top;
+        bit [2:0] p = 4;
+        string suffix = "ns";
+        initial begin
+            $timeformat(-9, p + p, suffix, 0);
+            $write("%0t", 7);
+        end
+    endmodule"#;
+    let mut sim = initial_simulation(source);
+    sim.step().unwrap();
+    assert_eq!(
+        bare(sim.drain_runtime_events()),
+        vec![celox::RuntimeEvent::Write {
+            message: b"7.00000000ns".to_vec(),
+        }]
+    );
+}
+
+#[test]
+fn time_format_rejects_non_string_and_non_integral_suffixes() {
+    for declaration in [
+        "class C; endclass C suffix;",
+        "real suffix;",
+        "byte suffix[$];",
+    ] {
+        let source =
+            format!("module Top; {declaration} initial $timeformat(-9, 0, suffix, 0); endmodule");
+        let error =
+            Simulator::from_sv_sources(vec![(source.as_str(), Path::new("suffix.sv"))], "Top")
+                .build_cranelift()
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("suffix must be a string"), "{error}");
+    }
+}
+
 /// The escape sequences of a string literal (IEEE 1800-2023 5.9.1) are
 /// decoded in the format and the string arguments of a display, in a file
 /// output and in a `$timeformat` suffix, also those writing a byte that is

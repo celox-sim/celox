@@ -528,8 +528,9 @@ Clause 4.7 permits either order in the cases below; Celox is deterministic:
 - `$timeformat` (20.4.3) sets the units, decimal places, suffix and
   minimum field width of the `%t` conversions after it, in every output and
   in `$sformatf`; the time rounds half away from zero, and the width of a
-  conversion such as `%0t` replaces the minimum field width. The suffix is
-  a string literal, NUL characters included. An `always_comb`,
+  conversion such as `%0t` replaces the minimum field width. A suffix can be a string or a packed integral expression of up to
+  32 significant bytes. The call captures its value. Leading zero bytes in
+  packed values are padding. String literals retain their NUL characters. An `always_comb`,
   `always_latch` or `always @*` that calls it, also through a subroutine,
   runs as a process: once at time zero (except `always @*`), then after
   each change of what it reads. A units number outside 2 to -15 or a negative
