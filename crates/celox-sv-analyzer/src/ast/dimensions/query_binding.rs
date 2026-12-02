@@ -1035,11 +1035,11 @@ pub(in crate::ast) fn shape(
                         || context.const_env.contains_key(receiver)
                         || context.parameter_values.contains_key(receiver);
                     let binding = if local_receiver {
-                        &name
+                        None
                     } else {
-                        imported.interface_members.get(&name).unwrap_or(&name)
+                        imported.member_binding(&name, context)
                     };
-                    if let Some(shape) = context.get(binding) {
+                    if let Some(shape) = context.get(binding.as_deref().unwrap_or(&name)) {
                         values.push(shape.clone());
                         continue;
                     }

@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_qualified_module_port_in_function": {
+      "title": "A module-qualified input port reads X in a function whose formal hides the port name",
+      "standard": "IEEE 1800-2023 23.6, 23.8, 13.4.1"
+    },
     "E": {
       "title": "An input port's signedness is taken from the connected actual, not from the formal's declaration",
       "standard": "IEEE 1800-2023 23.2.2.1, 23.2.2.3, 23.3.3.2"
@@ -1237,6 +1241,14 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "hierarchy::module_qualified_signals_with_shadowing",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_qualified_module_port_in_function",
+      "note": "In Child.capture(input int data), Child.data refers to the 8-bit module input. With connected inputs 3 and 8 and formal argument 2, the expected sums are 5 and 10. xezim 0.11.3 reads X for Child.data in both functions, yielding 28 for both observed outputs. The adjacent module-qualified writes and $bits queries return the expected values."
+    },
     {
       "suite": "veryl",
       "name": "basic::test_always_comb_read_before_write_uses_previous_value",
