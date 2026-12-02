@@ -653,9 +653,8 @@ enum Finish {
     Tagged(packed_structs::Construction),
     Unary(String),
     Binary(String),
-    /// A conditional; with the layout of the container that receives it
-    /// when its condition may be ambiguous, see [`containers::conditional`].
-    Mux(Option<crate::system_functions::ContainerLayout>),
+    /// A conditional and its element-wise merge, if the type requires one.
+    Mux(Option<Callee>),
     Bits,
     Concat,
     Call {
@@ -820,7 +819,15 @@ pub(in crate::ast) fn bind_value(
     dimensions: &PackedDimensions,
     target: Option<&VariableDimensions>,
 ) -> Converted<Expr> {
-    bind_value_in(root, native, tree, dimensions, target, false, session)
+    bind_value_in(
+        root,
+        native,
+        tree,
+        dimensions,
+        target,
+        ChandleUse::None,
+        session,
+    )
 }
 
 /// Bind value native expression `root`, which may be a chandle: a condition
@@ -833,7 +840,61 @@ pub(in crate::ast) fn bind_chandle_value(
     dimensions: &PackedDimensions,
     target: Option<&VariableDimensions>,
 ) -> Converted<Expr> {
-    bind_value_in(root, native, tree, dimensions, target, true, session)
+    bind_value_in(
+        root,
+        native,
+        tree,
+        dimensions,
+        target,
+        ChandleUse::Scalar,
+        session,
+    )
+}
+
+/// Bind a verified array operand, preserving opaque elements through aggregate
+/// copies and selections.
+pub(in crate::ast) fn array_value(
+    root: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Expr> {
+    bind_value_in(
+        root,
+        native,
+        tree,
+        dimensions,
+        None,
+        ChandleUse::Array,
+        session,
+    )
+}
+
+/// A discarded subroutine result may be any type (13.4.1).
+pub(in crate::ast) fn bind_discarded_value(
+    root: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Expr> {
+    bind_value_in(
+        root,
+        native,
+        tree,
+        dimensions,
+        None,
+        ChandleUse::Discarded,
+        session,
+    )
+}
+
+enum ChandleUse {
+    None,
+    Scalar,
+    Array,
+    Discarded,
 }
 
 fn bind_value_in(
@@ -842,10 +903,16 @@ fn bind_value_in(
     tree: &AnalysisContext<'_>,
     dimensions: &PackedDimensions,
     target: Option<&VariableDimensions>,
-    chandle: bool,
+    chandle: ChandleUse,
     session: &mut Session,
 ) -> Converted<Expr> {
-    let mut permits = chandles::Permits::new(root, chandle);
+    let mut permits = chandles::Permits::new(
+        root,
+        matches!(chandle, ChandleUse::Scalar | ChandleUse::Discarded),
+    );
+    if session.types.has_chandle() && matches!(chandle, ChandleUse::Array | ChandleUse::Discarded) {
+        permits.grant_array(root, native);
+    }
     let mut jobs = vec![Job::Enter(
         root,
         target.cloned().map(Arc::new).map(Destination::receiving),
@@ -1377,7 +1444,13 @@ fn cast_shape(
         None
     };
     Ok(ty
-        .filter(|ty| !ty.members.is_empty())
+        .filter(|ty| {
+            !ty.members.is_empty()
+                || ty.is_chandle() && !ty.unpacked_ranges().is_empty()
+                || ty
+                    .container()
+                    .is_some_and(|container| container.element.is_chandle())
+        })
         .map(|ty| procedural::dimensions_from_type(&ty)))
 }
 
@@ -1763,7 +1836,7 @@ pub(in crate::ast) fn bind_argument(
         name, position, position, actual, native, tree, dimensions, session,
     )?;
     let target = copied_in_target(tree, session, dimensions, name, position);
-    bind_value_in(actual, native, tree, dimensions, target, false, session)
+    bind_value(actual, native, tree, session, dimensions, target)
 }
 
 /// The shape that actual `position` of subroutine `name` is bound for: a
@@ -1783,7 +1856,8 @@ pub(in crate::ast) fn copied_in_target<'a>(
         .and_then(|shapes| shapes.get(position))
         .filter(|shape| {
             chandles::receives_chandle(shape)
-                || (containers::holds_container(shape, tree, session, dimensions)
+                || (shape.chandle && shape.container().is_none()
+                    || containers::holds_container(shape, tree, session, dimensions)
                     || virtual_interfaces::holds_virtual_interface(
                         shape, tree, session, dimensions,
                     ))

@@ -36,7 +36,7 @@ pub(super) fn finish_value(
                 .ok_or_else(|| unsupported("operand of `$bits`"))?;
             Expr::Literal(ty.width.to_string())
         }
-        Finish::Mux(container) => {
+        Finish::Mux(merge) => {
             let mut else_expr = operands.pop().ok_or_else(disagreement)?;
             let mut then_expr = operands.pop().ok_or_else(disagreement)?;
             let condition = operands.pop().ok_or_else(disagreement)?;
@@ -51,8 +51,12 @@ pub(super) fn finish_value(
                 then_expr: Box::new(then_expr),
                 else_expr: Box::new(else_expr),
             };
-            match container {
-                Some(layout) => containers::call(ContainerOp::Conditional, layout, vec![value]),
+            match merge {
+                Some(callee) => Expr::Call {
+                    callee,
+                    args: vec![Some(value)],
+                    arg_order: Vec::new(),
+                },
                 None => value,
             }
         }

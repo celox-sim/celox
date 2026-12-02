@@ -589,7 +589,9 @@ pub(super) fn bind(
             // A find tests its expression as a Boolean, and `unique`
             // compares the values for equality, either of which takes a
             // chandle (6.14); the order `min` and `max` take does not.
-            let mut value = if matches!(call.method, LocatorMethod::Min | LocatorMethod::Max) {
+            let mut value = if call.method.finds() {
+                expression_binding::condition(predicate, tree, session, &scope)?
+            } else if matches!(call.method, LocatorMethod::Min | LocatorMethod::Max) {
                 expression_binding::value(predicate, native, tree, session, &scope)?
             } else {
                 expression_binding::bind_chandle_value(

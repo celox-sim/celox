@@ -285,7 +285,6 @@ pub(in crate::ast) fn native_type(
             } else {
                 if ty.unpacked_struct().is_some()
                     || !ty.members.is_empty()
-                    || ty.is_chandle()
                     || ty.enumeration().is_some()
                     || !matches!(
                         ty.kind,
