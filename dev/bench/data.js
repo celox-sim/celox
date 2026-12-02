@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796211894839,
+  "lastUpdate": 1796212097232,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -475743,6 +475743,32 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-celox-jit/heliodor_suite_71v_linux_boot_execution",
             "unit": "ms",
             "value": 157559.59614
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "9cc9d34fa062f12453212fd08227ab0b5905fc9d",
+          "message": "perf(scheduler): run a large kernel run in a callee of its own (#5033)",
+          "timestamp": "2026-12-01T17:38:37Z",
+          "url": "https://github.com/celox-sim/celox/commit/9cc9d34fa062f12453212fd08227ab0b5905fc9d"
+        },
+        "date": 1796212097232,
+        "cpu": "Intel Xeon 6975P-C",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-celox-tiered/heliodor_suite_71v_linux_boot_end_to_end",
+            "unit": "ms",
+            "value": 180013.650671
           }
         ]
       }
