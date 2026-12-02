@@ -135,6 +135,35 @@ fn fscanf_word_widths_delimiters_and_string_outputs() {
 }
 
 #[test]
+fn fscanf_reads_native_binary_words_and_interleaved_vpi_masks() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("records.bin");
+    let mut bytes: Vec<u8> = [0x1234_0020u32, 0x0000_000b, 0x4321_0005, 0x0000_0003]
+        .into_iter()
+        .flat_map(u32::to_ne_bytes)
+        .collect();
+    bytes.extend_from_slice(b"!xy");
+    std::fs::write(&path, &bytes).unwrap();
+    let rtl = format!(
+        r#"module Top(output bit ok);
+        int fd,n,ch; logic [35:0] wide; logic [15:0] mixed;
+        initial begin
+            fd=$fopen("{}","rb"); n=$fscanf(fd,"%U%Z%c",wide,mixed,ch);
+            ok=n==3 && wide==36'hb_12340020 && mixed===16'b0000_0000_0000_01zx && ch==33;
+            n=$fscanf(fd,"%u",wide); ok &= n==-1 && wide==36'hb_12340020;
+            $fclose(fd);
+        end endmodule"#,
+        path.display()
+    );
+    let mut sim = Simulation::from_sv_sources(vec![(&rtl, Path::new("binary.sv"))], "Top")
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("ok")), 1u8.into());
+}
+
+#[test]
 fn pure_sscanf_allows_checkpoint_and_untimed_build_is_rejected() {
     let source =
         "module Top(output int result);int a;initial result=$sscanf(\"12\",\"%d\",a);endmodule";

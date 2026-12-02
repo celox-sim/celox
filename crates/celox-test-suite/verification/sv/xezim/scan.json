@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "scan::sscanf_unformatted_two_state_words at 287:27: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_unformatted_two_state_words",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "scan::sscanf_unformatted_four_state_vectors at 302:27: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_unformatted_four_state_vectors",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "scan::sscanf_string_and_packed_fields at 252:3: assert_eq words_ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "scan::sscanf_string_and_packed_fields",
