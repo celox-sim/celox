@@ -35,6 +35,30 @@
       "title": "An instance cannot resolve a checker declared in its own module",
       "standard": "IEEE 1800-2023 17.2, 17.3"
     },
+    "sv_udp_instance_strength": {
+      "title": "The parser rejects a drive strength on a UDP instance",
+      "standard": "IEEE 1800-2023 29.8"
+    },
+    "sv_udp_instance_arrays": {
+      "title": "UDP instance arrays do not preserve each lane’s port and state semantics",
+      "standard": "IEEE 1800-2023 28.3.5, 29.8"
+    },
+    "sv_pull_supply_drivers": {
+      "title": "Pull and supply drivers do not produce the required resolved net values",
+      "standard": "IEEE 1800-2023 6.6, 28.12"
+    },
+    "sv_mos_switch_tables": {
+      "title": "MOS switch outputs do not follow the enable and high-impedance truth tables",
+      "standard": "IEEE 1800-2023 28.7"
+    },
+    "sv_high_impedance_drive_strength": {
+      "title": "Three-state gate drive strengths do not distinguish driven and high-impedance outputs",
+      "standard": "IEEE 1800-2023 28.5, 28.12"
+    },
+    "sv_bidirectional_switch_network": {
+      "title": "Bidirectional and resistive switches fail to propagate or resolve drivers between channel terminals",
+      "standard": "IEEE 1800-2023 28.8, 28.12"
+    },
     "E": {
       "title": "An input port's signedness is taken from the connected actual, not from the formal's declaration",
       "standard": "IEEE 1800-2023 23.2.2.1, 23.2.2.3, 23.3.3.2"
@@ -2337,6 +2361,118 @@
       "classification": "xezim_bug",
       "bug": "E",
       "note": "The DUT formal(s) `input var logic signed [512-1:0] a` are signed, but the testbench connects unsigned `logic [N:0] i_*` actuals; xezim takes the port's signedness from the actual, so signed operations on the formal run unsigned (assert_eq o: expected 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff). Changing only those actuals to `logic signed` (all other files unchanged) makes the case pass under xezim, so the mismatch is bug E."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::bidirectional_switch_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_bidirectional_switch_network",
+      "note": "With the switch array enabled the right terminal vector should mirror the left vector lane by lane."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::bidirectional_switch_channel",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_bidirectional_switch_network",
+      "note": "The left terminal remains high impedance when a driver at the opposite terminal should reach it."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::bidirectional_switch_cycle",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_bidirectional_switch_network",
+      "note": "A driver in the conducting cycle should reach each of the three bus bits."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::bidirectional_switch_generated_bus",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_bidirectional_switch_network",
+      "note": "The generated tran per bit should transmit known values to b. The output instead contains unknown bits."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::bidirectional_switch_pulls_and_supplies",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_bidirectional_switch_network",
+      "note": "The connected supply and pull nets should resolve the initial observation to 0x8."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::bidirectional_switch_resistance",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_bidirectional_switch_network",
+      "note": "The resistive channel and opposing-strength drivers do not produce the expected terminal states."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::bidirectional_switch_strength_at_branches",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_bidirectional_switch_network",
+      "note": "The six-bit case-equality assertion disagrees on the known or unknown bits of branched channels with differently attenuated drivers."
+    },
+    {
+      "suite": "sv",
+      "name": "net_strengths::implicit_pull_and_supply_drivers",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_pull_supply_drivers",
+      "note": "The tri0, tri1, supply0 and supply1 vector should resolve to 0xa before other drivers are enabled."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::mos_switch_tables",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_mos_switch_tables",
+      "note": "The observed transistor outputs disagree with the nmos, pmos and cmos truth-table checks."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::pull_sources_and_drive_strength",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_pull_supply_drivers",
+      "note": "The driven nets do not match the resolved pullup and pulldown strengths under contention."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::three_state_gate_high_impedance_strength",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_high_impedance_drive_strength",
+      "note": "The high-impedance drive-strength combination should leave the output floating."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::udp_combinational_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_udp_instance_arrays",
+      "note": "A combinational UDP instance array should evaluate each corresponding vector lane. The output disagrees with the truth table."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::udp_drive_strength",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_udp_instance_strength",
+      "note": "The instance of the escaped UDP name has a weak0/supply1 drive-strength pair. xezim diagnoses weak0 as an expression."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::udp_sequential_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_udp_instance_arrays",
+      "note": "The edge-sensitive UDP array should retain independent states for its lanes. The sampled output disagrees with the per-lane table."
     },
     {
       "suite": "sv",
