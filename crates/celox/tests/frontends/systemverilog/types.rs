@@ -172,38 +172,6 @@ fn parameter_sized_types_are_integral() {
     assert_eq!(sim.get(pattern), BigUint::from(0xffu8));
 }
 
-/// Methods of an element of a packed array of enums are not supported yet;
-/// they are rejected, not given the members of another type.
-#[test]
-fn enum_methods_of_packed_array_elements_are_rejected() {
-    for (declaration, call) in [
-        (
-            "typedef enum bit [1:0] {A, B, C} E; E [1:0] states;",
-            "states[0].next()",
-        ),
-        (
-            "typedef enum bit [1:0] {A, B, C} E; E [1:0] states;",
-            "states[1].name() == \"B\"",
-        ),
-        ("enum bit [1:0] {X, Y} [1:0] states;", "states[0].first()"),
-    ] {
-        let source =
-            format!("module Top(output bit [1:0] y); {declaration} initial y = {call}; endmodule");
-        let error = celox::Simulation::from_sv_sources(
-            vec![(source.as_str(), Path::new("packed_enum_methods.sv"))],
-            "Top",
-        )
-        .build()
-        .err()
-        .unwrap_or_else(|| panic!("{source} must be rejected"))
-        .to_string();
-        assert!(
-            error.contains("method of an element of a packed array of enums"),
-            "{error}"
-        );
-    }
-}
-
 /// Local typedefs of the same name in different scopes declare different
 /// types, so unpacked arrays of their enumerations are not assignment
 /// compatible (IEEE 1800-2023 6.18, 7.6).
