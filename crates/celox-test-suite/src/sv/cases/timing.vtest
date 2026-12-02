@@ -4231,3 +4231,74 @@ endmodule
 "#)
   (top Top) (run_until 10)
   (assert_eq n 4) (assert_eq q0 0) (assert_eq q2 1) (assert_eq r2 0) (assert_eq r5 15))
+
+(case nonblocking_intra_assignment_fractional
+  (source "real_nba.sv" #"
+module Top(output bit q, output bit launched);
+  localparam real HALF = 0.5;
+  bit d = 1;
+  initial begin
+    #1 q <= #(1 + 2 * HALF) d;
+    d = 0;
+    launched = 1;
+  end
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq launched 1) (assert_eq q 0)
+  (run_until 3) (assert_eq q 1))
+
+; Each clock edge captures a distinct update of the same variable. An issue
+; with zero delay is published in this NBA region, before both pending updates.
+(case nonblocking_variable_delay
+  (source "variable_nba.sv" #"
+module Top(input bit clk, input int unsigned delay_ticks,
+           input bit [7:0] d, output bit [7:0] q);
+  always_ff @(posedge clk) q <= #(delay_ticks) d;
+endmodule
+"#)
+  (top Top)
+  (run_until 1) (modify (set delay_ticks 10) (set d 17) (set clk 1))
+  (run_until 2) (set clk 0)
+  (run_until 3) (modify (set delay_ticks 4) (set d 34) (set clk 1))
+  (run_until 4) (set clk 0)
+  (run_until 5) (modify (set delay_ticks 0) (set d 51) (set clk 1))
+  (run_until 6) (assert_eq q 51)
+  (run_until 8) (assert_eq q 34)
+  (run_until 12) (assert_eq q 17))
+
+(case nonblocking_variable_delay_task
+  (source "variable_nba_task.sv" #"
+module Top(output bit [3:0] q, output int calls);
+  int delay_ticks;
+  function automatic real duration();
+    calls++;
+    return delay_ticks + 0.6;
+  endfunction
+  task automatic send(input int index, input bit v);
+    q[index] <= #(duration()) v;
+  endtask
+  initial begin
+    #1;
+    delay_ticks = 4;
+    send(2,1);
+    delay_ticks = 1;
+    send(1,1);
+    delay_ticks = 0;
+  end
+endmodule
+"#)
+  (top Top)
+  (run_until 1) (assert_eq calls 2) (assert_eq q 0)
+  (run_until 3) (assert_eq q 2)
+  (run_until 6) (assert_eq q 6))
+
+(case nonblocking_variable_delay_unknown
+  (four_state)
+  (source "unknown_nba.sv" #"
+module Top(input logic [70:0] amount, output bit q);
+  initial #2 q <= #(amount) 1;
+endmodule
+"#)
+  (top Top) (run_until 0) (set amount (fourstate 5 0x100000000000000000))
+  (run_until 1) (assert_eq q 0)
+  (run_until 2) (assert_eq q 1))

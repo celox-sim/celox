@@ -303,6 +303,10 @@
       "title": "A function call with an output argument in the index of a concatenation-lvalue target (`{d[i], o[f(i, i)]} = ...`) does not copy the output back",
       "standard": "IEEE 1800-2023 13.3, 13.4, 11.4.12"
     },
+    "sv_unknown_variable_nba_delay": {
+      "title": "An unknown bit in a wide nonblocking assignment delay does not produce zero delay",
+      "standard": "IEEE 1800-2023 9.4.1, 10.4.2"
+    },
     "sv_rest-X34": {
       "title": "In edge-triggered processes, function calls in operands that must not be evaluated run: the unselected `?:` arm (lvalue index and rvalue) and the right operand of a short-circuited `&&`",
       "standard": "IEEE 1800-2023 11.4.11, 11.4.7"
@@ -4061,6 +4065,14 @@
       "classification": "xezim_bug",
       "bug": "sysfn-X22",
       "note": "check_calls() reseeds with $urandom(seed) (seed=17) and expects the next draws to replay a, b and third. xezim does not reseed the thread RNG, so ff_ok and comb_ok are 0. With srandom-based reseeding in a copy, all 4 asserts pass, which shows that `($urandom() + $urandom())` in the select index is evaluated correctly."
+    },
+    {
+      "suite": "sv",
+      "name": "timing::nonblocking_variable_delay_unknown",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_unknown_variable_nba_delay",
+      "note": "An unknown high bit in the 71-bit delay expression makes the delay zero. At time 2 the NBA should have assigned q=1, but xezim still reports zero."
     },
     {
       "suite": "sv",

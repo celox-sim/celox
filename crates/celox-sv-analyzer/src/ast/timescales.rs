@@ -1126,6 +1126,56 @@ pub(super) fn fixed_point_delay(
     }
 }
 
+/// Real NBA delays round to the declaring scope's precision. Integer delays
+/// keep the procedural conversion to the unsigned time type (9.4.1).
+pub(super) fn nba_ticks(
+    id: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Option<u64>> {
+    let native = tree.declarations();
+    let mut id = expression_binding::ungroup(id, native);
+    if let celox_sv_syntax::ExprKind::MinTypMax { typical, .. } = native.expression(id).kind {
+        id = expression_binding::ungroup(typical, native);
+    }
+    if let celox_sv_syntax::ExprKind::Literal(text) = &native.expression(id).kind {
+        if let Some(ticks) = delay_literal(id, text, tree)? {
+            return Ok(Some(ticks));
+        }
+        if let Some(ticks) = fixed_point_delay(id, text, tree)? {
+            return Ok(Some(ticks));
+        }
+    }
+    let Some(expr) = constant_binding::bind_in(id, native, tree, session, dimensions)? else {
+        return Ok(None);
+    };
+    let numeric = expr.clone().into();
+    if typecheck::const_expr_has_real_type(&numeric) {
+        let Some(value) = typecheck::eval_real_const_expr(
+            &numeric,
+            &const_functions::Environment {
+                constants: &*dimensions.const_env,
+                functions: &tree.functions,
+            },
+        ) else {
+            return Ok(None);
+        };
+        if !value.is_finite() {
+            return Err(unsupported(
+                "nonconstant or overflowing nonblocking assignment delay",
+            ));
+        }
+        let ticks = scaled_delay(id, &value.abs().to_string(), None, tree)?;
+        return Ok(Some(if value < 0.0 {
+            ticks.wrapping_neg()
+        } else {
+            ticks
+        }));
+    }
+    Ok(None)
+}
+
 /// The global scheduler ticks of `number` times ten to `exponent`, or to
 /// the time unit of the scope of `node` without one, rounded at that
 /// scope's precision.

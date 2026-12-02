@@ -17,10 +17,16 @@ impl BodyBuilder<'_, '_, '_> {
             } => {
                 self.allow_timing("delay control")?;
                 let literal = expression_binding::ungroup(*value, self.syntax().declarations());
-                if let ExprKind::Literal(text) =
+                let ticks = if self.delayed_nonblocking {
+                    timescales::nba_ticks(literal, &self.tree, self.session, &self.dims)?
+                } else if let ExprKind::Literal(text) =
                     &self.syntax().declarations().expression(literal).kind
-                    && let Some(ticks) = timescales::delay_literal(literal, text, &self.tree)?
                 {
+                    timescales::delay_literal(literal, text, &self.tree)?
+                } else {
+                    None
+                };
+                if let Some(ticks) = ticks {
                     return Ok(Stmt::Delay {
                         amount: Expr::Literal(format!("64'd{ticks}")),
                         ticks_per_unit: 1,

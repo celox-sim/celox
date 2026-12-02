@@ -233,6 +233,7 @@ pub struct TermRefs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NbaSiteRefs {
     pub delay: u64,
+    pub delay_slot: Option<SignalRef>,
     pub target: SignalRef,
     pub lsb: usize,
     pub width: usize,

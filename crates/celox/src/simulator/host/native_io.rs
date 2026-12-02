@@ -1519,6 +1519,7 @@ mod tests {
                     .zip(flags)
                     .map(|(&value, pending)| celox_design::NbaSite {
                         delay: 0,
+                        delay_slot: None,
                         process: 0,
                         target,
                         lsb: 0,

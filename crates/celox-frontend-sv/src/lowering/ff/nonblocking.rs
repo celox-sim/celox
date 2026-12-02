@@ -44,17 +44,17 @@ impl Ff<'_, '_> {
         parts: &[sv::ir::LValue],
         rhs: &sv::ir::Expr,
     ) -> Result<(), sv::AnalyzerError> {
-        self.nonblocking_delayed(parts, rhs, 0, false)
+        self.nonblocking_delayed(parts, rhs, (0, None), false)
     }
 
     /// [`Self::nonblocking`] with an intra-assignment delay of `delay`
-    /// ticks, whose update happens in the Re-NBA region if `re_nba` (a
+    /// ticks or the value captured in `delay_slot`, whose update happens in the Re-NBA region if `re_nba` (a
     /// synchronous drive, IEEE 1800-2023 14.16).
     pub(super) fn nonblocking_delayed(
         &mut self,
         parts: &[sv::ir::LValue],
         rhs: &sv::ir::Expr,
-        delay: u64,
+        (delay, delay_slot): (u64, Option<SourceVarId>),
         re_nba: bool,
     ) -> Result<(), sv::AnalyzerError> {
         let mut targets = Vec::with_capacity(parts.len());
@@ -132,7 +132,15 @@ impl Ff<'_, '_> {
             // unit suspends, as the kernel's own sites without a pending
             // flag are read (see `FunctionSites::nba`).
             if self.kernel.is_none() {
-                self.unit_nonblocking(delay, re_nba, id, lsb, width, staged, position)?;
+                self.unit_nonblocking(
+                    (delay, delay_slot),
+                    re_nba,
+                    id,
+                    lsb,
+                    width,
+                    staged,
+                    position,
+                )?;
                 continue;
             }
             // The staged value and position have objects of their own: a
@@ -152,6 +160,7 @@ impl Ff<'_, '_> {
             });
             let site = NbaSite {
                 delay,
+                delay_slot,
                 process: self.sites.process,
                 target: id,
                 lsb,

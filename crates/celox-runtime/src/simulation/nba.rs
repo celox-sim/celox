@@ -57,8 +57,11 @@ impl<B: SimBackend> SimulationState<B> {
                 BigUint::default()
             },
         };
-        if refs.delay > 0 {
-            let time = self.scheduler.time.checked_add(refs.delay).ok_or_else(|| {
+        let delay = refs
+            .delay_slot
+            .map_or(refs.delay, |slot| backend.get_as::<u64>(slot));
+        if delay > 0 {
+            let time = self.scheduler.time.checked_add(delay).ok_or_else(|| {
                 Halt::Error(crate::SimulatorErrorCode::Runtime {
                     message: "nonblocking assignment delay overflows simulation time".into(),
                     signals: Vec::new(),
