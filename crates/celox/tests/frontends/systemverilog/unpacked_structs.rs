@@ -620,10 +620,6 @@ fn unsupported_and_illegal_uses_are_rejected() {
             "unpacked structure",
         ),
         (
-            "typedef struct { string s; } text_t; text_t v[2];",
-            "array of unpacked structures with",
-        ),
-        (
             "typedef struct { int a = 1; } defaults_t; defaults_t v[2];",
             "array of unpacked structures with",
         ),

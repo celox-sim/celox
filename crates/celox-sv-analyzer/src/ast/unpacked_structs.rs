@@ -15,7 +15,8 @@
 //! storage cell per element. Their member offsets reuse selection lowering,
 //! while their unpacked nominal identity remains available to semantic checks.
 //! Defaulted and non-integral members require distinct element storage and
-//! invalid-index defaults and are not supported in this representation.
+//! invalid-index defaults. Arrays containing strings use managed records whose
+//! string fields are traced for the lifetime of the array.
 
 use super::*;
 use celox_sv_syntax::{ExprId, ExprKind};
@@ -354,9 +355,44 @@ pub(in crate::ast) fn native_type(
     Some(r#type)
 }
 
-/// Fixed arrays use one flat integral cell per structure. Keep scalar structures
-/// on their existing leaf-variable representation, including handle roots.
-pub(in crate::ast) fn array_storage(ty: Type) -> Converted<Type> {
+/// A stored string handle must stay reachable for the lifetime of its array.
+fn holds_strings(ty: &Type) -> bool {
+    !ty.unpacked_ranges.is_empty()
+        && ty.unpacked_struct().is_some_and(|aggregate| {
+            aggregate
+                .leaves()
+                .iter()
+                .any(|leaf| leaf.r#type.kind() == TypeKind::String)
+        })
+}
+
+pub(in crate::ast) fn string_array_storage(
+    ty: Type,
+    tree: &AnalysisContext<'_>,
+    table: &semantic_types::TyTable,
+    dims: &PackedDimensions,
+) -> Converted<Type> {
+    if !holds_strings(&ty) {
+        return Ok(ty);
+    }
+    let mut storage =
+        (*containers::fixed_storage(&ty, table, tree, dims, "structure array")?).clone();
+    storage.binding = ty.binding.clone();
+    Ok(containers::of(storage))
+}
+
+/// Integral records occupy a flat cell per element. Records with strings
+/// live in a container that traces the handles in its elements.
+pub(in crate::ast) fn array_storage(
+    ty: Type,
+    tree: &AnalysisContext<'_>,
+    table: &semantic_types::TyTable,
+    dims: &PackedDimensions,
+) -> Converted<Type> {
+    let ty = string_array_storage(ty, tree, table, dims)?;
+    if ty.container().is_some() {
+        return Ok(ty);
+    }
     let aggregate = ty.unpacked_struct().expect("an unpacked structure");
     let leaves = aggregate.leaves();
     let two_state = leaves
@@ -723,7 +759,10 @@ fn struct_of(
 ) -> Converted<Option<semantic_types::TyId>> {
     // Every shape keeps its structure metadata until declarations bind
     // their types.
-    let metadata = shape.structure_declaration().is_some() && shape.container().is_none();
+    if shape.container().is_some() {
+        return Ok(None);
+    }
+    let metadata = shape.structure_declaration().is_some();
     let Some(mut ty) = shape.type_id(table, functions, env) else {
         return match metadata {
             true => Err(unsupported(

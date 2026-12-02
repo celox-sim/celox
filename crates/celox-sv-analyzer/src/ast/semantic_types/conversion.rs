@@ -292,7 +292,10 @@ impl Parts<'_> {
     ) -> Option<TyData> {
         if let Some(container) = self.container {
             let kind = match container.layout.kind {
-                ContainerKind::Dynamic => ArrayKind::Dynamic,
+                ContainerKind::Dynamic => match container.fixed {
+                    Some((left, right)) => ArrayKind::Fixed(Range { left, right }),
+                    None => ArrayKind::Dynamic,
+                },
                 // A capacity of `bound + 1` elements, or none (7.10).
                 ContainerKind::Queue { capacity } => ArrayKind::Queue {
                     bound: capacity.checked_sub(1),

@@ -1040,17 +1040,13 @@ pub(in crate::ast) fn shape(
                     values.push(shape);
                     continue;
                 }
-                // A fixed-size array property has the shape of its type,
-                // though an object holds it in a container (see
-                // `classes::Property::storage`).
-                if let Some((property, _)) =
-                    expression_binding::object_property(tree, session, id, native, context)?
-                    && property.storage.is_some()
+                // Array queries use the declared bounds even when the array
+                // lives in a container, including a fixed array property.
+                if let Some(storage) = containers::native_type(id, native, tree, session, context)?
+                    && let Some(declared) = storage.fixed_type()
                 {
-                    // Bound, so an element of unpacked structure type
-                    // has the widths of its members.
                     values.push(procedural::bound_dimensions_from_type(
-                        &property.r#type,
+                        &declared,
                         &tree.functions,
                         &mut session.types,
                         &context.const_env,

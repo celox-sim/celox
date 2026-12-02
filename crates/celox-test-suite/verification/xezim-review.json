@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_fixed_record_string_copy": {
+      "title": "String members lose their values when copying fixed arrays of unpacked structures",
+      "standard": "IEEE 1800-2023 7.6, 13.5.1"
+    },
     "sv_dynamic_struct_bit_stream_size": {
       "title": "$bits of an unpacked structure ignores the current sizes of dynamic members",
       "standard": "IEEE 1800-2023 6.24.3, 11.4.11, 20.6.2"
@@ -1293,6 +1297,22 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::fixed_string_record_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_record_string_copy",
+      "note": "Copying both records to an array with different bounds preserves the three-character label and two-character author in declaration order. The later write to the source changes only its label. xezim returns zero for the combined lengths."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::fixed_string_record_array_formals",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_record_string_copy",
+      "note": "The function copies its input array and changes one label. Its result contains four characters and the original retains two. xezim returns zero for the combined lengths."
+    },
     {
       "suite": "sv",
       "name": "unpacked_structs::record_array_bit_stream_size",

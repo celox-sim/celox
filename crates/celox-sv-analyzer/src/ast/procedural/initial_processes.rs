@@ -167,6 +167,18 @@ pub(in crate::ast) fn initial_processes_of_classes(
             let first_site = sites.len();
             for (name, native, owner) in assignments {
                 let Some(native) = native else {
+                    if let Some(storage) = item_dimensions
+                        .get(&name)
+                        .and_then(|shape| shape.container())
+                        .filter(|ty| ty.fixed.is_some())
+                    {
+                        body.push(Stmt::Assign {
+                            lhs: LValue::Ident(name),
+                            rhs: containers::fixed_default(storage),
+                            nonblocking: false,
+                        });
+                        continue;
+                    }
                     if let Some(aggregate) = item_dimensions
                         .get(&name)
                         .and_then(|shape| shape.unpacked_struct_in(&session.types))

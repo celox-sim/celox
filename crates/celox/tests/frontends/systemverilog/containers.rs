@@ -156,6 +156,23 @@ sv_backends! {
     }
 }
 
+sv_backends! {
+    fn fixed_record_inout_rejects_a_dynamic_actual_of_another_size(sim) {
+        @setup {
+            let source = r#"module Top(output bit called);
+                typedef struct {string label;} entry_t;
+                entry_t rows[];
+                task automatic change(inout entry_t data[2]); called=1; data[0].label="updated"; endtask
+                initial begin rows=new[1]; change(rows); end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_inout.sv"))], "Top");
+        let error = sim.run_until(0).unwrap_err().to_string();
+        assert!(error.contains("differ in size"), "{error}");
+        assert_eq!(sim.get(sim.signal("called")), BigUint::from(0u8));
+    }
+}
+
 #[test]
 fn dollar_indices_reject_receivers_with_side_effects() {
     // `$` reads the queue's size through the receiver again; with a call in

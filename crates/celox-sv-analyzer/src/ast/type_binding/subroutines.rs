@@ -110,6 +110,7 @@ pub(in crate::ast) fn port_formals<'a>(
             &mut ty,
             &context.const_env,
         );
+        let ty = unpacked_structs::string_array_storage(ty, tree, &session.types, context)?;
         result.push((name, direction, ty, port.default));
     }
     Ok(result)
