@@ -106,6 +106,7 @@ pub struct Checkpoint {
     comb_observer_snapshots: Vec<crate::comb_activation::ObserverSnapshot>,
     comb_observer_initial_eval: bool,
     /// Whether the design had finished a timed simulation.
+    pub(crate) stochastic_queues: super::host::StochasticQueues,
     frozen: bool,
     strobes: Vec<super::host::StrobeCall>,
     monitors: super::host::MonitorState,
@@ -174,6 +175,7 @@ impl<B: SimBackend> Simulator<B> {
             comb_observer_initial_eval: self.comb_observers.initial_eval,
             frozen: self.frozen,
             strobes: self.strobe_calls(),
+            stochastic_queues: self.stochastic_queues.clone(),
             monitors: self.monitor_state(),
         })
     }
@@ -196,6 +198,8 @@ impl<B: SimBackend> Simulator<B> {
         let fingerprint = self.state_fingerprint();
         self.stash_runtime_events();
         self.frozen = checkpoint.frozen;
+        self.stochastic_queues
+            .clone_from(&checkpoint.stochastic_queues);
         checkpoint
             .image
             .restore_into(&mut self.backend, fingerprint)?;
@@ -326,6 +330,7 @@ impl PersistedCheckpoint {
             comb_observer_initial_eval: self.initial_eval,
             frozen: self.frozen,
             strobes: self.strobes,
+            stochastic_queues: Default::default(),
             monitors: self.monitors,
         })
     }

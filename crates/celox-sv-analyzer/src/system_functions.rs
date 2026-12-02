@@ -133,6 +133,7 @@ pub enum SystemFunction {
     TestPlusargs,
     /// Command-line value query (21.6).
     ValuePlusargs,
+    QFull,
     /// `$urandom` (18.13.1).
     Urandom,
     /// Scope randomization of packed variables, without constraints (18.12).
@@ -248,6 +249,7 @@ impl SystemFunction {
                 | Self::Sscanf
                 | Self::Fscanf
                 | Self::TestPlusargs
+                | Self::QFull
                 | Self::ValuePlusargs
                 | Self::DistNormal
                 | Self::DistExponential
@@ -370,6 +372,7 @@ impl SystemFunction {
             Self::DistErlang => "$dist_erlang",
 
             Self::TestPlusargs => "$test$plusargs",
+            Self::QFull => "$q_full",
             Self::ValuePlusargs => "$value$plusargs",
             Self::Urandom => "$urandom",
             Self::ScopeRandomize => "std::randomize",
@@ -448,6 +451,7 @@ impl SystemFunction {
                     | Self::DistT
                     | Self::DistErlang
                     | Self::TestPlusargs
+                    | Self::QFull
                     | Self::ValuePlusargs
                     | Self::Urandom
                     | Self::Fopen
@@ -513,7 +517,7 @@ impl SystemFunction {
                     | Self::DistT
                     | Self::DistErlang
             ) && position == 0)
-            || (self == Self::ValuePlusargs && position == 1)
+            || (matches!(self, Self::ValuePlusargs | Self::QFull) && position == 1)
             || (matches!(self, Self::Fread | Self::Fgets) && position == 0)
             || (self == Self::Ferror && position == 1)
             || (matches!(self, Self::Sscanf | Self::Fscanf) && position >= 2)
@@ -597,6 +601,7 @@ impl SystemFunction {
             | Self::DistT
             | Self::DistErlang
             | Self::TestPlusargs
+            | Self::QFull
             | Self::ValuePlusargs
             | Self::Fread
             | Self::Fgets
@@ -641,6 +646,7 @@ impl fmt::Display for SystemFunction {
 /// A system task the frontend supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SystemTask {
+    Queue(celox_design::StochasticQueueOp),
     /// `$finish` (20.2).
     Finish,
     /// `$stop` (20.2).
@@ -763,14 +769,16 @@ impl SystemTask {
     /// Whether the task writes argument `position`, as `$readmemh` loads
     /// its memory argument (IEEE 1800-2023 21.4).
     pub fn writes_argument(self, position: usize) -> bool {
-        matches!(self, Self::Readmem(_)) && position == 1
+        (matches!(self, Self::Readmem(_)) && position == 1)
+            || matches!(self, Self::Queue(op) if op.writes(position))
     }
 
     /// Tasks executed synchronously by the timed simulation host.
     pub fn is_host_request(self) -> bool {
         matches!(
             self,
-            Self::Monitor(_)
+            Self::Queue(_)
+                | Self::Monitor(_)
                 | Self::Fmonitor(_)
                 | Self::MonitorOn
                 | Self::MonitorOff
@@ -793,6 +801,7 @@ impl SystemTask {
             Self::Stop => "$stop",
             Self::Exit => "$exit",
             Self::Printtimescale => "$printtimescale",
+            Self::Queue(op) => op.name(),
             Self::Timeformat => "$timeformat",
             Self::SetCoverageDbName => "$set_coverage_db_name",
             Self::LoadCoverageDb => "$load_coverage_db",
@@ -2509,11 +2518,31 @@ pub const SYSTEM_TFS: &[SystemTf] = &[
     function(SystemFunction::DistT, 2, Some(2)),
     function(SystemFunction::DistErlang, 3, Some(3)),
     // 20.15 Stochastic analysis tasks and functions
-    unsupported("$q_initialize", Task),
-    unsupported("$q_add", Task),
-    unsupported("$q_remove", Task),
-    unsupported("$q_full", Function),
-    unsupported("$q_exam", Task),
+    task(
+        SystemTask::Queue(celox_design::StochasticQueueOp::Initialize),
+        ProceduralAndInitial,
+        4,
+        Some(4),
+    ),
+    task(
+        SystemTask::Queue(celox_design::StochasticQueueOp::Add),
+        ProceduralAndInitial,
+        4,
+        Some(4),
+    ),
+    task(
+        SystemTask::Queue(celox_design::StochasticQueueOp::Remove),
+        ProceduralAndInitial,
+        4,
+        Some(4),
+    ),
+    function(SystemFunction::QFull, 2, Some(2)),
+    task(
+        SystemTask::Queue(celox_design::StochasticQueueOp::Examine),
+        ProceduralAndInitial,
+        4,
+        Some(4),
+    ),
     // 20.16 Programmable logic array modeling system tasks
     unsupported("$async$and$array", Task),
     unsupported("$async$nand$array", Task),
