@@ -1564,3 +1564,29 @@ endmodule
   (assert_eq equal_bits 35)
   (assert_eq changed_bits 3)
   (assert_eq true_bits 35))
+
+(case record_array_bit_stream_size
+  (source "record_array_bit_stream_size.sv" #"
+module Top(output int zeros, rows_bits, map_bits, nested_bits, after_delete);
+  typedef struct { bit [2:0] tag; string s; } header_t;
+  typedef struct { header_t h; byte payload[]; string note; } row_t;
+  typedef row_t q_t[$];
+  row_t rows[], by_key[string], row;
+  q_t q, nested[int];
+  initial begin
+    rows=new[3]; zeros=$bits(rows);
+    row.h.s="abc"; row.note="d"; row.payload=new[2]; rows[0]=row;
+    by_key["aa"]=row; q.push_back(row); nested[42]=q;
+    row.note=""; row.h.s="xy"; row.payload=new[1]; rows[2]=row;
+    by_key["xx"]=row; q.push_back(row); nested[-1]=q;
+    rows_bits=$bits(rows); map_bits=$bits(by_key); nested_bits=$bits(nested);
+    by_key.delete("aa"); after_delete=$bits(by_key);
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq zeros 9)
+  (assert_eq rows_bits 81)
+  (assert_eq map_bits 78)
+  (assert_eq nested_bits 129)
+  (assert_eq after_delete 27))

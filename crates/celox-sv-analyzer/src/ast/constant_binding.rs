@@ -595,7 +595,7 @@ fn bind_in_context(
                     if is_query {
                         lifetimes::visit_calls(&value, &mut |callee, _| {
                             runtime_size |= matches!(callee, Callee::Object(op)
-                                if matches!(**op, ObjectOp::Container { op: ContainerOp::BitSize { .. }, .. }))
+                                if matches!(**op, ObjectOp::RecordArrayBits(_) | ObjectOp::Container { op: ContainerOp::BitSize { .. }, .. }))
                                 || matches!(callee, Callee::String(StringOp::BitSize { .. }));
                         });
                     }

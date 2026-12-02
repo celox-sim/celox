@@ -194,6 +194,7 @@ impl Ff<'_, '_> {
             ObjectOp::Container { .. } => unreachable!("handled by container_call"),
             ObjectOp::Locator(_) => unreachable!("handled by locator"),
             ObjectOp::Pattern(_) => unreachable!("handled by aggregate_pattern"),
+            ObjectOp::RecordArrayBits(_) => unreachable!("handled by record_array_bits"),
             ObjectOp::Concat(_) => unreachable!("handled by container_concat"),
             // Each declaration of an event creates a synchronization object
             // (IEEE 1800-2023 15.5).
@@ -453,6 +454,7 @@ impl Ff<'_, '_> {
             ObjectOp::Container { .. } => unreachable!("handled by container_call"),
             ObjectOp::Locator(_) => unreachable!("handled by locator"),
             ObjectOp::Pattern(_) => unreachable!("handled by aggregate_pattern"),
+            ObjectOp::RecordArrayBits(_) => unreachable!("handled by record_array_bits"),
             ObjectOp::Concat(_) => unreachable!("handled by container_concat"),
             ObjectOp::Stream(_) => unreachable!("handled by stream_call"),
             ObjectOp::Coverage(_) => unreachable!("handled by coverage_call"),
