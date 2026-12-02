@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_scan_unformatted_binary": {
+      "title": "Unformatted binary scan conversions do not consume matching records",
+      "standard": "IEEE 1800-2023 21.3.4.3, Table 21-7"
+    },
     "sv_scan_repeats_string_destination_index": {
       "title": "$sscanf evaluates the index of a string array destination repeatedly",
       "standard": "IEEE 1800-2023 21.3.4.3"
@@ -1257,6 +1261,22 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_unformatted_two_state_words",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_unformatted_binary",
+      "note": "xezim 0.11.3 returns 0 for %u%u%c with two complete binary records followed by an exclamation mark. The expected count is 3."
+    },
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_unformatted_four_state_vectors",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_unformatted_binary",
+      "note": "xezim 0.11.3 returns 0 for %z%z with two complete binary records. The expected count is 2, with X and Z preserved in the four-state destination."
+    },
     {
       "suite": "sv",
       "name": "scan::sscanf_string_and_packed_fields",
