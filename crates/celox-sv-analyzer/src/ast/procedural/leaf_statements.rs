@@ -434,7 +434,6 @@ impl BodyBuilder<'_, '_, '_> {
                 self.allow_timing("wait fork statement")?;
                 Ok(vec![Stmt::WaitFork])
             }
-            StatementKind::WaitOrder { .. } => Err(unsupported("wait order statement")),
             StatementKind::EventTrigger {
                 nonblocking,
                 control,

@@ -32,7 +32,7 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 - **union と配列・コンテナの混在型:** `tagged` union、unpacked union、packed union の代入パターン、`chandle` の固定長 unpacked 配列（`chandle a[4]`、typedef 経由を含む）、動的コンテナの固定長 unpacked 配列（`int a[2][$]`、typedef 経由を含む）、多次元固定長 unpacked 配列を要素とする動的コンテナ（`int a[][2][3]`）。
 - **制御フロー:** task や別インスタンス内のブロックを対象とする `disable` 文。宣言初期化子、`final`、`always_comb`、`always_ff` 内の `fork`（これらの文脈にはスケジューラ用のプロセス基盤がありません）。
 - **集合帰属:** 制約以外の `inside` 式・`case inside` 項目の集合に置いた unpacked 配列（`x inside {arr}`。`arr` の要素を表す、11.4.13）。配列の要素（`x inside {arr[0]}`）と、制約内の配列プロパティは対応しています。
-- **時刻・システムタスク:** `wait_order`、および未実装の IEEE 1800-2023 / Annex D システムタスク・関数。Celox は標準が定義する全タスク・関数名を認識しており、未対応のものは未使用パラメータや関数本体に書かれた場合も含め名前付きで報告します（例: `$q_initialize`）。
+- **時刻・システムタスク:** 未実装の IEEE 1800-2023 / Annex D システムタスク・関数。Celox は標準が定義する全タスク・関数名を認識しており、未対応のものは未使用パラメータや関数本体に書かれた場合も含め名前付きで報告します（例: `$q_initialize`）。
 
 ## 部分対応の機能 {#partial-support}
 
@@ -145,7 +145,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 | 機能 | 対応 | 未対応 |
 | --- | --- | --- |
-| **named `event`（15.5）** | スカラ `event` 変数、クラスプロパティ、サブルーチン引数。`-> e`、`->> e`、`@e` / `@(e1 or e2)`（`obj.e` や virtual interface の `v.e` を含む）、`wait (e.triggered)`、`e1 = e2`、`null`、等値比較 | event の配列。event ポート。unpacked 構造体の event メンバ。event を返す関数。`always_comb`/`always_latch` 内のトリガ。遅延やイベント制御付き `->>`。信号変化やエッジと混ぜたイベント制御（`@(e or posedge clk)`）。他被演算子と混ぜた `triggered` の `wait` や関数越し読み取り。`wait_order` |
+| **named `event`（15.5）** | スカラ `event` 変数、クラスプロパティ、サブルーチン引数。`-> e`、`->> e`、`@e` / `@(e1 or e2)`（`obj.e` や virtual interface の `v.e` を含む）、`wait (e.triggered)`、`e1 = e2`、`null`、等値比較、成功・失敗アクションを持つ順序付きイベント待機（`wait_order`） | event の配列。event ポート。unpacked 構造体の event メンバ。event を返す関数。`always_comb`/`always_latch` 内のトリガ。遅延やイベント制御付き `->>`。信号変化やエッジと混ぜたイベント制御（`@(e or posedge clk)`）。他被演算子と混ぜた `triggered` の `wait` や関数越し読み取り |
 | **mailbox（15.4）** | 型パラメータ付き `mailbox #(T)` / `std::mailbox #(T)`（`T` は64ビットまでの整数型、`string`、またはクラス・`mailbox`・`semaphore`・`process`・`event` ハンドル） | 型パラメータ無しの `mailbox`。64ビットを超える整数や上記以外の要素型 |
 
 ### クラス {#classes}

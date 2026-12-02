@@ -33,7 +33,7 @@ These constructs and clauses are not implemented and are always rejected at comp
 - **Unions and mixed array/container types:** `tagged` unions, unpacked unions, packed union assignment patterns, fixed-size unpacked arrays of `chandle` (`chandle a[4]`, including via `typedef`), fixed-size unpacked arrays of dynamic containers (`int a[2][$]`, including via `typedef`), and dynamic containers of multidimensional fixed-size unpacked arrays (`int a[][2][3]`).
 - **Control flow:** Task and cross-instance targets of `disable`. A `fork` inside a declaration initializer, `final`, `always_comb`, or `always_ff` also requires a process scheduler that these contexts lack.
 - **Set membership:** unpacked arrays in the set of an `inside` expression or `case inside` item outside constraints (`x inside {arr}`, which stands for the elements of `arr`, 11.4.13); elements of arrays (`x inside {arr[0]}`) are supported, and so are array properties in constraints.
-- **Timing and system tasks:** `wait_order`, and any unimplemented IEEE 1800-2023 or Annex D system task/function. Celox knows every standard name and reports unsupported ones by name wherever written, including in unused parameters and function bodies (e.g., `$q_initialize`).
+- **Timing and system tasks:** Any unimplemented IEEE 1800-2023 or Annex D system task/function. Celox knows every standard name and reports unsupported ones by name wherever written, including in unused parameters and function bodies (e.g., `$q_initialize`).
 
 ## Partially supported features {#partial-support}
 
@@ -146,7 +146,7 @@ Forcing an instance's input port forces that port rather than the connected net;
 
 | Feature | Supported | Not supported |
 | --- | --- | --- |
-| **Named `event` (15.5)** | Scalar event variables, class properties, and subroutine arguments; `-> e`, `->> e`, `@e` / `@(e1 or e2)` (including expressions such as `obj.e` and virtual-interface events `v.e`), `wait (e.triggered)`, `e1 = e2`, `null`, and equality comparisons | Arrays of events; event ports; event members of unpacked structures; functions returning an `event`; triggers in `always_comb`/`always_latch`; `->>` with a delay or event control; event controls mixing an event with signal changes or edges (`@(e or posedge clk)`); `triggered` combined with other operands or read via a function in `wait`; `wait_order` |
+| **Named `event` (15.5)** | Scalar event variables, class properties, and subroutine arguments; `-> e`, `->> e`, `@e` / `@(e1 or e2)` (including expressions such as `obj.e` and virtual-interface events `v.e`), `wait (e.triggered)`, `e1 = e2`, `null`, and equality comparisons, and ordered event waits with success and failure actions (`wait_order`) | Arrays of events; event ports; event members of unpacked structures; functions returning an `event`; triggers in `always_comb`/`always_latch`; `->>` with a delay or event control; event controls mixing an event with signal changes or edges (`@(e or posedge clk)`); `triggered` combined with other operands or read via a function in `wait` |
 | **Mailboxes (15.4)** | Parameterized `mailbox #(T)` / `std::mailbox #(T)` where `T` is an integral type up to 64 bits, `string`, or a class, `mailbox`, `semaphore`, `process`, or `event` handle | Typeless `mailbox` (without a type parameter); element types wider than 64 bits or outside the types listed |
 
 ### Classes {#classes}

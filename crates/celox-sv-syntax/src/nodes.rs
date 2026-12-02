@@ -2065,7 +2065,7 @@ pub enum StatementKind {
     },
     WaitFork,
     WaitOrder {
-        header: TokenRange,
+        events: Vec<ExprId>,
         success: Option<StatementId>,
         failure: Option<StatementId>,
     },

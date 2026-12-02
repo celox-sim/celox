@@ -804,6 +804,7 @@ impl ProcModule<'_> {
                                 celox_design::ProcessOp::Suspend
                                 | celox_design::ProcessOp::Await
                                 | celox_design::ProcessOp::SemaphoreGet
+                                | celox_design::ProcessOp::WaitOrder
                                 | celox_design::ProcessOp::WaitEvent
                                 | celox_design::ProcessOp::WaitTriggered
                                 | celox_design::ProcessOp::MailboxPut

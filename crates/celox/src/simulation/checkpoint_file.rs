@@ -21,7 +21,8 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // automatic cross bins that were sampled. Version 14 keeps the transition bins
 // of a covergroup with their sequences, and with each instance the threads of
 // its transitions under way and the values they still need.
-const VERSION: u32 = 14;
+// Version 15 keeps the verdict of an ordered named-event wait in its activation.
+const VERSION: u32 = 15;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {
@@ -95,9 +96,12 @@ impl<B: SimBackend> Simulation<B> {
         if size != payload.len() as u64 || hash != checksum(payload) {
             return Err(CheckpointFileError::InvalidContainer);
         }
+        // Check the leading version before decoding the build-specific layout.
+        if postcard::take_from_bytes::<u32>(payload)?.0 != VERSION {
+            return Err(CheckpointFileError::InvalidContainer);
+        }
         let (state, remainder): (CoreState, _) = postcard::take_from_bytes(payload)?;
         if !remainder.is_empty()
-            || state.version != VERSION
             || state.release != env!("CARGO_PKG_VERSION")
             || state.architecture != std::env::consts::ARCH
             || state.little_endian != cfg!(target_endian = "little")

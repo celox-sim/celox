@@ -43,6 +43,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 9; see <case>/build.log\n<case>/source_0.sv:3: syntax error\n<case>/source_0.sv:3: Syntax in assignment statement l-value.\n<case>/source_0.sv:3: syntax error\n<case>/source_0.sv:3: error: Invalid module instantiation\n<case>/source_0.sv:3: error: generate else is missing matching if.\n<case>/source_0.sv:4: Syntax in assignment statement l-value.\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: error: Invalid module instantiation\n<case>/source_0.sv:4: error: generate else is missing matching if.\n",
+      "expectation": "Simulation",
+      "name": "events::wait_order_actions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: Syntax in assignment statement l-value.\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: Syntax in assignment statement l-value.\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: Syntax in assignment statement l-value.\n",
+      "expectation": "Simulation",
+      "name": "events::wait_order_persistent_and_aliases",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
