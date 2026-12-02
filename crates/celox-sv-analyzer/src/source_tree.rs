@@ -85,6 +85,8 @@ pub(crate) struct SourceTree {
     declarations: Arena,
     scope: scopes::View,
     compilation_path: std::sync::Arc<std::path::PathBuf>,
+    /// Module parameters captured by let calls whose caller hides their name.
+    pub(crate) let_parameters: std::sync::Arc<fxhash::FxHashSet<celox_sv_syntax::ParameterId>>,
 }
 
 impl SourceTree {
@@ -267,6 +269,7 @@ fn source_tree(
         declarations: declarations.into(),
         scope: scopes::View::default(),
         compilation_path: std::sync::Arc::new(path.to_owned()),
+        let_parameters: Default::default(),
     };
     scopes::validate_source(&tree)?;
     crate::ast::lets::expand(&mut tree)?;

@@ -1130,7 +1130,20 @@ pub(super) fn parameters_from_native_with_environment(
             )
             .map(|ty| ty.for_parameter(syntax_tree, native));
         environment.append(syntax_tree, session, &parameter);
+        let captured = syntax_tree.let_parameters.contains(&native.id).then(|| {
+            // A later initializer can call a constant function that uses this
+            // private binding. Publish it in the same declaration-order prefix.
+            let mut alias = parameter.clone();
+            alias.value = Some(ConstExpr::Ident(alias.name().to_owned()));
+            alias.name = lets::parameter_alias(alias.name());
+            alias.is_local = true;
+            alias
+        });
         parameters.push(parameter);
+        if let Some(alias) = captured {
+            environment.append(syntax_tree, session, &alias);
+            parameters.push(alias);
+        }
     }
     Ok(())
 }
