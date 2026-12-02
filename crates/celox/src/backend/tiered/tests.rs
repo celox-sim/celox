@@ -1818,11 +1818,16 @@ fn calls_suspended_before_adoption_resume_in_native_code(four_state: bool) {
 
     let tiered_output = dir.path().join("tiered.txt");
     let tiered_source = source(&tiered_output);
-    let mut tiered = builder(&tiered_source, four_state).build_tiered().unwrap();
-    // Both chains are suspended inside `inner`.
+    let mut tiered = builder(&tiered_source, four_state)
+        .tier_promotion(crate::TierPromotion::AfterSteps(u64::MAX))
+        .build_tiered()
+        .unwrap();
+    // Both calls must suspend inside the interpreter even when the images are ready.
+    tiered.simulator.backend.wait_for_images_for_test();
     tiered.run_until(3).unwrap();
     assert!(!tiered.simulator.backend.is_compiled());
-    tiered.simulator.backend.wait_for_images_for_test();
+    // The next safe point can now adopt the images while the calls are suspended.
+    tiered.simulator.backend.promotion_threshold = 0;
     tiered.run_until(100).unwrap();
     assert!(
         tiered.simulator.backend.is_compiled(),
