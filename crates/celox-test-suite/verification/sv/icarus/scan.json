@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "scan::sscanf_unformatted_four_state_vectors at 302:27: assert_eq ok: expected 0x1, got 0xX",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_unformatted_four_state_vectors",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
       "expectation": "Simulation",
       "name": "scan::sscanf_string_and_packed_fields",

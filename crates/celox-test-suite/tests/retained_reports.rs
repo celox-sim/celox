@@ -1183,6 +1183,15 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "containers::element_part_selects") => {
                             ("compile_error", "compile", "Unpacked structs not supported")
                         }
+                        ("icarus", "scan::sscanf_unformatted_four_state_vectors") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0xX")
+                        }
+                        ("xezim", "scan::sscanf_unformatted_two_state_words") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
+                        ("xezim", "scan::sscanf_unformatted_four_state_vectors") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
                         ("icarus", "scan::sscanf_string_and_packed_fields") => (
                             "runtime_error",
                             "execute",
