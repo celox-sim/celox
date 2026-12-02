@@ -689,6 +689,39 @@
         "reason": "Icarus 13.0 reports a syntax error (\"Malformed statement\") for an array ordering method called on a fixed-size array of a package named through its package, such as pkg::seq.sort(). IEEE 1800-2023 7.12.2 defines the ordering methods of unpacked arrays, and 26.3 permits naming a package item by its package. Verilator 5.054 passes the case.",
         "upstream": []
       }
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:3: sorry: Unpacked structs not supported.\n",
+      "expectation": "Simulation",
+      "name": "containers::inner_dimension_out_of_range",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:4: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n1 error(s) during elaboration.\n",
+      "expectation": "CompilationError",
+      "name": "containers::inner_dimension_variable_size_is_illegal",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 8; see <case>/build.log\n<case>/source_0.sv:9: error: Type names are not valid expressions here.\n<case>/source_0.sv:9: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:9:               : Expression is: <type>\n<case>/source_0.sv:9:               : Expression type: 10PETypename\n<case>/source_0.sv:9: error: Dimensions must be constant.\n<case>/source_0.sv:9       : This size expression violates the rule: <type>\n<case>/source_0.sv:10: error: Type names are not valid expressions here.\n<case>/source_0.sv:10: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:10:               : Expression is: <type>\n<case>/source_0.sv:10:               : Expression type: 10PETypename\n<case>/source_0.sv:10: error: Dimensions must be constant.\n<case>/source_0.sv:10       : This size expression violates the rule: <type>\n<case>/source_0.sv:10: sorry: array of queue type is not yet supported.\n<case>/source_0.sv:8: Sorry: Queue of type `11netuarray_t` is not yet supported.\n8 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::inner_fixed_dimension_queries",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
