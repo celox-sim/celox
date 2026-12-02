@@ -385,6 +385,7 @@ impl Module {
         let covergroup_scope = session.covergroup_scope.clone();
         let no_interfaces = ModuleInterfaces::default();
         let interfaces = InterfaceLookup {
+            configured: None,
             local: &no_interfaces,
             extra: &no_interfaces,
         };

@@ -244,7 +244,7 @@ pub(super) fn enter_call(
             },
             actuals.into_iter().map(|id| (id, None)).collect(),
         )
-    } else if name.starts_with('$') && !name.contains("::") {
+    } else if is_system_callee(*expression, native) {
         return enter_system_call(
             id, name, args, scope, jobs, values, native, tree, session, dimensions,
         );
