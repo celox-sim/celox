@@ -1,1 +1,6 @@
-Apply lexical shadowing consistently to references recorded in let bodies after review.
+Revision history for #5061:
+
+rev 2 (content) 2026-12-02 04:19 UTC — Apply lexical shadowing consistently to references recorded in let bodies after review.
+rev 1 (initial) 2026-12-02 04:19 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5061,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"fca673a30270e0eb881eb6efbeefed7ed24611ef","timestamp_iso":"2026-12-02T04:19:39Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"fca673a30270e0eb881eb6efbeefed7ed24611ef","new_sha":"1d162a16cf6f4f5c1dd542b3ffcd7b4c3b6a56f9","timestamp_iso":"2026-12-02T04:19:39Z","reason":"Apply lexical shadowing consistently to references recorded in let bodies after review.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/fca673a30270e0eb881eb6efbeefed7ed24611ef...1d162a16cf6f4f5c1dd542b3ffcd7b4c3b6a56f9"}]} -->
