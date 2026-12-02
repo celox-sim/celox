@@ -1,0 +1,1 @@
+Preserve constant casts in dimension selectors and prevent boolean simplification from erasing unknown query results, as requested in PR #5182.
