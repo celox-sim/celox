@@ -1295,7 +1295,7 @@ pub(in crate::ast) fn local_constants(
         path: Vec::new(),
         block: Some(body.start),
     };
-    let result = lexical_scopes(&roots, target, tree).and_then(|scopes| {
+    let result = lexical_scopes(&roots, target, tree, None).and_then(|scopes| {
         for lexical in scopes {
             let Lexical::Statements(items) = lexical else {
                 continue;
@@ -1326,8 +1326,12 @@ fn lexical_scopes(
     ids: &[StatementId],
     target: TokenRange,
     tree: &AnalysisContext<'_>,
+    inside: Option<TokenRange>,
 ) -> Converted<Vec<Lexical>> {
-    let mut scopes = vec![Lexical::Statements(ids.to_vec())];
+    let mut scopes = Vec::new();
+    if inside.is_none() {
+        scopes.push(Lexical::Statements(ids.to_vec()));
+    }
     let mut pending = ids.iter().rev().copied().collect::<Vec<_>>();
     let mut seen = HashSet::default();
     while let Some(id) = pending.pop() {
@@ -1338,6 +1342,10 @@ fn lexical_scopes(
         }
         let statement = tree.declarations().statement(id);
         if !contains(statement.tokens, target) {
+            continue;
+        }
+        if inside.is_some_and(|scope| contains(statement.tokens, scope)) {
+            pending.extend(statement.kind.children());
             continue;
         }
         match &statement.kind {
@@ -1386,13 +1394,15 @@ pub(in crate::ast) fn hides_type_name(
 /// `wanted`: one of the blocks, of the subroutine or of the nested scopes
 /// around `target`, such as a class. Where `target` is, such a declaration
 /// hides an item of the scope itself of that name (IEEE 1800-2023 23.9). An
-/// import there may bring any name (26.3).
+/// import there may bring any name (26.3). A block restricts the search to scopes
+/// nested inside that generate block.
 pub(in crate::ast) fn hides_scope_item(
     tree: &AnalysisContext<'_>,
     target: TokenRange,
     wanted: &str,
+    block: Option<TokenRange>,
 ) -> Converted<bool> {
-    hides(tree, target, wanted, Hidden::ScopeItem)
+    hides(tree, target, wanted, Hidden::ScopeItem(block))
 }
 
 /// The declaration of the variable that name `wanted` at `target` denotes,
@@ -1468,7 +1478,7 @@ enum Hidden {
     /// A type that the tables of a query bind: [`hides_type_name`].
     TypeName,
     /// An item of the scope itself: [`hides_scope_item`].
-    ScopeItem,
+    ScopeItem(Option<TokenRange>),
     /// A variable of a generate block: [`nearest_block_variable`].
     MarkedVariable,
 }
@@ -1519,8 +1529,19 @@ fn hides(
     let owners = owners(tree, target)?;
     // The index of a generate loop around `target` is a constant of each
     // of its blocks (27.4), which hides an item of the scope.
-    if hidden == Hidden::ScopeItem
-        && owners.path.iter().any(|id| {
+    let declaring_scope = match hidden {
+        Hidden::ScopeItem(scope) => scope,
+        _ => None,
+    };
+    let declaring_depth = declaring_scope.map_or(0, |scope| {
+        owners
+            .path
+            .iter()
+            .take_while(|id| contains(native.body_item(**id).tokens, scope))
+            .count()
+    });
+    if matches!(hidden, Hidden::ScopeItem(_))
+        && owners.path.iter().skip(declaring_depth).any(|id| {
             matches!(&native.body_item(*id).kind,
                 BodyItemKind::Loop { variable, .. } if named(variable))
         })
@@ -1535,7 +1556,7 @@ fn hides(
     };
     for (depth, frame) in frames.iter().enumerate() {
         // The items of the scope itself hide none of them.
-        if hidden == Hidden::ScopeItem && depth == 0 {
+        if matches!(hidden, Hidden::ScopeItem(_)) && depth <= declaring_depth {
             continue;
         }
         for id in direct(frame, tree)? {
@@ -1567,11 +1588,16 @@ fn hides(
                 | BodyItemKind::Dpi(_)
                 | BodyItemKind::Clocking(_)
                 | BodyItemKind::Instance(_) => imports::item_names(id, tree).contains(wanted),
+                BodyItemKind::Unconverted { category, .. } if category == "let" => {
+                    native.lets.iter().any(|declaration| {
+                        declaration.tokens.start == item.tokens.start && named(&declaration.name)
+                    })
+                }
                 BodyItemKind::Unconverted { category, .. } if category == "class" => {
                     imports::item_names(id, tree).contains(wanted)
                 }
-                BodyItemKind::CheckerInstance { name, .. } => named(name),
                 BodyItemKind::Loop { variable, .. } => named(variable),
+                BodyItemKind::CheckerInstance { name, .. } => named(name),
                 BodyItemKind::PackageBinding(_) => import(item.tokens),
                 BodyItemKind::Modport(_)
                 | BodyItemKind::Covergroup(_)
@@ -1593,7 +1619,12 @@ fn hides(
             }
         }
     }
-    if let Some(id) = owners.subroutine {
+    let declared_in_subroutine = owners.subroutine.is_some_and(|id| {
+        declaring_scope.is_some_and(|scope| contains(native.subroutine(id).tokens, scope))
+    });
+    if let Some(id) = owners.subroutine
+        && !declared_in_subroutine
+    {
         let subroutine = native.subroutine(id);
         if hidden == Hidden::MarkedVariable && !subroutine.scope.is_empty() {
             return Ok(true);
@@ -1619,7 +1650,14 @@ fn hides(
             }
         }
     }
-    for lexical in lexical_scopes(&owners.statements, target, tree)? {
+    let local_scope = declaring_scope.filter(|scope| {
+        declared_in_subroutine
+            || owners
+                .statements
+                .iter()
+                .any(|id| contains(native.statement(*id).tokens, *scope))
+    });
+    for lexical in lexical_scopes(&owners.statements, target, tree, local_scope)? {
         let declares = match lexical {
             Lexical::Statements(items) => items.into_iter().any(|id| {
                 let statement = native.statement(id);
@@ -1643,6 +1681,10 @@ fn hides(
                     StatementKind::Declaration(LocalDeclaration::PackageBinding(_)) => {
                         import(statement.tokens)
                     }
+                    StatementKind::Declaration(LocalDeclaration::Let(tokens)) => native
+                        .lets
+                        .iter()
+                        .any(|item| item.tokens.start == tokens.start && named(&item.name)),
                     StatementKind::Declaration(LocalDeclaration::Unconverted(_)) => {
                         spelled(statement.tokens)
                     }
@@ -1671,7 +1713,7 @@ fn statement_scope(
     context: &mut PackedDimensions,
     key: &Key,
 ) -> Converted<()> {
-    let scopes = lexical_scopes(ids, target, tree)?;
+    let scopes = lexical_scopes(ids, target, tree, None)?;
     for lexical in scopes {
         match lexical {
             Lexical::Statements(items) => {

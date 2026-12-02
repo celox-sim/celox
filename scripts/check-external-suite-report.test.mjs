@@ -514,6 +514,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "mailboxes::messages_come_out_in_put_order",
                 "mailboxes::strings_and_class_handles",
                 "mailboxes::try_methods_do_not_block",
+                "operators::let_in_subroutines_and_procedural_blocks",
                 "operators::one_bit_casts",
                 "operators::unbounded_inside_ranges",
                 "procedural::disable_block_after_wait_fork",
