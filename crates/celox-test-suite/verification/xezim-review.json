@@ -1262,6 +1262,14 @@
     "sv_specialization_static_initializers_lazy": {
       "title": "A static member initializer of a parameterized class specialization runs at the specialization's first use, not before any initial or always procedure starts",
       "standard": "IEEE 1800-2023 6.8, 8.25"
+    },
+    "sv_unpacked_real_port": {
+      "title": "An unpacked structure passed through module ports loses a continuously assigned member",
+      "standard": "IEEE 1800-2023 7.2, 10.3, 23.3.3"
+    },
+    "sv_unpacked_nested_real_defaults": {
+      "title": "Real and shortreal member initializers are lost inside a nested unpacked structure",
+      "standard": "IEEE 1800-2023 7.2.2"
     }
   },
   "cases": [
@@ -5271,6 +5279,30 @@
       "classification": "xezim_bug",
       "bug": "sv_rest-X81",
       "note": "o = '{r: b, tag: \"w\"} with a row_t variable b prints \"member 0  w\": xezim stores the default for the structure-valued member instead of b's members (-2, \"typed\"). Reproduced by verification/repros/sv_xezim_unpacked_structs.sv."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::real_member_port_patterns",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_unpacked_real_port",
+      "note": "The child copies a structure with real and int members from its input to its output. With i=2 the named pattern supplies n=i-1, but the connected result reads 0."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::real_member_property_references",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ref_copy_semantics",
+      "note": "Two reference formals alias the same class property of unpacked structure type (13.5.2). Writes of -2.5 and 0.75 through the ref formal leave the const ref formal reading 1.5 and 0.5. The property also keeps its old members when the function returns."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::real_members_copy_and_patterns",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_unpacked_nested_real_defaults",
+      "note": "The nested high and low members start at zero. A directly declared instance of the same inner typedef starts with the encodings of -1.25 and 0.1 at their declared precisions."
     },
     {
       "suite": "sv",

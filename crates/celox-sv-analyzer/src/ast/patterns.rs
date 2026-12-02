@@ -301,6 +301,9 @@ pub(super) fn assignment_value(
         }
         _ => {}
     }
+    if shape.real && shape.unpacked.is_empty() && shape.container().is_none() {
+        return Ok(unpacked_structs::real_bits(shape.shortreal, value.clone()));
+    }
     let width = shape_width(&tree.functions, shape, dims)
         .ok_or_else(|| unsupported("assignment pattern element width"))?;
     let resized = Expr::Resize {
