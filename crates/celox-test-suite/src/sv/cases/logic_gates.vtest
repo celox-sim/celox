@@ -652,3 +652,144 @@ endmodule
   (modify (set en (fourstate 3 3))) (assert_eq y (fourstate 2 3)) (assert_eq n (fourstate 2 3))
   (modify (set a (fourstate 2 3)) (set en 3)) (assert_eq y (fourstate 3 3)) (assert_eq n (fourstate 3 3))
   (modify (set en 0)) (assert_eq y (fourstate 0 3)) (assert_eq n (fourstate 0 3)))
+
+(case bidirectional_switch_channel
+  (four_state)
+  (source "channel.sv" #"
+module Top(input logic a, b, en, output wire p,q,m);
+  assign p=a;
+  assign q=b;
+  tran link(p,m);
+  tranif1 pass(m,q,en);
+endmodule
+"#)
+  (top Top)
+  (modify (set a 1) (set b (fourstate 0 1)) (set en 1))
+  (assert_eq p 1) (assert_eq q 1) (assert_eq m 1)
+  (modify (set a (fourstate 0 1)) (set b 0))
+  (assert_eq p 0) (assert_eq q 0) (assert_eq m 0)
+  (modify (set a 1)) (assert_eq p (fourstate 1 1)) (assert_eq q (fourstate 1 1))
+  (modify (set en 0)) (assert_eq p 1) (assert_eq q 0)
+  (modify (set en (fourstate 1 1))) (assert_eq p (fourstate 1 1)) (assert_eq q (fourstate 1 1))
+  (modify (set b 1)) (assert_eq p 1) (assert_eq q 1)
+  (modify (set a (fourstate 0 1)) (set b (fourstate 0 1)))
+  (assert_eq p (fourstate 0 1)) (assert_eq q (fourstate 0 1)))
+
+(case bidirectional_switch_resistance
+  (four_state)
+  (source "resistance.sv" #"
+module Top(input logic disable_link, output wire [2:0] sense);
+  supply1 source;
+  wire p,q,r;
+  assign (weak0,weak1) p=0;
+  assign (pull0,pull1) r=0;
+  rtran (source,p);
+  tranif0 (p,q,disable_link);
+  rtranif0 (q,r,disable_link);
+  assign sense={r,q,p};
+endmodule
+"#)
+  (top Top) (modify (set disable_link 0)) (assert_eq sense 3)
+  (modify (set disable_link 1)) (assert_eq sense (fourstate 1 2)))
+
+(case bidirectional_switch_array
+  (four_state)
+  (source "array.sv" #"
+module Top(input wire [3:0] data, input wire [1:0] enable, output wire [4:7] a, output wire [6:3] b);
+  assign a = data;
+  assign b[6:5] = 2'b10;
+  rtranif1 links[1:0](a[4:5], b[4:3], enable);
+endmodule
+"#)
+  (top Top)
+  (modify (set data 10) (set enable 3)) (assert_eq a 10) (assert_eq b 10)
+  (modify (set data 6) (set enable 1)) (assert_eq a 6) (assert_eq b (fourstate 9 2)))
+
+(case bidirectional_switch_control_delay
+  (four_state)
+  (source "turn_on.sv" #"
+module Top(output bit ok);
+  bit gate;
+  wire l,r;
+  assign l=1;
+  tranif1 #3 pass(l,r,gate);
+  initial begin
+    #4 ok = r===1'bz;
+    gate=1;
+    #2 ok &= r===1'bz;
+    #2 ok &= r===1'b1;
+    gate=0;
+    #2 ok &= r===1'b1;
+    #2 ok &= r===1'bz;
+  end
+endmodule
+"#)
+  (top Top) (run_until 12) (assert_eq ok 1))
+
+(case bidirectional_switch_strength_at_branches
+  (four_state)
+  (source "branches.sv" #"
+module Top(output wire [5:0] value);
+  wire a,b,c,d,e,f;
+  assign (supply1,supply0) a=1;
+  assign (strong1,strong0) a=0;
+  assign (strong1,strong0) b=0;
+  tran(a,b);
+  rtran(b,c);
+  tran(b,d);
+  rtran(a,e);
+  rtran(c,f);
+  assign value={a,b,c,d,e,f};
+endmodule
+"#)
+  (top Top) (assert_eq value (fourstate 63 29)))
+
+(case bidirectional_switch_cycle
+  (four_state)
+  (source "cycle.sv" #"
+module Top(input logic src, dst, ctl, output wire [2:0] bus);
+  assign bus[0]=src;
+  assign bus[2]=dst;
+  tran(bus[0],bus[1]);
+  tranif0(bus[1],bus[2],ctl);
+  tranif1(bus[2],bus[0],ctl);
+endmodule
+"#)
+  (top Top)
+  (modify (set src 1) (set dst (fourstate 0 1)) (set ctl 1)) (assert_eq bus 7)
+  (modify (set src (fourstate 0 1)) (set dst 0) (set ctl 0)) (assert_eq bus 0)
+  (modify (set src 1)) (assert_eq bus (fourstate 7 7))
+  (modify (set src (fourstate 0 1)) (set dst (fourstate 0 1))) (assert_eq bus (fourstate 0 7)))
+
+(case bidirectional_switch_generated_bus
+  (source "generated_bus.sv" #"
+module Top(input bit [2:0] data, output wire [2:0] a,b);
+  assign a=data;
+  for (genvar i=0; i<3; i++) begin : contacts
+    tran pass(a[i],b[i]);
+  end
+endmodule
+"#)
+  (top Top) (modify (set data 5)) (assert_eq a 5) (assert_eq b 5)
+  (modify (set data 2)) (assert_eq b 2))
+
+(case bidirectional_switch_pulls_and_supplies
+  (four_state)
+  (source "pulls.sv" #"
+module Top(input logic connected, output wire [3:0] observed);
+  tri1 up;
+  tri0 down;
+  supply1 power;
+  supply0 ground_ref;
+  wire pulled;
+  tranif1 (up,down,connected);
+  rtranif1 (power,pulled,connected);
+  pulldown(pulled);
+  tranif0 (ground_ref,up,connected);
+  assign observed={power,pulled,up,down};
+endmodule
+"#)
+  (top Top)
+  (modify (set connected 0)) (assert_eq observed 8)
+  (modify (set connected 1)) (assert_eq observed (fourstate 15 7))
+  (modify (set connected 0)) (assert_eq observed 8))

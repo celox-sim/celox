@@ -257,11 +257,6 @@ fn other_drivers_stay_rejected() {
             "module Top(input logic a, b, output uwire y); assign y = a; assign y = b; endmodule",
             "multiple net drivers",
         ),
-        // The implicit driver of a pull or supply net is not modelled as one.
-        (
-            "module Top(input logic a, b, output logic y); tri1 t; assign t = a; assign t = b; assign y = t; endmodule",
-            "multiple net drivers",
-        ),
         // Wired logic with drive strengths (28.12.4) is not modelled.
         (
             "module Top(input logic a, b, output wand y); assign (pull1, pull0) y = a; assign y = b; endmodule",

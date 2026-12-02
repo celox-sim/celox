@@ -9,6 +9,7 @@ pub(super) fn comb_processes_from_scope(
     packed_dimensions: &PackedDimensions,
     parameter_literals: &HashMap<String, Expr>,
     state: &mut procedural::BodyState<'_>,
+    switches: &mut Vec<pass_switches::Switch>,
 ) -> Result<Vec<CombProcess>, AnalyzerError> {
     let mut processes = Vec::new();
     let active = generate::items(
@@ -33,6 +34,25 @@ pub(super) fn comb_processes_from_scope(
         let syntax_tree = &item.enter(syntax_tree);
         let start = processes.len();
         let (dimensions, literals) = views.get(item);
+        if let celox_sv_syntax::BodyItemKind::LogicGate(gate) =
+            &syntax_tree.declarations().body_item(item.id).kind
+            && !gate.user_defined
+            && matches!(
+                gate.kind.as_str(),
+                "tran" | "rtran" | "tranif0" | "tranif1" | "rtranif0" | "rtranif1"
+            )
+        {
+            pass_switches::collect(
+                gate,
+                item,
+                syntax_tree,
+                session,
+                dimensions,
+                literals,
+                switches,
+            )?;
+            continue;
+        }
         comb_processes_from_item(
             item,
             None,

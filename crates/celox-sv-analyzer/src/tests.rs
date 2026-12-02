@@ -9406,14 +9406,17 @@ fn wide_container_elements_reject_whole_container_operations() {
 }
 
 #[test]
-fn scalar_logic_gates_keep_unsupported_modifiers_explicit() {
-    for gate in ["and #1 (y,a,b);", "tran (y,a);"] {
+fn gate_delays_and_hierarchical_switch_terminals_report_their_limits() {
+    for (gate, diagnostic) in [
+        (
+            "and #1 (y,a,b);",
+            "gate primitive instantiation with a propagation delay",
+        ),
+        ("tran (y,a);", "bidirectional switch"),
+    ] {
         let source = format!("module Top(input logic a,b,output wire y); {gate} endmodule");
         let error = analyze_source(&source, Path::new("gates.sv")).unwrap_err();
-        assert!(
-            error.to_string().contains("gate primitive instantiation"),
-            "{error}"
-        );
+        assert!(error.to_string().contains(diagnostic), "{error}");
     }
     // An array of instances has one range (IEEE 1800-2023 28.3.5).
     let error = analyze_source(
