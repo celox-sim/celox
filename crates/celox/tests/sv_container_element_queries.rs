@@ -370,3 +370,24 @@ fn reading_a_boxed_structure_for_bits_preserves_its_container() {
             .expect_err("a size query cannot repeat a side effect in the element index");
     assert!(error.to_string().contains("$bits"), "{error}");
 }
+
+#[test]
+fn queries_follow_replacements_of_immutable_record_arrays() {
+    let source = r#"`timescale 1ns/1ns
+    module Top;
+        typedef struct {bit bit0; string text;} row_t;
+        row_t rows[$], r; wire int n=$bits(rows); int observed;
+        initial begin
+            #1; r.text="a"; rows.push_back(r); #1; r.text="abcd"; rows[0]=r;
+            #1; $display("%0d %0d", n,observed); rows.delete(); #1; $display("%0d",n);
+        end
+        initial begin @($bits(rows)); observed=$bits(rows); end
+    endmodule"#;
+    assert_eq!(display(source, false), ["33 9", "0"]);
+    let invalid = r#"module Top; typedef struct {string name;} row_t; row_t rows[$];
+        localparam int width=$bits(rows); initial $display("%0d",width); endmodule"#;
+    let error = Simulation::from_sv_sources(vec![(invalid, Path::new("queries.sv"))], "Top")
+        .build()
+        .expect_err("the current size of a record array is unavailable at elaboration");
+    assert!(error.to_string().contains("$bits"), "{error}");
+}

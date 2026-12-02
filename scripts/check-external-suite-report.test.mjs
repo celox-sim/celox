@@ -580,6 +580,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unions::soft_signed_ports",
                 "unions::soft_wide_four_state",
                 "unpacked_structs::conditional_bit_stream_size",
+                "unpacked_structs::record_array_bit_stream_size",
                 "unpacked_structs::runtime_bit_stream_size",
                 "virtual_interfaces::unit_import_package_variables",
               ]
@@ -714,6 +715,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "types::ranged_enum_reject_unknown_bound",
                 "types::ranged_enum_reject_zero_count",
                 "types::type_operator",
+                "unpacked_structs::record_array_bit_stream_size",
                 "unpacked_structs::reference_formal_handles_survive_heap_collections",
                 "unpacked_structs::reference_formals",
                 "unpacked_structs::runtime_bit_stream_size",

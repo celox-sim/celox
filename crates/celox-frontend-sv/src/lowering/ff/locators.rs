@@ -100,6 +100,108 @@ impl Ff<'_, '_> {
         Ok(ident(&sum))
     }
 
+    /// Measure nested record members and sum over the actual elements of
+    /// each container. Default (null) record handles have empty dynamic fields.
+    pub(super) fn record_array_bits(
+        &mut self,
+        size: &sv::ir::BitStreamSize,
+        value: &Expr,
+    ) -> Result<Expr, sv::AnalyzerError> {
+        let mut stmts = Vec::new();
+        let result = self.bit_size_value(size, value.clone(), &mut stmts);
+        if !self.exec_block(&stmts)? {
+            return Err(unsupported(
+                "$bits of a record array that does not complete",
+            ));
+        }
+        Ok(result)
+    }
+
+    fn bit_size_value(
+        &mut self,
+        size: &sv::ir::BitStreamSize,
+        value: Expr,
+        stmts: &mut Vec<Stmt>,
+    ) -> Expr {
+        use sv::ir::BitStreamSize as Size;
+        let fixed = |bits: u32| literal(&format!("32'sh{bits:x}"));
+        match size {
+            Size::Fixed(width) => fixed(*width),
+            Size::String => Expr::Call {
+                callee: Callee::String(sv::ir::StringOp::BitSize { elements: 1 }),
+                args: vec![Some(value)],
+                arg_order: Vec::new(),
+            },
+            Size::Record {
+                fixed: width,
+                fields,
+            } => {
+                let (id, item) = self.m.temp("record_bits_item", 32, false, false);
+                self.m.variables.get_mut(&id).unwrap().value_kind = celox_design::ValueKind::ObjRef;
+                stmts.push(local(&item, Some(value)));
+                fields.iter().fold(fixed(*width), |sum, (field, size)| {
+                    let member = Expr::Call {
+                        callee: Callee::Object(Box::new(ObjectOp::Load(*field))),
+                        args: vec![Some(ident(&item))],
+                        arg_order: Vec::new(),
+                    };
+                    binary(sum, BinaryOp::Add, self.bit_size_value(size, member, stmts))
+                })
+            }
+            Size::Array(layout, element) => {
+                let width = match **element {
+                    Size::Fixed(bits) => Some(Some(bits)),
+                    Size::String => Some(None),
+                    _ => None,
+                };
+                if let Some(element_bits) = width {
+                    return container(
+                        ContainerOp::BitSize {
+                            depth: 0,
+                            element_bits,
+                        },
+                        layout.clone(),
+                        vec![value],
+                    );
+                }
+                let (width, signed, kind) = match layout.kind {
+                    ContainerKind::Associative { string: true, .. } => {
+                        (32, false, celox_design::ValueKind::StrRef)
+                    }
+                    ContainerKind::Associative { object: true, .. } => {
+                        (32, false, celox_design::ValueKind::ObjRef)
+                    }
+                    ContainerKind::Associative {
+                        key_width, signed, ..
+                    } => (key_width as usize, signed, celox_design::ValueKind::Bits),
+                    _ => (32, true, celox_design::ValueKind::Bits),
+                };
+                let (id, index) = self.m.temp("record_bits_index", width, signed, false);
+                self.m.variables.get_mut(&id).unwrap().value_kind = kind;
+                let (_, sum) = self.m.temp("record_bits_sum", 32, true, false);
+                stmts.push(local(&sum, Some(fixed(0))));
+                let (item, init, condition, step, _) = self.traversal(
+                    LocatorSource::Container(layout.clone()),
+                    &value,
+                    &index,
+                    false,
+                    stmts,
+                );
+                let mut body = Vec::new();
+                let bits = self.bit_size_value(element, item, &mut body);
+                body.push(assign(&sum, binary(ident(&sum), BinaryOp::Add, bits)));
+                stmts.push(Stmt::Loop {
+                    kind: LoopKind::For,
+                    init,
+                    condition: Some(condition),
+                    step,
+                    body,
+                });
+                ident(&sum)
+            }
+        }
+    }
+
     /// The queue that locator call `locator` returns, as a temporary. The
     /// arguments are the array, the `with` expression, and the element and
     /// index locals it reads.

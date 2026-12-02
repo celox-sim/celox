@@ -157,7 +157,8 @@ pub(super) fn reads_only(callee: &Callee) -> bool {
         Callee::String(_) | Callee::Lookup { .. } | Callee::Stream(_) => true,
         Callee::Object(op) => matches!(
             **op,
-            ObjectOp::Load(_)
+            ObjectOp::RecordArrayBits(_)
+                | ObjectOp::Load(_)
                 | ObjectOp::Unbox(_)
                 | ObjectOp::Container {
                     op: ContainerOp::Get | ContainerOp::Size | ContainerOp::Exists,
