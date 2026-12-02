@@ -2167,3 +2167,38 @@ module Top(output bit [5:0] checks);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq checks 63))
+
+; IEEE 1800-2023 23.6 and 27.4. Each elaborated loop body has an implicit
+; localparam for its genvar, including a body with no module items.
+(case reads_parameters_of_generated_blocks
+  (source "generated.sv" #"
+module Leaf #(parameter int Seed = 3)(output int local_value);
+  for (genvar i=0; i<2; i++) begin: row
+    localparam int Value=Seed + i*4;
+    if (i == 1) begin: nested
+      localparam int Delta=Value-1;
+    end
+  end
+  if (1) begin: sibling
+    localparam int Value=-1;
+    assign local_value = row[1].Value;
+  end
+  for (genvar j=2; j<4; ++j) begin: unused_scope
+  end
+  if (1) begin: \block.with.dot
+    localparam logic [7:0] Mask=8'hb5;
+  end
+endmodule
+module Top(output int first, second, iterator, empty_iterator, bit_digit, local_value);
+  Leaf #(.Seed(9)) a(local_value);
+  Leaf #(.Seed(20)) b();
+  assign first=a.row[0].Value;
+  assign second=b.row[1].nested.Delta;
+  assign iterator=a.row[1].i;
+  assign empty_iterator=b.unused_scope[2].j;
+  assign bit_digit=a.\block.with.dot .Mask[2];
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq first 9) (assert_eq second 23) (assert_eq iterator 1)
+  (assert_eq empty_iterator 2) (assert_eq bit_digit 1) (assert_eq local_value 13))

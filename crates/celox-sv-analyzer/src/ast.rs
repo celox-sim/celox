@@ -368,6 +368,7 @@ pub struct Module {
     /// The package parameters the module sees, by qualified name and by the
     /// names its imports bind.
     imported_parameters: Vec<Parameter>,
+    generated_parameters: crate::ir::GeneratedParameterLiterals,
     /// Elaborated interface scopes, including those without data members.
     interface_scope_names: Vec<String>,
     /// The interface instances and ports a virtual interface may denote.

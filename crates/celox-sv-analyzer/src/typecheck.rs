@@ -2035,7 +2035,7 @@ fn literal_as_i128(value: &str) -> Option<i128> {
 
 /// Static type of a syntax-validated literal, without expanding a sized value.
 /// Type queries need only the size/sign prefix, including for huge operands.
-pub(crate) fn integral_literal_type_metadata(value: &str) -> Option<(usize, bool)> {
+pub fn integral_literal_type_metadata(value: &str) -> Option<(usize, bool)> {
     if value.trim().starts_with('"') {
         return parse_string_literal(value.trim()).map(|literal| (literal.width, false));
     }

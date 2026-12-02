@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "GENVAR_IMPLICIT_LOCALPARAM_HIERARCHY": {
+      "title": "Hierarchical reads of the implicit local parameter of a generate loop are rejected",
+      "standard": "IEEE 1800-2023 27.4, 23.6"
+    },
     "sv_qualified_module_port_in_function": {
       "title": "A module-qualified input port reads X in a function whose formal hides the port name",
       "standard": "IEEE 1800-2023 23.6, 23.8, 13.4.1"
@@ -1241,6 +1245,14 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "hierarchy::reads_parameters_of_generated_blocks",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "GENVAR_IMPLICIT_LOCALPARAM_HIERARCHY",
+      "note": "Every elaborated loop block declares a localparam with the name and value of its genvar. xezim 0.11.3 reports that i is absent from a.row[1] and that the empty body unused_scope is absent from b. Icarus 13 executes both reads."
+    },
     {
       "suite": "sv",
       "name": "hierarchy::module_qualified_signals_with_shadowing",

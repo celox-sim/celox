@@ -382,7 +382,11 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             ),
             _ => (None, vec![id]),
         };
-        let mut name = scope_component(&name.unwrap_or_else(|| format!("genblk{ordinal}")));
+        let name = name.unwrap_or_else(|| format!("genblk{ordinal}"));
+        if self.keep_parameters && parent.path.is_empty() {
+            self.scopes.roots.insert(name.clone());
+        }
+        let mut name = scope_component(&name);
         if let Some((_, index)) = &index {
             name.push_str(&format!("[{index}]"));
         }
@@ -676,10 +680,10 @@ mod tests {
                 .unwrap();
         let all = items_with_literal_use(&tree, session, &env, &aliases, LiteralUse::Subroutines)
             .unwrap();
-        assert_eq!(seeded.len(), 1);
-        assert_eq!(all.len(), 2);
+        assert_eq!(seeded.items.len(), 1);
+        assert_eq!(all.items.len(), 2);
         assert!(
-            matches!(tree.declarations().body_item(seeded[0].id).kind, BodyItemKind::Subroutine(id) if tree.declarations().subroutine(id).name.spelling == "rootf")
+            matches!(tree.declarations().body_item(seeded.items[0].id).kind, BodyItemKind::Subroutine(id) if tree.declarations().subroutine(id).name.spelling == "rootf")
         );
     }
 }
