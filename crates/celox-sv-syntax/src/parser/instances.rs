@@ -166,7 +166,7 @@ impl Parser<'_> {
                     if self.eat(")") {
                         ConnectionValue::Empty
                     } else {
-                        let expression = self.expression(0)?;
+                        let expression = self.checker_actual()?;
                         self.expect(")")?;
                         ConnectionValue::Expression(expression)
                     }
@@ -178,7 +178,7 @@ impl Parser<'_> {
                 InstanceConnectionKind::Ordered(if matches!(self.peek(), "," | ")") {
                     None
                 } else {
-                    Some(self.expression(0)?)
+                    Some(self.checker_actual()?)
                 })
             };
             connections.push(InstanceConnection {
