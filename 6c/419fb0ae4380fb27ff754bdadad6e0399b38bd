@@ -1,0 +1,1 @@
+Address compound updates and file reads of selected chandle arrays. Cover related scalar contexts and typed array casts, and reconcile the guide with the merged named-block changes.
