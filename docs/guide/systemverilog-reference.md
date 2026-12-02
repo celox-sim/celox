@@ -267,6 +267,7 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
 
 ## Narrow limitations in otherwise supported features {#narrow-limitations}
 
+- **Enumeration ranges (6.19.2)** generate up to 65,536 members per range. Counts must be positive, and both endpoints of a range must be known, nonnegative integral numbers. Suffixes can exceed 64 bits. An explicit value initializes the first generated member. Subsequent values increase by one, even when the suffixes decrease.
 - **Design structure:**
   - Non-ANSI port expressions such as `module m({a, b}, c[3:0], .p(d))` ([#1953](https://github.com/celox-sim/celox/issues/1953)); plain non-ANSI ports (a header of port names with body declarations) are supported.
   - Non-constant ANSI `input` port defaults (23.2.2.4), defaults on non-`input` ports, and unpacked-structure port defaults; constant singular `input` port defaults are supported (constant unpacked-array `input` port defaults warn via `unpacked_port_default`, rejected in strict mode).
