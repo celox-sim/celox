@@ -30,8 +30,14 @@ pub(super) fn finish_value(
                 .ok_or_else(|| unsupported(format!("unary operator `{op}`")))?
         }
         Finish::Binary(op) => finish_binary(op, operands, dimensions)?,
-        Finish::Bits => {
+        Finish::Bits(argument) => {
             let operand = operands.pop().ok_or_else(disagreement)?;
+            if strings::string_value(&operand, dimensions)
+                || matches!(native.expression(argument).kind, ExprKind::Call { .. })
+                    && strings::native_string(tree, session, argument, native, dimensions)
+            {
+                return strings::bit_size(argument, operand, tree, session, dimensions);
+            }
             let ty = dimensions::bound_bits_type(tree, &operand, dimensions)
                 .ok_or_else(|| unsupported("operand of `$bits`"))?;
             Expr::Literal(ty.width.to_string())

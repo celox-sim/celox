@@ -106,9 +106,18 @@ impl Ff<'_, '_> {
                 };
                 self.heap_call(code, &[left, right])
             }
-            StringOp::Len => {
+            StringOp::Len | StringOp::BitSize => {
                 let string = self.handle(&args[0])?;
-                self.heap_call(ops::LEN, &[string])
+                let bytes = self.heap_call(ops::LEN, &[string]);
+                if op == StringOp::BitSize {
+                    let shift = self.constant64(3);
+                    let bits = self.b.alloc_bit(64, false);
+                    self.b
+                        .emit(SIRInstruction::Binary(bits, bytes, BinaryOp::Shl, shift));
+                    bits
+                } else {
+                    bytes
+                }
             }
             StringOp::Getc => {
                 let string = self.handle(&args[0])?;
