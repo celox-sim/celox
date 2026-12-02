@@ -616,6 +616,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::structure_array_dimensions at 1537:3: assert_eq fixed_rank: expected 0x2, got 0x1",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::structure_array_dimensions",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::structure_dimension_bounds at 1562:3: assert_eq scalar_unknown: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::structure_dimension_bounds",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

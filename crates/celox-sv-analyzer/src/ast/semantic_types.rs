@@ -950,6 +950,17 @@ impl TyTable {
         self.structs.get(&self.fixed_element(id))
     }
 
+    /// The number of array dimensions around an unpacked structure.
+    /// Its members and its flattened storage add no dimensions (20.7).
+    pub(super) fn unpacked_struct_dimensions(&self, mut id: TyId) -> Option<usize> {
+        let mut count = 0;
+        while let TyData::Array { element, .. } = self.data(id) {
+            count += 1;
+            id = *element;
+        }
+        self.is_unpacked_struct(id).then_some(count)
+    }
+
     /// Whether a value of type `id` may hold a handle of a class that
     /// `class` is true of: a handle, an array or container of them, or an
     /// unpacked structure with such a member (IEEE 1800-2023 8.4, 7.2, 7.4).
