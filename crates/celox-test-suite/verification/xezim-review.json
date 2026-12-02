@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_multidimensional_fixed_variable_copies": {
+      "title": "Copying fixed unpacked grids between variables and container elements loses their values",
+      "standard": "IEEE 1800-2023 7.6, 13.5.1"
+    },
     "sv_multidimensional_fixed_container_elements": {
       "title": "Nested fixed rows in a dynamic container lose their dimensions and contents",
       "standard": "IEEE 1800-2023 7.4.5, 7.6, 12.7.3, 20.7"
@@ -1293,6 +1297,14 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "containers::multidimensional_fixed_variable_copies",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_multidimensional_fixed_variable_copies",
+      "note": "The copy holds the 72-bit value a5cafe123456789abc and the adjacent elements 2 and 3. xezim 0.11.3 returns x, 0 and x, and the by-value subroutine check subsequently fails."
+    },
     {
       "suite": "sv",
       "name": "containers::multidimensional_fixed_container_elements",
