@@ -16,6 +16,7 @@ impl ScopeElaboration<'_> {
         only_classes: Option<&HashSet<String>>,
     ) -> Result<Vec<classes::constraints::InlineRequest>, AnalyzerError> {
         self.locals = Vec::new();
+        let mut switches = Vec::new();
         let mut local_counter = procedural::first_local(syntax_tree, session);
         // The declarations of the covergroups with `ref` formals (IEEE
         // 1800-2023 19.3).
@@ -94,6 +95,7 @@ impl ScopeElaboration<'_> {
                 &self.packed_dimensions,
                 &self.parameter_values,
                 &mut body_state,
+                &mut switches,
             )?
             .into_iter()
             .map(|process| {
@@ -263,6 +265,21 @@ impl ScopeElaboration<'_> {
                 &mut session.types,
             ));
         }
+        net_drives::lower(
+            &self.ports,
+            &self.instances,
+            &mut self.signals,
+            &mut self.comb_processes,
+        );
+        let switch_nets = pass_switches::lower(
+            switches,
+            syntax_tree,
+            &mut self.packed_dimensions,
+            &self.ports,
+            &self.instances,
+            &mut self.signals,
+            &mut self.comb_processes,
+        )?;
         net_delays::lower(
             syntax_tree,
             &session.types,
@@ -272,12 +289,6 @@ impl ScopeElaboration<'_> {
             &mut self.signals,
             &mut self.comb_processes,
         )?;
-        net_drives::lower(
-            &self.ports,
-            &self.instances,
-            &self.signals,
-            &mut self.comb_processes,
-        );
         continuous_delays::lower(
             syntax_tree,
             &session.types,
@@ -309,6 +320,14 @@ impl ScopeElaboration<'_> {
             &mut self.subroutines,
             &self.imported.external_forces.clone(),
         )?;
+        if let Some(name) = switch_nets
+            .iter()
+            .find(|name| forced.contains_key(name.as_str()))
+        {
+            return Err(unsupported(format!(
+                "force or release of bidirectional switch terminal `{name}`"
+            )));
+        }
         procedural_assigns::lower(
             &self.packed_dimensions,
             &mut session.types,

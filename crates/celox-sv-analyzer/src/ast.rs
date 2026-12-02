@@ -54,6 +54,7 @@ mod events;
 mod mailboxes;
 mod net_delays;
 mod net_drives;
+mod pass_switches;
 mod procedural_assigns;
 mod procedural_forces;
 mod processes;
