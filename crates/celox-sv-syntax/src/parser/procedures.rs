@@ -1089,7 +1089,13 @@ impl Parser<'_> {
     }
 
     pub(super) fn local_declaration(&mut self) -> Result<LocalDeclaration> {
-        if matches!(self.peek(), "let" | "nettype") {
+        if self.peek() == "let" {
+            let start = self.at;
+            let tokens = self.semicolon_range()?;
+            self.record_let(start)?;
+            return Ok(LocalDeclaration::Let(tokens));
+        }
+        if self.peek() == "nettype" {
             return Ok(LocalDeclaration::Unconverted(self.semicolon_range()?));
         }
         let constructed = self.constructed_declaration();

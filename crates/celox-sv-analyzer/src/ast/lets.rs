@@ -1,6 +1,6 @@
 //! `let` declarations (IEEE 1800-2023 11.12).
 //!
-//! Calls inside modules, interfaces, programs and their generate blocks are
+//! Calls inside modules, interfaces, programs, generate blocks and procedural scopes are
 //! expanded before elaboration. The nearest visible declaration supplies the
 //! body. Each typed formal casts its actual, and an omitted actual takes the
 //! formal's default (11.12, 13.5.4). Free names resolve in the declaring scope,
@@ -13,8 +13,8 @@
 
 use super::*;
 use celox_sv_syntax::{
-    BodyItemId, BodyItemKind, Declarations, Expr, ExprId, ExprKind, LetDeclaration, TokenRange,
-    TypeId, UnitKind,
+    BodyItemKind, Declarations, Expr, ExprId, ExprKind, LetDeclaration, LocalDeclaration,
+    StatementId, StatementKind, TokenRange, TypeId, UnitKind,
 };
 
 /// A call to expand: the `let` it calls and the actual of each formal,
@@ -46,7 +46,7 @@ pub(crate) fn expand(tree: &mut SyntaxTree) -> Converted<()> {
         .map(|index| &native.lets[index])
     {
         return Err(unsupported(format!(
-            "`let` `{}` declared outside a module, interface, program or generate block",
+            "`let` `{}` declared outside a module, interface, program, generate block or procedural scope",
             declaration.name.spelling
         )));
     }
@@ -72,8 +72,29 @@ fn contains(outer: TokenRange, inner: TokenRange) -> bool {
 #[derive(Clone, Copy)]
 struct ScopedLet {
     index: usize,
-    owner: Option<BodyItemId>,
     scope: TokenRange,
+}
+
+/// Collect let declarations with their enclosing sequential/parallel block or
+/// subroutine. Statements outside a nested block retain the enclosing scope.
+fn procedural_lets(
+    native: &Declarations,
+    roots: &[StatementId],
+    scope: TokenRange,
+    items: &mut HashMap<usize, TokenRange>,
+) {
+    let mut pending: Vec<_> = roots.iter().map(|id| (*id, scope)).collect();
+    while let Some((id, scope)) = pending.pop() {
+        let statement = native.statement(id);
+        if let StatementKind::Declaration(LocalDeclaration::Let(tokens)) = statement.kind {
+            items.insert(tokens.start, scope);
+        }
+        let scope = match statement.kind {
+            StatementKind::Block { .. } | StatementKind::Parallel { .. } => statement.tokens,
+            _ => scope,
+        };
+        pending.extend(statement.kind.children().map(|child| (child, scope)));
+    }
 }
 
 fn visible_let(
@@ -91,7 +112,8 @@ fn visible_let(
     else {
         return Ok(None);
     };
-    Ok((!dimensions::hides_scope_item(tree, at, name, binding.owner)?).then_some(*binding))
+    let inside = (binding.scope != tree.root_unit()?.tokens).then_some(binding.scope);
+    Ok((!dimensions::hides_scope_item(tree, at, name, inside)?).then_some(*binding))
 }
 
 /// The calls of the `let` declarations among the items of the element of
@@ -107,15 +129,17 @@ fn plan(
     // A generate region groups items in the surrounding scope. Each block
     // or conditional/loop branch owns the declarations of its own scope (27.3).
     let mut items = HashMap::default();
-    let mut pending: Vec<_> = unit.items.iter().map(|id| (*id, None)).collect();
+    let mut pending: Vec<_> = unit.items.iter().map(|id| (*id, unit.tokens)).collect();
     while let Some((id, owner)) = pending.pop() {
         let item = native.body_item(id);
         match &item.kind {
             BodyItemKind::Region(nested) => pending.extend(nested.iter().map(|id| (*id, owner))),
             BodyItemKind::Block { items, .. } => {
-                pending.extend(items.iter().map(|child| (*child, Some(id))));
+                pending.extend(items.iter().map(|child| (*child, item.tokens)));
             }
-            BodyItemKind::Loop { body, .. } => pending.push((*body, Some(*body))),
+            BodyItemKind::Loop { body, .. } => {
+                pending.push((*body, native.body_item(*body).tokens))
+            }
             BodyItemKind::Conditional {
                 then_body,
                 otherwise,
@@ -124,11 +148,20 @@ fn plan(
                 pending.extend(
                     std::iter::once(then_body)
                         .chain(otherwise)
-                        .map(|id| (*id, Some(*id))),
+                        .map(|id| (*id, native.body_item(*id).tokens)),
                 );
             }
-            BodyItemKind::Case { arms, .. } => {
-                pending.extend(arms.iter().map(|arm| (arm.body, Some(arm.body))))
+            BodyItemKind::Case { arms, .. } => pending.extend(
+                arms.iter()
+                    .map(|arm| (arm.body, native.body_item(arm.body).tokens)),
+            ),
+            BodyItemKind::Procedure(id) => {
+                let procedure = native.procedure(*id);
+                procedural_lets(native, &[procedure.body], item.tokens, &mut items);
+            }
+            BodyItemKind::Subroutine(id) => {
+                let subroutine = native.subroutine(*id);
+                procedural_lets(native, &subroutine.items, subroutine.tokens, &mut items);
             }
             BodyItemKind::Unconverted { category, .. } if category == "let" => {
                 items.insert(item.tokens.start, owner);
@@ -143,8 +176,7 @@ fn plan(
         .filter_map(|(index, declaration)| {
             items.get(&declaration.tokens.start).map(|owner| ScopedLet {
                 index,
-                owner: *owner,
-                scope: owner.map_or(unit.tokens, |id| native.body_item(id).tokens),
+                scope: *owner,
             })
         })
         .collect();
@@ -159,7 +191,7 @@ fn plan(
         let same_name = named.entry(declared.clone()).or_default();
         if same_name
             .iter()
-            .any(|previous| previous.owner == entry.owner)
+            .any(|previous| previous.scope == entry.scope)
         {
             return Err(AnalyzerError::Parse(format!(
                 "`let` `{declared}` is declared twice in the same scope of `{}`",
@@ -248,8 +280,9 @@ fn plan(
                 });
             }
         }
+        let inside = (binding.scope != unit.tokens).then_some(binding.scope);
         for hidden in &free[&index] {
-            if dimensions::hides_scope_item(tree, at, hidden, binding.owner)? {
+            if dimensions::hides_scope_item(tree, at, hidden, inside)? {
                 return Err(unsupported(format!(
                     "call of `let` `{called}`, whose body names `{hidden}`, which a scope around \
                      the call declares again"
