@@ -229,6 +229,15 @@ impl Parser<'_> {
             }
             let root = scopes.is_empty() && delimiters.is_empty();
             let start = pending.as_ref().map_or(self.at, |value| value.0);
+            if root
+                && self.peek() == "config"
+                && self.token().is_some_and(|t| self.reserved_identifier(t))
+            {
+                let configuration = self.configuration()?;
+                self.configurations.push(configuration);
+                pending = None;
+                continue;
+            }
             if root && self.peek() == "primitive" {
                 let primitive = self.primitive()?;
                 self.primitives.push(primitive);
@@ -606,6 +615,13 @@ impl Parser<'_> {
             if self.directive()? {
                 frames.push(frame);
                 continue;
+            }
+            if frame.parses_items()
+                && frame.delimiters.is_empty()
+                && self.peek() == "config"
+                && self.token().is_some_and(|t| self.reserved_identifier(t))
+            {
+                return Err(self.error("config declarations belong at compilation-unit scope"));
             }
             if frame.parses_items() && frame.delimiters.is_empty() && self.peek() == "checker" {
                 if frame.checkers.len() >= 1_000_000 {
