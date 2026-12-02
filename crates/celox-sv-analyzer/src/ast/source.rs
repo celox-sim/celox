@@ -54,6 +54,7 @@ impl Source {
                             module_name,
                             &parameter_overrides,
                             &InterfaceLookup {
+                                configured: None,
                                 local: &interfaces,
                                 extra: &ModuleInterfaces::default(),
                             },
@@ -151,7 +152,13 @@ impl Source {
             // A type argument of the module is a type of the analysis, whether
             // or not a source names it: interning it interns the types it is
             // made of, a chandle element of a container included.
-            session.scope = Some(module_scope(module_name, &bindings, &mut session.types));
+            session.scope = Some(module_scope(
+                packages
+                    .configured_module_name(module_name)
+                    .unwrap_or(module_name),
+                &bindings,
+                &mut session.types,
+            ));
             let source = Self::from_indexed_syntax_module_in(
                 syntax_tree,
                 path,
@@ -197,10 +204,17 @@ impl Source {
         let context = AnalysisContext::unspecialized(syntax_tree);
         let syntax_tree = &context;
         let timed = AnalysisContext {
-            timescale: timescales::for_tree(packages.timescales.clone(), syntax_tree)?,
+            timescale: timescales::for_module(
+                packages.timescales.clone(),
+                syntax_tree,
+                packages
+                    .configured_module_name(module_name)
+                    .map(|_| module_name),
+            )?,
             ..syntax_tree.clone()
         };
         let interfaces = InterfaceLookup {
+            configured: Some((&packages.interface_plan, module_name)),
             local: &index.interfaces,
             extra: extra_interfaces,
         };
@@ -360,19 +374,21 @@ impl Source {
                         modules.push(module);
                         continue;
                     }
-                    modules.push(
-                        Module::from_scope_with_parameter_overrides(
-                            syntax_tree,
-                            session,
-                            module_name,
-                            bindings.values,
-                            &interfaces,
-                            Arc::new(imported),
-                        )
-                        .map_err(|error| error.with_warnings(session.diagnostics.clone()))?,
-                    );
+                    let mut module = Module::from_scope_with_parameter_overrides(
+                        syntax_tree,
+                        session,
+                        original_name,
+                        bindings.values,
+                        &interfaces,
+                        Arc::new(imported),
+                    )
+                    .map_err(|error| error.with_warnings(session.diagnostics.clone()))?;
+                    module.name = module_name.to_string();
+                    modules.push(module);
                 }
-                celox_sv_syntax::PortStyle::NonAnsi if syntax_tree.root_name()? == module_name => {
+                celox_sv_syntax::PortStyle::NonAnsi
+                    if syntax_tree.root_name()? == original_name =>
+                {
                     return Err(AnalyzerError::Unsupported(
                         "non-ANSI port expressions".to_string(),
                     ));

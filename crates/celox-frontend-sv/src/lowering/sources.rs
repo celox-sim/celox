@@ -6,7 +6,7 @@ pub(super) fn analyze_sources(
     sources: &[(&str, &Path)],
     roots: &[&str],
     analysis_options: sv::AnalysisOptions,
-) -> Result<HashMap<String, AnalyzedSvModule>, sv::AnalyzerError> {
+) -> Result<(HashMap<String, AnalyzedSvModule>, HashMap<String, String>), sv::AnalyzerError> {
     analyze_sources_with_requests(
         sources,
         &ExternalHierarchy::default(),
@@ -15,7 +15,6 @@ pub(super) fn analyze_sources(
         Some(roots),
         analysis_options,
     )
-    .map(|(modules, _)| modules)
 }
 
 pub(super) fn analyze_sources_with_requests(
@@ -119,8 +118,16 @@ pub(super) fn analyze_sources_with_requests(
         .collect::<Result<_, sv::AnalyzerError>>()?;
     step("parse");
     let parsed: Vec<&sv::ParsedSource> = sources.iter().map(|(source, ..)| &**source).collect();
-    let (elaboration, interface_member_paths) =
+    let (mut elaboration, mut interface_member_paths) =
         sv::ParsedSource::plan_interfaces_with_member_paths(&parsed, &bindings)?;
+    if let Some(plan) = &analysis_options.configuration {
+        plan.specialize_instances(
+            &parsed,
+            &mut elaboration,
+            &mut interface_member_paths,
+            generated_root,
+        )?;
+    }
     step("plan_interfaces");
     let root_names = elaboration.root_names.clone();
     let mut modules = HashMap::default();
@@ -148,6 +155,13 @@ pub(super) fn analyze_sources_with_requests(
             },
         );
     }
+    for (alias, module) in &elaboration.modules {
+        if alias != &module.original
+            && let Some(interface) = interfaces.get(&module.original).cloned()
+        {
+            interfaces.entry(alias.clone()).or_insert(interface);
+        }
+    }
     let interfaces = std::sync::Arc::new(interfaces);
     // The interfaces that virtual interface types name, before their
     // instances are known (see `virtual_interfaces`).
@@ -169,36 +183,34 @@ pub(super) fn analyze_sources_with_requests(
         analysis_options
     };
     step("virtual_interface_declarations");
-    let mut packages = match roots {
-        Some(roots) => {
-            let roots = roots
-                .iter()
-                .map(|root| {
-                    root_names
-                        .get(*root)
-                        .map(|name| {
-                            elaboration
-                                .modules
-                                .get(name)
-                                .map_or(name.as_str(), |plan| plan.original.as_str())
-                        })
-                        .or_else(|| {
-                            requests
-                                .iter()
-                                .find(|request| request.alias == *root)
-                                .map(|request| request.module.as_str())
-                        })
-                        .unwrap_or(root)
-                })
-                .collect::<Vec<_>>();
-            sv::ParsedSource::analyze_packages_with_options(
-                &parsed,
-                Some(&roots),
-                analysis_options,
-            )?
-        }
-        None => sv::ParsedSource::analyze_packages_with_options(&parsed, None, analysis_options)?,
-    };
+    let package_roots = roots.map(|roots| {
+        roots
+            .iter()
+            .map(|root| {
+                root_names
+                    .get(*root)
+                    .map(|name| {
+                        elaboration
+                            .modules
+                            .get(name)
+                            .map_or(name.as_str(), |plan| plan.original.as_str())
+                    })
+                    .or_else(|| {
+                        requests
+                            .iter()
+                            .find(|request| request.alias == *root)
+                            .map(|request| request.module.as_str())
+                    })
+                    .unwrap_or(root)
+            })
+            .collect::<Vec<_>>()
+    });
+    let packages = sv::ParsedSource::analyze_packages_with_plan(
+        &parsed,
+        package_roots.as_deref(),
+        analysis_options,
+        Some(&elaboration),
+    )?;
     step("analyze_packages");
     for (package, why) in packages.analyzed_again() {
         tracing::debug!("[sv-frontend] package {package} analyzed again instead of linked: {why}");
@@ -206,7 +218,6 @@ pub(super) fn analyze_sources_with_requests(
     if let Some(error) = packages.compilation_unit_illegality() {
         return Err(error.clone());
     }
-    packages.set_interface_plan(elaboration.clone());
     let packages = std::sync::Arc::new(packages);
     let mut net_declared_modules = HashSet::default();
     for (source, code, path) in &sources {
