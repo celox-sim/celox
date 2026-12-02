@@ -980,7 +980,7 @@ fn assignment_value(
                 assignment(id, tree, session, dims, target)?
             }
             Some(id) => {
-                check_compatible(id, native, tree, session, dims, target)?;
+                check_compatible(id, native, tree, session, dims, target, true)?;
                 expression_binding::value(id, native, tree, session, dims)?
             }
             None => Expr::Literal("0".into()),
@@ -1073,7 +1073,7 @@ fn assignment_value(
                             "associative array in an unpacked array concatenation",
                         ));
                     }
-                    check_compatible(id, native, tree, session, dims, target)?;
+                    check_compatible(id, native, tree, session, dims, target, true)?;
                     parts.push(Some(item.layout.clone()));
                     values.push(expression_binding::value(id, native, tree, session, dims)?);
                 }
@@ -1097,7 +1097,7 @@ fn assignment_value(
         }
         return Ok(call(ContainerOp::Literal, target.layout.clone(), values));
     }
-    check_compatible(root, native, tree, session, dims, target)?;
+    check_compatible(root, native, tree, session, dims, target, true)?;
     Ok(convert(
         expression_binding::value(root, native, tree, session, dims)?,
         target,
@@ -1391,7 +1391,7 @@ pub(super) fn check_written_actual(
     if formal.fixed.is_some() {
         check_fixed_compatible(id, tree, session, dims, formal, "fixed-size array argument")?;
     } else {
-        check_compatible(id, native, tree, session, dims, formal)?;
+        check_compatible(id, native, tree, session, dims, formal, false)?;
     }
     let actual = native_type(id, native, tree, session, dims)?
         .ok_or_else(|| unsupported("output or inout container argument that is not a variable"))?;
@@ -1455,6 +1455,7 @@ fn check_compatible(
     session: &mut Session,
     dims: &PackedDimensions,
     target: &ContainerType,
+    allow_fixed_source: bool,
 ) -> Converted<()> {
     // The type system decides, from the value's own type whatever the kind
     // of expression it is: a container is assigned a dynamic array, queue or
@@ -1464,17 +1465,21 @@ fn check_compatible(
     let incompatible = || unsupported("container assignment requires a compatible container");
     let source =
         expression_types::type_of(tree, session, id, native, dims).map_err(|_| incompatible())?;
-    // A fixed-size array is not a heap container to convert from.
-    if !matches!(
-        session.types.data(source),
+    // Copying elements can also read a fixed array held in a container.
+    // Copy-back and comparisons have their own fixed-size checks.
+    match session.types.data(source) {
         semantic_types::TyData::Array {
-            kind: semantic_types::ArrayKind::Dynamic
-                | semantic_types::ArrayKind::Queue { .. }
-                | semantic_types::ArrayKind::Associative { .. },
+            kind: semantic_types::ArrayKind::Fixed(_),
             ..
+        } => {
+            if !allow_fixed_source
+                || !native_type(id, native, tree, session, dims)?.is_some_and(|s| s.fixed.is_some())
+            {
+                return Err(incompatible());
+            }
         }
-    ) {
-        return Err(incompatible());
+        semantic_types::TyData::Array { .. } => {}
+        _ => return Err(incompatible()),
     }
     let target = semantic_types::of_type(
         &mut session.types,
@@ -1909,7 +1914,7 @@ pub(super) fn value(
                     }
                 }
             } else {
-                check_compatible(*right, native, tree, session, dims, &target)?;
+                check_compatible(*right, native, tree, session, dims, &target, false)?;
                 native_type(*right, native, tree, session, dims)?.expect("checked compatibility")
             };
             if std::mem::discriminant(&source.layout.kind)

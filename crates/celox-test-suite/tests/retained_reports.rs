@@ -707,6 +707,15 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq static_output: expected 0x2c, got 0x4",
                         ),
+                        ("icarus", "unpacked_structs::fixed_string_records_to_dynamic_arrays") => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        (
+                            "verilator",
+                            "unpacked_structs::fixed_string_records_to_dynamic_arrays",
+                        ) => ("compile_error", "compile", "error: cannot convert"),
                         ("icarus", "unpacked_structs::record_array_bit_stream_size") => (
                             "compile_error",
                             "compile",
