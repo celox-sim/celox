@@ -27,6 +27,10 @@
       "title": "Formatting into an unpacked byte array does not store the characters in declared order",
       "standard": "IEEE 1800-2023 21.3.3, 5.9"
     },
+    "sv_string_inside_lexicographic_ranges": {
+      "title": "Membership ranges on string variables disagree with the inclusive lexicographic comparisons",
+      "standard": "IEEE 1800-2023 6.16, 11.4.13, 12.5.4"
+    },
     "sv_inside_unbounded_localparam": {
       "title": "An open inside range in a child module's local parameter disagrees with the same expression at run time",
       "standard": "IEEE 1800-2023 6.20.2, 11.4.13"
@@ -1468,6 +1472,22 @@
       "classification": "xezim_bug",
       "bug": "sv_format_to_unpacked_byte_array",
       "note": "The first two elements of a four-byte array must hold A and 1 after $sformat formats \"%s%0d\" with those values. xezim 0.11.3 reads zero from all four elements."
+    },
+    {
+      "suite": "sv",
+      "name": "string::string_inside_ranges",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_string_inside_lexicographic_ranges",
+      "note": "With bounds \"alpha\" and \"beta\", xezim 0.11.3 evaluates both inclusive relational comparisons against \"alphabet\" as true but returns false for the same inside range. The shared test returns 0x142 instead of 0x1ff."
+    },
+    {
+      "suite": "sv",
+      "name": "string::string_inside_ranges_combinational",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_string_inside_lexicographic_ranges",
+      "note": "The initial string \"azure\" lies between \"amber\" and \"blue\". xezim 0.11.3 drives the combinational inside expression low at time zero."
     },
     {
       "suite": "sv",

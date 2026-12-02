@@ -1197,6 +1197,20 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq empty_ok: expected 0x1, got 0x0",
                         ),
+                        (
+                            "icarus",
+                            "string::string_inside_ranges"
+                            | "string::string_inside_ranges_combinational",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "\"inside\" expressions not supported yet",
+                        ),
+                        ("verilator", "string::string_inside_ranges") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: Unbounded ('$') outside of queue or string operations",
+                        ),
                         ("icarus", "string::foreach_iterates_the_characters") => {
                             ("compile_error", "compile", "syntax error")
                         }

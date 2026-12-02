@@ -784,6 +784,12 @@ impl Ff<'_, '_> {
                 then_expr: then_expr.clone(),
                 else_expr: else_expr.clone(),
             },
+            Expr::Inside { expr, items } if items.iter().any(|item| {
+                matches!(item, sv::ir::InsideItem::Range { low, high } if self.m.expr_is_string(low) || self.m.expr_is_string(high))
+            }) => {
+                let selector = self.heap_operand(expr, Some((32, false)), Some(celox_design::ValueKind::StrRef))?;
+                self.hoist(&inside_as_comparisons(&selector, items, true))?
+            }
             Expr::Inside { expr, items } => Expr::Inside {
                 expr: Box::new(self.hoist(expr)?),
                 items: items
