@@ -1192,7 +1192,8 @@ which designs need the timed `Simulation` API and what the host can observe.
   may name any index; an address or word that is no member of an
   enumerated index or element type is an error. An index that selects the
   array, as in `banks[i++]`, must have no effect. Dynamic arrays and queues
-  are not loaded.
+  of packed integral words up to 64 bits are loaded within their current size.
+  Fixed-size array properties of classes use their declared indices.
 
 ## Mixing Veryl and SystemVerilog {#mixed-language}
 

@@ -89,8 +89,8 @@ impl From<Option<RegisterId>> for MemoryInput<'_> {
 /// Run `load` when the code executes, reading words from `source`,
 /// from address `range.0` toward
 /// `range.1` when given as signed 64-bit registers; `range.2` holds the
-/// flags of `MEMORY_FILE_RANGE` (an address with an unknown bit, or beyond a
-/// signed 64-bit integer), either of which loads nothing. `cx` is the lowering
+/// address error flags in bits 0 and 1 and the current length of a sequence
+/// destination in the remaining bits (see `MEMORY_FILE_RANGE`). `cx` is the lowering
 /// that `builder` gives the builder of, and `store(cx, position, word)`
 /// stores each word the file gives at its position in the storage order of
 /// the array; a word keeps its unknown bits when `four_state` is set and has

@@ -943,7 +943,7 @@ impl BodyBuilder<'_, '_, '_> {
                         return Ok(SystemTaskArg::Str(raw.to_owned()));
                     }
                 }
-                // An associative array is loaded by the stores of its
+                // A heap-backed array is loaded by the stores of its
                 // elements (21.4.1).
                 if task.memory_destination() == Some(index)
                     && let Some(store) =
@@ -972,7 +972,7 @@ impl BodyBuilder<'_, '_, '_> {
                     });
                     if effects::has_updates(declarations, &[id]) || effectful {
                         return Err(unsupported(format!(
-                            "`{task}` into an associative array selected with an effect"
+                            "`{task}` into an array selected with an effect"
                         )));
                     }
                     return Ok(SystemTaskArg::Expr(store));
