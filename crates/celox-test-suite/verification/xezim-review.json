@@ -1359,6 +1359,13 @@
     },
     {
       "suite": "sv",
+      "name": "file_core::string_memory_loads_follow_address_order",
+      "status": "mismatch",
+      "classification": "optional_annex_d_task",
+      "note": "xezim 0.11.3 reports that it ignores both $sreadmemh and $sreadmemb. The five prefilled hexadecimal words remain ee and the three binary words remain unknown. Annex D.1 makes availability of these tasks optional."
+    },
+    {
+      "suite": "sv",
       "name": "hierarchy::module_qualified_signals_with_shadowing",
       "status": "mismatch",
       "classification": "xezim_bug",

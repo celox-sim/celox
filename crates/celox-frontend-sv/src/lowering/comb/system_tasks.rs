@@ -25,13 +25,15 @@ impl Comb<'_, '_> {
         frames: &[Frame],
         format: sv::ir::MemoryFormat,
         args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
+        inline: Option<&StringMemoryLoad>,
         site: Option<&sv::ir::SourceSpan>,
     ) -> Result<(), sv::AnalyzerError> {
         let name = sv::ir::SystemTask::Readmem(format);
         // Folding needs the file name when the instance starts.
-        if !self.initial || !constant_file_name(args.first()) {
+        if !self.initial || inline.is_none() && !constant_file_name(args.first()) {
             return Err(unsupported(format!("`{name}` in symbolic logic")));
         }
+        let args = inline.map_or(args, |source| &source.args);
         let mut addresses = [None, None];
         for (slot, arg) in addresses.iter_mut().zip(args.iter().skip(2)) {
             let sv::ir::SystemTaskArg::Expr(expr) = arg else {
@@ -56,7 +58,38 @@ impl Comb<'_, '_> {
         if self.path_condition()?.is_some() {
             return Err(unsupported(format!("`{name}` under a run-time condition")));
         }
-        self.initial_readmem(store, format, args, addresses, site)
+        let (id, load) = self
+            .m
+            .readmem_load(format, args, addresses[0], addresses[1], site)?;
+        if let Some(inline) = inline {
+            let task = sv::ir::SystemTask::Sreadmem(format);
+            let words = celox_frontend_core::memory_file::load_memory_text(
+                &load,
+                task.name(),
+                &inline.text,
+            );
+            // A load that emits a diagnostic must run at its procedural site.
+            if words.warning.is_some() || words.error.is_some() {
+                return Err(unsupported(format!("`{task}` with a runtime diagnostic")));
+            }
+            for run in &words.runs {
+                let run = if self.m.four_state && self.m.var(id).is_4state {
+                    std::borrow::Cow::Borrowed(run)
+                } else {
+                    run.two_state()
+                };
+                let node = self.alloc(SLTNode::Constant(
+                    BigUint::from_bytes_le(&run.value_bytes),
+                    BigUint::from_bytes_le(&run.mask_bytes),
+                    run.bit_width,
+                    false,
+                ))?;
+                let access = BitAccess::new(run.bit_offset, run.bit_offset + run.bit_width - 1);
+                self.write(store, id, access, (node, Sources::default()))?;
+            }
+            return Ok(());
+        }
+        self.initial_readmem(store, id, load)
     }
 
     /// `$readmemh`/`$readmemb` in an `initial` block folded into initial
@@ -69,14 +102,9 @@ impl Comb<'_, '_> {
     fn initial_readmem(
         &mut self,
         store: &mut Store,
-        format: sv::ir::MemoryFormat,
-        args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
-        addresses: [Option<i128>; 2],
-        site: Option<&sv::ir::SourceSpan>,
+        id: SourceVarId,
+        load: celox_design::MemoryFileLoad,
     ) -> Result<(), sv::AnalyzerError> {
-        let (id, load) = self
-            .m
-            .readmem_load(format, args, addresses[0], addresses[1], site)?;
         let width = self.m.var(id).width;
         // A range outside the array loads nothing; the load reports it.
         let (left, right, start, finish) = range_addresses(&load);

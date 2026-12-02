@@ -254,8 +254,8 @@ const _: () = assert!(
 /// has bit 0 when either has an unknown bit and bit 1 when either is beyond
 /// a signed 64-bit integer (IEEE 1800-2023 21.4).
 pub const MEMORY_FILE_RANGE: u64 = 160;
-/// `load(descriptor, file)`: read memory file string `file` as string
-/// `descriptor` describes, through the reader of the heap (see
+/// `load(descriptor, source)`: load the file named by `source` (parameter 0)
+/// or the literal memory data in `source` (parameter 1), through the reader (see
 /// [`crate::memory_files`]), and return the number of words it gives.
 pub const MEMORY_FILE_LOAD: u64 = 161;
 /// `position(k)`: the position of word `k` of the last load in the storage

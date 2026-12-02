@@ -464,24 +464,8 @@ pub fn load_memory_file(
     mut read: impl FnMut(&Path) -> std::io::Result<String>,
 ) -> MemoryLoad {
     let task = load.task();
-    let width = load.element_width;
-    // The addresses the range of the call names must be the array's.
-    if let MemoryFileAddressing::Range {
-        left,
-        right,
-        start,
-        finish,
-    } = load.addressing
-    {
-        let (low, high) = (left.min(right), left.max(right));
-        if start < low || start > high || finish < low || finish > high {
-            return MemoryLoad {
-                error: Some(format!(
-                    "{task}: address range [{start}:{finish}] is outside the destination range [{low}:{high}]"
-                )),
-                ..MemoryLoad::default()
-            };
-        }
+    if let Some(error) = invalid_memory_range(load, task) {
+        return error;
     }
     // The first candidate that exists; a failure names the first one.
     let candidates = memory_file_candidates(load);
@@ -512,6 +496,46 @@ pub fn load_memory_file(
             ..MemoryLoad::default()
         };
     };
+    parse_memory_content(load, task, &path.display().to_string(), &content)
+}
+
+/// Load literal memory words into the specified address range (Annex D.14).
+pub fn load_memory_text(load: &MemoryFileLoad, task: &str, text: &str) -> MemoryLoad {
+    if let Some(error) = invalid_memory_range(load, task) {
+        return error;
+    }
+    parse_memory_content(load, task, "string literal data", text)
+}
+
+fn invalid_memory_range(load: &MemoryFileLoad, task: &str) -> Option<MemoryLoad> {
+    // The addresses the range of the call names must be the array's.
+    if let MemoryFileAddressing::Range {
+        left,
+        right,
+        start,
+        finish,
+    } = load.addressing
+    {
+        let (low, high) = (left.min(right), left.max(right));
+        if start < low || start > high || finish < low || finish > high {
+            return Some(MemoryLoad {
+                error: Some(format!(
+                    "{task}: address range [{start}:{finish}] is outside the destination range [{low}:{high}]"
+                )),
+                ..MemoryLoad::default()
+            });
+        }
+    }
+    None
+}
+
+fn parse_memory_content(
+    load: &MemoryFileLoad,
+    task: &str,
+    source: &str,
+    content: &str,
+) -> MemoryLoad {
+    let width = load.element_width;
     let (runs, warning, error) = match load.addressing {
         MemoryFileAddressing::Range {
             left,
@@ -520,7 +544,7 @@ pub fn load_memory_file(
             ..
         } => {
             let (writes, warning, error) =
-                scan_memory_range(&content, load.radix, width, start, finish);
+                scan_memory_range(content, load.radix, width, start, finish);
             // Offsets count from the lowest address read; the destination
             // places a word by its distance from the left bound.
             let low = start.min(finish);
@@ -534,7 +558,7 @@ pub fn load_memory_file(
             (runs, warning, error)
         }
         MemoryFileAddressing::Offset { start, depth } => {
-            let (writes, error) = scan_memory_write_runs(&content, load.radix, width, start, depth);
+            let (writes, error) = scan_memory_write_runs(content, load.radix, width, start, depth);
             (writes.runs, None, error)
         }
         MemoryFileAddressing::Associative {
@@ -544,7 +568,7 @@ pub fn load_memory_file(
             finish,
         } => {
             let (mut words, warning, mut error) = scan_memory_words(
-                &content,
+                content,
                 load.radix,
                 width,
                 address_bits,
@@ -587,10 +611,8 @@ pub fn load_memory_file(
                 words.truncate(position);
             }
             return MemoryLoad {
-                warning: warning
-                    .map(|detail| format!("{task} reading {}: {detail}", path.display())),
-                error: error
-                    .map(|error| format!("{task} reading {}: {}", path.display(), error.message)),
+                warning: warning.map(|detail| format!("{task} reading {source}: {detail}")),
+                error: error.map(|error| format!("{task} reading {source}: {}", error.message)),
                 keyed: words,
                 ..MemoryLoad::default()
             };
@@ -599,8 +621,8 @@ pub fn load_memory_file(
     MemoryLoad {
         keyed: Vec::new(),
         runs,
-        warning: warning.map(|detail| format!("{task} reading {}: {detail}", path.display())),
-        error: error.map(|error| format!("{task} reading {}: {}", path.display(), error.message)),
+        warning: warning.map(|detail| format!("{task} reading {source}: {detail}")),
+        error: error.map(|error| format!("{task} reading {source}: {}", error.message)),
     }
 }
 

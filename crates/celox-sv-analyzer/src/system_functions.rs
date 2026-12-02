@@ -682,6 +682,8 @@ pub enum SystemTask {
     Write(Radix),
     /// `$readmemb` and `$readmemh` (21.4).
     Readmem(MemoryFormat),
+    /// Load memory words from string literals (Annex D.14).
+    Sreadmem(MemoryFormat),
     /// Value change dump controls (21.7.1).
     Vcd(VcdTask),
     /// File output tasks (21.3).
@@ -763,7 +765,16 @@ impl SystemTask {
     /// Whether the task writes argument `position`, as `$readmemh` loads
     /// its memory argument (IEEE 1800-2023 21.4).
     pub fn writes_argument(self, position: usize) -> bool {
-        matches!(self, Self::Readmem(_)) && position == 1
+        self.memory_destination() == Some(position)
+    }
+
+    /// Position of the memory written by a memory load, in source order.
+    pub fn memory_destination(self) -> Option<usize> {
+        match self {
+            Self::Readmem(_) => Some(1),
+            Self::Sreadmem(_) => Some(0),
+            _ => None,
+        }
     }
 
     /// Tasks executed synchronously by the timed simulation host.
@@ -840,6 +851,8 @@ impl SystemTask {
             Self::Fwrite(Hexadecimal) => "$fwriteh",
             Self::Writemem(MemoryFormat::Binary) => "$writememb",
             Self::Writemem(MemoryFormat::Hexadecimal) => "$writememh",
+            Self::Sreadmem(MemoryFormat::Binary) => "$sreadmemb",
+            Self::Sreadmem(MemoryFormat::Hexadecimal) => "$sreadmemh",
             Self::Readmem(MemoryFormat::Binary) => "$readmemb",
             Self::Readmem(MemoryFormat::Hexadecimal) => "$readmemh",
             Self::Vcd(VcdTask::File) => "$dumpfile",
@@ -2861,8 +2874,18 @@ pub const SYSTEM_TFS: &[SystemTf] = &[
     unsupported("$scope", Task),
     unsupported("$showscopes", Task),
     unsupported("$showvars", Task),
-    unsupported("$sreadmemb", Task),
-    unsupported("$sreadmemh", Task),
+    task(
+        SystemTask::Sreadmem(MemoryFormat::Binary),
+        ProceduralAndInitial,
+        4,
+        None,
+    ),
+    task(
+        SystemTask::Sreadmem(MemoryFormat::Hexadecimal),
+        ProceduralAndInitial,
+        4,
+        None,
+    ),
     // Veryl's immediate assertions, emitted into SystemVerilog as calls of
     // these names: `$assert(condition, message...)` ends the simulation when
     // the condition fails and `$assert_continue` reports and continues.
@@ -2976,7 +2999,7 @@ pub fn check_call(
     // Functions require values, except the optional addressing operands of
     // `$fread` (21.3.4.4) and the number of ticks of `$past` (16.9.3). Tasks
     // such as `$display(a,,b)` may omit operands.
-    if tf.kind != Task
+    if (tf.kind != Task || matches!(checked, SystemCall::Task(SystemTask::Sreadmem(_))))
         && let Some(position) = args.iter().enumerate().position(|(position, arg)| {
             *arg == Arg::Omitted
                 && !(checked == SystemCall::Function(SystemFunction::Fread) && position >= 2)
