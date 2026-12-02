@@ -591,6 +591,16 @@ fn bind_in_context(
                         Err(AnalyzerError::Unsupported(_)) => return Ok(None),
                         Err(error) => return Err(error),
                     };
+                    if matches!(&value, Expr::Call { callee: Callee::Object(op), .. }
+                        if matches!(**op, system_functions::ObjectOp::Container { op: system_functions::ContainerOp::BitSize { .. }, .. }))
+                    {
+                        return Err(AnalyzerError::InvalidSystemTfCall {
+                            name: "$bits".into(),
+                            detail:
+                                "a dynamically sized value has no elaboration-time bit-stream size"
+                                    .into(),
+                        });
+                    }
                     // A `$typename` string is the constant of its bytes, as a
                     // string literal is (5.9).
                     let value = match value {

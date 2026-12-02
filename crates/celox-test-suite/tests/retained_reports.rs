@@ -672,6 +672,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "class::members_of_call_results") => {
                             ("compile_error", "compile", "source_0.sv:17: syntax error")
                         }
+                        ("icarus", "containers::runtime_bit_stream_size") => {
+                            ("compile_error", "compile", "Malformed statement")
+                        }
+                        ("verilator", "containers::runtime_bit_stream_size") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: $bits for dynamic array",
+                        ),
                         ("icarus", "containers::compound_element_assignments") => (
                             "compile_error",
                             "compile",

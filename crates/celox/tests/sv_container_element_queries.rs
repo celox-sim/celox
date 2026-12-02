@@ -130,31 +130,75 @@ fn queries_reject_an_ill_typed_container_base() {
     assert_eq!(display(source, false), ["32 32"]);
 }
 
-/// An element that is itself a container is a whole container: its size
-/// depends on its elements, so a query of it is rejected like a query of
-/// the outer container.
+/// Only a fixed-size expression can supply an elaboration-time size.
 #[test]
-fn bits_of_a_nested_container_element_is_no_constant() {
-    let source =
-        "module Top; int nested [$][$]; initial $display(\"%0d\", $bits(nested[0])); endmodule";
-    Simulation::from_sv_sources(vec![(source, Path::new("queries.sv"))], "Top")
-        .build()
-        .expect_err("the query is rejected");
+fn dynamically_sized_operands_are_not_constant() {
+    for operand in ["nested[0]", "nested"] {
+        let source = format!(
+            "module Top; int nested [$][$]; localparam int N = $bits({operand}); initial $display(\"%0d\", N); endmodule"
+        );
+        Simulation::from_sv_sources(vec![(source.as_str(), Path::new("queries.sv"))], "Top")
+            .build()
+            .expect_err("a dynamically sized operand is not constant");
+    }
 }
 
-/// The size of a whole container depends on its elements; that is not a
-/// constant, and is not supported as a value either.
 #[test]
-fn bits_of_a_whole_container_is_no_constant() {
-    let error = Simulation::from_sv_sources(
-        vec![(
-            "module Top; int queue [$]; initial $display(\"%0d\", $bits(queue)); endmodule",
-            Path::new("queries.sv"),
-        )],
-        "Top",
-    )
-    .build()
-    .expect_err("the query is rejected")
-    .to_string();
-    assert!(error.contains("$bits"), "{error}");
+fn runtime_bits_can_select_the_last_row_of_a_nested_queue() {
+    let source = r#"module Top;
+        int rows[$][$], row[$];
+        initial begin
+            row.push_back(4); rows.push_back(row);
+            row.push_back(5); rows.push_back(row);
+            $display("%0d %0d", $bits(rows[$]), $bits(rows[rows.size()-1]));
+            rows.delete();
+            $display("%0d %0d", $bits(rows[$]), $bits(rows[rows.size()-1]));
+        end endmodule"#;
+    assert_eq!(display(source, false), ["64 64", "0 0"]);
+}
+
+#[test]
+fn runtime_bits_rejects_dynamic_types_and_function_results() {
+    for operand in [
+        "row_t",
+        "make_row()",
+        "make_row",
+        "rows.pop_front()",
+        "rows.pop_back",
+        "rows, 1",
+    ] {
+        let source = format!(
+            "module Top; typedef int row_t[$]; row_t rows[$]; function row_t make_row(); return rows[0]; endfunction initial $display(\"%0d\", $bits({operand})); endmodule"
+        );
+        let result =
+            Simulation::from_sv_sources(vec![(source.as_str(), Path::new("queries.sv"))], "Top")
+                .build();
+        assert!(result.is_err(), "accepted {operand}");
+    }
+}
+
+#[test]
+fn bits_observes_container_changes_in_continuous_and_procedural_queries() {
+    let source = r#"
+      `timescale 1ns/1ns
+      module Top;
+        typedef byte row_t[3];
+        typedef struct { bit [2:0] a; byte b; } pair_t;
+        row_t a[], b[];
+        pair_t pairs[];
+        bit select_a;
+        wire [31:0] current_bits = $bits(a);
+        initial begin
+          a = new[2];
+          pairs = new[3];
+          #1;
+          $display("%0d %0d %0d", current_bits, $bits(select_a ? a : b), $bits(pairs));
+          select_a = 1;
+          a = new[1];
+          #1;
+          $display("%0d %0d", current_bits, $bits(select_a ? a : b));
+        end
+      endmodule
+    "#;
+    assert_eq!(display(source, false), ["48 0 33", "24 24"]);
 }

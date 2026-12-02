@@ -2200,7 +2200,7 @@ pub(super) fn value(
     }
 }
 
-fn query(
+pub(super) fn query(
     id: ExprId,
     native: &celox_sv_syntax::Declarations,
     tree: &AnalysisContext<'_>,
@@ -2283,14 +2283,58 @@ fn query(
             .to_string(),
         )));
     }
+    if name.spelling == "$bits" {
+        if arguments.len() != 1 {
+            return Err(unsupported("$bits requires one argument"));
+        }
+        if matches!(
+            native
+                .expression(expression_binding::ungroup(base, native))
+                .kind,
+            ExprKind::Call { .. }
+        ) {
+            return Err(unsupported(
+                "$bits of a function returning a dynamically sized type",
+            ));
+        }
+        let value = expression_binding::value(base, native, tree, session, dims)?;
+        if !expression_binding::rereadable(&value) {
+            return Err(unsupported(
+                "$bits of a dynamically sized expression with side effects",
+            ));
+        }
+        let invalid =
+            || unsupported("$bits of a container whose element bit-stream size is unavailable");
+        let mut element = target.element_id(&session.types).ok_or_else(invalid)?;
+        let mut depth = 0;
+        let element_bits = loop {
+            if let Some(Some(bits)) = session.types.bit_stream(element) {
+                // The result is a 32-bit integer, including on overflow.
+                break Some(bits as u32);
+            }
+            match session.types.data(element) {
+                semantic_types::TyData::String => break None,
+                semantic_types::TyData::Array { element: inner, .. } => {
+                    depth += 1;
+                    element = *inner;
+                }
+                _ => return Err(invalid()),
+            }
+        };
+        return Ok(Some(call(
+            ContainerOp::BitSize {
+                depth,
+                element_bits,
+            },
+            target.layout.clone(),
+            vec![value],
+        )));
+    }
     if matches!(
         target.layout.kind,
         ContainerKind::Associative { string: true, .. }
     ) {
         return Err(unsupported("array query on a string associative dimension"));
-    }
-    if name.spelling == "$bits" {
-        return Err(unsupported("$bits of a dynamic container"));
     }
     if arguments.len() > 2 {
         return Err(unsupported("dynamic array query arguments"));

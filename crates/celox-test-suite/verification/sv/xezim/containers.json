@@ -343,6 +343,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::runtime_bit_stream_size at 2750:3: assert_eq assoc_bits: expected 0x40, got 0x20",
+      "expectation": "Simulation",
+      "name": "containers::runtime_bit_stream_size",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

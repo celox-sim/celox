@@ -205,6 +205,7 @@ impl Ff<'_, '_> {
                 | Concat
                 | Slice
                 | Bound { .. }
+                | BitSize { .. }
                 | Equal
                 | CaseEqual
         ) && let sv::ir::Expr::Call {
@@ -327,6 +328,15 @@ impl Ff<'_, '_> {
                 let second = self.handle(&args[1])?;
                 let merged = self.heap_call(code(heap::MERGE), &[first, second]);
                 self.fill_fixed_elements(&layout, merged)
+            }
+            BitSize {
+                depth,
+                element_bits,
+            } => {
+                let source = self.handle(&args[0])?;
+                let depth = self.constant64(u64::from(depth));
+                let width = self.constant64(element_bits.map_or(heap::STRING_BITS, u64::from));
+                self.heap_call(code(heap::BIT_SIZE), &[source, depth, width])
             }
             Bound { depth } => {
                 let source = self.handle(&args[0])?;
@@ -1154,6 +1164,7 @@ fn operand(op: ContainerOp, index: usize, count: usize) -> Operand {
         | Convert
         | Concat
         | Bound { .. }
+        | BitSize { .. }
         | Equal
         | CaseEqual
         | Fixed { .. } => Operand::Container,

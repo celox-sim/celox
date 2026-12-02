@@ -27,6 +27,7 @@ pub fn is_container_value_op(code: u64) -> bool {
             | BOUND
             | MERGE
             | SIZED
+            | BIT_SIZE
             | FILLED
             | FILL_NULL
     )
@@ -115,6 +116,10 @@ pub const FILL_NULL: u64 = 109;
 /// elements is assigned: a run-time error ([`Fault::ArraySize`]) unless `a`
 /// has `b` elements (IEEE 1800-2023 7.6). An empty container may be null.
 pub const SIZED: u64 = 140;
+/// Bit-stream size of container a. Descend b levels, then count c bits per
+/// element, or the current bits in each string for [`STRING_BITS`].
+pub const BIT_SIZE: u64 = 177;
+pub const STRING_BITS: u64 = u64::MAX;
 
 /// The [`EQUAL`] argument of containers whose elements, or those of their
 /// inner containers `depth` levels down, are records of one 4-state field
@@ -898,6 +903,28 @@ impl Heap {
         self.publish_container(result, true)
     }
 
+    fn container_bits(&self, handle: Handle, depth: u64, width: u64) -> u32 {
+        let Some(container) = self.containers.get(&handle) else {
+            return 0;
+        };
+        if depth == 0 && width != STRING_BITS {
+            return (container.len() as u32).wrapping_mul(width as u32);
+        }
+        let add = |sum: u32, element: &Element| {
+            let handle = element.value as Handle;
+            let bits = if depth == 0 {
+                (self.string(handle).len() as u32).wrapping_mul(8)
+            } else {
+                self.container_bits(handle, depth - 1, width)
+            };
+            sum.wrapping_add(bits)
+        };
+        match &container.contents {
+            Contents::Sequence(values) => values.iter().fold(0, add),
+            Contents::Associative(values) => values.values().fold(0, add),
+        }
+    }
+
     /// Execute a container helper. Indices have already undergone language
     /// conversion; invalid four-state indices use an out-of-range sentinel.
     pub(crate) fn container_call(
@@ -908,6 +935,9 @@ impl Heap {
         b: u64,
         c: u64,
     ) -> u64 {
+        if op == BIT_SIZE {
+            return self.container_bits(a as Handle, b, c).into();
+        }
         if op == BOUND {
             return self.bound(a as Handle, b, Layout(parameter)) as u64;
         }

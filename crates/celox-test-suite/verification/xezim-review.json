@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_associative_bit_stream_size": {
+      "title": "$bits of a string-indexed associative array reports the wrong width",
+      "standard": "IEEE 1800-2023 6.24.3, 20.6.2"
+    },
     "sv_stochastic_queue_four_state_entries": {
       "title": "Stochastic queue job and information values lose X and Z bits during insertion",
       "standard": "IEEE 1800-2023 6.11.1, 20.15.2, 20.15.3"
@@ -1277,6 +1281,14 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "containers::runtime_bit_stream_size",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_associative_bit_stream_size",
+      "note": "The array holds two explicitly assigned int values. Its bit-stream size is 64 bits regardless of its string keys or default value. xezim 0.11.3 reports 32."
+    },
     {
       "suite": "sv",
       "name": "stochastic_queues::four_state_entries",

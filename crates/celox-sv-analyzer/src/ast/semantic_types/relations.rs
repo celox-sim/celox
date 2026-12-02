@@ -429,7 +429,7 @@ impl TyTable {
     /// if `id` is not one, `Some(None)` if its size is known only at run time.
     /// A class is treated as no bit-stream type: the types of its properties
     /// are not in the table.
-    fn bit_stream(&self, id: TyId) -> Option<Option<u128>> {
+    pub(in crate::ast) fn bit_stream(&self, id: TyId) -> Option<Option<u128>> {
         match self.data(id) {
             TyData::Packed(packed) => Some(Some(packed.bits())),
             // A string is a dynamic array of bytes here (6.24.3).

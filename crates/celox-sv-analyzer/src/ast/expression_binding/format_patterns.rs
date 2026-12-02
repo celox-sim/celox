@@ -832,27 +832,6 @@ fn handle_value(
     }
 }
 
-/// Whether evaluating bound `value` again has no effects: its calls only
-/// read strings, properties or container elements, or have no effects.
-fn rereadable(value: &Expr) -> bool {
-    let mut effects = false;
-    lifetimes::visit_calls(value, &mut |callee, _| {
-        effects |= match callee {
-            Callee::String(_) | Callee::Checked { .. } => false,
-            Callee::Object(op) => !matches!(
-                **op,
-                ObjectOp::Load(_)
-                    | ObjectOp::Container {
-                        op: ContainerOp::Get,
-                        ..
-                    }
-            ),
-            callee => callee.is_effectful(),
-        }
-    });
-    !effects
-}
-
 /// Whether function `name` returns a value of an enumerated type whose
 /// members are resolved, as its semantic type in `table` tells.
 fn returns_enum(

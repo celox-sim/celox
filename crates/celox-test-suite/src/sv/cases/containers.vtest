@@ -2705,3 +2705,47 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1))
+
+(case runtime_bit_stream_size
+  (source "runtime_bit_stream_size.sv" #"
+module Top(output int empty_bits, resized_bits, queue_bits, assoc_bits,
+           output int ragged_bits, row_bits, string_bits, after_delete);
+  logic [66:0] words[];
+  logic [2:0] q[$];
+  int by_name[string];
+  byte rows[][], row[];
+  string names[$];
+  int i;
+  initial begin
+    empty_bits = $bits(words) + $bits(q) + $bits(rows) + $bits(names);
+    words = new[3];
+    resized_bits = $bits(words);
+    q.push_back(3'bx);
+    q.push_back(3'bz);
+    queue_bits = $bits(q);
+    by_name = '{default:7};
+    by_name["one"] = 1;
+    by_name["two"] = 2;
+    assoc_bits = $bits(by_name);
+    rows = new[3];
+    row = new[2];
+    rows[0] = row;
+    row = new[5];
+    rows[2] = row;
+    i = 2;
+    ragged_bits = $bits(rows);
+    row_bits = $bits(rows[i]);
+    names.push_back("abc");
+    names.push_back("");
+    names.push_back("de");
+    string_bits = $bits(names);
+    by_name.delete("one");
+    words = new[1];
+    after_delete = $bits(by_name) + $bits(words);
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq empty_bits 0) (assert_eq resized_bits 201) (assert_eq queue_bits 6)
+  (assert_eq assoc_bits 64) (assert_eq ragged_bits 56) (assert_eq row_bits 40)
+  (assert_eq string_bits 40) (assert_eq after_delete 99))
