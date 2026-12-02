@@ -1,0 +1,1 @@
+Rebase after #5145 merged the shared external comparison expectations. Preserve the formatted NUL byte case on the new baseline.
