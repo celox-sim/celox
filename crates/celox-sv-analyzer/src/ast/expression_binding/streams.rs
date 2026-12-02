@@ -855,6 +855,54 @@ fn pack_fixed(mut value: Expr, width: usize, target: StreamArg) -> Converted<Exp
     Ok(value)
 }
 
+/// An unpacked byte format is read in declared element order (21.3.3).
+/// Use the already-bound operand so its subscripts and calls run once.
+pub(super) fn byte_array_format(
+    id: ExprId,
+    value: &Expr,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    native: &Declarations,
+    dims: &PackedDimensions,
+) -> Converted<Option<Expr>> {
+    let Ok(ty) = expression_types::type_of(tree, session, id, native, dims) else {
+        return Ok(None);
+    };
+    let semantic_types::TyData::Array { kind, element } = session.types.data(ty) else {
+        return Ok(None);
+    };
+    let invalid_format = || unsupported("format argument is not a one-dimensional byte sequence");
+    if matches!(kind, semantic_types::ArrayKind::Associative { .. })
+        || !matches!(session.types.data(*element), semantic_types::TyData::Packed(packed) if packed.keyword == Some("byte") && packed.bits() == 8)
+    {
+        return Err(invalid_format());
+    }
+    let fixed = match kind {
+        semantic_types::ArrayKind::Fixed(range) => Some(range.size()),
+        _ => None,
+    };
+    let items = if let Some(container) = containers::native_type(id, native, tree, session, dims)? {
+        container_items(value.clone(), &container, &session.types)?
+    } else {
+        let width = fixed
+            .and_then(|size| usize::try_from(size).ok())
+            .and_then(|count| count.checked_mul(8))
+            .ok_or_else(invalid_format)?;
+        vec![Item::Fixed(
+            value.clone(),
+            StreamArg {
+                width,
+                bits: None,
+                element: Some(8),
+            },
+        )]
+    };
+    Ok(Some(convert(
+        heap_stream(items, None, false, None),
+        Receiver::String,
+    )))
+}
+
 /// Store a formatted string in a fresh byte sequence, in character order
 /// (21.3.3). The destination layout sets the capacity of a bounded queue.
 pub(in crate::ast) fn formatted_byte_sequence(value: Expr, target: &ContainerType) -> Expr {

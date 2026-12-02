@@ -874,3 +874,46 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq property_bytes 0xff52)
   (assert_eq fixed_bytes 0x9b4243))
+
+(case byte_arrays_as_runtime_format_strings
+  (source "formats.sv" #"
+module Top(output bit fixed_ok, dynamic_ok, output int picks);
+    typedef byte unsigned octet;
+    byte fmt[-2:0];
+    octet fmts[2][7:5];
+    byte q[$], a[];
+    string answer;
+    function automatic int pick(); return ++picks; endfunction
+    initial begin
+        fmt[-2] = "%"; fmt[-1] = "0"; fmt[0] = "d";
+        fmts[1][7] = "<"; fmts[1][6] = "%"; fmts[1][5] = "h";
+        fixed_ok = $sformatf(fmt, 42) == "42";
+        $sformat(answer, fmts[pick()], 4'hc);
+        fixed_ok &= answer == "<c";
+        q.push_back("%"); q.push_back("0"); q.push_back("d");
+        a = new[3]; a[0] = "["; a[1] = "%"; a[2] = "h";
+        $sformat(answer, q, 71);
+        dynamic_ok = answer == "71" && $sformatf(a, 4'ha) == "[a";
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq fixed_ok 1)
+  (assert_eq dynamic_ok 1)
+  (assert_eq picks 1))
+
+(case byte_array_class_property_as_runtime_format
+  (source "property.sv" #"
+module Top(output bit property_ok);
+    class Box;
+        byte fmt[5:3];
+    endclass
+    Box box_h;
+    initial begin
+        box_h = new;
+        box_h.fmt[5]="%"; box_h.fmt[4]="0"; box_h.fmt[3]="d";
+        property_ok = $sformatf(box_h.fmt, 19) == "19";
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq property_ok 1))

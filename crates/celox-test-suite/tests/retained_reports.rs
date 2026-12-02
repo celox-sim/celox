@@ -694,6 +694,44 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq property_bytes: expected 0xff52, got 0x0",
                         ),
+                        ("icarus", "string_format::byte_arrays_as_runtime_format_strings") => (
+                            "compile_error",
+                            "compile",
+                            "Array fmts[pick()] needs 2 indices",
+                        ),
+                        (
+                            "icarus",
+                            "string_format::byte_array_class_property_as_runtime_format",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "expecting 1 to index the property fmt",
+                        ),
+                        ("verilator", "string_format::byte_arrays_as_runtime_format_strings") => (
+                            "compile_error",
+                            "compile",
+                            "cannot convert ‘VlUnpacked<unsigned char, 3>’",
+                        ),
+                        (
+                            "verilator",
+                            "string_format::byte_array_class_property_as_runtime_format",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "cannot convert ‘VlUnpacked<unsigned char, 3>’",
+                        ),
+                        ("xezim", "string_format::byte_arrays_as_runtime_format_strings") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq fixed_ok: expected 0x1, got 0x0",
+                        ),
+                        ("xezim", "string_format::byte_array_class_property_as_runtime_format") => {
+                            (
+                                "mismatch",
+                                "execute",
+                                "assert_eq property_ok: expected 0x1, got 0x0",
+                            )
+                        }
                         ("icarus", "string_format::format_to_fixed_byte_arrays") => (
                             "compile_error",
                             "compile",
