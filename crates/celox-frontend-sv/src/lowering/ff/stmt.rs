@@ -255,7 +255,7 @@ impl Ff<'_, '_> {
                 self.activation.forked = true;
                 let (entries, continuation) = self
                     .with_kernel(|kernel| {
-                        if *unseeded {
+                        if *unseeded && *join != celox_design::ForkJoin::Arm {
                             kernel.fork_unseeded(branches.len())
                         } else {
                             kernel.fork(branches.len(), *join)
@@ -497,6 +497,16 @@ impl Ff<'_, '_> {
                     self.store_place(expr)?;
                 } else {
                     self.eval(expr, None)?;
+                }
+                if let sv::ir::Expr::Call {
+                    callee: sv::ir::Callee::Object(op),
+                    args,
+                    ..
+                } = expr
+                    && let Some(counter) = property_store_counter(op, args)
+                    && self.m.armed_inputs.contains(&counter)
+                {
+                    self.observe_assignment(&[sv::ir::LValue::Ident(counter)])?;
                 }
                 Ok(true)
             }

@@ -695,6 +695,10 @@ mod tests {
              initial begin automatic Keeper k = new(q); end
              class KeeperChild extends Keeper; function new(input chandle a[$]); super.new(a); endfunction endclass
              bit clk;
+             event e;
+             int value;
+             initial @(e iff a or posedge clk iff b) value = 1;
+             initial value <= @(e iff b or posedge clk iff a) 2;
              initial @(posedge clk iff a) b = null;
              initial @(posedge clk iff !a && b != null) b = null;
              initial begin q.push_back(a); q.push_back(or_null()); a = q[0]; end

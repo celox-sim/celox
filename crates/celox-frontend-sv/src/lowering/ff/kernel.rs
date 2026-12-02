@@ -172,9 +172,8 @@ impl Ff<'_, '_> {
             }
             false
         }
-        // Only kernels containing the new activation-local compound waits
-        // need per-assignment observation. Plain fork kernels keep their
-        // existing suspension count and execution cost.
+        // An independent control can re-arm between two consecutive writes
+        // by the issuer, even when its sole term is a plain signal.
         fn has_activation_event(
             m: &ProcModule<'_>,
             body: &[sv::ir::Stmt],
@@ -184,6 +183,10 @@ impl Ff<'_, '_> {
             let mut calls = Vec::new();
             for stmt in body {
                 stmt.walk(&mut |stmt| match stmt {
+                    sv::ir::Stmt::Fork {
+                        join: celox_design::ForkJoin::Arm,
+                        ..
+                    } => found = true,
                     sv::ir::Stmt::WaitEvent(items) => {
                         found |= items.iter().any(|item| {
                             item.iff.is_some() || !matches!(&item.expr, sv::ir::Expr::Ident(_))
@@ -282,7 +285,13 @@ impl Ff<'_, '_> {
         std::mem::swap(&mut self.b, kernel.builder());
         self.kernel = Some(kernel);
         self.exec_block(body)?;
-        if !self.observation.observe_blocking_assignments && !self.sites.event_probes.is_empty() {
+        if !self.observation.observe_blocking_assignments
+            && self
+                .sites
+                .event_probes
+                .iter()
+                .any(|probe| !probe.inputs.is_empty())
+        {
             return Err(unsupported(
                 "activation-local event expression without assignment observation boundaries",
             ));

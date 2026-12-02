@@ -50,11 +50,7 @@ impl Ff<'_, '_> {
                 lhs,
                 rhs,
                 nonblocking: true,
-            } => (
-                std::slice::from_ref(lhs),
-                rhs,
-                matches!(lhs, sv::ir::LValue::Ident(_)),
-            ),
+            } => (std::slice::from_ref(lhs), rhs, true),
             sv::ir::Stmt::AssignConcat {
                 parts,
                 rhs,
@@ -70,13 +66,24 @@ impl Ff<'_, '_> {
         }
         let total: usize = targets.iter().map(|target| target.width).sum();
         let four_state = targets.iter().any(|target| self.m.var(target.id).is_4state);
+        // A single scalar target converts the RHS to its type before the
+        // scheduler captures its payload (IEEE 1800-2023 10.4.2).
         let (value_id, value_name) = self.m.temp("nba", total, false, four_state);
-        // A whole structure takes the bits of its concatenated leaves, even
-        // when it contains a single real member. Only scalar assignment
-        // converts the right-hand side to the target's precision.
-        if scalar {
-            let precision = self.m.var(targets[0].id).float;
-            self.m.variables.get_mut(&value_id).unwrap().float = precision;
+        if scalar && let ([part], [target]) = (parts, targets.as_slice()) {
+            let variable = self.m.var(target.id);
+            let precision = floating::target_precision(variable, part, total);
+            let string = variable.value_kind == celox_design::ValueKind::StrRef
+                && variable.array_dims.is_empty()
+                && matches!(part, sv::ir::LValue::Ident(_));
+            let temp = self
+                .m
+                .variables
+                .get_mut(&value_id)
+                .expect("a new temporary");
+            temp.float = precision;
+            if string {
+                temp.value_kind = celox_design::ValueKind::StrRef;
+            }
         }
         self.assign(&sv::ir::LValue::Ident(value_name.clone()), rhs)?;
         // The parts, most significant first, take consecutive bits of the

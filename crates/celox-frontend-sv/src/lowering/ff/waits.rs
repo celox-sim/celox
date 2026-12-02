@@ -180,11 +180,21 @@ impl Ff<'_, '_> {
         terms: Vec<(SourceVarId, CounterKind)>,
         gates: Vec<Option<WaitGate<SourceVarId>>>,
     ) -> u32 {
+        self.wait_event_site(terms, gates, Vec::new())
+    }
+
+    pub(super) fn wait_event_site(
+        &mut self,
+        terms: Vec<(SourceVarId, CounterKind)>,
+        gates: Vec<Option<WaitGate<SourceVarId>>>,
+        named: Vec<usize>,
+    ) -> u32 {
         // A unit's site is one of the module's function sites, which the
         // kernels that call it list after their own.
         if self.kernel.is_none() {
             let index = self.m.function_sites.wait.len() as u32;
             self.m.function_sites.wait.push(WaitSite {
+                named,
                 process: 0,
                 terms,
                 gates,
@@ -193,6 +203,7 @@ impl Ff<'_, '_> {
         }
         let index = self.sites.wait.len() as u32;
         self.sites.wait.push(WaitSite {
+            named,
             process: self.sites.process,
             terms,
             gates,
@@ -213,18 +224,17 @@ pub(in crate::lowering) fn level_reads(
     expr: &sv::ir::Expr,
 ) -> HashSet<String> {
     let mut names = HashSet::default();
-    expr_idents(expr, &mut names);
-    subroutine_reads(pm, expr, &mut names);
+    collect_level_reads(expr, &mut names, |name| pm.subroutine(name));
     names
 }
 
-/// The module variables the subroutines `expr` calls read, directly or
-/// through further calls, besides their own formals and locals.
-pub(super) fn subroutine_reads(
-    pm: &ProcModule<'_>,
+/// Include direct reads and those reached through callees and their defaults.
+pub(in crate::lowering) fn collect_level_reads<'a>(
     expr: &sv::ir::Expr,
     names: &mut HashSet<String>,
+    subroutine: impl Fn(&str) -> Option<&'a sv::ir::Subroutine>,
 ) {
+    expr_idents(expr, names);
     let mut pending = Vec::new();
     collect_call_names(expr, &mut pending);
     let mut visited = HashSet::default();
@@ -232,7 +242,7 @@ pub(super) fn subroutine_reads(
         if !visited.insert(name.clone()) {
             continue;
         }
-        let Some(subroutine) = pm.subroutine(&name) else {
+        let Some(subroutine) = subroutine(&name) else {
             continue;
         };
         for param in &subroutine.params {

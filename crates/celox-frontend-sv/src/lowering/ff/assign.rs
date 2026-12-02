@@ -196,7 +196,9 @@ impl Ff<'_, '_> {
         let mut arena = SLTNodeArena::new();
         let from = floating::precision(rhs, self.m.variables, self.m.name_to_id);
         let target_var = self.m.id(lhs.name()).map(|id| self.m.var(id));
-        let to = target_var.filter(|_| convert).and_then(|v| v.float);
+        let to = target_var
+            .filter(|_| convert)
+            .and_then(|v| floating::target_precision(v, &lhs, width));
         let target_signed = target_var.is_some_and(|v| v.signed);
         let node = self.expr_slt(
             rhs,
@@ -955,9 +957,12 @@ impl Ff<'_, '_> {
         &mut self,
         targets: &[sv::ir::LValue],
     ) -> Result<(), sv::AnalyzerError> {
-        if !self.activation.forked
-            || !self.observation.observe_blocking_assignments
-            || self.kernel.is_none()
+        let local = self.activation.forked && self.observation.observe_blocking_assignments;
+        if !self.can_request()
+            || (!local
+                && !targets
+                    .iter()
+                    .any(|target| self.m.armed_inputs.contains(target.name())))
         {
             return Ok(());
         }
@@ -970,6 +975,11 @@ impl Ff<'_, '_> {
             self.observation
                 .unobserved_function_writes
                 .extend(targets.iter().filter_map(|target| self.m.id(target.name())));
+        } else if self.can_suspend_unit() {
+            let request = self.b.alloc_bit(PROCESS_DELAY_WIDTH, false);
+            self.b
+                .emit(SIRInstruction::Imm(request, SIRValue::new(0u64)));
+            self.suspend_unit_with(celox_design::ProcessStatus::Yield, request)?;
         } else {
             self.with_kernel(ProcessKernelBuilder::yield_now)
                 .map_err(kernel_error)?;

@@ -40,6 +40,10 @@ pub(super) const GROUPS: &[Group] = &[
         text: include_str!("fork_deferred.vtest"),
     },
     Group {
+        file: "src/sv/cases/event_nba.vtest",
+        text: include_str!("event_nba.vtest"),
+    },
+    Group {
         file: "src/sv/cases/event_triggers.vtest",
         text: include_str!("event_triggers.vtest"),
     },

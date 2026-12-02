@@ -597,7 +597,11 @@ impl Ff<'_, '_> {
 
     /// The value of `field` of the object in 64-bit `object`: a register of
     /// the field's width, 4-state for a 4-state field in 4-state simulation.
-    fn load_field(&mut self, object: RegisterId, field: sv::ir::ObjectField) -> RegisterId {
+    pub(super) fn load_field(
+        &mut self,
+        object: RegisterId,
+        field: sv::ir::ObjectField,
+    ) -> RegisterId {
         let opcode = if field.nullable {
             ops::OBJECT_LOAD_NULLABLE
         } else {
