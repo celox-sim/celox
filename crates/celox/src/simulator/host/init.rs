@@ -207,7 +207,7 @@ impl<B: SimBackend> Simulator<B> {
             let target = site.results[1].id;
             match self
                 .plusargs
-                .value(query, target.width)
+                .numeric_value(query, target.width, site.results[1].float_precision)
                 .map_err(|message| {
                     celox_runtime::Halt::Error(crate::RuntimeErrorCode::Runtime {
                         message,

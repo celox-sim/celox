@@ -491,6 +491,22 @@ fn real_field(
     }
 }
 
+/// Convert an entire real field for a plusarg (21.6), rejecting a valid
+/// numeric prefix followed by an illegal character.
+pub(crate) fn whole_real_field(bytes: &[u8], precision: FloatPrecision) -> Option<BigUint> {
+    if bytes.is_empty() {
+        return Some(BigUint::default());
+    }
+    let mut input = SliceInput::new(bytes);
+    let field = real_field(&mut input, None, precision, false).ok()?;
+    match field {
+        Field::Matched(ScannedValue::Bits(value)) if input.position() == bytes.len() => {
+            Some(value.value)
+        }
+        _ => None,
+    }
+}
+
 /// Scan integral fields. Real fields require [`scan_typed`] with real destinations.
 pub fn scan(
     input: &mut impl Input,
