@@ -1,6 +1,50 @@
 use super::*;
 
 sv_backends! {
+    fn readmem_matches_wide_and_four_state_enum_members(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("wide.hex");
+            std::fs::write(&file, "100000000000000000000000000000001 2 100000000000000000000000000000000").unwrap();
+            let source = format!(r#"package p;
+                typedef enum bit [255:0] {{ ZERO=0, HI=256'h100000000000000000000000000000000, NEXT }} wide_t;
+                typedef enum logic [79:0] {{ CLEAR=0, CROSS=80'h000x_z000_0000_0000_0000 }} cross_t;
+                typedef enum logic [3:0] {{ ONE=1, X=4'b10x1, Z=4'b10z1 }} masked_t;
+            endpackage
+            module Top(output bit ok);
+                timeunit 1ps; timeprecision 1ps;
+                import p::*;
+                wide_t wide_words[3];
+                cross_t mixed[2];
+                masked_t codes[4], by_key[int], queue[$];
+                initial $readmemh("{file}", wide_words);
+                initial begin
+                    #1;
+                    foreach(codes[i]) codes[i]=ONE;
+                    $sreadmemb(codes,3,0,"10z1 10x1 01x1 10z1");
+                    queue.push_back(ONE); queue.push_back(ONE);
+                    $sreadmemb(queue,0,1,"10x1 1111");
+                    $sreadmemb(by_key,3,4,"10z1 01z1");
+                    mixed[1]=CLEAR;
+                    $sreadmemh(mixed,0,1,"000xz000000000000000 000zx000000000000000");
+                    ok = mixed[0]===CROSS && mixed[1]===CLEAR && queue[0]===X && queue[1]===ONE && by_key[3]===Z && !by_key.exists(4) &&
+                         wide_words[0]===NEXT && wide_words[1]===ZERO && wide_words[2]===ZERO &&
+                         codes[3]===Z && codes[2]===X && codes[1]===ONE && codes[0]===ONE;
+                end
+            endmodule"#, file=file.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source, Path::new("wide_enum.sv"))], "Top").four_state(true);
+        sim.run_until(2).unwrap();
+        let events = sim.drain_runtime_events();
+        let errors: Vec<_> = events.iter().filter_map(|event| match event {
+            celox::RuntimeEvent::Report(report) if report.severity == celox::Severity::Error => Some(String::from_utf8_lossy(&report.message)),
+            _ => None,
+        }).collect();
+        assert_eq!(errors.len(), 5, "{events:?}");
+        assert!(errors.iter().all(|msg| msg.contains("not a member of the enum element type")), "{errors:?}");
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+    }
+
     fn readmem_checks_fixed_enum_words_and_retains_earlier_writes(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();
@@ -546,4 +590,38 @@ fn readmem_rejects_const_sequence_storage() {
                 .expect_err("immutable destination");
         assert!(error.to_string().contains(diagnostic), "{error}");
     }
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn readmem_enum_members_survive_native_image_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("later.hex");
+    let source = format!(
+        r#"module Top(output bit ok);
+        typedef enum logic [79:0] {{ A=0, B=80'h000x_z000_0000_0000_0000 }} T;
+        T mem[2];
+        initial $readmemh("{}", mem);
+        assign ok = mem[0] === B && mem[1] === 80'hxxxxxxxxxxxxxxxxxxxx;
+    endmodule"#,
+        file.display()
+    );
+    let image =
+        celox::Simulation::from_sv_sources(vec![(&source, Path::new("enum_image.sv"))], "Top")
+            .four_state(true)
+            .compile_native()
+            .unwrap()
+            .into_program_image();
+    let bytes = image.to_container_bytes().unwrap();
+    let restored = celox::NativeProgramImage::from_container_bytes(&bytes).unwrap();
+    std::fs::write(file, "000xz000000000000000 7").unwrap();
+    let mut sim = celox::Simulation::from_sv_sources(Vec::new(), "Top")
+        .four_state(true)
+        .build_native_from_image(restored)
+        .unwrap();
+    sim.run_until(0).unwrap();
+    assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+    assert!(sim.drain_runtime_events().iter().any(|event| {
+        matches!(event, celox::RuntimeEvent::Report(r) if r.severity == celox::Severity::Error && String::from_utf8_lossy(&r.message).contains("not a member"))
+    }));
 }

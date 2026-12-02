@@ -424,6 +424,27 @@ pub enum InitialStateData {
     MemoryFile(MemoryFileLoad),
 }
 
+/// A four-state member of an enumerated memory element type.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EnumWord {
+    pub value: BigUint,
+    pub mask: BigUint,
+}
+
+/// The fixed-width chunks of one four-state enum word, least significant
+/// first. Each chunk holds 64 value bits and their 64 mask bits.
+pub fn enum_word_chunks<'a>(
+    value: &'a BigUint,
+    mask: &'a BigUint,
+    width: usize,
+) -> impl Iterator<Item = u128> + 'a {
+    let mut values = value.iter_u64_digits();
+    let mut masks = mask.iter_u64_digits();
+    (0..width.div_ceil(64)).map(move |_| {
+        u128::from(values.next().unwrap_or(0)) | (u128::from(masks.next().unwrap_or(0)) << 64)
+    })
+}
+
 /// A load of a memory file into an unpacked array by `$readmemh` or
 /// `$readmemb` (IEEE 1800-2023 21.4), whose file is read when the load runs.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -453,6 +474,8 @@ pub struct MemoryFileLoad {
     pub index_members: Option<Vec<u128>>,
     /// For a memory whose element is of an enumerated type, the
     /// bit patterns of its members: the only words the file may give.
+    /// For a word of at most 64 bits or an `EnumRange`, each member occupies `element_width.div_ceil(64)`
+    /// consecutive chunks as returned by [`enum_word_chunks`].
     #[serde(default)]
     pub word_members: Option<Vec<u128>>,
 }
@@ -464,6 +487,12 @@ impl MemoryFileLoad {
         let width = self.element_width;
         let (first, last) = match self.addressing {
             MemoryFileAddressing::Range {
+                left,
+                start,
+                finish,
+                ..
+            }
+            | MemoryFileAddressing::EnumRange {
                 left,
                 start,
                 finish,
@@ -554,6 +583,13 @@ pub enum MemoryFileAddressing {
         descending: bool,
         start: Option<i128>,
         finish: Option<i128>,
+    },
+    /// A fixed range whose enum elements have wide or four-state members.
+    EnumRange {
+        left: i128,
+        right: i128,
+        start: i128,
+        finish: i128,
     },
 }
 

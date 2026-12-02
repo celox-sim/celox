@@ -2055,6 +2055,7 @@ pub(super) fn enum_members_of(
         session,
         &PackedDimensions::new(HashMap::default(), &*eval_env, resolved_type_aliases),
         &member_base,
+        false,
     )?;
     let member_type = expr_type_from_type(&syntax_tree.functions, &member_base, &*eval_env)
         .ok_or_else(|| unsupported("enum base type"))?;
