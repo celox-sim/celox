@@ -162,10 +162,10 @@ use declarations::{
     module_interface_from_scope, parameters_from_scope, ports_from_scope, signals_from_body_item,
     signals_from_scope,
 };
+pub(crate) use dimensions::insert_parameter_type_markers;
 use dimensions::{
     enum_marker, extend_const_env_with_variable_types, function_packed_dimension_widths,
-    insert_parameter_type_markers, local_parameter_marker,
-    packed_dimensions_from_ports_and_signals, parameter_dimension_marker,
+    local_parameter_marker, packed_dimensions_from_ports_and_signals, parameter_dimension_marker,
     parameter_dimensions_marker, parameter_element_member_marker, parameter_element_members_marker,
     parameter_marker, parameter_member_chunk_marker, parameter_member_type_marker,
     parameter_member_value_marker, parameter_members_marker, parameter_packed_dimensions,
