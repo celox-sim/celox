@@ -830,13 +830,16 @@ impl Timescales {
     /// compilation unit after a `timescale directive (3.14.2.3), can be
     /// coarser than.
     fn ticks_in(&self, at: usize, unit: &Unit, exponent: impl Fn(&Scale) -> i32) -> Option<u64> {
-        let scale =
-            scope_at(&unit.scopes, &unit.parents, at).map_or(unit.scale, |i| unit.scopes[i].scale);
-        let precision = self.precision.unwrap_or(DEFAULT.precision);
         // No unit is longer than 100 s or precision finer than 1 fs.
-        u32::try_from(exponent(&scale) - precision)
+        u32::try_from(self.exponent_in(at, unit, exponent))
             .ok()
             .map(|power| 10u64.pow(power))
+    }
+
+    fn exponent_in(&self, at: usize, unit: &Unit, exponent: impl Fn(&Scale) -> i32) -> i32 {
+        let scale =
+            scope_at(&unit.scopes, &unit.parents, at).map_or(unit.scale, |i| unit.scopes[i].scale);
+        exponent(&scale) - self.global_precision()
     }
 
     fn resolve(
@@ -1041,6 +1044,17 @@ pub(super) fn time_divisor(
     tree: &AnalysisContext<'_>,
 ) -> Converted<u64> {
     divisor(node, tree, Timescales::time_divisor_in_unit)
+}
+
+/// Decimal exponent of a local time unit relative to one scheduler tick.
+/// Formatted time input can express fractional ticks in a finer scope.
+pub(super) fn time_unit_exponent(
+    node: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+) -> Converted<i32> {
+    divisor(node, tree, |design, at, unit| {
+        Some(design.exponent_in(at, unit, |scale| scale.unit))
+    })
 }
 
 /// The simulation's time units in one time precision step of the scope of

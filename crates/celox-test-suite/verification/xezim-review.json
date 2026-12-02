@@ -1398,6 +1398,10 @@
     "sv_associative_bit_stream_size": {
       "title": "$bits of a string-indexed associative array reports the wrong width",
       "standard": "IEEE 1800-2023 6.24.3, 20.6.2"
+    },
+    "sv_scan_scaled_time": {
+      "title": "The %t input directive does not assign a scaled time",
+      "standard": "IEEE 1800-2023 21.3.4.3 Table 21-7, 20.4.3"
     }
   },
   "cases": [
@@ -6969,8 +6973,8 @@
       "name": "scan::sscanf_hierarchical_path",
       "status": "mismatch",
       "classification": "xezim_bug",
-      "bug": "sv_scan_hierarchical_path",
-      "note": "In a named block a standalone scan with %m%c returns zero, leaving both the string and following character unchanged."
+      "bug": "sv_sampled_fixed_array_changes",
+      "note": "xezim 0.11.3 reports $changed(row)=0 and $stable(row)=1 on all four sampled edges, including the two edges after distinct elements were overwritten. The same result occurs when the X-valued element is replaced with known bits."
     },
     {
       "suite": "sv",
@@ -7043,6 +7047,22 @@
       "classification": "xezim_bug",
       "bug": "sv_associative_bit_stream_size",
       "note": "The array holds two explicitly assigned int values. Its bit-stream size is 64 bits regardless of its string keys or default value. xezim 0.11.3 reports 32."
+    },
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_timeformat_rounding",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_scaled_time",
+      "note": "A direct scan of 10.345 with a literal %t returns zero assignments while the standard example requires 10350000.0 in a nanosecond scope."
+    },
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_default_and_updated_time_units",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_scaled_time",
+      "note": "Scanning a formatted time back into a real fails. The conversion also returns zero with an explicitly selected reporting unit."
     }
   ]
 }

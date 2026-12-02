@@ -9,11 +9,10 @@
 //! `%m` assigns the lexical scope without reading input. Real conversions
 //! accept real and shortreal destinations.
 mod time;
-pub use time::TimeConversion;
-
 use celox_design::FloatPrecision;
 use num_bigint::BigUint;
 use std::io;
+pub use time::TimeConversion;
 
 /// A scanner uses at most one byte of pushback and leaves mismatching input unread.
 pub trait Input {
@@ -488,23 +487,6 @@ fn field(
 // A field consumes the longest floating-point prefix, retaining at most one
 // mismatching byte. An incomplete exponent/sign is a matching failure, not an
 // assignment of its shorter valid prefix (21.3.4.3, Table 21-7).
-fn real_field(
-    input: &mut impl Input,
-    width: Option<usize>,
-    precision: FloatPrecision,
-    nul_is_space: bool,
-) -> io::Result<Field> {
-    decimal_field(input, width, nul_is_space, |text| {
-        let bits = match precision {
-            FloatPrecision::F32 => u64::from(text.parse::<f32>().ok()?.to_bits()),
-            FloatPrecision::F64 => text.parse::<f64>().ok()?.to_bits(),
-        };
-        Some(Value {
-            value: bits.into(),
-            mask: BigUint::default(),
-        })
-    })
-}
 
 fn decimal_field(
     input: &mut impl Input,
@@ -563,6 +545,37 @@ fn decimal_field(
     Ok(convert(text).map_or(Field::Mismatch, Field::bits))
 }
 
+fn real_value(text: &str, precision: FloatPrecision) -> Option<Value> {
+    let bits = match precision {
+        FloatPrecision::F32 => u64::from(text.parse::<f32>().ok()?.to_bits()),
+        FloatPrecision::F64 => text.parse::<f64>().ok()?.to_bits(),
+    };
+    Some(Value {
+        value: bits.into(),
+        mask: BigUint::default(),
+    })
+}
+
+fn real_field(
+    input: &mut impl Input,
+    width: Option<usize>,
+    precision: FloatPrecision,
+    nul_is_space: bool,
+) -> io::Result<Field> {
+    decimal_field(input, width, nul_is_space, |text| {
+        let bits = match precision {
+            FloatPrecision::F32 => u64::from(text.parse::<f32>().ok()?.to_bits()),
+            FloatPrecision::F64 => text.parse::<f64>().ok()?.to_bits(),
+        };
+        Some(Value {
+            value: bits.into(),
+            mask: BigUint::default(),
+        })
+    })
+}
+
+/// Convert an entire real field for a plusarg (21.6), rejecting a valid
+/// numeric prefix followed by an illegal character.
 /// Convert an entire real field for a plusarg (21.6), rejecting a valid
 /// numeric prefix followed by an illegal character.
 pub(crate) fn whole_real_field(bytes: &[u8], precision: FloatPrecision) -> Option<BigUint> {
@@ -714,6 +727,18 @@ pub fn scan_fields_in_scope(
     )
 }
 
+/// Read under the active `$timeformat` and lexical scope of the call.
+pub fn scan_fields_with_time(
+    input: &mut impl Input,
+    format: &[u8],
+    destinations: &[Target],
+    nul_is_space: bool,
+    scope: Option<&str>,
+    time: TimeConversion,
+) -> Result<Outcome<ScannedValue>, String> {
+    scan_fields_timed(input, format, destinations, nul_is_space, time, scope)
+}
+
 fn scan_fields_timed(
     input: &mut impl Input,
     format: &[u8],
@@ -831,7 +856,9 @@ fn scan_fields_timed(
                         let precision = numeric
                             .and_then(|d| d.float_precision)
                             .unwrap_or(FloatPrecision::F64);
-                        real_field(input, width, precision, nul_is_space)
+                        decimal_field(input, width, nul_is_space, |text| {
+                            real_value(text, precision)
+                        })
                     }
                     _ => field(input, code, width, bits.unwrap_or(1), nul_is_space),
                 };

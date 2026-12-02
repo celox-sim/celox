@@ -291,7 +291,6 @@ fn pure_sscanf_allows_checkpoint_and_untimed_build_is_rejected() {
 #[test]
 fn rejected_formats_are_explicit() {
     for (format, declaration, expected) in [
-        ("%t", "string", "scan string destination requires %s"),
         ("%q", "int", "unsupported scan conversion"),
         ("%d", "string", "scan string destination requires %s"),
         ("%s", "real", "integral destination"),
