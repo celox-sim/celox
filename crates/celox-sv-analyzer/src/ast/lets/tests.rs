@@ -42,6 +42,8 @@ fn let_calls_expand_and_bind_their_actuals() {
         "module M; logic a; let f(x = 0) = x; initial a = f(.x()); endmodule",
         "module M; logic a; let f = a; initial a = f; endmodule",
         "module M; (* keep *) let f(x) = x; initial $display(f(1)); endmodule",
+        "module M; function automatic int g(int i); let f(x) = i + x; return f(1); endfunction endmodule",
+        "module M; initial begin int a; let f = a; begin int b; $display(f); end end endmodule",
         "module M; if (1) begin : g let f(x) = x; initial $display(f(3)); end endmodule",
     ] {
         assert_eq!(calls_of_f(&expanded(source)), 0, "{source}");
@@ -105,6 +107,7 @@ fn let_bodies_resolve_their_names_where_they_are_declared() {
         "module M; localparam int i = 5; let f = i; for (genvar i = 0; i < 2; i++) begin : g \
          initial $display(f); end endmodule",
         "module M; logic a; let f(x) = x + a; function int g(int a); return f(1); endfunction endmodule",
+        "module M; initial begin int a; let f = a; begin int a; $display(f); end end endmodule",
     ] {
         let error = expand(source)
             .err()

@@ -969,6 +969,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "types::enum_methods_on_packed_array_elements") => {
                             ("compile_error", "compile", "has no method \"name(...)\"")
                         }
+                        ("icarus", "operators::let_in_subroutines_and_procedural_blocks") => (
+                            "compile_error",
+                            "compile",
+                            "let declarations (add) are not currently supported",
+                        ),
                         ("icarus", "generate::let_scopes_in_generate_blocks") => (
                             "compile_error",
                             "compile",

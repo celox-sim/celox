@@ -1215,7 +1215,9 @@ pub enum LocalDeclaration {
     Variables(VariableDeclaration),
     /// Allocation/dynamic variables remain unsupported; ordinary siblings bind.
     Constructed(VariableDeclaration),
-    /// Let/nettype and constructed/dynamic variable forms remain typed leaves.
+    /// A template expression, expanded at its uses before procedural lowering (11.12).
+    Let(TokenRange),
+    /// Unconverted local declarations retain their authored tokens.
     Unconverted(TokenRange),
 }
 
