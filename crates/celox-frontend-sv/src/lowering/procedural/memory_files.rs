@@ -107,21 +107,38 @@ impl ProcModule<'_> {
                 left - position
             }
         });
+        let start = start.or(selected).unwrap_or(low);
+        let finish = finish.unwrap_or(high);
+        let addressing = if memory
+            .enumeration
+            .is_some_and(|ty| ty.exact_enum_words().is_some())
+        {
+            celox_design::MemoryFileAddressing::EnumRange {
+                left,
+                right,
+                start,
+                finish,
+            }
+        } else {
+            celox_design::MemoryFileAddressing::Range {
+                left,
+                right,
+                start,
+                finish,
+            }
+        };
         let load = celox_design::MemoryFileLoad {
             radix: format.base(),
             file: filename,
             base: None,
             base_key: None,
             element_width,
-            addressing: celox_design::MemoryFileAddressing::Range {
-                left,
-                right,
-                start: start.or(selected).unwrap_or(low),
-                finish: finish.unwrap_or(high),
-            },
+            addressing,
             location: report_location(site),
             index_members: None,
-            word_members: memory.enumeration.and_then(|ty| ty.enum_member_bits()),
+            word_members: memory
+                .enumeration
+                .and_then(|ty| ty.enum_file_words(element_width)),
         };
         Ok((id, load))
     }
@@ -225,6 +242,13 @@ pub(in crate::lowering) fn range_addresses(
             right,
             start,
             finish,
+        }
+        | celox_design::MemoryFileAddressing::EnumRange {
+            left,
+            right,
+            start,
+            finish,
+            ..
         } => (left, right, start, finish),
         // [`ProcModule::readmem_load`] addresses a range; an offset load
         // counts its positions from zero.

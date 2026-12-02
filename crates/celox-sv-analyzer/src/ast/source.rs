@@ -550,6 +550,7 @@ mod scope_tests {
         let typename = type_names::TypedefName::Scope(name.into());
         ty.keep_enumeration(semantic_types::EnumBinding::new(
             semantic_types::EnumDeclaration {
+                exact: None,
                 name: Some(name.into()),
                 named: true,
                 scope: None,
