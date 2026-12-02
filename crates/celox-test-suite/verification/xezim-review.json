@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_fixed_string_array_bit_stream_size": {
+      "title": "$bits of a fixed array of strings ignores current element lengths",
+      "standard": "IEEE 1800-2023 6.24.3, 11.4.11, 20.6.2"
+    },
     "sv_string_variable_bit_stream_size": {
       "title": "$bits of a string variable uses a fixed width for every length",
       "standard": "IEEE 1800-2023 6.16, 20.6.2"
@@ -1285,6 +1289,22 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "string::fixed_array_bit_stream_size",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_string_array_bit_stream_size",
+      "note": "Six empty strings contribute zero bits. xezim 0.11.3 reports 6144 bits for the empty grid."
+    },
+    {
+      "suite": "sv",
+      "name": "string::fixed_array_bit_stream_size_conditional",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_string_array_bit_stream_size",
+      "note": "The selected two-element array contains ten bytes. xezim 0.11.3 reports one bit for the conditional expression."
+    },
     {
       "suite": "sv",
       "name": "string::runtime_bit_stream_size",

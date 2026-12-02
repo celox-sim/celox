@@ -672,6 +672,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "class::members_of_call_results") => {
                             ("compile_error", "compile", "source_0.sv:17: syntax error")
                         }
+                        ("icarus", "string::fixed_array_bit_stream_size") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq empty_bits: expected 0x0, got 0x6",
+                        ),
+                        ("icarus", "string::fixed_array_bit_stream_size_conditional") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq chosen: expected 0x50, got 0x2",
+                        ),
+                        ("verilator", "string::fixed_array_bit_stream_size") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq empty_bits: expected 0x0, got 0x180",
+                        ),
                         ("icarus", "string::runtime_bit_stream_size") => (
                             "mismatch",
                             "execute",

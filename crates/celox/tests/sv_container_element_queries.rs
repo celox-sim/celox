@@ -230,3 +230,54 @@ fn bits_rejects_string_types_and_dynamic_function_results() {
         .build()
         .expect_err("a dynamic string has no constant width");
 }
+
+#[test]
+fn conditional_string_array_properties_use_their_container_storage() {
+    let source = r#"module Top;
+        class C; string labels[2]; endclass
+        C a, b; string flat[2]; logic choose;
+        initial begin
+            a=new; b=new; a.labels[0]="a"; a.labels[1]="bc"; b.labels[0]="wxyz";
+            choose=1; $display("%0d",$bits(choose ? a.labels : b.labels));
+            choose=0; $display("%0d",$bits(choose ? a.labels : b.labels));
+            choose='x; $display("%0d",$bits(choose ? a.labels : b.labels));
+            b.labels=a.labels; $display("%0d",$bits(choose ? a.labels : b.labels));
+            flat='{"a","bc"}; $display("%0d",$bits(choose ? flat : a.labels));
+        end endmodule"#;
+    assert_eq!(display(source, true), ["24", "32", "0", "24", "24"]);
+}
+
+#[test]
+fn fixed_arrays_of_strings_are_dynamically_sized() {
+    for use_site in [
+        "initial $display(\"%0d\", $bits(row_t));",
+        "localparam int N = $bits(labels); initial $display(\"%0d\", N);",
+        "localparam int N = $bits(rows[0]); initial $display(\"%0d\", N);",
+    ] {
+        let source = format!(
+            "module Top; typedef string row_t[2]; row_t labels; string rows[3][2]; {use_site} endmodule"
+        );
+        let error =
+            Simulation::from_sv_sources(vec![(source.as_str(), Path::new("queries.sv"))], "Top")
+                .build()
+                .expect_err("a fixed array of strings has no static bit-stream width")
+                .to_string();
+        assert!(error.contains("$bits"), "{error}");
+    }
+}
+
+#[test]
+fn fixed_string_array_size_visits_all_elements_of_large_arrays() {
+    let source = r#"
+      module Top;
+        string words[4097];
+        initial begin
+          words[0] = "ab";
+          words[2000] = "c";
+          words[4096] = "de";
+          $display("%0d", $bits(words));
+        end
+      endmodule
+    "#;
+    assert_eq!(display(source, false), ["40"]);
+}
