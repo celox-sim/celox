@@ -349,8 +349,13 @@ impl Ff<'_, '_> {
         ) {
             return self.file_task(task, args);
         }
+        if let sv::ir::SystemTask::Sreadmem(format) = task {
+            let source = StringMemoryLoad::from_args(task, args)?;
+            self.readmem(format, &source.args, Some(&source.text), site)?;
+            return Ok(true);
+        }
         if let sv::ir::SystemTask::Readmem(format) = task {
-            self.readmem(format, args, site)?;
+            self.readmem(format, args, None, site)?;
             return Ok(true);
         }
         // IEEE 1800-2023 24.7: `$exit` in a thread of a program's `initial`

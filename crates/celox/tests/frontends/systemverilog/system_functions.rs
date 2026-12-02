@@ -3596,6 +3596,91 @@ fn bare(events: Vec<celox::RuntimeEvent>) -> Vec<celox::RuntimeEvent> {
 /// (IEEE 1800-2023 21.4): the words it does not give keep their values, a
 /// shorter file is a warning, and a file that cannot be read is an error.
 #[test]
+fn sreadmem_folds_constant_ranges_for_untimed_simulators() {
+    let source = r#"module Top(output logic [7:0] value, output bit kept);
+        logic [7:0] words[65:66];
+        initial begin
+            words[65] = 8'h99;
+            $sreadmemh(words, "B", "B", "5x");
+            value = words[66];
+            kept = words[65] == 8'h99;
+        end
+    endmodule"#;
+    let mut sim = Simulator::from_sv_sources(vec![(source, Path::new("fold.sv"))], "Top")
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+    assert_eq!(
+        sim.get_four_state(sim.signal("value")),
+        (BigUint::from(0x5fu8), BigUint::from(0x0fu8))
+    );
+    assert_eq!(sim.get(sim.signal("kept")), BigUint::from(1u8));
+}
+
+#[test]
+fn sreadmem_reports_partial_loads_and_keeps_four_state_words() {
+    let source = r#"module top;
+        timeunit 1ps; timeprecision 1ps;
+        logic [7:0] words[3], by_key[int];
+        logic [31:0] addr;
+        initial begin
+            words[1] = 8'h55;
+            #1;
+            $sreadmemh(words, 0, 2, "ax /* string data */ invalid 99");
+            $sreadmemb(words, addr, 2, "101");
+            $sreadmemh(by_key, 0, 4, "@4 3z");
+            $display("%h %h %h", words[0], words[1], by_key[4]);
+        end
+    endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("sreadmem.sv"))], "top")
+            .four_state(true)
+            .build()
+            .unwrap();
+    sim.run_until(10).unwrap();
+    let mut lines = Vec::new();
+    let mut errors = Vec::new();
+    for event in sim.drain_runtime_events() {
+        match event {
+            celox::RuntimeEvent::Display { message } => {
+                lines.push(String::from_utf8_lossy(&message).into_owned())
+            }
+            celox::RuntimeEvent::Report(report) if report.severity == celox::Severity::Error => {
+                errors.push(String::from_utf8_lossy(&report.message).into_owned());
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(lines, ["ax 55 3z"]);
+    assert!(
+        matches!(&errors[..], [bad_word, bad_range] if bad_word.contains("$sreadmemh") && bad_word.contains("invalid data token") && bad_range.contains("$sreadmemb: address contains X or Z")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn sreadmem_checks_source_arguments_and_writable_memory() {
+    for (body, expected) in [
+        ("initial $sreadmemh(mem, 0, 1, text);", "memory data must"),
+        (
+            "initial $sreadmemb(mem, , 1, \"0 1\");",
+            "argument 2 is omitted",
+        ),
+        (
+            "task automatic load(const ref int data[2]); $sreadmemh(data, 0, 1, \"0 1\"); endtask initial load(mem);",
+            "const ref",
+        ),
+    ] {
+        let source = format!("module top; int mem[2]; string text; {body} endmodule");
+        let error =
+            celox::Simulation::from_sv_sources(vec![(&source, Path::new("arguments.sv"))], "top")
+                .build()
+                .expect_err("invalid string memory load");
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[test]
 fn readmem_reads_a_file_named_at_run_time() {
     let dir = tempfile::tempdir().unwrap();
     let hex = dir.path().join("words.hex");

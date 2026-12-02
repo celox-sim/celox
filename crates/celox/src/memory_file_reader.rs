@@ -2,7 +2,9 @@
 //! `$readmemh` or `$readmemb` executes (IEEE 1800-2023 21.4).
 
 use celox_design::MemoryFileBase;
-use celox_frontend_core::memory_file::{MemoryLoad, decode_descriptor, load_memory_file};
+use celox_frontend_core::memory_file::{
+    MemoryLoad, decode_descriptor, load_memory_file, load_memory_text,
+};
 use celox_heap::memory_files::{MemoryFileRange, MemoryFileReader, MemoryFileWords};
 use celox_runtime::file_io::FileIo;
 use num_bigint::BigUint;
@@ -50,37 +52,52 @@ impl HostMemoryFileReader {
     pub fn file_io_mut(&mut self) -> &mut FileIo {
         &mut self.file_io
     }
-}
 
-impl MemoryFileReader for HostMemoryFileReader {
-    fn load(
+    fn load_words(
         &mut self,
         descriptor: &[u8],
-        file: &[u8],
+        source: &[u8],
+        inline: bool,
         range: Option<MemoryFileRange>,
     ) -> MemoryFileWords {
         let addresses = range.map(|range| (range.start, range.finish));
-        let Some(mut load) = decode_descriptor(descriptor, file, addresses) else {
+        let Some(mut load) =
+            decode_descriptor(descriptor, if inline { &[] } else { source }, addresses)
+        else {
             return MemoryFileWords {
                 error: Some(b"invalid memory file load".to_vec()),
                 ..Default::default()
             };
         };
+        let task = if inline {
+            if load.radix == 2 {
+                "$sreadmemb"
+            } else {
+                "$sreadmemh"
+            }
+        } else {
+            load.task()
+        };
         // An address with an unknown bit names no word (IEEE 1800-2023 21.4).
         if range.is_some_and(|range| range.unknown) {
             return MemoryFileWords {
-                error: Some(format!("{}: address contains X or Z", load.task()).into_bytes()),
+                error: Some(format!("{task}: address contains X or Z").into_bytes()),
                 ..Default::default()
             };
         }
         if range.is_some_and(|range| range.unrepresentable) {
             return MemoryFileWords {
                 error: Some(
-                    format!("{}: address is outside the destination range", load.task())
-                        .into_bytes(),
+                    format!("{task}: address is outside the destination range").into_bytes(),
                 ),
                 ..Default::default()
             };
+        }
+        if inline {
+            return memory_file_words(
+                load.element_width,
+                load_memory_text(&load, task, &String::from_utf8_lossy(source)),
+            );
         }
         if let Some(key) = load.base_key {
             load.base = self.bases.get(&key).cloned();
@@ -88,6 +105,25 @@ impl MemoryFileReader for HostMemoryFileReader {
         let file_io = &mut self.file_io;
         let outcome = load_memory_file(&load, |path| file_io.read_to_string(path));
         memory_file_words(load.element_width, outcome)
+    }
+}
+impl MemoryFileReader for HostMemoryFileReader {
+    fn load(
+        &mut self,
+        descriptor: &[u8],
+        file: &[u8],
+        range: Option<MemoryFileRange>,
+    ) -> MemoryFileWords {
+        self.load_words(descriptor, file, false, range)
+    }
+
+    fn load_text(
+        &mut self,
+        descriptor: &[u8],
+        text: &[u8],
+        range: Option<MemoryFileRange>,
+    ) -> MemoryFileWords {
+        self.load_words(descriptor, text, true, range)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

@@ -18,6 +18,19 @@ pub trait MemoryFileReader: Send {
         range: Option<MemoryFileRange>,
     ) -> MemoryFileWords;
 
+    /// Load literal memory data supplied by the design, without opening a file.
+    fn load_text(
+        &mut self,
+        _descriptor: &[u8],
+        _text: &[u8],
+        _range: Option<MemoryFileRange>,
+    ) -> MemoryFileWords {
+        MemoryFileWords {
+            error: Some(b"literal memory loads are unsupported by this reader".to_vec()),
+            ..Default::default()
+        }
+    }
+
     /// The reader as its own type, for the simulator that installed it.
     fn as_any(&self) -> &dyn std::any::Any;
 
@@ -132,6 +145,7 @@ impl Heap {
                 let descriptor = self.string(a as Handle).to_vec();
                 let file = self.string(b as Handle).to_vec();
                 let loaded = match &mut self.memory_files.reader {
+                    Some(reader) if parameter == 1 => reader.load_text(&descriptor, &file, range),
                     Some(reader) => reader.load(&descriptor, &file, range),
                     None => MemoryFileWords {
                         error: Some(b"memory files cannot be read by this simulator".to_vec()),
