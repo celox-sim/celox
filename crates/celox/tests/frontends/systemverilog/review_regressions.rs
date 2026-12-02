@@ -7398,29 +7398,6 @@ fn preserves_parenthesized_binary_grouping() {
 }
 
 #[test]
-fn rejects_mintypmax_expressions() {
-    for source in [
-        r#"
-        module Top(output logic y);
-            assign y = (1'b0 : 1'b1 : 1'b0);
-        endmodule
-        "#,
-        r#"
-        module Top(output logic y);
-            localparam P = 1'b0 : 1'b1 : 1'b0;
-            assign y = P;
-        endmodule
-        "#,
-    ] {
-        let error = cranelift_build_error(source);
-        assert!(
-            error.contains("mintypmax expression"),
-            "unexpected error: {error}"
-        );
-    }
-}
-
-#[test]
 fn rejects_default_nettype_changes_inside_modules() {
     for source in [
         r#"

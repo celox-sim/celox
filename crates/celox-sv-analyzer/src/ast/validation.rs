@@ -1137,10 +1137,6 @@ fn validate_scope(
             continue;
         }
         match &expression.kind {
-            ExprKind::MinTypMax { .. } if !native.timing_controls.iter().any(|control|
-                matches!(control.kind, celox_sv_syntax::TimingControlKind::Delay { value, .. } if contains(native.expression(value).tokens, expression.tokens))) => {
-                return Err(unsupported("mintypmax expression"));
-            }
             ExprKind::Select {
                 expression: selected,
                 dimension,
@@ -1151,8 +1147,9 @@ fn validate_scope(
                 // (7.10.1).
                 if let DimensionKind::Range { left, right } = dimension.kind
                     && !facts.parameter_defaults.contains(dimension.tokens)
-                    && let ExprKind::Name(selected) =
-                        &native.expression(expression_binding::ungroup(*selected, native)).kind
+                    && let ExprKind::Name(selected) = &native
+                        .expression(expression_binding::ungroup(*selected, native))
+                        .kind
                     && variables
                         .get_or_insert_with(|| element_variables(syntax_tree))
                         .get(&instances::normalize_identifier(&selected.spelling))
@@ -1174,7 +1171,9 @@ fn validate_scope(
                     }
                 }
                 if let DimensionKind::Indexed { width, .. } = dimension.kind {
-                    if facts.parameter_defaults.contains(dimension.tokens) { continue; }
+                    if facts.parameter_defaults.contains(dimension.tokens) {
+                        continue;
+                    }
                     // IEEE 1800-2023 11.5.1 permits a variable base. Its
                     // expression is bound after variable types are available;
                     // only the width requires constant validation here.
@@ -1183,21 +1182,27 @@ fn validate_scope(
             }
             // A replication of zero copies has no size; it appears only in a
             // concatenation with an operand of positive size (11.4.12.1).
-            ExprKind::Concatenation(operands) | ExprKind::Replication { expressions: operands, .. }
-                if !operands.is_empty()
-                    && operands.iter().all(|operand| {
-                        zero_replication(*operand, native, syntax_tree, session, indexed_dimensions)
-                    }) =>
+            ExprKind::Concatenation(operands)
+            | ExprKind::Replication {
+                expressions: operands,
+                ..
+            } if !operands.is_empty()
+                && operands.iter().all(|operand| {
+                    zero_replication(*operand, native, syntax_tree, session, indexed_dimensions)
+                }) =>
             {
                 return Err(AnalyzerError::InvalidReplication(
                     "a replication of zero copies is the only operand of a concatenation".into(),
                 ));
             }
-            ExprKind::Binary { left, operator, right }
-                if matches!(operator.as_str(), "==?" | "!=?")
-                    && [*left, *right]
-                        .into_iter()
-                        .any(|operand| real_operand(operand, native, syntax_tree)) =>
+            ExprKind::Binary {
+                left,
+                operator,
+                right,
+            } if matches!(operator.as_str(), "==?" | "!=?")
+                && [*left, *right]
+                    .into_iter()
+                    .any(|operand| real_operand(operand, native, syntax_tree)) =>
             {
                 return Err(AnalyzerError::IllegalOperand {
                     operator: operator.clone(),

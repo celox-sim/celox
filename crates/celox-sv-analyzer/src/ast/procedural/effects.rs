@@ -48,16 +48,12 @@ fn dimension_operands(dimension: &DimensionKind, operands: &mut Vec<ExprId>) {
     }
 }
 
-/// Every operand of `kind`, in source order.
+/// The operands evaluated by `kind`, in source order.
 pub(super) fn operands(kind: &ExprKind) -> Vec<ExprId> {
     let mut operands = Vec::new();
     match kind {
         ExprKind::Literal(_) | ExprKind::Name(_) | ExprKind::Type(_) => {}
-        ExprKind::MinTypMax {
-            minimum,
-            typical,
-            maximum,
-        } => operands.extend([*minimum, *typical, *maximum]),
+        ExprKind::MinTypMax { typical, .. } => operands.push(*typical),
         ExprKind::Group(id) | ExprKind::Copy(id) => operands.push(*id),
         ExprKind::Unary { expression, .. } | ExprKind::Member { expression, .. } => {
             operands.push(*expression)
@@ -404,6 +400,7 @@ impl BodyBuilder<'_, '_, '_> {
                 }
             }
             ExprKind::Group(_)
+            | ExprKind::MinTypMax { .. }
             | ExprKind::Unary { .. }
             | ExprKind::Binary { .. }
             | ExprKind::Conditional { .. }

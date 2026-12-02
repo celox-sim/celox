@@ -345,7 +345,7 @@ fn enter_kind(
 ) -> Converted<()> {
     let method_call = objects::method_call(tree, session, id, native, dimensions)?;
     let (finish, children) = match &native.expression(id).kind {
-        ExprKind::Group(inner) => {
+        ExprKind::Group(inner) | ExprKind::MinTypMax { typical: inner, .. } => {
             permits.grant_if(permitted, *inner);
             jobs.push(Job::Enter(*inner, target, scope.clone()));
             return Ok(());
@@ -710,7 +710,6 @@ fn enter_kind(
         ExprKind::ArrayMethodWith { .. } => {
             return Err(unsupported("array method with expression"));
         }
-        ExprKind::MinTypMax { .. } => return Err(unsupported("mintypmax expression")),
         _ => return Err(unsupported("primary expression")),
     };
     jobs.push(Job::Finish(finish, children.len(), scope.clone()));

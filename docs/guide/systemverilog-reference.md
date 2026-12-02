@@ -117,6 +117,8 @@ Forcing an instance's input port forces that port rather than the connected net;
 
 ### Delays {#continuous-assignment-delays}
 
+Celox selects the middle operand of a `min:typ:max` expression in delays, parameter overrides and ordinary runtime expressions. Only that operand is evaluated (IEEE 1800-2023 11.11).
+
 | Form | Supported | Not supported |
 | --- | --- | --- |
 | **Intra-assignment timing (10.4.2)** | Delayed nonblocking assignments (`lhs <= #constant rhs`) with integral constant delays or time literals in `initial` and ordinary `always` processes | Nonblocking intra-assignment event controls (`lhs <= @(e) rhs`); non-constant delays; delayed NBAs outside `initial` and ordinary `always` |
