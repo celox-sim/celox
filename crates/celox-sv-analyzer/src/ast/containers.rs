@@ -147,11 +147,6 @@ fn dimensioned(
     // `T a[x][N]`: each element is a fixed-size array `T [N]`, held in a
     // container of its own as a fixed-size array class property is.
     let base = if !base.unpacked_ranges.is_empty() && base.container().is_none() {
-        if base.unpacked_ranges.len() > 1 {
-            return Err(unsupported(
-                "dynamic container of multidimensional fixed-size unpacked arrays",
-            ));
-        }
         let mut storage = (*fixed_storage(
             &base,
             &session.types,
@@ -160,9 +155,12 @@ fn dimensioned(
             "dynamic container element",
         )?)
         .clone();
-        // Its elements' defaults are those of their type, which a nested
-        // fixed-size array would have to make of its own.
-        if storage.element.container().is_some() || !storage.element.unpacked_ranges.is_empty() {
+        if storage
+            .element
+            .container()
+            .is_some_and(|inner| inner.fixed.is_none())
+            || !storage.element.unpacked_ranges.is_empty()
+        {
             return Err(unsupported(
                 "dynamic container of fixed-size unpacked arrays of unpacked arrays",
             ));
@@ -3056,8 +3054,12 @@ mod tests {
                 "container used as an element",
             ),
             (
-                "module Top; int a[][2][3]; endmodule",
-                "dynamic container of multidimensional fixed-size unpacked arrays",
+                "module Top; int a[][2][3]; initial a[0]=new[3]; endmodule",
+                "an array of 2 elements",
+            ),
+            (
+                "module Top; int a[][2][3]; initial a[0]='{'{1,2},'{3,4}}; endmodule",
+                "an array of 3 elements",
             ),
             (
                 "module Top; class A; endclass class B; endclass int m[A]; B b; initial begin b = new; m[b] = 1; end endmodule",

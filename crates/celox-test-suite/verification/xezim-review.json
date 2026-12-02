@@ -91,6 +91,10 @@
       "title": "MOS switch outputs do not follow the enable and high-impedance truth tables",
       "standard": "IEEE 1800-2023 28.7"
     },
+    "sv_multidimensional_fixed_container_elements": {
+      "title": "Nested fixed rows in a dynamic container lose their dimensions and contents",
+      "standard": "IEEE 1800-2023 7.4.5, 7.6, 12.7.3, 20.7"
+    },
     "sv_high_impedance_drive_strength": {
       "title": "Three-state gate drive strengths do not distinguish driven and high-impedance outputs",
       "standard": "IEEE 1800-2023 28.5, 28.12"
@@ -5903,6 +5907,14 @@
       "classification": "xezim_bug",
       "bug": "sv_nested_container_foreach",
       "note": "foreach (q[i, j]) over int q[$][$] runs no iteration, so n and c print 0; the fixed-size array a[2][3] breaks out of both dimensions as expected (m is 2)."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::multidimensional_fixed_container_elements",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_multidimensional_fixed_container_elements",
+      "note": "The nested fixed row ranges are [2:1] and [-1:0]. xezim 0.11.3 reports [7:0] for both, prints x for known copied elements, and reports zero for the loop accumulators."
     },
     {
       "suite": "sv",

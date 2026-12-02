@@ -1181,6 +1181,9 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Multi-index foreach loops not supported",
                         ),
+                        ("icarus", "containers::multidimensional_fixed_container_elements") => {
+                            ("compile_error", "compile", "Dynamic array of type")
+                        }
                         ("icarus", "containers::nested_container_foreach") => (
                             "compile_error",
                             "compile",
