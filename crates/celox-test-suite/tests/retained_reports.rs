@@ -661,6 +661,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "source_0.sv:26: sorry: Overriding the default variable lifetime is not yet supported.",
                         ),
+                        ("icarus", "string_format::format_to_fixed_byte_arrays") => (
+                            "compile_error",
+                            "compile",
+                            "Array rows['sd1] needs 2 indices",
+                        ),
+                        ("verilator", "string_format::format_to_fixed_byte_arrays") => (
+                            "compile_error",
+                            "compile",
+                            "no matching function for call to ‘VL_SFORMAT_NX",
+                        ),
+                        ("xezim", "string_format::format_to_fixed_byte_arrays") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq ascending: expected 0x41310000, got 0x0",
+                        ),
                         ("verilator", "string_format::formatted_strings_into_integral_outputs") => {
                             (
                                 "mismatch",

@@ -790,3 +790,36 @@ endmodule
 "#)
   (top Top) (run_until 2) (assert_eq done 1)
   (expect_output ".m0.|.m1.\n"))
+
+; 21.3.3, 5.9: unpacked byte destinations take text from the left bound.
+(case format_to_fixed_byte_arrays
+  (source "bytes.sv" #"
+module Top(output int ascending, descending, empty, calls, row, neighbor);
+    typedef byte unsigned octet;
+    byte a[-2:1];
+    octet b[7:5];
+    byte rows[2][1:3];
+    function automatic int next();
+        return ++calls;
+    endfunction
+    initial begin
+        $sformat(a, "%s%0d", "A", next());
+        $swrite(b, "WXYZ");
+        ascending = {a[-2], a[-1], a[0], a[1]};
+        descending = {b[7], b[6], b[5]};
+        $sformat(a, "");
+        empty = {a[-2], a[-1], a[0], a[1]};
+        rows[0][1] = 9;
+        $sformat(rows[1], "%0s", "\xffR");
+        row = {rows[1][1], rows[1][2], rows[1][3]};
+        neighbor = rows[0][1];
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq ascending 0x41310000)
+  (assert_eq descending 0x575859)
+  (assert_eq empty 0)
+  (assert_eq calls 1)
+  (assert_eq row 0xff5200)
+  (assert_eq neighbor 9))
