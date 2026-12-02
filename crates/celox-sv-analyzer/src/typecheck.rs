@@ -695,6 +695,25 @@ fn eval_integral_in_context(
     Some(resize_integral_literal(literal, width, signed, extension))
 }
 
+/// Format an integral parameter whose value is a sign-extended i128 at its declared width.
+pub fn format_typed_parameter_literal(value: i128, width: usize, signed: bool) -> String {
+    let signing = if signed { "s" } else { "" };
+    if width <= 128 {
+        let mask = if width == 128 {
+            u128::MAX
+        } else {
+            (1u128 << width) - 1
+        };
+        let bits = (value as u128) & mask;
+        format!("{width}'{signing}d{bits}")
+    } else {
+        let extension = if value.is_negative() { '1' } else { '0' };
+        let high_bits = extension.to_string().repeat(width - 128);
+        let low_bits = value as u128;
+        format!("{width}'{signing}b{high_bits}{low_bits:0128b}")
+    }
+}
+
 pub fn format_integral_literal_binary(literal: &IntegralLiteral) -> String {
     let bits = (0..literal.width)
         .rev()

@@ -1,6 +1,7 @@
 //! Parameter environments, enum constants, and typed parameter substitution.
 
 use super::*;
+pub(super) use crate::typecheck::format_typed_parameter_literal;
 mod declaration_types;
 pub(super) mod ownership;
 pub(super) mod skipped;
@@ -2591,24 +2592,6 @@ pub(super) fn const_expr_to_expr(expr: ConstExpr) -> Expr {
             then_expr: Box::new(const_expr_to_expr(*then_expr)),
             else_expr: Box::new(const_expr_to_expr(*else_expr)),
         },
-    }
-}
-
-pub(super) fn format_typed_parameter_literal(value: i128, width: usize, signed: bool) -> String {
-    let signing = if signed { "s" } else { "" };
-    if width <= 128 {
-        let mask = if width == 128 {
-            u128::MAX
-        } else {
-            (1u128 << width) - 1
-        };
-        let bits = (value as u128) & mask;
-        format!("{width}'{signing}d{bits}")
-    } else {
-        let extension = if value.is_negative() { '1' } else { '0' };
-        let high_bits = extension.to_string().repeat(width - 128);
-        let low_bits = value as u128;
-        format!("{width}'{signing}b{high_bits}{low_bits:0128b}")
     }
 }
 

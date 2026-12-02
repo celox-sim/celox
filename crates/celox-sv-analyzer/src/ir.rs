@@ -723,6 +723,7 @@ pub struct Parameter {
     declaration_value: Option<ConstExpr>,
     packed_ranges: Vec<PackedRange>,
     resolved_value: Option<i128>,
+    resolved_literal: Option<String>,
     resolved_width: Option<usize>,
     resolved_signed: Option<bool>,
     declared_width: Option<usize>,
@@ -734,6 +735,7 @@ impl Parameter {
         name: String,
         value: Option<ConstExpr>,
         resolved_value: Option<i128>,
+        resolved_literal: Option<String>,
         resolved_width: Option<usize>,
         resolved_signed: Option<bool>,
         declared_width: Option<usize>,
@@ -745,6 +747,7 @@ impl Parameter {
             declaration_value: None,
             packed_ranges: Vec::new(),
             resolved_value,
+            resolved_literal,
             resolved_width,
             resolved_signed,
             declared_width,
@@ -783,6 +786,12 @@ impl Parameter {
 
     pub fn resolved_value(&self) -> Option<i128> {
         self.resolved_value
+    }
+
+    /// The elaborated literal after conversion to the declared parameter type,
+    /// when the value cannot be represented by a known integer.
+    pub fn resolved_literal(&self) -> Option<&str> {
+        self.resolved_literal.as_deref()
     }
 
     pub fn resolved_width(&self) -> Option<usize> {
