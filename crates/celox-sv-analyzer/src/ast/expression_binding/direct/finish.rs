@@ -182,7 +182,11 @@ pub(super) fn finish_value(
             let constant = expr_to_const(session, count.clone())
                 .or_else(|| expr_to_index_const(tree, session, count.clone(), dimensions));
             // A count that names variables is not constant, even
-            // as an index expression.
+            // as an index expression. One that calls a function the scan of
+            // the constant calls missed fails, rather than replicate strings.
+            if literals && let Some(count) = &constant {
+                tree.functions.reject_missed(count)?;
+            }
             let constant = constant.filter(|count| {
                 !literals
                     || eval_ast_const_expr(&tree.functions, count, &dimensions.const_env).is_some()

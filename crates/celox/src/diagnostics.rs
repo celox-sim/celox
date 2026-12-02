@@ -18,6 +18,13 @@ pub struct RuntimeDiagnostics {
     /// (`CELOX_SV_FF_NEXT_STATE_REPORT`), a diagnostic that leaves the
     /// simulated behavior unchanged.
     pub sv_ff_next_state_report: Option<std::path::PathBuf>,
+    /// A file to which the SystemVerilog frontend reports the functions that
+    /// constant evaluation uses and its scan of constant calls did not find
+    /// (`CELOX_SV_CONSTANT_CALL_CHECK`). A cross-check of the scan: all
+    /// functions are lowered for constant evaluation, as without the scan,
+    /// and a call it would have missed is reported instead of stopping with
+    /// an internal error.
+    pub sv_constant_call_check: Option<std::path::PathBuf>,
     /// Which tier runs the function units of a native image that compile at
     /// their first call (`CELOX_UNIT_TIER`), a test switch that leaves the
     /// simulated behavior unchanged.
@@ -155,6 +162,9 @@ mod host {
                 sv_ff_next_state_report: variables
                     .get(OsStr::new("CELOX_SV_FF_NEXT_STATE_REPORT"))
                     .map(std::path::PathBuf::from),
+                sv_constant_call_check: variables
+                    .get(OsStr::new("CELOX_SV_CONSTANT_CALL_CHECK"))
+                    .map(std::path::PathBuf::from),
                 function_unit_tier: string("CELOX_UNIT_TIER")
                     .and_then(|value| super::FunctionUnitTier::parse(&value))
                     .unwrap_or_default(),
@@ -248,12 +258,17 @@ mod host {
                 ("CELOX_REGALLOC_VERIFY", "1"),
                 ("CELOX_SV_RECURSION_REPORT", "/tmp/recursion.txt"),
                 ("CELOX_SV_FORCE_OUT_OF_LINE", "1"),
+                ("CELOX_SV_CONSTANT_CALL_CHECK", "/tmp/constant-calls.tsv"),
             ]);
             assert!(options.runtime.sv_force_out_of_line);
             assert!(options.sir.pass_timing);
             assert_eq!(
                 options.runtime.sv_recursion_report.as_deref(),
                 Some(std::path::Path::new("/tmp/recursion.txt"))
+            );
+            assert_eq!(
+                options.runtime.sv_constant_call_check.as_deref(),
+                Some(std::path::Path::new("/tmp/constant-calls.tsv"))
             );
             assert_eq!(options.sir.branchify_trace_reg, Some(42));
             assert_eq!(options.runtime.tick_timing_every, Some(100));

@@ -1668,3 +1668,84 @@ fn unsupported_interfaces_of_methods_nothing_calls_are_accepted() {
     sim.run_until(1).unwrap();
     assert_eq!(sim.get(sim.signal("x")), 2u32.into());
 }
+
+#[test]
+fn stream_with_indices_call_constant_functions() {
+    // A call of a function in the index of a stream's `with` range (11.4.14.4) is a constant
+    // function call, also in procedural code (IEEE 1800-2023 13.4.3).
+    // xezim 0.11.4 streams another element, so this is no shared case.
+    let source = "module Top(output int y);
+    function automatic int f(); int r = 0; for (int i = 0; i < 1; i++) r++; return r; endfunction
+    int a[4] = '{1, 2, 3, 4};
+    initial begin y = {<< int {a with [f()]}}; $display(\"%0d\", y); end
+endmodule";
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["2"].map(String::from)
+    );
+}
+
+#[test]
+fn stream_with_indexed_ranges_call_constant_functions() {
+    // A call of a function in the start of a stream's indexed `with` range (11.4.14.4) is a constant
+    // function call, also in procedural code (IEEE 1800-2023 13.4.3).
+    // xezim 0.11.4 streams other elements, so this is no shared case.
+    let source = "module Top(output longint y);
+    function automatic int f(); int r = 0; for (int i = 0; i < 1; i++) r++; return r; endfunction
+    int a[4] = '{1, 2, 3, 4};
+    initial begin y = {<< int {a with [f() +: 2]}}; $display(\"%0d\", y); end
+endmodule";
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["12884901890"].map(String::from)
+    );
+}
+
+#[test]
+fn interface_array_indices_of_method_calls_call_constant_functions() {
+    // A call of a function in the index of an element of an interface array whose task is called (25.5) is a constant
+    // function call, also in procedural code (IEEE 1800-2023 13.4.3).
+    // xezim 0.11.4 leaves the element unchanged, so this is no shared case.
+    let source = "interface I; int n = 0; task automatic t(); n = 5; endtask endinterface
+module Top(output int y);
+    function automatic int f(); int r = 0; for (int i = 0; i < 1; i++) r++; return r; endfunction
+    I ifs[2]();
+    initial begin ifs[f()].t(); y = ifs[1].n; $display(\"%0d\", y); end
+endmodule";
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["5"].map(String::from)
+    );
+}
+
+#[test]
+fn iterator_index_queries_call_constant_functions() {
+    // A call of a function in the dimension of an iterator's index query (7.12.4) is a constant
+    // function call, also in procedural code (IEEE 1800-2023 13.4.3).
+    // xezim 0.11.4 rejects `item.index` as a call on a null handle, so this is no shared case.
+    let source = "module Top(output int y);
+    function automatic int f(); int r = 0; for (int i = 0; i < 1; i++) r++; return r; endfunction
+    int a[4] = '{5, 6, 7, 8}; int q[$];
+    initial begin q = a.find_index with (item.index(f()) == 1); y = q[0]; $display(\"%0d\", y); end
+endmodule";
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["1"].map(String::from)
+    );
+}
+
+#[test]
+fn force_targets_call_constant_functions() {
+    // A call of a function in the bit of a forced select (10.6.2) is a constant
+    // function call, also in procedural code (IEEE 1800-2023 13.4.3).
+    // Forcing a select of a variable is a language extension, so this is no shared case.
+    let source = "module Top(output logic [3:0] y);
+    function automatic int f(); int r = 0; for (int i = 0; i < 1; i++) r++; return r; endfunction
+    logic [3:0] w = 0;
+    initial begin force w[f()] = 1'b1; #1 y = w; $display(\"%b\", y); release w[f()]; end
+endmodule";
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["0010"].map(String::from)
+    );
+}
