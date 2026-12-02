@@ -6,6 +6,8 @@ use super::*;
 /// their inputs and what it reports. Analysis passes it down as `&mut`.
 #[derive(Default)]
 pub(crate) struct Session {
+    /// The outer query being evaluated as a constant expression (20.7).
+    pub(super) constant_query: Option<celox_sv_syntax::ExprId>,
     /// The formals of a static task that suspends are static variables of
     /// the scope, shared by overlapping calls (IEEE 1800-2023 13.3.2), as an
     /// interface's are where its tasks are called through virtual

@@ -582,3 +582,47 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq done 1)
   (expect_output "1 0 1\n1 1 1\n1 1\ncase nul\n"))
+
+(case current_string_array_queries
+  (source "string_bounds.sv" #"
+    module Top #(parameter string LABEL = "tool")(output bit empty_ok, bounds_ok, selected_ok, resized_ok,
+               output int live_size, end_index, calls);
+      string s, words[2];
+      function automatic string snapshot(); calls++; return s; endfunction
+      assign live_size = $size(s);
+      assign end_index = $right(s);
+      initial begin
+        empty_ok = $size(s) == 0 && $left(s) == 0 && $right(s) == -1;
+        s = "abc"; words[1] = "hello";
+        bounds_ok = $size(snapshot()) == 3 && $low(s) == 0 && $high(s) == 2
+                 && $increment(s) == -1;
+        selected_ok = $size(words[1]) == 5 && $size(s[0]) == 8 && $size("abc") == 24;
+        #1;
+        s = "x";
+        resized_ok = $right(s) == 0 && $increment(s) == -1 && $size(LABEL) == 4;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 2)
+  (assert_eq empty_ok 1) (assert_eq bounds_ok 1) (assert_eq selected_ok 1)
+  (assert_eq resized_ok 1) (assert_eq calls 1)
+  (assert_eq live_size 1) (assert_eq end_index 0))
+
+(case current_string_array_queries_invalid_dimension
+  (source "string_dimension.sv" #"
+    module Top(output bit valid, past, unknown, output int calls);
+      logic [71:0] n;
+      string s;
+      function automatic logic [71:0] selector(); calls++; return n; endfunction
+      initial begin
+        s = "abc"; n = 1;
+        valid = $size(s, selector()) === 3;
+        n = (72'd1 << 64) + 1;
+        past = $right(s, selector()) === 32'bx;
+        n = 'x;
+        unknown = $low(s, selector()) === 32'bx;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 1)
+  (assert_eq valid 1) (assert_eq past 1) (assert_eq unknown 1) (assert_eq calls 3))

@@ -586,9 +586,12 @@ fn bind_in_context(
                     };
                     context.subroutine_param_names =
                         Arc::new(const_functions::argument_names(&tree.functions));
-                    let value = match expression_binding::bind_value(
-                        id, native, tree, session, &context, None,
-                    ) {
+                    let outer_query =
+                        std::mem::replace(&mut session.constant_query, is_query.then_some(id));
+                    let bound =
+                        expression_binding::bind_value(id, native, tree, session, &context, None);
+                    session.constant_query = outer_query;
+                    let value = match bound {
                         Ok(value) => value,
                         Err(AnalyzerError::Unsupported(_)) => return Ok(None),
                         Err(error) => return Err(error),

@@ -176,3 +176,22 @@ fn bound_queries_require_integral_associative_indices() {
         );
     }
 }
+
+#[test]
+fn string_bounds_require_a_value_and_cannot_supply_a_constant() {
+    for (body, function) in [
+        ("string s; localparam int N = $size(s);", "$size"),
+        ("string s; localparam int N = $left(s);", "$left"),
+        ("initial $display(\"%d\", $right(string));", "$right"),
+        ("initial $display(\"%d\", $high(P::text_t));", "$high"),
+    ] {
+        let source =
+            format!("package P; typedef string text_t; endpackage module Top; {body} endmodule");
+        let error = analyze_source(&source, Path::new("string_bounds.sv")).unwrap_err();
+        assert!(
+            matches!(error.source_error(), AnalyzerError::InvalidSystemTfCall { name, .. }
+            if name == function),
+            "{body}: {error}"
+        );
+    }
+}

@@ -1358,6 +1358,10 @@
     "sv_scan_time_fields": {
       "title": "Time fields do not assign a value in $sscanf",
       "standard": "IEEE 1800-2023 21.3.4.3, Table 21-7"
+    },
+    "sv_string_array_query_dimensions": {
+      "title": "String literals are sized as character strings and invalid string dimensions return a known value",
+      "standard": "IEEE 1800-2023 5.9, 6.16, 20.7"
     }
   },
   "cases": [
@@ -6835,6 +6839,22 @@
       "classification": "xezim_bug",
       "bug": "sv_scan_time_fields",
       "note": "With a 1 ns time unit and 1 ps precision, scanning \"1250\" with %t must assign 1.25 and return 1. xezim 0.11.3 returns 0 and leaves the real destination at zero, both with the default format and after $timeformat."
+    },
+    {
+      "suite": "sv",
+      "name": "string::current_string_array_queries",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_string_array_query_dimensions",
+      "note": "The selected string has five characters. A self-determined three-character literal is a packed 24-bit constant, but xezim reports a size of 3 for the literal."
+    },
+    {
+      "suite": "sv",
+      "name": "string::current_string_array_queries_invalid_dimension",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_string_array_query_dimensions",
+      "note": "The 72-bit selector 2^64 + 1 and a selector containing X are outside the single string dimension. xezim fails to return the unknown integer for these queries."
     }
   ]
 }

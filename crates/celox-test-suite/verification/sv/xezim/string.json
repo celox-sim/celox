@@ -213,6 +213,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::current_string_array_queries at 607:50: assert_eq selected_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::current_string_array_queries",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::current_string_array_queries_invalid_dimension at 628:23: assert_eq past: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::current_string_array_queries_invalid_dimension",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
