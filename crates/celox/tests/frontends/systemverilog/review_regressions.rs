@@ -5705,9 +5705,9 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
-            "delayed continuous assignment",
+            "dynamic delayed continuous assignment target",
             r#"
-            module Top(input logic a, output wire y); assign #(5,6) y = a; endmodule
+            module Top(input logic a, sel, output wire [1:0] y); assign #(5,6) y[sel] = a; endmodule
         "#,
         ),
         (
