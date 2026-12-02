@@ -149,6 +149,7 @@ pub type GeneratedParameterLiterals = Arc<GenerateScopes>;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct GenerateScopes {
     pub(crate) parameters: crate::HashMap<Vec<String>, GeneratedParameter>,
+    pub(crate) floating: crate::HashMap<Vec<String>, FloatingParameter>,
     pub(crate) roots: fxhash::FxHashSet<String>,
 }
 
@@ -156,6 +157,23 @@ pub struct GenerateScopes {
 pub struct GeneratedParameter {
     pub literal: String,
     pub layout: PackedParameterLayout,
+}
+
+/// IEEE floating-point representation, after rounding in the declaring specialization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloatingParameter {
+    Real(u64),
+    Shortreal(u32),
+}
+
+impl FloatingParameter {
+    pub fn bits_and_type(self) -> (String, ast::Type) {
+        let (bits, kind) = match self {
+            Self::Real(bits) => (format!("64'h{bits:016x}"), ast::TypeKind::Real),
+            Self::Shortreal(bits) => (format!("32'h{bits:08x}"), ast::TypeKind::Shortreal),
+        };
+        (bits, ast::Type::resolved(kind, true, None, &[], &[]))
+    }
 }
 
 /// Packed coordinates and element type of an integral parameter in one specialization.
@@ -190,6 +208,10 @@ impl GenerateScopes {
 
     pub fn literal(&self, path: &[String]) -> Option<&str> {
         self.parameter(path).map(|p| p.literal.as_str())
+    }
+
+    pub fn floating_parameter(&self, path: &[String]) -> Option<FloatingParameter> {
+        self.floating.get(path).copied()
     }
 
     pub fn declares(&self, component: &str) -> bool {
@@ -798,6 +820,7 @@ pub struct Parameter {
     declaration_value: Option<ConstExpr>,
     packed_ranges: Vec<PackedRange>,
     packed_layout: Option<PackedParameterLayout>,
+    floating: Option<FloatingParameter>,
     resolved_value: Option<i128>,
     resolved_literal: Option<String>,
     resolved_width: Option<usize>,
@@ -823,6 +846,7 @@ impl Parameter {
             declaration_value: None,
             packed_ranges: Vec::new(),
             packed_layout: None,
+            floating: None,
             resolved_value,
             resolved_literal,
             resolved_width,
@@ -837,11 +861,17 @@ impl Parameter {
         value: Option<ConstExpr>,
         packed_ranges: Vec<PackedRange>,
         packed_layout: Option<PackedParameterLayout>,
+        floating: Option<FloatingParameter>,
     ) -> Self {
+        self.floating = floating;
         self.declaration_value = value;
         self.packed_ranges = packed_ranges;
         self.packed_layout = packed_layout;
         self
+    }
+
+    pub fn floating_value(&self) -> Option<FloatingParameter> {
+        self.floating
     }
 
     pub fn packed_layout(&self) -> Option<&PackedParameterLayout> {

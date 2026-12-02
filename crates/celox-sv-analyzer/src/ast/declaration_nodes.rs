@@ -240,6 +240,21 @@ impl Parameter {
         &self.packed_ranges
     }
 
+    pub(crate) fn floating_value(
+        &self,
+        literal: Option<&Expr>,
+        session: &mut Session,
+    ) -> Option<crate::ir::FloatingParameter> {
+        let kind = self.floating?;
+        let expression = expr_to_const(session, literal?.clone())?;
+        let value = typecheck::eval_real_const_expr(&expression.into(), &ConstEnv::default())?;
+        Some(if kind == TypeKind::Shortreal {
+            crate::ir::FloatingParameter::Shortreal((value as f32).to_bits())
+        } else {
+            crate::ir::FloatingParameter::Real(value.to_bits())
+        })
+    }
+
     pub(crate) fn packed_layout(
         &self,
         tree: &AnalysisContext<'_>,
