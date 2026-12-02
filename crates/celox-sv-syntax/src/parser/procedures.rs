@@ -17,11 +17,13 @@ struct CaseState {
 }
 struct ActionState {
     header: Header,
-    keyword: String,
-    tokens: TokenRange,
-    assertion: Option<AssertionHeader>,
-    wait_order: bool,
+    action: ActionKind,
     allow_else: bool,
+}
+
+enum ActionKind {
+    Assertion(String, AssertionHeader),
+    WaitOrder(Vec<ExprId>),
 }
 
 enum Job {
@@ -1155,19 +1157,18 @@ impl Parser<'_> {
         success: Option<StatementId>,
         failure: Option<StatementId>,
     ) -> Result<StatementId> {
-        let kind = if state.wait_order {
-            StatementKind::WaitOrder {
-                header: state.tokens,
+        let kind = match state.action {
+            ActionKind::WaitOrder(events) => StatementKind::WaitOrder {
+                events,
                 success,
                 failure,
-            }
-        } else {
-            StatementKind::Assertion {
-                keyword: state.keyword,
-                header: state.assertion.expect("assertion header continuation"),
+            },
+            ActionKind::Assertion(keyword, header) => StatementKind::Assertion {
+                keyword,
+                header,
                 success,
                 failure,
-            }
+            },
         };
         self.statement_node(state.header, kind)
     }
@@ -1273,7 +1274,34 @@ impl Parser<'_> {
                                 jobs.push(Job::Parse);
                             }
                         }
-                        "assert" | "assume" | "cover" | "restrict" | "expect" | "wait_order" => {
+                        "wait_order" => {
+                            self.at += 1;
+                            self.expect("(")?;
+                            let mut events = Vec::new();
+                            loop {
+                                let event = self.expression(0)?;
+                                let mut part = event;
+                                loop {
+                                    match &self.expressions[part.0].kind {
+                                        ExprKind::Name(name) if !self.reserved_word(&name.spelling) => break,
+                                        ExprKind::Member { expression, separator, .. } if separator == "." => part = *expression,
+                                        ExprKind::Select { expression, dimension } if part != event && matches!(dimension.kind, DimensionKind::Index(_)) => part = *expression,
+                                        _ => return Err(self.error("expected a hierarchical event identifier in wait_order")),
+                                    }
+                                }
+                                events.push(event);
+                                if !self.eat(",") {
+                                    break;
+                                }
+                            }
+                            self.expect(")")?;
+                            jobs.push(Job::ActionNext(ActionState {
+                                header,
+                                action: ActionKind::WaitOrder(events),
+                                allow_else: true,
+                            }));
+                        }
+                        "assert" | "assume" | "cover" | "restrict" | "expect" => {
                             let start = self.at;
                             self.at += 1;
                             let deferred = if self.eat("#") {
@@ -1323,45 +1351,33 @@ impl Parser<'_> {
                                 None
                             };
                             let tokens = self.range(start);
-                            let assertion = if word == "wait_order" {
-                                None
-                            } else {
-                                Some(match condition {
-                                    Some(condition) => AssertionHeader::Immediate {
-                                        condition,
-                                        deferred,
-                                        tokens,
-                                    },
-                                    None => property_header
-                                        .unwrap_or(AssertionHeader::Unconverted(tokens)),
-                                })
+                            let assertion = match condition {
+                                Some(condition) => AssertionHeader::Immediate {
+                                    condition,
+                                    deferred,
+                                    tokens,
+                                },
+                                None => {
+                                    property_header.unwrap_or(AssertionHeader::Unconverted(tokens))
+                                }
                             };
                             if word == "restrict" {
                                 self.expect(";")?;
                                 values.push(self.action_node(
                                     ActionState {
                                         header,
-                                        keyword: word,
-                                        tokens,
-                                        assertion,
-                                        wait_order: false,
+                                        action: ActionKind::Assertion(word, assertion),
                                         allow_else: false,
                                     },
                                     None,
                                     None,
                                 )?);
                             } else {
-                                let allow_else = matches!(
-                                    word.as_str(),
-                                    "assert" | "assume" | "expect" | "wait_order"
-                                );
-                                let wait_order = word == "wait_order";
+                                let allow_else =
+                                    matches!(word.as_str(), "assert" | "assume" | "expect");
                                 jobs.push(Job::ActionNext(ActionState {
                                     header,
-                                    keyword: word,
-                                    tokens,
-                                    assertion,
-                                    wait_order,
+                                    action: ActionKind::Assertion(word, assertion),
                                     allow_else,
                                 }));
                             }

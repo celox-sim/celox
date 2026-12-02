@@ -659,6 +659,14 @@
       "title": "In a non-top module, a shallow copy of a class-scoped static handle (`h = new C::last`) leaves h null",
       "standard": "IEEE 1800-2023 8.12, 8.23, 8.9"
     },
+    "sv_wait_order_actions": {
+      "title": "Ordered event waits do not execute their success and failure actions",
+      "standard": "IEEE 1800-2023 15.5.4"
+    },
+    "sv_wait_order_persistent_first": {
+      "title": "A single-event ordered wait misses a persistent trigger in the current time slot",
+      "standard": "IEEE 1800-2023 15.5.3, 15.5.4"
+    },
     "sv_fork-X1": {
       "title": "Compound events on automatic block locals wake before the expression changes or miss subsequent edges",
       "standard": "IEEE 1800-2023 9.4.2, Table 9-2"
@@ -4639,6 +4647,22 @@
       "classification": "xezim_bug",
       "bug": "sv_rest-X2",
       "note": "p::make() constructs with the typed constructor call `h = p::C::new`; xezim leaves the handle unusable (h == null is x), so h.v is a fatal null dereference and the run ends before the script (as top too). Replacing it with `h = new` prints the expected 5. Repro: work/review5/xezim/r/c4_typed.sv, work/review5/xezim/r/c4_new.sv."
+    },
+    {
+      "suite": "sv",
+      "name": "events::wait_order_actions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_wait_order_actions",
+      "note": "Triggers a, a, b and c complete the first ordered wait and fail the second. Neither action assigned its result bit in xezim."
+    },
+    {
+      "suite": "sv",
+      "name": "events::wait_order_persistent_and_aliases",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_wait_order_persistent_first",
+      "note": "The first wait starts after a was triggered in the current time slot. Its single event must succeed immediately. single_done remains zero."
     },
     {
       "suite": "sv",

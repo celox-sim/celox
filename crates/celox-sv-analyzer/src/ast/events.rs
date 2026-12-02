@@ -116,6 +116,7 @@ pub(super) enum ProcessEffect {
 pub(super) fn process_effect(op: ProcessOp) -> ProcessEffect {
     match op {
         ProcessOp::Await
+        | ProcessOp::WaitOrder
         | ProcessOp::WaitEvent
         | ProcessOp::WaitTriggered
         | ProcessOp::SemaphoreGet
@@ -139,6 +140,7 @@ pub(super) fn process_effect(op: ProcessOp) -> ProcessEffect {
         | ProcessOp::Srandom
         | ProcessOp::GetRandstate
         | ProcessOp::SetRandstate
+        | ProcessOp::WaitOrderSucceeded
         | ProcessOp::Observe
         | ProcessOp::Triggered
         | ProcessOp::SemaphoreNew
