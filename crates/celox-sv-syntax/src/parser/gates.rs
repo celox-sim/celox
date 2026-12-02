@@ -24,6 +24,12 @@ impl Parser<'_> {
                 | "rpmos"
                 | "cmos"
                 | "rcmos"
+                | "tran"
+                | "rtran"
+                | "tranif0"
+                | "tranif1"
+                | "rtranif0"
+                | "rtranif1"
                 | "pullup"
                 | "pulldown"
         )
@@ -33,6 +39,11 @@ impl Parser<'_> {
         let user_defined = !self.logic_gate_start();
         let kind = self.peek();
         let mos = matches!(kind, "nmos" | "pmos" | "rnmos" | "rpmos" | "cmos" | "rcmos");
+        let pass = matches!(
+            kind,
+            "tran" | "rtran" | "tranif0" | "tranif1" | "rtranif0" | "rtranif1"
+        );
+        let controlled = pass && kind.contains("if");
         let cmos = matches!(kind, "cmos" | "rcmos");
         let pull = matches!(kind, "pullup" | "pulldown");
         let kind = kind.strip_prefix('\\').unwrap_or(kind).to_owned();
@@ -42,6 +53,12 @@ impl Parser<'_> {
         } else {
             self.drive_strength()?
         };
+        if pass && strength.is_some() {
+            return Err(self.error("a bidirectional switch cannot specify drive strength"));
+        }
+        if pass && !controlled && self.peek() == "#" {
+            return Err(self.error("an unconditional bidirectional switch cannot specify a delay"));
+        }
         if mos && strength.is_some() {
             return Err(self.error("a MOS switch cannot specify drive strength"));
         }
@@ -133,6 +150,14 @@ impl Parser<'_> {
                     ));
                 }
                 terminals.push(terminal);
+            }
+            if pass
+                && (terminals.len() != if controlled { 3 } else { 2 }
+                    || !self.variable_lvalue(terminals[1]))
+            {
+                return Err(
+                    self.error_at(self.range(start), "invalid bidirectional switch terminals")
+                );
             }
             if pull && terminals.len() != 1 {
                 return Err(

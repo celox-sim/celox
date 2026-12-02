@@ -239,6 +239,12 @@ pub(super) fn lower_bit_vector_function_slt<A: std::hash::Hash + Eq + Clone>(
         | SystemFunction::CoverageSave
         | SystemFunction::GetCoverage => return None,
         SystemFunction::Process(_) => return None,
+        SystemFunction::ResolveStrength => {
+            net_strength::channel(arena, inner, Some(*operands.get(1)?), false).ok()?
+        }
+        SystemFunction::PassStrength { resistive } => {
+            net_strength::channel(arena, inner, None, resistive).ok()?
+        }
         SystemFunction::Countbits => {
             let controls = operands[1..]
                 .iter()

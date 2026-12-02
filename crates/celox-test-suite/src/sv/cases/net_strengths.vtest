@@ -127,3 +127,25 @@ endmodule
   (top Top)
   (for (va vb vc vo) (list (0 0 0 0) (0 0 1 0) (0 1 0 0) (0 1 1 0) (1 0 0 76) (1 0 1 77) (1 1 0 126) (1 1 1 255))
     (modify (set a va) (set b vb) (set c vc)) (assert_eq o vo)))
+
+(case implicit_pull_and_supply_drivers
+  (four_state)
+  (source "implicit.sv" #"
+module Top(input logic a, b, output wire [3:0] y);
+  tri0 down;
+  tri1 up;
+  supply0 ground;
+  supply1 power;
+  assign down = a;
+  assign down = b;
+  assign (weak1,weak0) up = a;
+  assign ground = a;
+  assign (supply1,supply0) power = b;
+  assign y = {power,ground,up,down};
+endmodule
+"#)
+  (top Top)
+  (for (av am bv bm result mask)
+    (list (0 1 0 1 10 0) (1 0 0 1 11 0) (1 0 0 0 11 9) (0 0 1 0 11 1))
+    (modify (set a (fourstate av am)) (set b (fourstate bv bm)))
+    (assert_eq y (fourstate result mask))))
