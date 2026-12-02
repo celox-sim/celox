@@ -1,8 +1,7 @@
 Revision history for #5160:
 
+rev 3 (rebase) 2026-12-02 20:24 UTC
 rev 2 (rebase) 2026-12-02 20:04 UTC — Rebase onto the nested structure conditional fix in the preceding PR.
 rev 1 (initial) 2026-12-02 20:04 UTC
 
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":5160,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"cd697d8e392b6cb795d848284c20b88a8b18c8fa","timestamp_iso":"2026-12-02T20:04:17Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"cd697d8e392b6cb795d848284c20b88a8b18c8fa","new_sha":"3491230f308fff4cda9c7a9abb708cbab7fe8780","timestamp_iso":"2026-12-02T20:04:17Z","reason":"Rebase onto the nested structure conditional fix in the preceding PR.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/cd697d8e392b6cb795d848284c20b88a8b18c8fa...3491230f308fff4cda9c7a9abb708cbab7fe8780"}]} -->
-
-Address size-query review findings on the original PRs and replay dependent commits.
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5160,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"cd697d8e392b6cb795d848284c20b88a8b18c8fa","timestamp_iso":"2026-12-02T20:04:17Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"cd697d8e392b6cb795d848284c20b88a8b18c8fa","new_sha":"3491230f308fff4cda9c7a9abb708cbab7fe8780","timestamp_iso":"2026-12-02T20:04:17Z","reason":"Rebase onto the nested structure conditional fix in the preceding PR.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/cd697d8e392b6cb795d848284c20b88a8b18c8fa...3491230f308fff4cda9c7a9abb708cbab7fe8780"},{"number":3,"change_type":"rebase","old_sha":"3491230f308fff4cda9c7a9abb708cbab7fe8780","new_sha":"833c547f8e121e6f0798816432c86ecb99d27646","timestamp_iso":"2026-12-02T20:24:43Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/3491230f308fff4cda9c7a9abb708cbab7fe8780...833c547f8e121e6f0798816432c86ecb99d27646"}]} -->
