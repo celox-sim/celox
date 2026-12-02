@@ -1,0 +1,1 @@
+Update the wide-container diagnostic test to reflect supported wide sort, while preserving coverage of unsupported operations.
