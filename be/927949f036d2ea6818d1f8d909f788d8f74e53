@@ -1,0 +1,1 @@
+Address PR 5093 by evaluating configuration expressions with each parent specialization and its packed coordinates.
