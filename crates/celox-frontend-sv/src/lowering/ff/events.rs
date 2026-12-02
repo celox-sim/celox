@@ -745,7 +745,7 @@ pub(super) fn impure_call_reading(
                     if matches!(
                         *op,
                         sv::ir::ObjectOp::Container {
-                            op: sv::ir::ContainerOp::Get,
+                            op: sv::ir::ContainerOp::Get | sv::ir::ContainerOp::Position { .. },
                             ..
                         } | sv::ir::ObjectOp::Unbox(_)
                     ) || matches!(*op, sv::ir::ObjectOp::Load(field) if field.nullable)
