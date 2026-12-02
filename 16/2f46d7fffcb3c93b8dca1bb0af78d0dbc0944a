@@ -1,0 +1,8 @@
+Revision history for #5106:
+
+rev 2 (rebase) 2026-12-02 11:20 UTC
+rev 1 (initial) 2026-12-02 11:20 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5106,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f7568e87435fad7312349823ce0a090f416e5e34","timestamp_iso":"2026-12-02T11:20:41Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"f7568e87435fad7312349823ce0a090f416e5e34","new_sha":"745c1c64ffa7069edaa25c2ce40bd6c8931f8f4a","timestamp_iso":"2026-12-02T11:20:41Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f7568e87435fad7312349823ce0a090f416e5e34...745c1c64ffa7069edaa25c2ce40bd6c8931f8f4a"}]} -->
+
+Address the review on formatted destination evaluation: save the rendered value before selecting the receiving class or container and cover side-effecting operands.
