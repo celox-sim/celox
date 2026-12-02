@@ -1627,6 +1627,31 @@ fn zero_based_vector(
     zero_based && r#type.members.is_empty()
 }
 
+/// Queue identifiers, payloads, selectors and destinations are integral (20.15).
+pub(in crate::ast) fn check_queue_argument(
+    op: celox_design::StochasticQueueOp,
+    position: usize,
+    id: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<()> {
+    let native = tree.declarations();
+    if let Ok(ty) = expression_types::type_of(tree, session, id, native, dims)
+        && !session.types.is_integral(ty)
+        && !matches!(&native.expression(ungroup(id,native)).kind, ExprKind::Literal(text) if packed_string_literal(text).is_some())
+    {
+        return Err(AnalyzerError::InvalidSystemTfCall {
+            name: op.name().into(),
+            detail: format!("argument {} must be integral", position + 1),
+        });
+    }
+    if op.writes(position) {
+        check_tagged_copyout(id, None, tree, session, dims)?;
+    }
+    Ok(())
+}
+
 /// An actual of formal `position` of subroutine `name` is assigned to the
 /// formal, and is therefore a chandle exactly when the formal is one (IEEE
 /// 1800-2023 6.14).
