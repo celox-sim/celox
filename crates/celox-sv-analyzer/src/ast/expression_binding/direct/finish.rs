@@ -21,7 +21,10 @@ pub(super) fn finish_value(
                 return Err(unsupported(format!("operator `{op}` on a string operand")));
             }
             if real_value(&operand, dimensions) && !matches!(op.as_str(), "+" | "-" | "!") {
-                return Err(unsupported("operator on a real operand"));
+                return Err(AnalyzerError::IllegalOperand {
+                    operator: op,
+                    operand: "real",
+                });
             }
             constants::unary_expr_from_text(&op, operand)
                 .ok_or_else(|| unsupported(format!("unary operator `{op}`")))?

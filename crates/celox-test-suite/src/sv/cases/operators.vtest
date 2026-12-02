@@ -2410,3 +2410,48 @@ module Top(output int checks, output logic w);
 endmodule
 "#)
   (top Top) (run_until 2) (assert_eq checks 255))
+
+; The reduction operand is self-determined. The declaration's width and
+; signedness, the value of an override and the known bits all affect the result.
+(case parameter_reduction_width
+  (source "parameter_reductions.sv" #"
+module Child #(parameter logic signed [4:0] P=-1,
+               parameter A=&P, O=|P, X=^P)(output bit [2:0] result);
+  assign result={A,O,X};
+endmodule
+module Top(output bit [2:0] default_result, overridden_result,
+           output bit fill_ok, wide_ok);
+  localparam logic [139:0] Wide = {1'b1,139'b0};
+  localparam WParity=^Wide, WZero=~|Wide, WNand=~&Wide;
+  localparam logic [7:0] Fill = ^'1, Carry = ^(3'b111 + 3'b001);
+  Child a(default_result);
+  Child #(.P(5'sb10001)) b(overridden_result);
+  assign fill_ok=(Fill==8'd1 && Carry==0);
+  assign wide_ok=WParity && !WZero && WNand;
+endmodule
+"#)
+  (top Top) (eval)
+  (assert_eq default_result 7) (assert_eq overridden_result 2)
+  (assert_eq fill_ok 1) (assert_eq wide_ok 1))
+
+(case parameter_reduction_unknown_bits
+  (four_state)
+  (source "parameter_reduction_x.sv" #"
+module Top(output bit unknown_ok);
+  localparam logic [3:0] Uncertain=4'bz001, Masked=4'bx110, Ones=4'b1x11;
+  localparam logic [6:0] Tests = {&Uncertain, |Uncertain, ^Uncertain, ~&Masked,
+                                  ~|Masked, ^~Ones, ~^Ones};
+  assign unknown_ok=Tests===7'b01x10xx;
+endmodule
+"#)
+  (top Top) (eval) (assert_eq unknown_ok 1))
+
+(case parameter_reduction_rejects_real
+  (source "real_parameter_reduction.sv" #"
+module Top(output logic y);
+  localparam real R = 3.0;
+  localparam P = &R;
+  assign y = P;
+endmodule
+"#)
+  (top Top) (expect reject))
