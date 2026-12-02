@@ -1371,6 +1371,10 @@
       "title": "A %v scan leaves the destination unchanged for valid scalar net strengths",
       "standard": "IEEE 1800-2023 21.3.4.3 Table 21-7 and 21.2.1.4"
     },
+    "sv_scan_scaled_time": {
+      "title": "The %t input directive does not assign a scaled time",
+      "standard": "IEEE 1800-2023 21.3.4.3 Table 21-7, 20.4.3"
+    },
     "sv_integral_associative_bounds": {
       "title": "Array queries use incorrect bounds for integral associative dimensions",
       "standard": "IEEE 1800-2023 20.7"
@@ -1500,6 +1504,14 @@
       "classification": "xezim_bug",
       "bug": "sv_sscanf_unpacked_byte_source",
       "note": "The fixed byte array and selected row containing NUL bytes fail the fixed_ok check in xezim 0.11.3. IEEE 1800-2023 21.3.4.3 allows unpacked byte input and treats NUL as whitespace except for a character conversion."
+    },
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_default_and_updated_time_units",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_scaled_time",
+      "note": "Scanning a formatted time back into a real fails. The conversion also returns zero with an explicitly selected reporting unit."
     },
     {
       "suite": "sv",
@@ -6999,6 +7011,14 @@
       "classification": "xezim_bug",
       "bug": "sv_scan_time_fields",
       "note": "With a 1 ns time unit and 1 ps precision, scanning \"1250\" with %t must assign 1.25 and return 1. xezim 0.11.3 returns 0 and leaves the real destination at zero, both with the default format and after $timeformat."
+    },
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_timeformat_rounding",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_scaled_time",
+      "note": "A direct scan of 10.345 with a literal %t returns zero assignments while the standard example requires 10350000.0 in a nanosecond scope."
     },
     {
       "suite": "sv",

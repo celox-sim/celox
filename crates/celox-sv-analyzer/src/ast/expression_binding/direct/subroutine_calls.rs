@@ -908,6 +908,10 @@ pub(super) fn finish_system_call(
                 *arg = classes::object_call(
                     ObjectOp::ScanFormat {
                         width: width.expect("validated scan format width"),
+                        time_unit_exponent: timescales::time_unit_exponent(
+                            args[position].ok_or_else(disagreement)?,
+                            tree,
+                        )?,
                         options: Box::new(system_functions::FormatOptions {
                             scope: dimensions
                                 .scope_name
