@@ -3253,6 +3253,14 @@
     },
     {
       "suite": "sv",
+      "name": "hierarchy::hierarchical_shortreal_parameters",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_rest-X14",
+      "note": "A shortreal parameter initialized with 16777217.0 rounds to 16777216.0 in single precision. The comparison through c.R returns zero in xezim 0.11.3."
+    },
+    {
+      "suite": "sv",
       "name": "hierarchy::reads_parameters_of_generated_blocks",
       "status": "compile_error",
       "classification": "xezim_bug",

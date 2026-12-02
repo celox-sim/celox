@@ -334,8 +334,8 @@ pub struct HierarchicalSignal {
     /// when `local`.
     pub aliased: Option<String>,
     /// The typed literal of the value of the parameter of another instance
-    /// that the names denote (IEEE 1800-2023 23.6), such as `32'sd12`:
-    /// they read that value, and no signal stands for them.
+    /// that the names denote (IEEE 1800-2023 23.6). A floating-point parameter
+    /// carries its IEEE bits, interpreted according to `r#type`.
     pub constant: Option<String>,
 }
 
