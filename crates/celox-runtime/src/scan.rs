@@ -4,8 +4,8 @@
 //! assignment suppression and maximum field widths. `%c` reads one
 //! byte without skipping whitespace. Numeric assignments retain the low bits
 //! of the destination; radix X/Z digits retain their four-state representation.
-//! Real conversions accept real and shortreal destinations. Raw binary
-//! and time-format conversions are diagnosed rather than partially interpreted.
+//! Raw `%u` and `%z` fields consume native-endian 32-bit words, least-significant
+//! word first. Real conversions accept real and shortreal destinations.
 use celox_design::FloatPrecision;
 use num_bigint::BigUint;
 use std::io;
@@ -121,7 +121,7 @@ fn format_directives(format: &[u8]) -> Result<Vec<Directive>, String> {
             .to_ascii_lowercase();
         position += 1;
         match code {
-            b'd' | b'h' | b'x' | b'o' | b'b' | b'c' | b'e' | b'f' | b'g' | b's' => {}
+            b'd' | b'h' | b'x' | b'o' | b'b' | b'c' | b'e' | b'f' | b'g' | b's' | b'u' | b'z' => {}
             b't' => return Err("scan %t requires unsupported $timeformat scaling".into()),
             _ => return Err(format!("unsupported scan conversion %{}", code as char)),
         }
@@ -214,6 +214,55 @@ fn word_field(
         mask: BigUint::default(),
     }))
 }
+/// A binary input record consists of native-endian 32-bit words, starting
+/// with the least significant. Each %z value word has a following VPI mask
+/// word (IEEE 1800-2023 21.3.4.3, 21.2.1.1, Figure 38-8).
+fn binary_field(
+    input: &mut impl Input,
+    four_state: bool,
+    field_bits: usize,
+    destination_bits: usize,
+) -> io::Result<Field> {
+    let mut read_word = || -> io::Result<Option<u32>> {
+        let mut bytes = [0; 4];
+        for byte in &mut bytes {
+            let Some(next) = input.read_byte()? else {
+                return Ok(None);
+            };
+            *byte = next;
+        }
+        Ok(Some(u32::from_ne_bytes(bytes)))
+    };
+    let kept_bits = field_bits.min(destination_bits);
+    let mut values = Vec::new();
+    let mut masks = Vec::new();
+    for index in 0..field_bits.div_ceil(32) {
+        let Some(value) = read_word()? else {
+            return Ok(Field::Eof);
+        };
+        let mask = if four_state {
+            let Some(mask) = read_word()? else {
+                return Ok(Field::Eof);
+            };
+            mask
+        } else {
+            0
+        };
+        let remaining = kept_bits.saturating_sub(index * 32);
+        if remaining > 0 {
+            let valid = u32::MAX >> (32 - remaining.min(32));
+            values.push(value & valid);
+            if four_state {
+                masks.push(mask & valid);
+            }
+        }
+    }
+    Ok(Field::Matched(Value {
+        value: BigUint::new(values),
+        mask: BigUint::new(masks),
+    }))
+}
+
 fn field(
     input: &mut impl Input,
     code: u8,
@@ -527,6 +576,12 @@ pub fn scan_targets(
                         if suppress { Some(0) } else { bits },
                         nul_is_space,
                     ),
+                    b'u' | b'z' => binary_field(
+                        input,
+                        code == b'z',
+                        width.or(bits).unwrap_or(32),
+                        bits.unwrap_or(0),
+                    ),
                     b'e' | b'f' | b'g' => {
                         let precision = numeric
                             .and_then(|d| d.float_precision)
@@ -611,6 +666,22 @@ mod tests {
         assert_eq!(result.values[1].as_ref().unwrap().value, 16u8.into());
         assert_eq!(result.values[1].as_ref().unwrap().mask, 15u8.into());
     }
+    #[test]
+    fn unformatted_widths_and_suppression_consume_whole_native_words() {
+        let mut bytes: Vec<u8> = [0x1234_abcd_u32, 0, u32::MAX, u32::MAX, 0, u32::MAX]
+            .into_iter()
+            .flat_map(u32::to_ne_bytes)
+            .collect();
+        bytes.extend_from_slice(b"!");
+        let mut input = SliceInput::new(&bytes);
+        let result = scan(&mut input, b"%9u%*33z%u%c", &[64, 4, 8], false).unwrap();
+        assert_eq!(result.count, 3);
+        assert_eq!(result.values[0].as_ref().unwrap().value, 0x1cdu32.into());
+        assert_eq!(result.values[1].as_ref().unwrap().value, 15u8.into());
+        assert_eq!(result.values[2].as_ref().unwrap().value, b'!'.into());
+        assert_eq!(input.position(), bytes.len());
+    }
+
     #[test]
     fn format_validation_and_character_width() {
         for format in [b"%t".as_slice(), b"%0d", b"%q"] {
