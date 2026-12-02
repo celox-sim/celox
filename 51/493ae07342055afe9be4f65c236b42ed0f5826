@@ -1,0 +1,1 @@
+Address review on #5128 by carrying declared fixed-array property bounds and translating them to container positions; verify default, ascending, and descending dumps.
