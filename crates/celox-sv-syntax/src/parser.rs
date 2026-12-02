@@ -5,6 +5,7 @@ use crate::{Error, IncludePolicy, Options, Preprocessor, SourceMap, Token, Token
 
 mod assignments;
 mod body;
+mod checkers;
 mod classes;
 mod clocking;
 mod configurations;
@@ -180,9 +181,12 @@ impl Declarations {
             primitive_names: Vec::new(),
             primitives: Vec::new(),
             configurations: Vec::new(),
+            checker_headers: Vec::new(),
+            checker_edges: fxhash::FxHashMap::default(),
         };
         parser.primitive_names = parser.primitive_names();
-        let units = parser.units()?;
+        let mut units = parser.units()?;
+        parser.expand_checkers(&mut units)?;
         let source_items = parser.source_items;
         let expressions = parser.expressions;
         let types = parser.types;
@@ -511,6 +515,8 @@ struct Parser<'a> {
     primitive_names: Vec<String>,
     primitives: Vec<Primitive>,
     configurations: Vec<Configuration>,
+    checker_headers: Vec<checkers::Header>,
+    checker_edges: fxhash::FxHashMap<ExprId, TimingEdge>,
 }
 
 impl Parser<'_> {

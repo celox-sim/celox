@@ -40,6 +40,7 @@ fn children(id: BodyItemId, native: &celox_sv_syntax::Declarations) -> Vec<BodyI
     match &native.body_item(id).kind {
         BodyItemKind::Region(items)
         | BodyItemKind::Block { items, .. }
+        | BodyItemKind::CheckerInstance { items, .. }
         | BodyItemKind::Unconverted { items, .. } => items.clone(),
         BodyItemKind::Conditional {
             then_body,
@@ -333,6 +334,15 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             }
             return Ok(());
         }
+        if matches!(kind, BodyItemKind::CheckerInstance { .. }) {
+            jobs.push(Job::Block {
+                id,
+                parent: scope,
+                ordinal: 0,
+                index: None,
+            });
+            return Ok(());
+        }
         if matches!(kind, BodyItemKind::Block { .. }) {
             return Err(mismatch());
         }
@@ -368,6 +378,10 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             return Ok(());
         }
         let (name, children) = match kind {
+            BodyItemKind::CheckerInstance { name, items, .. } => (
+                Some(instances::normalize_identifier(&name.spelling)),
+                items.clone(),
+            ),
             BodyItemKind::Block {
                 leading_label,
                 label,

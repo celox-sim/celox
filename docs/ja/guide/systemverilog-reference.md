@@ -28,7 +28,7 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 
 以下の構文や節は未実装であり、コンパイル時に拒否します。
 
-- **検証・設計構造ブロック:** `checker`、`config`、`specify` ブロック。clocking ブロックは一部に対応します。[clocking ブロック](#clocking-blocks)を参照してください。covergroup は一部に対応します。[カバーグループ](#covergroups)を参照してください。
+- **検証・設計構造ブロック:** 手続き内または入れ子の checker インスタンス、`config`、`specify` ブロック。clocking ブロックは一部に対応します。[clocking ブロック](#clocking-blocks)を参照してください。covergroup は一部に対応します。[カバーグループ](#covergroups)を参照してください。
 - **union と配列・コンテナの混在型:** `tagged` union、unpacked union、packed union の代入パターン、`chandle` の固定長 unpacked 配列（`chandle a[4]`、typedef 経由を含む）、動的コンテナの固定長 unpacked 配列（`int a[2][$]`、typedef 経由を含む）、多次元固定長 unpacked 配列を要素とする動的コンテナ（`int a[][2][3]`）。
 - **制御フロー:** task や別インスタンス内のブロックを対象とする `disable` 文。宣言初期化子、`final`、`always_comb`、`always_ff` 内の `fork`（これらの文脈にはスケジューラ用のプロセス基盤がありません）。
 - **集合帰属:** 制約以外の `inside` 式・`case inside` 項目の集合に置いた unpacked 配列（`x inside {arr}`。`arr` の要素を表す、11.4.13）。配列の要素（`x inside {arr[0]}`）と、制約内の配列プロパティは対応しています。
@@ -211,6 +211,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 | 観点 | 対応 | 未対応 |
 | --- | --- | --- |
+| **静的 checker（17.2、17.3、F.4.2）** | モジュールまたはコンパイル単位で宣言し、モジュール直下で位置指定または明示的な名前指定で接続した checker。明示イベント実引数（`posedge clk`・`negedge clk`）、整数型または untyped のデータ入力。明示クロック付きの単一クロック Boolean `assert property`・`assume property`・`cover property`、オーバーラップ含意、`disable iff`。空のアクションまたは単一の表示・重大度タスク。型付き入力は使用前にキャストし、通常のアサーションと同じ規則でサンプリングする | 手続き・generate 内のインスタンス、入れ子、配列。出力・配列・既定値付き・sequence・property 仮引数。暗黙接続とワイルドカード接続。モデリング文、既定クロック、checker 内の名前付き・複数サイクル property、一般のアクションブロック |
 | **指令と配置** | 明示クロック付きのモジュール・generate 項目としての `assert property`、`assume property`、`cover property`。明示クロック付きのプロセス・task 内手続き文としての `expect (property_spec) action_block`（16.17） | 手続き内の並行アサーション（プロセス内の `assert`/`assume`/`cover property`）。暗黙クロックまたは既定クロック |
 | **単一クロック sequence と property** | Boolean property。2つの Boolean 式の `p iff q`（`\|->` の後件も含む。`a \|-> b iff c` は `a \|-> (b iff c)`）。`\|->` または `\|=>` で繋ぐ固定遅延 sequence（`a ##1 b`、最大1024ティック）。有限サイクル遅延範囲（`a ##[1:3] b`、先頭遅延含む）・`or`・`and`・`intersect`・`b throughout s`（最大1024通りのマッチ経路、property 全体または単一経路前件の後件、match 項目無し）。単一/複数サイクル sequence への `disable iff`（16.12）。組み込み整数型のローカル変数と match 項目（固定遅延モジュール/generate アサーション内） | 非有界サイクル遅延範囲（`##[1:$]`）。繰り返し（`[*n]`、`[->n]`、`[=n]`）。sequence 演算子 `within`。1ティックで絶対にマッチしない sequence 同士の `intersect`。含意前件・`expect`・ローカル変数/match 項目付きにおける複数経路 sequence。`expect` または複数クロック sequence 内の `disable iff`。複数サイクルまたは名前付き被演算子を持つ `iff`、連鎖 `a iff b iff c` |
 | **until property（16.12.12）** | Boolean 被演算子の `a until b`・`a s_until b`・`a until_with b`・`a s_until_with b`。property 全体、または Boolean 前件を持つ `\|->`・`\|=>` の後件として。`disable iff` 付きも可。名前付き property の本体としても可。シミュレーション終了時に未決の strong 形の試行はその時点で失敗し、weak 形の試行は成功も失敗もしない（F.5.3.1） | Boolean 式以外の被演算子（sequence、property、名前付き sequence のインスタンス）。他の property 演算子の被演算子としての until property（`(a until b) until c`、`iff`）。`expect` 内の until property。アサーション制御タスク（20.11）を呼ぶ設計での until property |

@@ -115,32 +115,58 @@ impl UnitFrame {
 }
 
 impl Parser<'_> {
-    /// Retain the unsupported checker's header as a token range while its
-    /// captured body uses the same native control/procedure grammar as units.
     fn checker_header(&mut self) -> Result<usize> {
         let start = self.at;
         self.expect("checker")?;
         while self.directive()? {}
-        self.name()?;
+        let name = self.name()?;
+        let mut ports = Vec::new();
+        let mut output = false;
+        let mut ty = checkers::FormalType::Untyped;
         while self.directive()? {}
         if self.eat("(") && !self.eat(")") {
             loop {
                 while self.directive()? {}
                 self.attributes()?;
-                if matches!(self.peek(), "input" | "output") {
+                let direction = matches!(self.peek(), "input" | "output");
+                if direction {
+                    output = self.peek() == "output";
                     self.at += 1;
                 }
-                if matches!(self.peek(), "property" | "sequence" | "untyped") {
+                if self.eat("event") {
+                    ty = checkers::FormalType::Event;
+                } else if self.eat("untyped") {
+                    ty = checkers::FormalType::Untyped;
+                } else if matches!(self.peek(), "property" | "sequence") {
                     self.at += 1;
+                    ty = checkers::FormalType::Other;
                 } else if self.starts_type() {
-                    self.data_type()?;
+                    ty = checkers::FormalType::Data(self.data_type()?);
+                } else if direction {
+                    return Err(self.error("an explicit checker port direction requires a formal type (IEEE 1800-2023 17.2)"));
                 }
-                self.name()?;
-                self.dimensions()?;
+                let formal = self.name()?;
+                if ports
+                    .iter()
+                    .any(|port: &checkers::Formal| port.name.value() == formal.value())
+                {
+                    return Err(
+                        self.error(format!("duplicate checker formal `{}`", formal.value()))
+                    );
+                }
+                let array = !self.dimensions()?.is_empty();
                 while self.directive()? {}
-                if self.eat("=") {
+                let default = self.eat("=");
+                if default {
                     self.checker_default()?;
                 }
+                ports.push(checkers::Formal {
+                    name: formal,
+                    ty,
+                    output,
+                    array,
+                    default,
+                });
                 while self.directive()? {}
                 if self.eat(")") {
                     break;
@@ -150,6 +176,11 @@ impl Parser<'_> {
         }
         while self.directive()? {}
         self.expect(";")?;
+        self.checker_headers.push(checkers::Header {
+            name,
+            ports,
+            tokens: self.range(start),
+        });
         Ok(start)
     }
     // SVA actuals remain an explicit opaque header class. Validate their
@@ -257,7 +288,15 @@ impl Parser<'_> {
                 continue;
             }
             let item_start = self.at;
-            let kind = if self.dpi_start() {
+            let checker_assertion = captured
+                .last()
+                .is_some_and(|(_, category, _)| category == "checker")
+                && scopes.last() == Some(&"endchecker")
+                && (self.concurrent_checker_item(0)
+                    || self.nth(1) == ":" && self.concurrent_checker_item(2));
+            let kind = if checker_assertion {
+                Some(BodyItemKind::Procedure(self.module_assertion(true)?))
+            } else if self.dpi_start() {
                 Some(BodyItemKind::Dpi(self.dpi_declaration()?))
             } else if self.package_binding_start() {
                 Some(BodyItemKind::PackageBinding(self.package_binding()?))
@@ -908,7 +947,12 @@ impl Parser<'_> {
                     .scopes
                     .iter()
                     .all(|scope| matches!(*scope, "endgenerate" | "end" | "endcase"))
-                && (deferred_assertion(0) || self.nth(1) == ":" && deferred_assertion(2));
+                && (deferred_assertion(0) || self.nth(1) == ":" && deferred_assertion(2))
+                || frame.checker_ready()
+                    && frame.item_start
+                    && frame.delimiters.is_empty()
+                    && (self.concurrent_checker_item(0)
+                        || self.nth(1) == ":" && self.concurrent_checker_item(2));
             if frame.item_start
                 && frame.delimiters.is_empty()
                 && !frame
@@ -934,7 +978,7 @@ impl Parser<'_> {
                 let start = self.at;
                 let id = if static_deferred {
                     let element = frame.element_item();
-                    let id = self.module_assertion(element)?;
+                    let id = self.module_assertion(element || frame.checker_ready())?;
                     if element && self.procedures[id.0].kind == ProcedureKind::Always {
                         frame.concurrent_assertions.push(id);
                     }

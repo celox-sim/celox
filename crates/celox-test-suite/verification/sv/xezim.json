@@ -4,6 +4,7 @@
     "xezim/always_comb.json",
     "xezim/array_locators.json",
     "xezim/binary_file_io.json",
+    "xezim/checkers.json",
     "xezim/class.json",
     "xezim/clocking.json",
     "xezim/concurrent_assertions.json",

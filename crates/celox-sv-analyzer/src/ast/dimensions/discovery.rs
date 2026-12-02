@@ -1570,6 +1570,7 @@ fn hides(
                 BodyItemKind::Unconverted { category, .. } if category == "class" => {
                     imports::item_names(id, tree).contains(wanted)
                 }
+                BodyItemKind::CheckerInstance { name, .. } => named(name),
                 BodyItemKind::Loop { variable, .. } => named(variable),
                 BodyItemKind::PackageBinding(_) => import(item.tokens),
                 BodyItemKind::Modport(_)
