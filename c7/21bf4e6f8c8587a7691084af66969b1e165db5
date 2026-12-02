@@ -4,3 +4,5 @@ rev 2 (rebase) 2026-12-02 15:38 UTC — Sync with the merged formatting and scan
 rev 1 (initial) 2026-12-02 15:38 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":5127,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"a78da401ca31ac1dab53ad31b93ce6186ea19ad9","timestamp_iso":"2026-12-02T15:38:24Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"a78da401ca31ac1dab53ad31b93ce6186ea19ad9","new_sha":"c721bf4e6f8c8587a7691084af66969b1e165db5","timestamp_iso":"2026-12-02T15:38:24Z","reason":"Sync with the merged formatting and scan work and preserve both sets of reviewed external results.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/a78da401ca31ac1dab53ad31b93ce6186ea19ad9...c721bf4e6f8c8587a7691084af66969b1e165db5"}]} -->
+
+Synchronize the external comparison test with the reviewed Icarus and Verilator results after the base changed.
