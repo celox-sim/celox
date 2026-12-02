@@ -1127,6 +1127,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "timing::nonblocking_variable_delay at 4266:17: assert_eq q: expected 0x22, got 0x33",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_variable_delay",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::output_reads_settle_waiting_processes",

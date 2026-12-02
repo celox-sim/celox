@@ -826,6 +826,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq was_rand: expected 0x1, got 0x0",
                         ),
+                        ("icarus", "timing::nonblocking_variable_delay_unknown") => {
+                            ("mismatch", "execute", "assert_eq q: expected 0x1, got 0x0")
+                        }
+                        ("verilator", "timing::nonblocking_variable_delay") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq q: expected 0x22, got 0x33",
+                        ),
                         ("icarus", "timing::static_formals_of_package_tasks") => {
                             ("compile_error", "compile", "syntax error")
                         }

@@ -12,7 +12,7 @@ impl Ff<'_, '_> {
     /// calling kernel turns into its process's site.
     pub(in crate::lowering::ff) fn unit_nonblocking(
         &mut self,
-        delay: u64,
+        (delay, delay_slot): (u64, Option<SourceVarId>),
         re_nba: bool,
         target: SourceVarId,
         lsb: usize,
@@ -42,7 +42,17 @@ impl Ff<'_, '_> {
             }
             None => None,
         };
+        // The delay expression belongs to this activation. Copy it to the
+        // site before the unit returns, like the value and the position.
+        let delay_slot = delay_slot.map(|source| {
+            let (slot, _) = self
+                .m
+                .temp("nba_unit_delay", PROCESS_DELAY_WIDTH, false, false);
+            self.copy_variable(source, slot);
+            slot
+        });
         if let Some(resume) = self.resume_frame() {
+            resume.staging.extend(delay_slot);
             resume.staging.insert(value);
             if let Some(slots) = slots {
                 resume.staging.extend([slots.offset, slots.width]);
@@ -51,6 +61,7 @@ impl Ff<'_, '_> {
         let index = self.m.function_sites.nba.len() as u64;
         self.m.function_sites.nba.push(NbaSite {
             delay,
+            delay_slot,
             process: 0,
             target,
             lsb,

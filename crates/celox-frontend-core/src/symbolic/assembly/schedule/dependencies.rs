@@ -267,6 +267,7 @@ impl StateDependencies {
         for site in &units.timing.nba_sites {
             let reads = std::iter::once(site.value)
                 .chain(site.pending)
+                .chain(site.delay_slot)
                 .chain(site.position.into_iter().flat_map(|p| [p.offset, p.width]));
             deps.insert(
                 Update::Procedure(None),

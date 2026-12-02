@@ -659,6 +659,24 @@ fn native_program_image_rejects_corrupt_appended_payload() {
     );
 }
 
+/// Earlier event-timing schemas encode NBA or wait sites with different field layouts.
+#[test]
+fn native_program_image_rejects_older_event_timing_schemas() {
+    let sim = Simulator::builder(ADDER, "Top").build().unwrap();
+    let mut encoded = sim
+        .shared_code()
+        .program_image()
+        .to_container_bytes()
+        .unwrap();
+    let start = encoded.len() - NATIVE_IMAGE_TRAILER_SIZE + NATIVE_IMAGE_VERSION_OFFSET;
+    let version = 77u16;
+    encoded[start..start + 2].copy_from_slice(&version.to_le_bytes());
+    assert!(matches!(
+        celox::NativeProgramImage::discover_appended(&encoded),
+        Err(NativeImageContainerError::UnsupportedVersion(old)) if old == version
+    ));
+}
+
 /// Version 20 requires the runtime-resolved floating-point helper table prefix.
 #[test]
 fn native_program_image_rejects_v19_before_loading_float_helper_abi() {

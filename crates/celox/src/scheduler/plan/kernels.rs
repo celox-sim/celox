@@ -28,6 +28,7 @@ impl PlanBuilder<'_> {
                         site.unit
                             || self.found.ordered_available
                             || (site.delay == 0
+                                && site.delay_slot.is_none()
                                 && (!event_storage.contains_key(&target)
                                     && site.position.is_none()
                                     && !program

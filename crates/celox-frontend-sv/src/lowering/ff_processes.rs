@@ -940,7 +940,8 @@ fn ineligible_delayed_nonblocking(module: &sv::ir::Module, process: &sv::ir::FfP
                 ineligible = true;
                 return;
             };
-            if !matches!(amount, sv::ir::Expr::Literal(_) | sv::ir::Expr::Ident(_)) {
+            if !(matches!(amount, sv::ir::Expr::Literal(_))
+                || matches!(amount, sv::ir::Expr::Ident(name) if module.parameters().iter().any(|parameter| parameter.name() == name))) {
                 ineligible = true;
                 return;
             }

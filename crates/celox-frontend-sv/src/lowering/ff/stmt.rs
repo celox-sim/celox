@@ -121,18 +121,35 @@ impl Ff<'_, '_> {
                 let sv::ir::Stmt::Delay {
                     amount,
                     ticks_per_unit,
-                    ..
+                    ticks_per_precision,
+                    precision_steps_per_tick,
                 } = control.as_ref()
                 else {
                     return Err(unsupported("nonblocking intra-assignment event control"));
                 };
-                let delay = self
-                    .eval_const_with_width(amount, Some(PROCESS_DELAY_WIDTH))?
-                    .and_then(|(value, _)| u64::try_from(value).ok())
-                    .and_then(|value| value.checked_mul(*ticks_per_unit))
-                    .ok_or_else(|| {
-                        unsupported("nonconstant or overflowing nonblocking assignment delay")
-                    })?;
+                let constant = if self.m.expr_float_precision(amount).is_some() {
+                    None
+                } else {
+                    self.eval_const_with_width(amount, Some(PROCESS_DELAY_WIDTH))?
+                        .and_then(|(value, _)| u64::try_from(value).ok())
+                };
+                let delay = if let Some(value) = constant {
+                    let ticks = value
+                        .checked_mul(*ticks_per_unit)
+                        .ok_or_else(|| unsupported("overflowing nonblocking assignment delay"))?;
+                    (ticks, None)
+                } else {
+                    let amount = self.hoist(amount)?;
+                    let (ticks, _) = self.delay_ticks(
+                        &amount,
+                        *ticks_per_unit,
+                        *ticks_per_precision,
+                        *precision_steps_per_tick,
+                    )?;
+                    let (slot, _) = self.m.temp("nba_delay", PROCESS_DELAY_WIDTH, false, false);
+                    self.store(slot, SIROffset::Static(0), PROCESS_DELAY_WIDTH, ticks);
+                    (0, Some(slot))
+                };
                 match assignment.as_ref() {
                     sv::ir::Stmt::Assign {
                         lhs,

@@ -63,7 +63,11 @@ pub(super) fn select_nba_paths(
     for site in &timing.nba_sites {
         // So are the updates of the Re-NBA region (14.16), which no flagged
         // publication of the NBA region may take.
-        if site.delay > 0 || site.re_nba || processes[site.process].frame.is_some() {
+        if site.delay > 0
+            || site.delay_slot.is_some()
+            || site.re_nba
+            || processes[site.process].frame.is_some()
+        {
             for switch in &timing.nba_switches {
                 if switch.value == site.value {
                     staged.remove(&switch.switch);
