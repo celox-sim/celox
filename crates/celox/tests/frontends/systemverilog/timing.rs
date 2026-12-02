@@ -451,7 +451,7 @@ fn unimplemented_timing_features_are_rejected() {
             88,
         ),
         (
-            "bit a, y; assign #(1,2) y = a;",
+            "bit a, y; int d; assign #(1,d) y = a;",
             "delayed continuous assignment",
             444,
         ),
@@ -1970,11 +1970,13 @@ fn continuous_delay_rounds_time_literals_in_the_declaring_scope() {
     let source = r#"module Top(output bit same);
         timeunit 1ns / 100ps;
         bit a = 1;
-        wire y;
+        localparam real R = 0.25;
+        wire y,z;
         assign #1.25ns y = a;
+        assign #(1.0 + R) z = a;
         initial begin
-            #1.2; same = y == 0;
-            #0.2; same = same && y == 1;
+            #1.2; same = y == 0 && z == 0;
+            #0.2; same = same && y == 1 && z == 1;
         end
     endmodule"#;
     let mut sim = celox::Simulation::from_sv_sources(
@@ -1993,16 +1995,13 @@ fn continuous_delay_unsupported_forms_are_explicit() {
         "bit a, y; int d; assign #(d) y = a;",
         "bit a; int d; wire #(d) y = a;",
         "bit a; wire #(-1) y = a;",
-        "bit a; wire #(1,2) y = a;",
-        "wire #(1,2) y;",
         "int d; wire #(d) y;",
         "wire #(-1) y;",
         "wire #1 y [2];",
         "wire [3:0] #1 y; bit a; int i; assign y[i]=a;",
         "bit a, y; assign #(-1) y = a;",
-        "bit a, y; assign #(1,2) y = a;",
-        "bit a, y; assign #(1.5) y = a;",
-        "bit a, b, y; assign #1 {y,b} = {a,a};",
+        "bit a, y; assign #(-1.5) y = a;",
+        "bit a, b; wire [1:0] y; int i; assign #1 {y[i],b} = {a,a};",
         "bit a; wire [3:0] y; int i; assign #1 y[i] = a;",
         "bit a, y; function bit f(); a = ~a; return a; endfunction assign #1 y = f();",
     ] {
