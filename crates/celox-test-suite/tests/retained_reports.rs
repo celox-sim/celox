@@ -807,6 +807,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "Ref argument requires matching types",
                         ),
                         (
+                            "icarus",
+                            "unpacked_structs::real_member_class_property"
+                            | "unpacked_structs::real_member_format"
+                            | "unpacked_structs::real_member_nonblocking_copy"
+                            | "unpacked_structs::real_member_port_patterns"
+                            | "unpacked_structs::real_member_property_references"
+                            | "unpacked_structs::real_member_subroutine"
+                            | "unpacked_structs::real_members_copy_and_patterns",
+                        ) => ("compile_error", "compile", "Unpacked structs not supported"),
+                        ("verilator", "unpacked_structs::real_members_copy_and_patterns") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq defaults: expected 0x1, got 0x0",
+                        ),
+                        (
                             "verilator",
                             "references::ref_array_element_index_is_fixed_at_the_call"
                             | "references::ref_class_property_names_the_object_of_the_call"

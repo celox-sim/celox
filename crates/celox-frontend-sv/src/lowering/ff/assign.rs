@@ -167,10 +167,9 @@ impl Ff<'_, '_> {
         self.assign_value(lhs, rhs, true)
     }
 
-    /// Assign `rhs` to `lhs`; `convert` turns an integral value assigned to
-    /// a string variable into its bytes. The parts of a concatenation target
-    /// take the bits of the value instead: a part that is a string is a
-    /// member of an unpacked structure, and its bits are a handle.
+    /// A scalar assignment converts to the destination type. Each part of a
+    /// concatenation assignment receives its bits directly, including string
+    /// handles and floating-point encodings in unpacked structure values.
     pub(super) fn assign_value(
         &mut self,
         lhs: &sv::ir::LValue,
@@ -197,7 +196,7 @@ impl Ff<'_, '_> {
         let mut arena = SLTNodeArena::new();
         let from = floating::precision(rhs, self.m.variables, self.m.name_to_id);
         let target_var = self.m.id(lhs.name()).map(|id| self.m.var(id));
-        let to = target_var.and_then(|v| v.float);
+        let to = target_var.filter(|_| convert).and_then(|v| v.float);
         let target_signed = target_var.is_some_and(|v| v.signed);
         let node = self.expr_slt(
             rhs,
