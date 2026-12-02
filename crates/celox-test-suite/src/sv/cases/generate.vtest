@@ -943,3 +943,24 @@ module Top(output wire [4:0] result);
 endmodule
 "#)
   (top Top) (eval) (assert_eq result 31))
+
+(case let_scopes_in_generate_blocks
+  (source "generate_lets.sv" #"
+module Top(output logic [15:0] values);
+  let combine(x) = x + 1;
+  for (genvar i=0; i<2; ++i) begin : group_i
+    localparam int Offset = i + 3;
+    let combine(x) = x + Offset;
+    let scaled(x=2) = combine(x) + i;
+    if (1) begin : inner
+      assign values[i*4+:4] = scaled();
+    end
+  end
+  if (1) begin : other
+    let combine(x) = x - 3;
+    assign values[11:8] = combine(7);
+  end
+  assign values[15:12] = combine(8);
+endmodule
+"#)
+  (top Top) (eval) (assert_eq values 0x9475))

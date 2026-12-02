@@ -1648,7 +1648,7 @@ pub(super) fn self_qualified_names_are_plain(
             end: token + 1,
         };
         if scoped.iter().any(|tokens| around(tokens, token))
-            || dimensions::hides_scope_item(tree, target, wanted)?
+            || dimensions::hides_scope_item(tree, target, wanted, None)?
         {
             return Ok(None);
         }
