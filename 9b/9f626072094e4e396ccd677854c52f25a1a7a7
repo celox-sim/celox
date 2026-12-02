@@ -1,0 +1,6 @@
+Revision history for #5121:
+
+rev 2 (content) 2026-12-02 11:59 UTC — Capture numeric arguments in the same 32-bit expression context when a runtime suffix or subsequent argument calls a subroutine, as requested in review.
+rev 1 (initial) 2026-12-02 11:59 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5121,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"85b100ad9d18693dabaedf493307ec01914b776c","timestamp_iso":"2026-12-02T11:59:15Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"85b100ad9d18693dabaedf493307ec01914b776c","new_sha":"06b3ee2c975deaba3178b839764c9902de83cf45","timestamp_iso":"2026-12-02T11:59:15Z","reason":"Capture numeric arguments in the same 32-bit expression context when a runtime suffix or subsequent argument calls a subroutine, as requested in review.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/85b100ad9d18693dabaedf493307ec01914b776c...06b3ee2c975deaba3178b839764c9902de83cf45"}]} -->
