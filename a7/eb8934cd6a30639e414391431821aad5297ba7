@@ -1,6 +1,1 @@
-Revision history for #5056:
-
-rev 2 (content) 2026-12-02 02:29 UTC — Register the pinned Icarus diagnostic in the retained external report contract.
-rev 1 (initial) 2026-12-02 02:29 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":5056,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"15d6227773028b84b54db028a1ebbed74c47e04e","timestamp_iso":"2026-12-02T02:29:20Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"15d6227773028b84b54db028a1ebbed74c47e04e","new_sha":"a7eb8934cd6a30639e414391431821aad5297ba7","timestamp_iso":"2026-12-02T02:29:20Z","reason":"Register the pinned Icarus diagnostic in the retained external report contract.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/15d6227773028b84b54db028a1ebbed74c47e04e...a7eb8934cd6a30639e414391431821aad5297ba7"}]} -->
+Reconcile upstream master changes so GitHub can merge this PR
