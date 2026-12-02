@@ -607,13 +607,7 @@ impl Parser<'_> {
                 ),
                 BodyItemKind::Procedure(id) => {
                     let statement = &self.statements[self.procedures[id.0].body.0];
-                    let label = match &statement.kind {
-                        StatementKind::Block { label, .. }
-                        | StatementKind::Parallel { label, .. } => {
-                            label.as_ref().or(statement.label.as_ref())
-                        }
-                        _ => None,
-                    };
+                    let label = statement.block_name();
                     declared.extend(label.map(|label| (label.value(), item.tokens)));
                 }
                 BodyItemKind::Loop { body, .. } => {

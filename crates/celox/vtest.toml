@@ -935,6 +935,21 @@ add = ["interpreter"]
 [sv.cases."fork_control::function_join_none_retains_child_only_class_handle"]
 add = ["interpreter"]
 
+[sv.cases."procedural::disable_block_after_wait_fork"]
+add = ["native-image", "interpreter"]
+
+[sv.cases."procedural::disable_block_with_fork_controls"]
+add = ["native-image", "interpreter"]
+
+[sv.cases."procedural::disable_module_qualified_lexical_block"]
+add = ["native-image", "interpreter"]
+
+[sv.cases."procedural::disable_module_qualified_suspended_block"]
+add = ["native-image", "interpreter"]
+
+[sv.cases."procedural::disable_prefix_named_block"]
+add = ["native-image", "interpreter"]
+
 [sv.cases."scan::sscanf_string_format_expression"]
 add = ["native-image"]
 

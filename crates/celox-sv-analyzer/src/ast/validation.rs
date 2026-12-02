@@ -143,28 +143,35 @@ fn has_timing_control(
             }
             continue;
         }
-        if matches!(
-            statement.kind,
-            StatementKind::Assignment {
-                timing: Some(_),
-                ..
-            } | StatementKind::Timing { .. }
-                | StatementKind::Assertion {
-                    header: celox_sv_syntax::AssertionHeader::Concurrent { .. },
-                    ..
-                }
-                | StatementKind::Parallel { .. }
-                | StatementKind::Wait { .. }
-                | StatementKind::WaitFork
-                | StatementKind::WaitOrder { .. }
-        ) || procedural_assigns
-            && matches!(
+        // A module-qualified block exit may end a suspended process in
+        // another procedure (9.6.2). It needs the process kernel even
+        // when the triggering always has a single clock edge.
+        let hierarchical_disable = matches!(&statement.kind, StatementKind::Disable(tokens)
+            if native.tokens[tokens.range()].iter().any(|token| token.text == "."));
+        if procedural_assigns && hierarchical_disable
+            || matches!(
                 statement.kind,
-                StatementKind::ProceduralAssign(_)
-                    | StatementKind::ProceduralDeassign(_)
-                    | StatementKind::ProceduralForce(_)
-                    | StatementKind::ProceduralRelease(_)
+                StatementKind::Assignment {
+                    timing: Some(_),
+                    ..
+                } | StatementKind::Timing { .. }
+                    | StatementKind::Assertion {
+                        header: celox_sv_syntax::AssertionHeader::Concurrent { .. },
+                        ..
+                    }
+                    | StatementKind::Parallel { .. }
+                    | StatementKind::Wait { .. }
+                    | StatementKind::WaitFork
+                    | StatementKind::WaitOrder { .. }
             )
+            || procedural_assigns
+                && matches!(
+                    statement.kind,
+                    StatementKind::ProceduralAssign(_)
+                        | StatementKind::ProceduralDeassign(_)
+                        | StatementKind::ProceduralForce(_)
+                        | StatementKind::ProceduralRelease(_)
+                )
         {
             return true;
         }

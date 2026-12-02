@@ -484,70 +484,54 @@ impl BodyBuilder<'_, '_, '_> {
                 Ok(vec![Stmt::Release { lhs, site }])
             }
             StatementKind::Disable(tokens) => {
-                let mut words = self
-                    .tree
-                    .declarations()
-                    .tokens
-                    .get(tokens.start..tokens.end)
-                    .into_iter()
-                    .flatten()
-                    .filter(|token| !token.is_trivia())
-                    .map(|token| token.text.as_str());
-                // The target follows the `disable` keyword: `fork`, or a
-                // block, task or hierarchical name (9.6.2). Hierarchical
-                // and task targets stay unsupported.
-                let target = words.by_ref().find(|word| *word != "disable");
-                let hierarchical = matches!(words.next(), Some("." | "::"));
-                match target {
-                    Some("fork") if !hierarchical => Ok(vec![Stmt::DisableFork]),
-                    Some(name) if !hierarchical => {
-                        let name = instances::normalize_identifier(name);
-                        if let Some((_, id, targeted)) = self
-                            .named_blocks
-                            .iter_mut()
-                            .rev()
-                            .find(|(label, _, _)| *label == name)
-                        {
-                            // Killing a sibling fork branch by this name
-                            // while also inside a block of it is resolved
-                            // for the enclosing block first.
-                            *targeted = true;
-                            Ok(vec![Stmt::DisableBlock(*id)])
-                        } else if let Some((_, handle, armed, targeted)) = self
-                            .fork_blocks
-                            .iter_mut()
-                            .rev()
-                            .find(|(label, _, _, _)| *label == name)
-                        {
-                            *targeted = true;
-                            let (handle, armed) = (handle.clone(), armed.clone());
-                            Ok(vec![Stmt::If {
-                                condition: Expr::Ident(armed.clone()),
-                                then_body: vec![
-                                    Stmt::Eval(events::call(
-                                        celox_design::ProcessOp::Kill,
-                                        vec![Expr::Ident(handle.clone())],
-                                    )),
-                                    Stmt::Assign {
-                                        lhs: LValue::Ident(armed),
-                                        rhs: Expr::Literal("1'b0".into()),
-                                        nonblocking: false,
-                                    },
-                                    Stmt::Assign {
-                                        lhs: LValue::Ident(handle),
-                                        rhs: Expr::Literal("32'b0".into()),
-                                        nonblocking: false,
-                                    },
-                                ],
-                                else_body: Vec::new(),
-                            }])
-                        } else {
-                            // A block outside the statement, which the
-                            // scope checks it has (see `external_disables`).
-                            self.external_disable(name)
-                        }
-                    }
-                    _ => Err(unsupported("disable statement")),
+                let name = disable_target::resolve(self.tree.declarations(), *tokens)?;
+                if name == "fork" {
+                    return Ok(vec![Stmt::DisableFork]);
+                }
+                let name = instances::normalize_identifier(name);
+                if let Some((_, id, targeted)) = self
+                    .named_blocks
+                    .iter_mut()
+                    .rev()
+                    .find(|(label, _, _)| *label == name)
+                {
+                    // Killing a sibling fork branch by this name
+                    // while also inside a block of it is resolved
+                    // for the enclosing block first.
+                    *targeted = true;
+                    Ok(vec![Stmt::DisableBlock(*id)])
+                } else if let Some((_, handle, armed, targeted)) = self
+                    .fork_blocks
+                    .iter_mut()
+                    .rev()
+                    .find(|(label, _, _, _)| *label == name)
+                {
+                    *targeted = true;
+                    let (handle, armed) = (handle.clone(), armed.clone());
+                    Ok(vec![Stmt::If {
+                        condition: Expr::Ident(armed.clone()),
+                        then_body: vec![
+                            Stmt::Eval(events::call(
+                                celox_design::ProcessOp::Kill,
+                                vec![Expr::Ident(handle.clone())],
+                            )),
+                            Stmt::Assign {
+                                lhs: LValue::Ident(armed),
+                                rhs: Expr::Literal("1'b0".into()),
+                                nonblocking: false,
+                            },
+                            Stmt::Assign {
+                                lhs: LValue::Ident(handle),
+                                rhs: Expr::Literal("32'b0".into()),
+                                nonblocking: false,
+                            },
+                        ],
+                        else_body: Vec::new(),
+                    }])
+                } else {
+                    // A block outside the statement, which the
+                    // scope checks it has (see `external_disables`).
+                    self.external_disable(name)
                 }
             }
             StatementKind::Parallel { .. } => Err(unsupported("fork-join block")),

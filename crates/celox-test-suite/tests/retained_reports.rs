@@ -1412,6 +1412,17 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq early: expected 0x1, got 0x0",
                         ),
+                        ("icarus", "procedural::disable_block_after_wait_fork") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq passed: expected 0x0, got 0x1",
+                        ),
+                        ("icarus", "procedural::disable_prefix_named_block") => {
+                            ("compile_error", "compile", "source_0.sv:4: syntax error")
+                        }
+                        ("verilator", "procedural::disable_module_qualified_suspended_block") => {
+                            ("mismatch", "execute", "assert_eq c0: expected 0x1, got 0x0")
+                        }
                         ("verilator", "procedural::disable_block_in_concurrent_task") => {
                             ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
                         }

@@ -1193,6 +1193,9 @@ impl Parser<'_> {
                         "begin" | "fork" => {
                             self.at += 1;
                             let label = if self.eat(":") {
+                                if header.label.is_some() {
+                                    return Err(self.error(format!("a block cannot have both a statement label and a name after `{word}` (IEEE 1800-2023 9.3.5)")));
+                                }
                                 Some(self.name()?)
                             } else {
                                 None
