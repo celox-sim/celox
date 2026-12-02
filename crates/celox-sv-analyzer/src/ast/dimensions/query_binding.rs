@@ -444,6 +444,27 @@ pub(in crate::ast) fn query_value(
             .as_ref()
             .and_then(|shape| shape.bound(&session.types))
             .or_else(|| expression_types::type_of(tree, session, argument, native, &context).ok())
+            .or_else(|| {
+                // A module-local class declaration introduces a type name (8.3),
+                // even when it has no entry among the module's typedefs.
+                let operand = expression_binding::ungroup(argument, native);
+                let ExprKind::Name(name) = &native.expression(operand).kind else {
+                    return None;
+                };
+                if shape.is_some() {
+                    return None;
+                }
+                let name = instances::normalize_identifier(&name.spelling);
+                let class = classes::scope_declarations(tree).find(|class| {
+                    class.parameter_ports.is_none()
+                        && class.tokens.start <= native.expression(operand).tokens.start
+                        && instances::normalize_identifier(&class.name.spelling) == name
+                })?;
+                Some(classes::handle_type_id(
+                    &mut session.types,
+                    &classes::declared_name(tree, class),
+                ))
+            })
     };
     let structure_dims = operand_ty.and_then(|ty| session.types.unpacked_struct_dimensions(ty));
     if let Some(shape) = &mut shape
@@ -465,10 +486,9 @@ pub(in crate::ast) fn query_value(
     } else {
         None
     };
-    // Real and shortreal have no packed dimension. The declared array
-    // type keeps the unpacked bounds even when a call result is flattened
-    // for storage, or a literal has no variable shape (20.7).
-    let real_ty = operand_ty.or_else(|| {
+    // Reals and class handles have no packed dimension (6.4, 20.7). Use
+    // the declared unpacked bounds, independent of the storage width.
+    let declared_ty = operand_ty.or_else(|| {
         shape
             .as_ref()
             .filter(|shape| shape.real && function != SystemFunction::Bits)
@@ -476,11 +496,14 @@ pub(in crate::ast) fn query_value(
                 shape.type_id(&mut session.types, &tree.functions, &context.const_env)
             })
     });
-    if let Some(ty) = real_ty.filter(|ty| {
+    if let Some(ty) = declared_ty.filter(|ty| {
         matches!(
             session.types.data(session.types.fixed_element(*ty)),
             semantic_types::TyData::Real | semantic_types::TyData::Shortreal
-        )
+        ) || session
+            .types
+            .handle_class(*ty)
+            .is_some_and(|class| !classes::builtin(class))
     }) {
         let bounds = session.types.array_dimensions(ty);
         let query = match function {
@@ -491,7 +514,7 @@ pub(in crate::ast) fn query_value(
                 let values = bounds
                     .map(|kind| {
                         let semantic_types::ArrayKind::Fixed(range) = kind else {
-                            unreachable!("fixed dimensions around a real element")
+                            unreachable!("fixed dimensions around a singular element")
                         };
                         Some(match function {
                             SystemFunction::ArrayQuery(query) => {
@@ -503,7 +526,7 @@ pub(in crate::ast) fn query_value(
                     .collect::<Vec<_>>();
                 super::queries::dimension_query(tree, session, &values, dimension, &context)
             }
-            _ => unreachable!("real array bounds are queried separately from $bits"),
+            _ => unreachable!("array bounds are queried separately from $bits"),
         };
         return Ok(query);
     }

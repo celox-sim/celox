@@ -8196,3 +8196,55 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq checks 15)
   (expect_output "checks=15\n"))
+
+(case fixed_class_handle_array_dimensions
+  (source "class_arrays.sv" #"
+    module Top(output int array_rank, unpacked_rank, widths, selected_rank, selectors,
+               output bit bounds_ok, selector_ok, type_ok);
+      class Handle; int value; endclass
+      typedef Handle row_t[5:3];
+      row_t rows[1:2];
+      localparam int ROW_RANK = $dimensions(row_t);
+      function automatic int dim(); selectors++; return 2; endfunction
+      initial begin
+        array_rank = $dimensions(rows);
+        unpacked_rank = $unpacked_dimensions(rows);
+        widths = 10*$size(rows) + $size(rows,2);
+        selected_rank = $dimensions(rows[2]);
+        bounds_ok = $left(rows) == 1 && $right(rows,2) == 3 && $increment(rows,2) == 1;
+        selector_ok = $size(rows,dim()) == 3;
+        type_ok = ROW_RANK == 1 && $unpacked_dimensions(row_t) == 1 && $size(row_t) == 3;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 1)
+  (assert_eq array_rank 2) (assert_eq unpacked_rank 2) (assert_eq widths 23)
+  (assert_eq selected_rank 1) (assert_eq bounds_ok 1) (assert_eq selector_ok 1)
+  (assert_eq type_ok 1) (assert_eq selectors 1))
+
+(case scalar_class_handle_dimensions
+  (source "class_handle.sv" #"
+    class UnitHandle; int value; endclass
+    module Top(output bit types_ok, scalar_ok, select_ok, shadow_ok, output int calls);
+      class LocalHandle; int value; endclass
+      typedef LocalHandle alias_t;
+      LocalHandle items[5:3];
+      UnitHandle sample;
+      localparam int LOCAL_RANK = $dimensions(LocalHandle);
+      function automatic LocalHandle get(); calls++; return items[4]; endfunction
+      initial begin
+        types_ok = LOCAL_RANK == 0 && $size(alias_t) === 32'bx
+                && $unpacked_dimensions(UnitHandle) == 0 && $dimensions(UnitHandle) == 0;
+        scalar_ok = $dimensions(sample) == 0 && $unpacked_dimensions(sample) == 0;
+        select_ok = $dimensions(items[4]) == 0 && $high(items[4]) === 32'bx
+                 && $size(items,2) === 32'bx && $size(get()) === 32'bx;
+        begin
+          logic [4:0] LocalHandle;
+          shadow_ok = $size(LocalHandle) == 5 && $dimensions(LocalHandle) == 1;
+        end
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 1)
+  (assert_eq types_ok 1) (assert_eq scalar_ok 1) (assert_eq select_ok 1)
+  (assert_eq shadow_ok 1) (assert_eq calls 0))
