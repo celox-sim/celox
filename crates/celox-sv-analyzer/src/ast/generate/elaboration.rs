@@ -647,16 +647,7 @@ fn next_assignment(
     if operator == "=" {
         return eval_ast_const_expr(functions, &rhs, env);
     }
-    let op = match operator {
-        "+=" => BinaryOp::Add,
-        "-=" => BinaryOp::Sub,
-        "*=" => BinaryOp::Mul,
-        "/=" => BinaryOp::Div,
-        "%=" => BinaryOp::Mod,
-        "<<=" => BinaryOp::Shl,
-        ">>=" => BinaryOp::Shr,
-        _ => return None,
-    };
+    let op = constants::binary_op_from_text(operator.strip_suffix('=')?)?;
     eval_ast_const_expr(
         functions,
         &ConstExpr::Binary {
