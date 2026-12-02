@@ -321,3 +321,29 @@ module Top(output bit ok, output int picks);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1) (assert_eq picks 1))
+
+(case sscanf_byte_sequences_and_properties
+  (source "queue_words.sv" #"
+module Top(output bit ok, output int calls);
+    class Holder;
+        byte fixed_bytes[2:0], words[], queue_bytes[$];
+    endclass
+    Holder h, owners[1];
+    byte values[], bounded[$:1], queue_bytes[$];
+    function automatic int selected(); calls++; return 0; endfunction
+    int n;
+    initial begin
+        h=new; owners[0]=h;
+        n=$sscanf("alpha beta xy","%s %s %s",values,bounded,queue_bytes);
+        ok=n==3 && values.size()==5 && values[0]==97 && values[4]==97
+             && bounded.size()==2 && {bounded[0],bounded[1]}=="be"
+             && queue_bytes.size()==2 && {queue_bytes[0],queue_bytes[1]}=="xy";
+        n=$sscanf("A fox bear","%s %s %s",owners[selected()].fixed_bytes,h.words,h.queue_bytes);
+        ok &= n==3 && calls==1 && {h.fixed_bytes[2],h.fixed_bytes[1],h.fixed_bytes[0]}==24'h410000
+              && h.words.size()==3 && h.words[2]==120 && h.queue_bytes.size()==4 && h.queue_bytes[3]==114;
+        n=$sscanf("Q","%s %s",values,bounded);
+        ok &= n==1 && values.size()==1 && values[0]==81 && bounded.size()==2 && bounded[1]==101;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1) (assert_eq calls 1))

@@ -1331,6 +1331,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("xezim", "scan::sscanf_unformatted_four_state_vectors") => {
                             ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
                         }
+                        ("icarus", "scan::sscanf_byte_sequences_and_properties") => (
+                            "compile_error",
+                            "compile",
+                            "Queues inside classes are not yet supported",
+                        ),
+                        ("verilator" | "xezim", "scan::sscanf_byte_sequences_and_properties") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
                         ("icarus", "scan::sscanf_fixed_byte_array_words") => (
                             "compile_error",
                             "compile",

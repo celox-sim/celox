@@ -1318,6 +1318,10 @@
     "sv_wildcard_associative_unknown_key": {
       "title": "High X or Z bits in wildcard associative indices do not invalidate the index",
       "standard": "IEEE 1800-2023 7.8.1, 7.8.6"
+    },
+    "sv_scan_byte_sequence_outputs": {
+      "title": "Scanning a word into a bounded byte queue exceeds its capacity",
+      "standard": "IEEE 1800-2023 21.3.4.3, 7.10.5"
     }
   },
   "cases": [
@@ -6676,6 +6680,14 @@
       "classification": "xezim_bug",
       "bug": "sv_wildcard_associative_unknown_key",
       "note": "exists() returns 1 with X in bit 136 of a wildcard key, and delete() with Z in that bit removes the entry with the same known low bits. An index containing any X or Z is invalid under IEEE 1800-2023 7.8.1 and 7.8.6."
+    },
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_byte_sequences_and_properties",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_byte_sequence_outputs",
+      "note": "The scan into a queue declared [$:1] stores all four bytes of beta. A separate probe also found that the three assignments to class properties were counted but the fixed, dynamic and queue properties retained their default contents."
     }
   ]
 }

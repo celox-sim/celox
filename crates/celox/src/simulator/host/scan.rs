@@ -1,7 +1,7 @@
 use super::*;
 use celox_design::{HostRequestSite, ValueKind};
 use celox_runtime::Halt;
-use celox_runtime::scan::{Destination, Input, SliceInput, Target};
+use celox_runtime::scan::{Destination, Input, ScannedValue, SliceInput, Target};
 use num_bigint::BigUint;
 use num_traits::{ToPrimitive, Zero};
 
@@ -66,6 +66,8 @@ impl<B: SimBackend> Simulator<B> {
                 .map(|value| {
                     if value.value_kind == ValueKind::StrRef {
                         Target::String
+                    } else if value.value_kind == ValueKind::ObjRef {
+                        Target::ByteSequence
                     } else if value.is_string {
                         Target::FixedBytes(value.width / 8)
                     } else {
@@ -96,7 +98,7 @@ impl<B: SimBackend> Simulator<B> {
                 } else {
                     source.as_slice()
                 };
-                celox_runtime::scan::scan_targets(
+                celox_runtime::scan::scan_fields(
                     &mut SliceInput::new(source),
                     format,
                     &destinations,
@@ -104,7 +106,7 @@ impl<B: SimBackend> Simulator<B> {
                 )
             } else {
                 let descriptor = source.to_u32().unwrap_or_default();
-                celox_runtime::scan::scan_targets(
+                celox_runtime::scan::scan_fields(
                     &mut FileInput {
                         files: self.files_mut(),
                         descriptor,
@@ -117,18 +119,27 @@ impl<B: SimBackend> Simulator<B> {
             .map_err(error)?;
             count = outcome.count;
             for (target, value) in site.results[1..].iter().zip(outcome.values) {
-                if let Some(value) = value {
-                    if target.value_kind == ValueKind::StrRef {
-                        let handle = self.backend.heap_mut().intern(&value.value.to_bytes_be());
+                match value {
+                    Some(ScannedValue::Bytes(bytes)) => {
+                        let handle = if target.value_kind == ValueKind::ObjRef {
+                            self.backend.heap_mut().byte_sequence(&bytes)
+                        } else {
+                            self.backend.heap_mut().intern(&bytes)
+                        };
                         self.backend.set(target.id, handle);
-                    } else if self.backend.layout().four_state && target.id.is_4state {
+                    }
+                    Some(ScannedValue::Bits(value))
+                        if self.backend.layout().four_state && target.id.is_4state =>
+                    {
                         self.backend
                             .set_four_state(target.id, value.value, value.mask);
-                    } else {
+                    }
+                    Some(ScannedValue::Bits(value)) => {
                         let mask = (BigUint::from(1u8) << target.width) - BigUint::from(1u8);
                         self.backend
                             .set_wide(target.id, value.value & (&mask ^ (value.mask & &mask)));
                     }
+                    None => {}
                 }
             }
         }
