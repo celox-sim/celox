@@ -13,21 +13,7 @@ pub(super) fn bound_query(
     let integer = |value| Expr::Literal(format_typed_parameter_literal(value, 32, true));
     let env = &context.const_env;
     let dimensions = Some(context);
-    let value = |&(left, right): &(i128, i128)| {
-        integer(match query {
-            ArrayQuery::Left => left,
-            ArrayQuery::Right => right,
-            ArrayQuery::Low => left.min(right),
-            ArrayQuery::High => left.max(right),
-            ArrayQuery::Increment => {
-                if left >= right {
-                    1
-                } else {
-                    -1
-                }
-            }
-        })
-    };
+    let value = |&(left, right): &(i128, i128)| integer(query.bound(left, right));
     let dimension = dimension.unwrap_or_else(|| integer(1));
     if let Some(index) = expr_to_const(session, dimension.clone())
         .and_then(|expr| eval_ast_const_expr(functions, &expr, env))

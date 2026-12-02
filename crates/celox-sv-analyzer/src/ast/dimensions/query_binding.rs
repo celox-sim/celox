@@ -356,11 +356,12 @@ pub(in crate::ast) fn query_value(
         return Ok(Some(value));
     }
     // Declaration discovery may have supplied the container type after the
-    // first lookup. Its current bit-stream size is a value, even when its
-    // storage happens to have the same width as an integer.
-    if function == SystemFunction::Bits
-        && let Some(value) = containers::query(root, native, tree, session, &context)?
-    {
+    // first lookup. Its current bit-stream size is a value. In a fixed array
+    // of queues or dynamic arrays, the declared dimensions also extend past
+    // the handles that store each element (20.7.1).
+    if let Some(value) = containers::query(root, native, tree, session, &context, |storage| {
+        function == SystemFunction::Bits || storage.mixed_dimensions()
+    })? {
         return Ok(Some(value));
     }
     if function == SystemFunction::Bits
@@ -371,6 +372,17 @@ pub(in crate::ast) fn query_value(
             .map(Some);
     }
     let mut shape = shape(argument, tree, session, &context)?;
+    if shape
+        .as_ref()
+        .and_then(|s| s.container())
+        .is_some_and(|c| c.mixed_dimensions())
+        && bound_type_operand(argument, tree, &context)?
+    {
+        return Err(AnalyzerError::InvalidSystemTfCall {
+            name: name.spelling.clone(),
+            detail: "array query on a dynamically sized type identifier (20.7)".into(),
+        });
+    }
     if function == SystemFunction::Bits
         && let Some(shape) = &shape
         && shape.unpacked.is_empty()

@@ -3,6 +3,14 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_copy_fixed_array_of_queues": {
+      "title": "Whole copies of fixed arrays of queues lose their queue contents",
+      "standard": "IEEE 1800-2023 7.4, 7.6, 7.10"
+    },
+    "sv_fixed_dimensions_after_dynamic_dimension": {
+      "title": "Array queries skip unpacked dimensions after a dynamic dimension",
+      "standard": "IEEE 1800-2023 7.4, 20.7, 20.7.1"
+    },
     "sv_fixed_record_string_copy": {
       "title": "String members lose their values when copying fixed arrays of unpacked structures",
       "standard": "IEEE 1800-2023 7.6, 13.5.1"
@@ -1297,6 +1305,22 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "mixed_array_dimensions::fixed_array_of_queues",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_copy_fixed_array_of_queues",
+      "note": "The two queues in the descending source contain {3,9} and {4}. xezim 0.11.3 reads them correctly before assignment but both a local fixed-array copy and the class property copy lose their elements. The shared case reads 0 from the property instead of 394."
+    },
+    {
+      "suite": "sv",
+      "name": "mixed_array_dimensions::fixed_dynamic_fixed_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_dimensions_after_dynamic_dimension",
+      "note": "For int rows[3][][5], dimension 3 has extent 5. xezim 0.11.3 returns 32. An isolated query also reports one unpacked dimension instead of three."
+    },
     {
       "suite": "sv",
       "name": "unpacked_structs::dynamic_string_records_to_fixed_arrays",

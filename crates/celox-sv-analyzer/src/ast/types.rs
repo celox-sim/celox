@@ -912,9 +912,9 @@ pub(super) fn type_with_unpacked_ranges(
             "fixed-size unpacked array of chandle".into(),
         ));
     }
-    // An array of queues, dynamic or associative arrays declared through a
-    // typedef has no lowering yet; `int a [2][$]` is rejected as it is
-    // parsed.
+    // A stored fixed array of dynamic arrays or queues has already been
+    // bound by containers::with_dimensions. Other fixed arrays of
+    // containers do not have a representation here.
     if r#type.container().is_some() && !ranges.is_empty() {
         return Err(AnalyzerError::Unsupported(
             "fixed-size unpacked array of dynamically sized arrays".into(),
