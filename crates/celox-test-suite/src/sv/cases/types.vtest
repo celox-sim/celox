@@ -1053,3 +1053,30 @@ endmodule"#)
 (case ranged_enum_reject_sibling_generated_name
   (source "sibling.sv" "module Top; typedef enum {N[2]} one; enum {N1=4} two; endmodule")
   (top Top) (expect reject))
+
+; Indexing the final packed array dimension yields the declared enumeration
+; (IEEE 1800-2023 6.19.5, 7.4.1).
+(case enum_methods_on_packed_array_elements
+  (source "packed_enum.sv" #"
+module Top(output bit names_ok, iteration_ok, anonymous_ok, invalid_ok);
+  typedef enum bit [1:0] {A=1, B=2, C=3} E;
+  E [1:0] states;
+  E [1:0][2:1] bank[2];
+  enum bit [1:0] {X, Y} [1:0] anonymous_states;
+  int i;
+  initial begin
+    states={B,C};
+    bank[1][0]={C,A};
+    i=1;
+    names_ok=states[i].name()=="B" && bank[i][0][2].name()=="C";
+    iteration_ok=states[0].next()==A && bank[i][0][1].prev()==C &&
+                 states[1].num()==3 && states[1].last()==C;
+    anonymous_ok=anonymous_states[0].first()==X && anonymous_states[1].next()==Y;
+    states[0]=E'(0);
+    invalid_ok=states[0].name()=="";
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq names_ok 1) (assert_eq iteration_ok 1)
+  (assert_eq anonymous_ok 1) (assert_eq invalid_ok 1))

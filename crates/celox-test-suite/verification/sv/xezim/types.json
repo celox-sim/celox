@@ -35,6 +35,17 @@
     },
     {
       "category": "Types",
+      "detail": "types::enum_methods_on_packed_array_elements at 1002:3: assert_eq names_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "types::enum_methods_on_packed_array_elements",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "types::inherited_parameter_aliases_materialize_replication_masks at 384:5: assert_eq procedural: expected 0x3ffffffffffffff, got 0xffffffff",
       "expectation": "Simulation",
       "name": "types::inherited_parameter_aliases_materialize_replication_masks",
