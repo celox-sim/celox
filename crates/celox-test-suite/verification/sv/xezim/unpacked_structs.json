@@ -542,6 +542,39 @@
     },
     {
       "category": "Types",
+      "detail": "unpacked_structs::real_member_port_patterns at 1655:34: assert_eq n: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::real_member_port_patterns",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::real_member_property_references at 1708:27: assert_eq aliased: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::real_member_property_references",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::real_members_copy_and_patterns at 1587:3: assert_eq defaults: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::real_members_copy_and_patterns",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "unpacked_structs::reference_formal_handles_survive_heap_collections at 808:3: expect_output: expected [91, 50, 57, 57, 57, 93, 32, 91, 50, 57, 57, 57, 33, 93, 32, 91, 104, 50, 57, 57, 57, 93, 32, 91, 104, 50, 57, 57, 57, 33, 93, 32, 51, 48, 48, 48, 10], got [91, 50, 57, 57, 57, 93, 32, 91, 50, 57, 57, 57, 33, 93, 32, 91, 32, 93, 32, 91, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 104, 50, 57, 57, 57, 33, 93, 32, 51, 48, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "unpacked_structs::reference_formal_handles_survive_heap_collections",

@@ -590,10 +590,12 @@ impl Ff<'_, '_> {
         body: &mut [sv::ir::Stmt],
         aliases: &[references::Alias],
     ) {
-        let properties: HashSet<&str> = aliases
+        let properties: HashMap<_, _> = aliases
             .iter()
-            .filter(|alias| matches!(alias.target, references::Target::Property { .. }))
-            .map(|alias| alias.formal.as_str())
+            .filter_map(|alias| match &alias.target {
+                references::Target::Property { field, .. } => Some((alias.formal.as_str(), field)),
+                references::Target::Element { .. } => None,
+            })
             .collect();
         if properties.is_empty() {
             return;
@@ -601,28 +603,30 @@ impl Ff<'_, '_> {
         for stmt in body {
             stmt.walk_mut(&mut |stmt| {
                 let sv::ir::Stmt::AssignConcat {
-                    parts,
-                    nonblocking,
-                    ..
+                    parts, nonblocking, ..
                 } = stmt
                 else {
                     return;
                 };
-                if !parts.iter().any(|part| properties.contains(part.name())) {
-                    return;
-                }
                 let nonblocking = *nonblocking;
                 let mut stores = Vec::new();
                 for part in parts.iter_mut() {
-                    if !matches!(part, sv::ir::LValue::Ident(name) if properties.contains(name.as_str()))
-                    {
-                        continue;
-                    }
-                    // A select of a member is left to the rewrite to reject.
-                    let Ok(width) = self.lvalue_width(part) else {
+                    // A select still needs the property's read-modify-write.
+                    let sv::ir::LValue::Ident(formal) = part else {
                         continue;
                     };
-                    let (_, temp) = self.m.temp("ref_member", width, false, self.m.four_state);
+                    let Some(field) = properties.get(formal.as_str()) else {
+                        continue;
+                    };
+                    let (id, temp) = self.m.temp(
+                        "ref_member",
+                        field.width as usize,
+                        field.signed,
+                        self.m.four_state && field.four_state,
+                    );
+                    // The concatenation writes a raw slice. Its later whole-field
+                    // store reads that slice at the member's declared precision.
+                    self.m.variables.get_mut(&id).unwrap().float = floating::field_precision(field);
                     let member = std::mem::replace(part, sv::ir::LValue::Ident(temp.clone()));
                     stores.push(sv::ir::Stmt::Assign {
                         lhs: member,
@@ -824,24 +828,28 @@ pub(super) fn forwarded_members(actual: &sv::ir::Expr, formal: &str) -> Option<V
     let sv::ir::Expr::Concat(parts) = actual else {
         return None;
     };
-    let widths = parts
+    let fields = parts
         .iter()
         .map(|part| match part {
             sv::ir::Expr::Call {
                 callee: sv::ir::Callee::Object(op),
                 ..
-            } => match **op {
-                sv::ir::ObjectOp::Load(field) => Some(field.width as usize),
+            } => match &**op {
+                sv::ir::ObjectOp::Load(field) => Some(field),
                 _ => None,
             },
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
-    let mut lsb = widths.iter().sum::<usize>();
+    let mut lsb = fields
+        .iter()
+        .map(|field| field.width as usize)
+        .sum::<usize>();
     parts
         .iter()
-        .zip(widths)
-        .map(|(part, width)| {
+        .zip(fields)
+        .map(|(part, field)| {
+            let width = field.width as usize;
             lsb -= width;
             let bits = sv::ir::Expr::Select {
                 expr: Box::new(sv::ir::Expr::Ident(formal.to_owned())),
@@ -849,7 +857,20 @@ pub(super) fn forwarded_members(actual: &sv::ir::Expr, formal: &str) -> Option<V
                 lsb: sv::ir::ConstExpr::Literal(lsb.to_string()),
                 signed: false,
             };
-            forwarded_property(part, bits)
+            // Copy-out selects the field's IEEE encoding from the flat
+            // formal, while an object property store takes its typed value.
+            let value = match floating::field_precision(field) {
+                None => bits,
+                Some(precision) => sv::ir::Expr::Call {
+                    callee: sv::ir::Callee::System(match precision {
+                        celox_sir::FloatPrecision::F32 => sv::ir::SystemFunction::Bitstoshortreal,
+                        celox_sir::FloatPrecision::F64 => sv::ir::SystemFunction::Bitstoreal,
+                    }),
+                    args: vec![Some(bits)],
+                    arg_order: Vec::new(),
+                },
+            };
+            forwarded_property(part, value)
         })
         .collect()
 }
