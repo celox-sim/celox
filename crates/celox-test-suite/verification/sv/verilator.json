@@ -21,6 +21,7 @@
     "verilator/interfaces.json",
     "verilator/latch.json",
     "verilator/literals.json",
+    "verilator/logic_gates.json",
     "verilator/mailboxes.json",
     "verilator/net_strengths.json",
     "verilator/operators.json",

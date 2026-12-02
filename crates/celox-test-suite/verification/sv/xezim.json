@@ -27,6 +27,7 @@
     "xezim/interfaces.json",
     "xezim/latch.json",
     "xezim/literals.json",
+    "xezim/logic_gates.json",
     "xezim/mailboxes.json",
     "xezim/operators.json",
     "xezim/packed_structs.json",
