@@ -986,6 +986,7 @@ impl BodyBuilder<'_, '_, '_> {
                                         op: system_functions::ContainerOp::Set
                                             | system_functions::ContainerOp::Get
                                             | system_functions::ContainerOp::Size
+                                            | system_functions::ContainerOp::Position { .. }
                                             | system_functions::ContainerOp::Exists,
                                         ..
                                     }
