@@ -846,6 +846,30 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq q: expected 0x22, got 0x33",
                         ),
+                        ("icarus", "logic_gates::udp_delayed_array") => (
+                            "compile_error",
+                            "compile",
+                            "UDPs with a range (drivers [1:0]) are not supported",
+                        ),
+                        ("icarus", "logic_gates::bidirectional_switch_control_delay")
+                        | ("verilator", "logic_gates::udp_delayed_array") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
+                        ("icarus", "timing::gate_array_independent_pending_transitions") => {
+                            ("mismatch", "execute", "assert_eq y: expected 0x1, got 0x0")
+                        }
+                        ("icarus", "timing::vector_transition_delays") => {
+                            ("compile_error", "compile", "Net delays not supported.")
+                        }
+                        ("verilator", "timing::delayed_concatenated_outputs") => {
+                            ("mismatch", "execute", "assert_eq hi: expected 0x2, got 0x0")
+                        }
+                        ("verilator", "timing::fractional_transition_delays") => {
+                            ("mismatch", "execute", "assert_eq y: expected 0x1, got 0x0")
+                        }
+                        ("verilator", "timing::gate_array_independent_pending_transitions") => {
+                            ("mismatch", "execute", "assert_eq y: expected 0x1, got 0x0")
+                        }
                         ("icarus", "timing::static_formals_of_package_tasks") => {
                             ("compile_error", "compile", "syntax error")
                         }

@@ -1176,6 +1176,54 @@ pub(super) fn nba_ticks(
     Ok(None)
 }
 
+/// Convert a constant propagation delay to scheduler ticks, rounded at the
+/// precision of the declaring scope (3.14 and 28.16).
+pub(super) fn constant_delay(
+    id: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    invalid: impl Fn() -> AnalyzerError,
+) -> Converted<u64> {
+    let native = tree.declarations();
+    let mut id = expression_binding::ungroup(id, native);
+    if let celox_sv_syntax::ExprKind::MinTypMax { typical, .. } = native.expression(id).kind {
+        id = expression_binding::ungroup(typical, native);
+    }
+    if let celox_sv_syntax::ExprKind::Literal(text) = &native.expression(id).kind {
+        if let Some(ticks) = delay_literal(id, text, tree)? {
+            return Ok(ticks);
+        }
+        if let Some(ticks) = fixed_point_delay(id, text, tree)? {
+            return Ok(ticks);
+        }
+    }
+    let Some(expr) = constant_binding::bind_in(id, native, tree, session, dimensions)? else {
+        return Err(invalid());
+    };
+    let numeric = expr.clone().into();
+    if typecheck::const_expr_has_real_type(&numeric) {
+        let Some(value) = typecheck::eval_real_const_expr(
+            &numeric,
+            &const_functions::Environment {
+                constants: &*dimensions.const_env,
+                functions: &tree.functions,
+            },
+        ) else {
+            return Err(invalid());
+        };
+        if !value.is_finite() || value < 0.0 {
+            return Err(invalid());
+        }
+        return scaled_delay(id, &value.to_string(), None, tree);
+    }
+    let divisor = time_divisor(id, tree)?;
+    eval_ast_const_expr(&tree.functions, &expr, &dimensions.const_env)
+        .and_then(|value| u64::try_from(value).ok())
+        .and_then(|value| value.checked_mul(divisor))
+        .ok_or_else(invalid)
+}
+
 /// The global scheduler ticks of `number` times ten to `exponent`, or to
 /// the time unit of the scope of `node` without one, rounded at that
 /// scope's precision.
