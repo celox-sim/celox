@@ -191,6 +191,7 @@ pub(super) fn lower_lookup<A: std::hash::Hash + Eq + Clone>(
 pub(super) fn inside_as_comparisons(
     expr: &sv::ir::Expr,
     items: &[sv::ir::InsideItem],
+    strings: bool,
 ) -> sv::ir::Expr {
     let compare =
         |left: sv::ir::Expr, op: sv::ir::BinaryOp, right: sv::ir::Expr| sv::ir::Expr::Binary {
@@ -198,6 +199,18 @@ pub(super) fn inside_as_comparisons(
             op,
             right: Box::new(right),
         };
+    let bound = |op, value: &sv::ir::Expr| {
+        if strings {
+            let ordering = sv::ir::Expr::Call {
+                callee: sv::ir::Callee::String(sv::ir::StringOp::Compare),
+                args: vec![Some(expr.clone()), Some(value.clone())],
+                arg_order: Vec::new(),
+            };
+            compare(ordering, op, sv::ir::Expr::Literal("0".into()))
+        } else {
+            compare(expr.clone(), op, value.clone())
+        }
+    };
     items
         .iter()
         .map(|item| match item {
@@ -207,12 +220,12 @@ pub(super) fn inside_as_comparisons(
             sv::ir::InsideItem::Range { low, high } => {
                 match (low.is_unbounded_endpoint(), high.is_unbounded_endpoint()) {
                     (false, false) => compare(
-                        compare(expr.clone(), sv::ir::BinaryOp::Ge, low.clone()),
+                        bound(sv::ir::BinaryOp::Ge, low),
                         sv::ir::BinaryOp::LogicAnd,
-                        compare(expr.clone(), sv::ir::BinaryOp::Le, high.clone()),
+                        bound(sv::ir::BinaryOp::Le, high),
                     ),
-                    (true, false) => compare(expr.clone(), sv::ir::BinaryOp::Le, high.clone()),
-                    (false, true) => compare(expr.clone(), sv::ir::BinaryOp::Ge, low.clone()),
+                    (true, false) => bound(sv::ir::BinaryOp::Le, high),
+                    (false, true) => bound(sv::ir::BinaryOp::Ge, low),
                     (true, true) => compare(expr.clone(), sv::ir::BinaryOp::Eq, expr.clone()),
                 }
             }

@@ -948,16 +948,6 @@ fn enter_inside(
     if !strings.contains(&true) {
         return Ok((Finish::Inside(ranges, None), children));
     }
-    // The bounds of a range would compare as handles, not in the order of
-    // the strings.
-    if ranges
-        .iter()
-        .any(|item| matches!(item, InsideMember::Range { .. }))
-    {
-        return Err(unsupported(
-            "a value range item of an inside set on strings",
-        ));
-    }
     let integral = strings.into_iter().map(|string| !string).collect();
     Ok((Finish::Inside(ranges, Some(integral)), children))
 }

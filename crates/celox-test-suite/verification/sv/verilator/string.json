@@ -186,6 +186,17 @@
     },
     {
       "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-WIDTHEXPAND: <case>/source_0.sv:12:25: Operator INSIDE expects 64 bits on the Inside expression, but Inside expression's CONST '8'h62' generates 8 bits.\n                                              : ... note: In instance 'celox_suite_tb.dut'\n   12 |       result[4] = 8'h62 inside {[lower:upper]};\n      |                         ^~~~~~\n                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=5.052\n                      ... Use \"/* verilator lint_off WIDTHEXPAND */\" and lint_on around source to disable this message.\n%Error-UNSUPPORTED: <case>/source_0.sv:18:35: Unsupported: Unbounded ('$') outside of queue or string operations\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   18 |       result[7] = middle inside {[$:upper]};\n      |                                   ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:19:41: Unsupported: Unbounded ('$') outside of queue or string operations\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   19 |       result[8] = middle inside {[lower:$]};\n      |                                         ^\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "string::string_inside_ranges",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "string::string_parameters_keep_their_text",

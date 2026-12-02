@@ -2088,22 +2088,21 @@ impl BodyBuilder<'_, '_, '_> {
                         value
                     }))
                 }
-                // The bounds would compare as handles, not in the order of
-                // the strings (11.4.13).
-                celox_sv_syntax::CaseMatch::Range { .. } if strings => Err(unsupported(
-                    "a value range item of a case inside statement on strings",
-                )),
                 celox_sv_syntax::CaseMatch::Range { left, right } if inside => {
-                    let mut bound = |id| {
+                    let mut bound = |id| -> Converted<Expr> {
                         if expression_binding::unbounded_endpoint(
                             id,
                             self.tree.declarations(),
                             &self.dims,
                         ) {
-                            Ok(Expr::Literal("$".into()))
-                        } else {
-                            self.native_value(id)
+                            return Ok(Expr::Literal("$".into()));
                         }
+                        let value = self.native_value(id)?;
+                        Ok(if strings {
+                            expression_binding::string_range_bound(value, !self.string_typed(id))
+                        } else {
+                            value
+                        })
                     };
                     Ok(CaseLabel::Range {
                         low: bound(*left)?,
@@ -3202,28 +3201,6 @@ mod tests {
             assert!(builder.names.lookup(name).is_none());
             assert!(builder.dims.get(name).is_none());
             assert!(!builder.names.local_constants.contains_key(name));
-        }
-    }
-
-    // A range item of a `case inside` on a string compares in the order of
-    // the strings (IEEE 1800-2023 11.4.13), which its bounds as handles
-    // would not give.
-    #[test]
-    fn string_case_inside_ranges_are_rejected() {
-        for (selector, item) in [("s", "[\"a\":\"z\"]"), ("8'h6d", "[t:\"z\"]")] {
-            let result = crate::analyze_source(
-                &format!(
-                    "module Top; initial begin string s = \"m\", t = \"a\"; \
-                     case ({selector}) inside {item}: $display(1); endcase end endmodule"
-                ),
-                std::path::Path::new("string_case_inside.sv"),
-            );
-            assert!(
-                result
-                    .as_ref()
-                    .is_err_and(|error| error.to_string().contains("value range item")),
-                "{selector}: {result:?}"
-            );
         }
     }
 }
