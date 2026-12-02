@@ -83,8 +83,8 @@ impl ProcModule<'_> {
             .id(destination)
             .ok_or_else(|| unsupported(format!("`{name}` destination `{destination}`")))?;
         let variable = self.var(id);
-        let (Some(bounds), Some(element_width)) = (
-            self.unpacked_bounds.get(&id),
+        let (Some(memory), Some(element_width)) = (
+            self.fixed_memories.get(&id),
             unpacked_element_width(variable),
         ) else {
             return Err(unsupported(format!(
@@ -94,7 +94,7 @@ impl ProcModule<'_> {
         // A single dimension is addressed by its index values; several are
         // addressed in their storage order.
         let depth = variable.width / element_width;
-        let (left, right) = match bounds.as_slice() {
+        let (left, right) = match memory.bounds.as_slice() {
             [bound] => *bound,
             _ => (0, depth as i128 - 1),
         };
@@ -121,7 +121,7 @@ impl ProcModule<'_> {
             },
             location: report_location(site),
             index_members: None,
-            word_members: None,
+            word_members: memory.enumeration.and_then(|ty| ty.enum_member_bits()),
         };
         Ok((id, load))
     }
@@ -191,13 +191,13 @@ impl ProcModule<'_> {
         &self,
         id: SourceVarId,
     ) -> Result<(i128, i128, usize), sv::AnalyzerError> {
-        let Some(bounds) = self.unpacked_bounds.get(&id) else {
+        let Some(memory) = self.fixed_memories.get(&id) else {
             return Err(unsupported("$writemem requires a static unpacked array"));
         };
         let Some(width) = unpacked_element_width(self.var(id)) else {
             return Err(unsupported("$writemem packed element type"));
         };
-        let (left, right) = match bounds.as_slice() {
+        let (left, right) = match memory.bounds.as_slice() {
             [bound] => *bound,
             _ => (0, (self.var(id).width / width) as i128 - 1),
         };

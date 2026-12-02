@@ -82,7 +82,7 @@ impl ProcModule<'_> {
             box_changes,
             event_assignments,
             // Filled before any lowering.
-            unpacked_bounds: _,
+            fixed_memories: _,
             warnings,
             calls,
             // Facts of subroutines, the same whatever was lowered.

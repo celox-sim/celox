@@ -656,6 +656,25 @@ impl Type {
             .and_then(|enumeration| enumeration.domain.as_ref())
     }
 
+    /// Bit patterns of the resolved numeric members of a scalar enum, or of
+    /// the enum elements of an unpacked array. Signed members use the width
+    /// of the declared base, as do file words and associative keys.
+    pub fn enum_member_bits(&self) -> Option<Vec<u128>> {
+        let domain = self.enum_domain()?;
+        let mask = if domain.width == 128 {
+            u128::MAX
+        } else {
+            (1u128 << domain.width) - 1
+        };
+        Some(
+            domain
+                .members
+                .iter()
+                .map(|member| member.value as u128 & mask)
+                .collect(),
+        )
+    }
+
     /// Bind the type to semantic type `id` of `table`, its elements to the
     /// type of an element of its unpacked dimensions, and its enumeration
     /// to that element if it is an enumerated type. A packed array of an
