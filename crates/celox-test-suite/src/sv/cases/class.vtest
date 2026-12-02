@@ -8268,3 +8268,30 @@ endmodule
   (assert_eq wide_ok 1)
   (assert_eq unknown_ok 1)
   (assert_eq evaluated_once 1))
+
+(case multidimensional_fixed_properties
+  (source "multidimensional_fixed_properties.sv" #"
+module Top(output int count, saved, row_values, bounds, skipped, equal_after_write);
+    typedef int row_t[3:1];
+    typedef row_t grid_t[-1:0];
+    class Holder;
+        grid_t rows, mirror; bit flags[2][2][2], empty_flags[2][2][2];
+    endclass
+    Holder h; row_t r;
+    initial begin
+        h=new;
+        h.rows='{'{1,2,3},'{4,5,6}};
+        h.mirror=h.rows;
+        foreach(h.rows[i,j]) begin h.rows[i][j]=10*i+j; count++; end
+        foreach(h.rows[,j]) skipped=skipped*10+j;
+        h.rows[0]=h.rows[-1]; r=h.rows[0]; h.rows[-1][1]=71;
+        saved=h.mirror[0][1]; row_values=r[1]+h.rows[-1][1]+h.rows[0][3];
+        bounds=$right(h.rows,1)+$left(h.rows,2)*10+$size(h.rows[-1]);
+        h.mirror=h.rows; h.mirror[0][1]=42; h.mirror[0][1]=r[1];
+        h.flags[0][0][0]=0; equal_after_write=(h.rows==h.mirror && h.flags==h.empty_flags);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq count 6) (assert_eq saved 6) (assert_eq row_values 55)
+  (assert_eq bounds 33) (assert_eq skipped 321) (assert_eq equal_after_write 1))

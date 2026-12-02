@@ -180,14 +180,9 @@ impl BodyBuilder<'_, '_, '_> {
 
     pub(super) fn foreach_bound_indices(
         &mut self,
-        array: String,
+        dimensions: &VariableDimensions,
         variables: Vec<Option<String>>,
     ) -> Result<Vec<ForeachLoop>, AnalyzerError> {
-        let dimensions = self
-            .dims
-            .get(&array)
-            .cloned()
-            .ok_or_else(|| unsupported(format!("foreach over `{array}`")))?;
         let bounds: Vec<(ConstExpr, ConstExpr)> = dimensions
             .unpacked
             .iter()

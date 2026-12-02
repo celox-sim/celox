@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_class_multidimensional_property_foreach": {
+      "title": "foreach visits one element of a multidimensional fixed-size class property",
+      "standard": "IEEE 1800-2023 7.4.2, 12.7.3"
+    },
     "sv_class_fixed_array_wide_index": {
       "title": "Wide indices into fixed-size class arrays fail to respect signedness and range",
       "standard": "IEEE 1800-2023 7.4.2, 7.4.6"
@@ -1281,6 +1285,14 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "class::multidimensional_fixed_properties",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_multidimensional_property_foreach",
+      "note": "The two named indices cover two rows of three integers, so the body executes six times. xezim 0.11.3 reports one iteration."
+    },
     {
       "suite": "sv",
       "name": "class::fixed_property_index_width",
