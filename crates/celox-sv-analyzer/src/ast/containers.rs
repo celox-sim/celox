@@ -1285,39 +1285,40 @@ pub(super) fn fixed_array_literal(
     dims: &PackedDimensions,
     target: &ContainerType,
 ) -> Converted<Expr> {
-    if target.element_is_unpacked_struct(table) || target.element.container().is_some() {
-        return Err(unsupported(
-            "fixed-size array class property of unpacked structures or containers with an array",
-        ));
-    }
-    let mut values = fixed_array_elements(id, tree, table, dims)?;
-    if let Some(record) = &target.record {
-        values = values
-            .into_iter()
-            .map(|value| classes::object_call(ObjectOp::Box(record.clone()), vec![value]))
-            .collect();
-    }
-    Ok(call(ContainerOp::Literal, target.layout.clone(), values))
-}
-
-pub(super) fn fixed_array_elements(
-    id: ExprId,
-    tree: &AnalysisContext<'_>,
-    table: &semantic_types::TyTable,
-    dims: &PackedDimensions,
-) -> Converted<Vec<Expr>> {
     let other =
-        || unsupported("expected a directly named one-dimensional fixed-size array variable");
+        || unsupported("fixed-size array class property with an array other than a variable");
     let name = array_variable_name(id, tree).ok_or_else(other)?;
     let shape = dims.get(&name).ok_or_else(other)?;
-    let [range] = shape.unpacked.as_slice() else {
-        return Err(other());
-    };
     if shape.container().is_some() {
         return Err(other());
     }
+    fixed_variable_row(
+        &name,
+        &shape.unpacked,
+        &mut Vec::new(),
+        target,
+        tree,
+        table,
+        dims,
+    )
+}
+
+/// Pack a row of an ordinary unpacked variable in declaration order.
+/// Its indices come from the source ranges, which may differ from the
+/// receiving ranges in both origin and direction (7.6).
+fn fixed_variable_row(
+    name: &str,
+    ranges: &[UnpackedDimension],
+    indices: &mut Vec<ConstExpr>,
+    target: &ContainerType,
+    tree: &AnalysisContext<'_>,
+    table: &semantic_types::TyTable,
+    dims: &PackedDimensions,
+) -> Converted<Expr> {
+    let shape = || unsupported("matching fixed-size unpacked array dimensions");
+    let (range, rest) = ranges.split_first().ok_or_else(shape)?;
     let bound = |expr: &ConstExpr| {
-        eval_ast_const_expr(&tree.functions, expr, &dims.const_env).ok_or_else(other)
+        eval_ast_const_expr(&tree.functions, expr, &dims.const_env).ok_or_else(shape)
     };
     let (left, right) = (bound(&range.left)?, bound(&range.right)?);
     if left.abs_diff(right) >= MAX_FIXED_PROPERTY_ELEMENTS {
@@ -1325,23 +1326,32 @@ pub(super) fn fixed_array_elements(
             "fixed-size array exceeds the container element limit",
         ));
     }
-    (0..=left.abs_diff(right))
-        .map(|offset| {
-            let offset = offset as i128;
-            let index = if left <= right {
-                left + offset
-            } else {
-                left - offset
-            };
-            let lvalue = selects::lvalue_from_indices(
-                tree,
-                name.clone(),
-                vec![ConstExpr::Literal(index.to_string())],
-                dims,
-            )?;
-            Ok(statements::expr_from_lvalue(tree, table, &lvalue, dims))
-        })
-        .collect()
+    let count = target.fixed_size().ok_or_else(shape)?;
+    if left.abs_diff(right).checked_add(1) != Some(u128::from(count)) {
+        return Err(shape());
+    }
+    let mut values = Vec::new();
+    for at in 0..i128::from(count) {
+        let index = if left <= right { left + at } else { left - at };
+        indices.push(parameters::const_expr_from_i128(index));
+        let value = if let Some(inner) = target.element.container() {
+            fixed_variable_row(name, rest, indices, inner, tree, table, dims)?
+        } else {
+            if !rest.is_empty() || target.element_is_unpacked_struct(table) {
+                return Err(shape());
+            }
+            let lvalue =
+                selects::lvalue_from_indices(tree, name.to_owned(), indices.clone(), dims)?;
+            let value = statements::expr_from_lvalue(tree, table, &lvalue, dims);
+            match &target.record {
+                Some(record) => classes::object_call(ObjectOp::Box(record.clone()), vec![value]),
+                None => value,
+            }
+        };
+        indices.pop();
+        values.push(value);
+    }
+    Ok(call(ContainerOp::Literal, target.layout.clone(), values))
 }
 
 /// The container of `target`'s elements that a new object holds for a
