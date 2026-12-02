@@ -64,6 +64,8 @@ pub(in crate::ast) struct Covergroup {
     /// [`Self::declaration`], bound in the scope that declares the type, or
     /// in the class of an embedded one.
     pub event: Option<TimingControlId>,
+    /// The definition-only bit option of this specialization (19.7.1).
+    pub strobe: bool,
     /// Whether an interface declares the type (19.3, 25.3). Each instance of
     /// the interface, and each view of one through a port, holds the
     /// subroutines of the type under names of its own, as they read its
@@ -428,6 +430,7 @@ pub(in crate::ast) fn build(
         sample_formals: Vec::new(),
         items: Vec::new(),
         event: None,
+        strobe: strobes(tree, session, declaration, context),
         interface: classes::enclosing_unit(tree.declarations(), declaration.tokens)
             .is_some_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Interface),
         rejection: None,
@@ -542,7 +545,7 @@ pub(in crate::ast) fn build(
         // triggered by a clocking event" (19.3): a type without one may set
         // it to no effect, and a type with one that sets it is rejected for
         // it, as a sample in the Postponed region is not supported.
-        Some(CoverageEvent::Clocking(_)) if strobes(tree, session, declaration, context) => reject(
+        Some(CoverageEvent::Clocking(_)) if model.strobe => reject(
             &mut model,
             unsupported("covergroup strobe sampling (IEEE 1800-2023 19.7.1)"),
         ),
@@ -655,7 +658,7 @@ fn clocking_rejection(
 }
 
 /// Whether covergroup `declaration` assigns `type_option.strobe` a value
-/// that `context`, the scope that declares it, folds to a nonzero constant
+/// that the declaring scope `context` converts to a set bit
 /// (IEEE 1800-2023 19.7.1).
 fn strobes(
     tree: &AnalysisContext<'_>,
@@ -664,26 +667,30 @@ fn strobes(
     context: &PackedDimensions,
 ) -> bool {
     let native = tree.declarations();
-    declaration.items.iter().any(|item| {
+    let Some(option) = declaration.items.iter().find_map(|item| {
         let celox_sv_syntax::CoverageItem::Option(option) = item else {
-            return false;
+            return None;
         };
-        if !option.type_option
-            || instances::normalize_identifier(&option.member.spelling) != "strobe"
-        {
-            return false;
-        }
-        let Ok(value) =
-            expression_binding::bind_value(option.value, native, tree, session, context, None)
-        else {
-            return false;
-        };
-        match fold_const_integral_expr_preserving_mask(tree, session, value, &context.const_env) {
-            Expr::Literal(text) => crate::typecheck::parse_integral_literal(&text)
-                .is_some_and(|literal| literal.value != num_bigint::BigUint::ZERO),
-            _ => false,
-        }
-    })
+        (option.type_option && instances::normalize_identifier(&option.member.spelling) == "strobe")
+            .then_some(option)
+    }) else {
+        return false;
+    };
+    let value = expression_binding::bind_value(option.value, native, tree, session, context, None);
+    if let Ok(value) = value
+        && let Expr::Literal(text) =
+            fold_const_integral_expr_preserving_mask(tree, session, value, &context.const_env)
+        && let Some(literal) = crate::typecheck::parse_integral_literal(&text)
+    {
+        // Assignment to a two-state bit takes only the low bit (6.11.2).
+        return literal.value.bit(0) && !literal.mask.bit(0);
+    }
+    // A real rounds to the nearest integer before assignment to bit (6.12.1).
+    constant_binding::bind(option.value, tree, session, context)
+        .ok()
+        .flatten()
+        .and_then(|v| crate::typecheck::eval_const_real_expr(&v.into(), &*context.const_env))
+        .is_some_and(|v| v.round().rem_euclid(2.0) == 1.0)
 }
 
 /// The `let` declaration of the design element of covergroup `declaration`

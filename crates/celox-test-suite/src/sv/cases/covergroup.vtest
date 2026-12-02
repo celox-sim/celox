@@ -803,6 +803,44 @@ endmodule"#)
  (top Top) (run_until 0)
  (expect_output "first of the instance 4 80 3\n"))
 
+(case read_strobe_type_option
+ (source "strobe_option.sv" #"
+module ReadOption #(parameter int SETTING = 0)(output bit value);
+  covergroup cg;
+    type_option.strobe = SETTING;
+  endgroup
+  initial value = cg::type_option.strobe;
+endmodule
+
+module Top(output wire ok);
+  wire even_setting, odd_setting;
+  ReadOption #(2) even_group(even_setting);
+  ReadOption #(3) odd_group(odd_setting);
+  bit local_ok;
+  assign ok = local_ok && !even_setting && odd_setting;
+  localparam int OBSERVE = 3;
+  bit clk;
+  covergroup enabled;
+    type_option.strobe = OBSERVE;
+  endgroup
+  covergroup disabled @(posedge clk);
+  endgroup
+  covergroup rounded;
+    type_option.strobe = 0.6;
+  endgroup
+  enabled g;
+  disabled h;
+  initial begin
+    local_ok = enabled::type_option.strobe && g.type_option.strobe &&
+         !disabled::type_option.strobe && !h.type_option.strobe &&
+         rounded::type_option.strobe;
+    g = new;
+    local_ok &= g.type_option.strobe;
+  end
+endmodule
+"#)
+ (top Top) (run_until 0) (assert_eq ok 1))
+
 ; 19.7.1: type options assigned through the type before any instance
 ; exists, as in the example of the clause, and with `merge_instances` the
 ; coverage of the type "((merge of coverage of a from all instances) × 3) +
