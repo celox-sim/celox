@@ -616,6 +616,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::runtime_bit_stream_size at 1534:3: assert_eq empty_bits: expected 0x3, got 0x80b",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::runtime_bit_stream_size",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::conditional_bit_stream_size at 1563:3: assert_eq unequal_bits: expected 0x3, got 0x40b",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::conditional_bit_stream_size",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

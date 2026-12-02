@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_dynamic_struct_bit_stream_size": {
+      "title": "$bits of an unpacked structure ignores the current sizes of dynamic members",
+      "standard": "IEEE 1800-2023 6.24.3, 11.4.11, 20.6.2"
+    },
     "sv_fixed_string_array_bit_stream_size": {
       "title": "$bits of a fixed array of strings ignores current element lengths",
       "standard": "IEEE 1800-2023 6.24.3, 11.4.11, 20.6.2"
@@ -1289,6 +1293,22 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::runtime_bit_stream_size",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_struct_bit_stream_size",
+      "note": "Only the three tag bits contribute to the initially empty nested structure. xezim 0.11.3 reports 2059 bits."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::conditional_bit_stream_size",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_struct_bit_stream_size",
+      "note": "An ambiguous predicate with different structure values yields the default structure. Only its three tag bits contribute. xezim 0.11.3 reports 1035 bits."
+    },
     {
       "suite": "sv",
       "name": "string::fixed_array_bit_stream_size",
