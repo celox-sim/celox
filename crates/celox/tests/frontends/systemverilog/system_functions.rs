@@ -869,6 +869,21 @@ sv_backends! {
         assert!(sim.warnings().is_empty(), "{:?}", sim.warnings());
     }
 
+    fn readmem_packed_string_bounds_in_an_initial_load(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("words.bin");
+            std::fs::write(&file, "01 11").unwrap();
+            let source = format!(r#"module Top(output bit [7:0] packed_words);
+                bit [1:0] words[64:67];
+                initial $readmemb("{}", words, "\x42", "A");
+                assign packed_words = {{words[64], words[65], words[66], words[67]}};
+            endmodule"#, file.display());
+        }
+        @build Simulator::from_sv_sources(vec![(&source, Path::new("folded_bounds.sv"))], "Top");
+        assert_eq!(sim.get(sim.signal("packed_words")), BigUint::from(0b00_11_01_00u8));
+    }
+
     fn readmem_count_mismatch_preserves_unwritten_words(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();

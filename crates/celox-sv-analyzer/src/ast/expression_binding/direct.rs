@@ -929,12 +929,17 @@ fn packed_string_literal(text: &str) -> Option<String> {
 /// The bytes of string literal `text`, written with its quotes, after its
 /// escapes (IEEE 1800-2023 5.9.1).
 pub(in crate::ast) fn string_literal_bytes(text: &str) -> Option<Vec<u8>> {
-    let text = if let Some(text) = text.strip_prefix("\"\"\"") {
-        text.strip_suffix("\"\"\"")?
+    crate::typecheck::unescape_string_literal(string_literal_content(text)?)
+}
+
+/// The source between a string literal's delimiters, before escape processing.
+pub(in crate::ast) fn string_literal_content(text: &str) -> Option<&str> {
+    let delimiter = if text.starts_with("\"\"\"") {
+        "\"\"\""
     } else {
-        text.strip_prefix('"')?.strip_suffix('"')?
+        "\""
     };
-    crate::typecheck::unescape_string_literal(text)
+    text.strip_prefix(delimiter)?.strip_suffix(delimiter)
 }
 
 pub(in crate::ast) fn real_value(expr: &Expr, dimensions: &PackedDimensions) -> bool {
