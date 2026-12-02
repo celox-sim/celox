@@ -1996,6 +1996,15 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("xezim", "file_io::fgets_reports_failure_for_selected_packed_buffers") => {
                             ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
                         }
+                        ("icarus", "file_io::ferror_writes_string_properties_and_elements") => (
+                            "runtime_error",
+                            "execute",
+                            "exited without reaching $finish",
+                        ),
+                        (
+                            "verilator" | "xezim",
+                            "file_io::ferror_writes_string_properties_and_elements",
+                        ) => ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0"),
                         ("icarus", "file_io::fmonitor_tracks_string_changes") => {
                             ("runtime_error", "execute", "__vpiStringVar::vpi_get")
                         }

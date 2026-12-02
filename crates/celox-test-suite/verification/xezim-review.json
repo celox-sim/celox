@@ -1370,6 +1370,10 @@
     "sv_string_container_dimension_counts": {
       "title": "The dimension count of a container omits its terminal string type",
       "standard": "IEEE 1800-2023 20.7"
+    },
+    "sv_ferror_repeats_output_index": {
+      "title": "$ferror evaluates a queue output index twice and writes a nonempty description on success",
+      "standard": "IEEE 1800-2023 11.4.2, 21.3.7"
     }
   },
   "cases": [
@@ -6887,6 +6891,14 @@
       "classification": "xezim_bug",
       "bug": "sv_string_container_dimension_counts",
       "note": "For string names[int], $dimensions is 2 and $unpacked_dimensions is 1. xezim reports 1 and 0. For two nested queue dimensions it reports 2 and 1 instead of 3 and 2. Verilator passes both pairs."
+    },
+    {
+      "suite": "sv",
+      "name": "file_io::ferror_writes_string_properties_and_elements",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ferror_repeats_output_index",
+      "note": "With code zero, xezim writes No error to the property. For entries[index++] it increments index from zero to two and writes No error to entries[1]. The successful call must clear the selected description and evaluate the index once."
     }
   ]
 }
