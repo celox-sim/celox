@@ -473,12 +473,17 @@ pub(super) fn const_expr_from_i128(value: i128) -> ConstExpr {
 
 /// Elaborate an IEEE 1800-2023 30.3 specify block in its private block
 /// name space (3.13). Only its timing items can consume the local values.
-pub(super) fn validate_specify_block(
-    block: &celox_sv_syntax::SpecifyBlock,
+pub(super) fn specify_block_paths<'a>(
+    block: &'a celox_sv_syntax::SpecifyBlock,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
-) -> Converted<()> {
+) -> Converted<
+    Vec<(
+        &'a celox_sv_syntax::ModulePath,
+        continuous_delays::PathDelay,
+    )>,
+> {
     let declarations = &block.declarations;
     let native = tree.declarations();
     let mut names = HashSet::default();
@@ -616,7 +621,53 @@ pub(super) fn validate_specify_block(
             unavailable.remove(name);
         }
     }
-    Ok(())
+    if block.paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    available.const_env = env.constants.into();
+    available.parameter_values.extend(env.literals);
+    let mut ticks = |delay| {
+        let tokens = native.expression(delay).tokens;
+        for id in tree.spans().expressions.within(&[tokens]) {
+            let expression = native.expression(id);
+            if let celox_sv_syntax::ExprKind::Name(name) = &expression.kind {
+                if names.contains(name.value()) {
+                    continue;
+                }
+                match module_specparams.get(name.value()) {
+                    Some(end) if expression.tokens.start >= *end => {}
+                    Some(_) => {
+                        return Err(AnalyzerError::InvalidSpecparamUse {
+                            name: name.value().into(),
+                            reason: "referenced before its declaration",
+                        });
+                    }
+                    None => {
+                        return Err(AnalyzerError::NonConstantExpression {
+                            construct: "module path delay, which permits literals and specparams"
+                                .into(),
+                            name: name.value().into(),
+                        });
+                    }
+                }
+            }
+        }
+        validate_timing_value(delay, &scoped, session, &available, &HashSet::default())?;
+        timescales::module_path_delay(delay, &scoped, session, &available)
+    };
+    block
+        .paths
+        .iter()
+        .map(|path| {
+            let values = path
+                .delays
+                .iter()
+                .copied()
+                .map(&mut ticks)
+                .collect::<Converted<Vec<_>>>()?;
+            Ok((path, continuous_delays::PathDelay::new(&values)?))
+        })
+        .collect()
 }
 
 /// Validate all alternatives before selecting a timing constant's typical value.

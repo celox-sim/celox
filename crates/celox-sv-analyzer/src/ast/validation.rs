@@ -578,6 +578,7 @@ pub(crate) struct Facts {
     /// Initializers of specify parameters may contain min:typ:max timing values.
     specparam_defaults: Ranges,
     specify_blocks: Ranges,
+    path_delays: Ranges,
     /// Parameter actuals/defaults and declaration dimensions (6.20.5).
     specparam_forbidden: Ranges,
     specparam_writes: HashSet<ExprId>,
@@ -966,6 +967,18 @@ impl Facts {
             callees,
             callee_spans,
             expression_statements,
+            path_delays: Ranges::new(
+                native
+                    .body_items
+                    .iter()
+                    .filter_map(|item| match &item.kind {
+                        BodyItemKind::Specify(block) => Some(&block.paths),
+                        _ => None,
+                    })
+                    .flatten()
+                    .flat_map(|path| &path.delays)
+                    .map(|id| native.expression(*id).tokens),
+            ),
             specify_blocks: Ranges::new(native.body_items.iter().filter_map(|item| {
                 matches!(item.kind, BodyItemKind::Specify(_)).then_some(item.tokens)
             })),
@@ -978,11 +991,20 @@ impl Facts {
         }
     }
 
+    pub(super) fn has_specify_blocks(tree: &SyntaxTree) -> bool {
+        !Self::of(tree).specify_blocks.is_empty()
+    }
+
     pub(super) fn specparam_default(
         tree: &SyntaxTree,
         tokens: celox_sv_syntax::TokenRange,
     ) -> bool {
         Self::of(tree).specparam_defaults.contains(tokens)
+    }
+
+    pub(super) fn timing_value(tree: &SyntaxTree, tokens: celox_sv_syntax::TokenRange) -> bool {
+        let facts = Self::of(tree);
+        facts.specparam_defaults.contains(tokens) || facts.path_delays.contains(tokens)
     }
 
     pub(super) fn of(tree: &SyntaxTree) -> &Self {
@@ -1049,8 +1071,10 @@ fn validate_scope(
         &no_controls
     };
     for id in &items {
-        if let BodyItemKind::Specify(block) = &native.body_item(*id).kind {
-            parameters::validate_specify_block(block, syntax_tree, session, indexed_dimensions)?;
+        if let BodyItemKind::Specify(block) = &native.body_item(*id).kind
+            && block.paths.is_empty()
+        {
+            parameters::specify_block_paths(block, syntax_tree, session, indexed_dimensions)?;
         }
     }
     let selected = |tokens| {

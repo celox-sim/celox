@@ -794,12 +794,21 @@ pub struct GenerateCaseArm {
     pub body: BodyItemId,
 }
 
+/// A scalar simple module path and its transition delay expressions (30.4.2, 30.5).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ModulePath {
+    pub source: Name,
+    pub destination: Name,
+    pub delays: Vec<ExprId>,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SpecifyBlock {
     /// The first timing item whose simulation semantics await elaborator
     /// support. An unselected module may contain such items.
     pub unsupported: Option<String>,
     pub declarations: Vec<ParameterDeclarationId>,
+    pub paths: Vec<ModulePath>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -813,7 +822,7 @@ pub enum BodyItemKind {
     LogicGate(Box<LogicGate>),
     /// `defparam` assignments (IEEE 1800-2023 23.10.1).
     Defparam(Vec<DefparamAssignment>),
-    /// Specify block with its privately scoped parameters (30.3).
+    /// Specify block with its privately scoped parameters and module paths (30.3).
     Specify(SpecifyBlock),
     Procedure(ProcedureId),
     Subroutine(SubroutineId),
