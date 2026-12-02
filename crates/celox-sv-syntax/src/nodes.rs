@@ -385,6 +385,8 @@ pub struct PrimitiveRow {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LogicGate {
     pub kind: String,
+    /// An escaped UDP name can spell the name of a built-in primitive.
+    pub user_defined: bool,
     pub strength: Option<DriveStrength>,
     pub delay: Option<AssignmentDelay>,
     pub instances: Vec<LogicGateInstance>,
