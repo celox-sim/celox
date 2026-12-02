@@ -631,11 +631,14 @@ impl BodyBuilder<'_, '_, '_> {
     /// a literal, and the selects `q[$]` of the last element of a queue, as
     /// an assignment operator evaluates its target's address once (11.4.1).
     /// Otherwise a pure index is read where the destination is written, as
-    /// an assignment reads it (4.9.3).
+    /// an assignment reads it (4.9.3). With `ranges`, the bounds of a range
+    /// select are operands too, as of a slice of a queue (7.10.1); without,
+    /// they are constant expressions (11.5.1).
     pub(super) fn destination_operands(
         &mut self,
         destination: ExprId,
         all: bool,
+        ranges: bool,
     ) -> (Vec<ExprId>, Vec<ExprId>, Vec<ExprId>) {
         let native = self.syntax().declarations();
         let (mut receivers, mut indices, mut lasts) = (Vec::new(), Vec::new(), Vec::new());
@@ -670,7 +673,9 @@ impl BodyBuilder<'_, '_, '_> {
                         DimensionKind::Index(index) | DimensionKind::Queue(Some(index)) => {
                             (*expression, vec![*index])
                         }
-                        DimensionKind::Range { left, right } => (*expression, vec![*right, *left]),
+                        DimensionKind::Range { left, right } if ranges => {
+                            (*expression, vec![*right, *left])
+                        }
                         DimensionKind::Indexed { base, .. } => (*expression, vec![*base]),
                         _ => (*expression, Vec::new()),
                     };
@@ -731,7 +736,7 @@ impl BodyBuilder<'_, '_, '_> {
         // source, with the values it has when it is written (IEEE 1800-2023
         // 4.9.3); it is evaluated whether or not the cast succeeds, but only
         // written when it does. The receiver is saved first, outside in.
-        let (receivers, mut indices, _) = self.destination_operands(destination, false);
+        let (receivers, mut indices, _) = self.destination_operands(destination, false, true);
         indices.extend(receivers);
         match self.cast_plan(id)? {
             Some((_, _, CastPlan::Enum(domain))) => {
