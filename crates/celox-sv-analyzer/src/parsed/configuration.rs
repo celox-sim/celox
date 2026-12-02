@@ -126,20 +126,42 @@ impl ConfigurationPlan {
             ast::configuration_parameters::ConfigurationConstants::new(&source.tree, config)?;
         let mut cells = HashMap::default();
         let mut instances = std::collections::BTreeMap::new();
+        let mut searches = std::collections::BTreeSet::new();
+        let mut cell_searches = fxhash::FxHashSet::default();
+        let path_of = |names: &[celox_sv_syntax::Name]| -> Result<Vec<String>, AnalyzerError> {
+            let path: Vec<_> = names
+                .iter()
+                .map(|n| crate::normalize_identifier(&n.spelling))
+                .collect();
+            if !path.first().is_some_and(|top| tops.contains(top)) {
+                return Err(AnalyzerError::InvalidConfiguration(format!(
+                    "instance `{}` must start at a design top",
+                    path.join(".")
+                )));
+            }
+            Ok(path)
+        };
         for (selector, binding) in &config.rules {
             match binding {
-                ConfigBinding::Libraries(_) if matches!(selector, ConfigSelector::Instance(_)) => {
-                    return Err(AnalyzerError::Unsupported(
-                        "per-instance configuration liblist".into(),
-                    ));
-                }
-                // An empty list searches the parent cell's library (33.4.1.5).
-                ConfigBinding::Libraries(names)
-                    if names.is_empty() || names.iter().any(|n| n.value() == "work") => {}
-                ConfigBinding::Libraries(_) => {
-                    return Err(AnalyzerError::Unsupported(
-                        "configuration liblist outside the work library".into(),
-                    ));
+                ConfigBinding::Libraries(names) => {
+                    // An empty list searches the parent cell's library (33.4.1.5).
+                    if !names.is_empty() && !names.iter().any(|name| name.value() == "work") {
+                        return Err(AnalyzerError::Unsupported(
+                            "configuration liblist outside the work library".into(),
+                        ));
+                    }
+                    // Library searches and explicit bindings are separate expansion
+                    // clauses. Each selector may specify one of each (33.4.1).
+                    let new_search = match selector {
+                        ConfigSelector::Instance(names) => searches.insert(path_of(names)?),
+                        ConfigSelector::Default => true,
+                        ConfigSelector::Cell(cell) => cell_searches.insert(work_cell(cell)?),
+                    };
+                    if !new_search {
+                        return Err(AnalyzerError::InvalidConfiguration(
+                            "duplicate configuration liblist for the same selector".into(),
+                        ));
+                    }
                 }
                 ConfigBinding::Use {
                     cell,
@@ -169,16 +191,7 @@ impl ConfigurationPlan {
                             }
                         }
                         ConfigSelector::Instance(names) => {
-                            let path: Vec<_> = names
-                                .iter()
-                                .map(|n| crate::normalize_identifier(&n.spelling))
-                                .collect();
-                            if !path.first().is_some_and(|top| tops.contains(top)) {
-                                return Err(AnalyzerError::InvalidConfiguration(format!(
-                                    "instance `{}` must start at a design top",
-                                    path.join(".")
-                                )));
-                            }
+                            let path = path_of(names)?;
                             if path.len() == 1
                                 && rule.target.as_ref().is_some_and(|t| *t != path[0])
                             {
@@ -204,6 +217,14 @@ impl ConfigurationPlan {
                     return Err(AnalyzerError::Unsupported("nested configurations".into()));
                 }
             }
+        }
+        for path in searches {
+            // A work search binds the cell written at this instance. A use
+            // clause for the same path supplies a more explicit binding.
+            instances.entry(path).or_insert(Rule {
+                target: None,
+                parameters: None,
+            });
         }
         let mut top_values = HashMap::default();
         for top in &tops {

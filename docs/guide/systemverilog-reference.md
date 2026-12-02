@@ -72,6 +72,9 @@ endconfig
 
 This binds instances of `Model` to `FastModel` and sets `WIDTH` to 16 on
 `Top.probe`. An `instance` rule takes precedence over a `cell` rule.
+To keep the original model for one instance, use `instance Top.probe liblist work;`.
+An empty `liblist` searches the containing library, which is also `work` here.
+An explicit `use` for the same instance chooses the model within that search.
 Each instance keeps its authored name and port connections. A named
 parameter assignment takes precedence over a `defparam` at the same level.
 Use `.WIDTH()` to restore one default or `#()` to restore every default
