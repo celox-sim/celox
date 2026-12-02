@@ -696,6 +696,8 @@ pub enum SystemTask {
     Fwrite(Radix),
     /// Memory snapshot output (21.5).
     Writemem(MemoryFormat),
+    /// A memory dump whose source is a run-time container of packed words.
+    WritememContainer(MemoryFormat, u32, MemoryDumpKind),
     /// Veryl's immediate assertions, emitted into SystemVerilog as calls of
     /// `$assert(condition, message...)`, which ends the simulation when the
     /// condition fails, and `$assert_continue`, which reports and continues.
@@ -721,6 +723,14 @@ pub enum Severity {
     Error,
     Warning,
     Info,
+}
+
+/// Addressing of a heap-backed memory passed to `$writememh` or `$writememb`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MemoryDumpKind {
+    Sequence,
+    Fixed { left: i128, right: i128 },
+    Associative { key_width: u32, signed: bool },
 }
 
 /// The number format of a memory file read by `$readmemb` or `$readmemh`.
@@ -792,6 +802,7 @@ impl SystemTask {
                 | Self::Fdisplay(_)
                 | Self::Fwrite(_)
                 | Self::Writemem(_)
+                | Self::WritememContainer(..)
                 | Self::Vcd(_)
         )
     }
@@ -849,8 +860,10 @@ impl SystemTask {
             Self::Fwrite(Binary) => "$fwriteb",
             Self::Fwrite(Octal) => "$fwriteo",
             Self::Fwrite(Hexadecimal) => "$fwriteh",
-            Self::Writemem(MemoryFormat::Binary) => "$writememb",
-            Self::Writemem(MemoryFormat::Hexadecimal) => "$writememh",
+            Self::Writemem(MemoryFormat::Binary)
+            | Self::WritememContainer(MemoryFormat::Binary, ..) => "$writememb",
+            Self::Writemem(MemoryFormat::Hexadecimal)
+            | Self::WritememContainer(MemoryFormat::Hexadecimal, ..) => "$writememh",
             Self::Sreadmem(MemoryFormat::Binary) => "$sreadmemb",
             Self::Sreadmem(MemoryFormat::Hexadecimal) => "$sreadmemh",
             Self::Readmem(MemoryFormat::Binary) => "$readmemb",

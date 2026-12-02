@@ -43,9 +43,9 @@ pub use crate::procedural::{
 pub use crate::system_functions::{
     AccessCheck, AggregatePattern, ArrayQuery, Callee, ChangeKey, ContainerConcat, ContainerKind,
     ContainerLayout, ContainerOp, CoverageOp, CoverageQuery, HandleProperty, Locator, LocatorKey,
-    LocatorMethod, LocatorSource, MemoryFormat, ObjectField, ObjectOp, Radix, Record, Severity,
-    Stream, StreamArg, StreamItem, StreamOp, StreamPack, StreamRange, StreamSize, StringOp,
-    SystemFunction, SystemTask, VcdTask,
+    LocatorMethod, LocatorSource, MemoryDumpKind, MemoryFormat, ObjectField, ObjectOp, Radix,
+    Record, Severity, Stream, StreamArg, StreamItem, StreamOp, StreamPack, StreamRange, StreamSize,
+    StringOp, SystemFunction, SystemTask, VcdTask,
 };
 
 /// A procedural statement of the analyzed IR.

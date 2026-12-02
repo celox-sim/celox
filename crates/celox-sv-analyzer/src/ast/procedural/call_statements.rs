@@ -1081,6 +1081,15 @@ impl BodyBuilder<'_, '_, '_> {
             }
             args = timeformat_arguments(args, timescales::tick_exponent(root, &self.tree)?)?;
         }
+        let task = if let SystemTask::Writemem(format) = task
+            && let Some(id) = arguments.get(1).and_then(|arg| arg.value)
+            && let Some((width, kind)) =
+                containers::memory_dump(id, &self.tree, self.session, &self.dims)?
+        {
+            SystemTask::WritememContainer(format, width, kind)
+        } else {
+            task
+        };
         // Keep Veryl's assertion calls as calls: their message arguments
         // execute even on success, unlike an SV assertion's fail action.
         Ok(vec![Stmt::SystemTask {

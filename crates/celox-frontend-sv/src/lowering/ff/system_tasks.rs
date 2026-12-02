@@ -319,6 +319,7 @@ impl Ff<'_, '_> {
                 | sv::ir::SystemTask::Fdisplay(_)
                 | sv::ir::SystemTask::Fwrite(_)
                 | sv::ir::SystemTask::Writemem(_)
+                | sv::ir::SystemTask::WritememContainer(..)
         ) {
             return self.file_task(task, args);
         }

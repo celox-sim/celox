@@ -256,7 +256,7 @@ covergroup（19 節）は型です。モジュール、interface、program、パ
 | --- | --- | --- |
 | **`$strobe` / `$fstrobe`（21.2.2、21.3.2）** | スケジュール済みプロセス内のモジュール/static 式（`b`/`o`/`h` 形式を含む） | サブルーチン内の呼び出し。引数内の手続きローカル、展開済みループ変数、更新、または副作用のある呼び出し |
 | **`$monitor` / `$fmonitor`（21.2.3、21.3.2）** | スケジュール済みプロセス内の static スカラ変数全体、コンソール `string` 変数（`$monitor`）、定数、および直接の時刻照会 | 配列要素、スライス、一般式、`$fmonitor` での `string` 変数、および上記 `$strobe` と同じ呼び出し文脈制約 |
-| **`$fopen`、`$fdisplay`/`$fwrite`、`$writememh`/`$writememb`** | パス・モード・書式引数に対する UTF-8 文字列リテラル、packed 整数文字列、および `string` 変数。static unpacked 配列への `$writememh`/`$writememb` | 非 UTF-8 のファイル名やモード。動的配列や連想配列への `$writememh`/`$writememb` |
+| **`$fopen`、`$fdisplay`/`$fwrite`、`$writememh`/`$writememb`** | パス・モード・書式引数に対する UTF-8 文字列リテラル、packed 整数文字列、および `string` 変数。`$writememh`/`$writememb` は固定長 unpacked 配列、動的配列、キュー、整数添字の連想配列に対応。連想配列は各要素に 16 進アドレスを付けて出力 | 非 UTF-8 のファイル名やモード。コンテナの要素と連想配列の添字は 64 ビット以下の packed 整数に限定 |
 | **`$fgets`（21.3.4.2）** | 書き込み可能な `string` 変数または選択した固定長文字列配列要素 | packed 整数バッファ、クラスプロパティ、または動的コンテナへの出力 |
 | **`$ferror`（21.3.7）** | `string` 変数、選択した固定長文字列配列要素、または640ビット以上の packed バッファ | クラスプロパティまたは動的コンテナへの出力 |
 | **`$sscanf` / `$fscanf`（21.3.4.3）** | 整数変換（`%d`、`%h`/`%x`、`%o`、`%b`、`%c`）、実数変換（`%e`/`%f`/`%g`）、文字列または packed 整数への単語の読み取り（`%s`）、packed 整数へのバイナリ入力（`%u`、`%z`）。入力と書式に文字列リテラル、packed 整数、`string` 変数を使用可能。`$sscanf` は固定長・動的 byte 配列と byte キューの入力を、NUL バイトを含め宣言順に読み取る | `%s` の unpacked byte 配列への出力。`%t` 時間スケーリング |
