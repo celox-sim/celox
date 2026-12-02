@@ -18,6 +18,30 @@ fn formatted_output_rejects_associative_and_nonbyte_sequences() {
     }
 }
 
+#[test]
+fn runtime_format_rejects_arrays_other_than_byte_sequences() {
+    for declaration in [
+        "byte fmt[int]",
+        "int fmt[2]",
+        "logic [7:0] fmt[$]",
+        "byte fmt[2][3]",
+    ] {
+        let rtl = format!(
+            r#"module Top; {declaration}; string s; initial s = $sformatf(fmt, 7); endmodule"#
+        );
+        let err = celox::Simulator::from_sv_sources(
+            vec![(&rtl, std::path::Path::new("format.sv"))],
+            "Top",
+        )
+        .build_interpreter()
+        .expect_err("an unpacked format must be a byte sequence");
+        assert!(
+            err.to_string().contains("one-dimensional byte sequence"),
+            "{declaration}: {err}"
+        );
+    }
+}
+
 sv_backends! {
     // A string literal operand leaves a conditional integral (5.9): `%p`
     // prints it unformatted, not in quotes.
