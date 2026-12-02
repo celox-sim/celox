@@ -64,3 +64,33 @@ endmodule"#)
 endmodule"#)
  (top Top) (run_until 1) (assert_eq q 1)
  (run_until 2) (assert_eq q 11))
+
+(case wait_order_actions
+ (source "order.sv" #"module Top(output bit [3:0] result);
+ event a, b, c;
+ initial wait_order(a,b,c) result[0]=1; else result[1]=1;
+ initial wait_order(a,c,b) result[2]=1; else result[3]=1;
+ initial begin #1 ->a; ->a; ->b; ->c; end
+endmodule"#)
+ (top Top) (run_until 0) (assert_eq result 0)
+ (run_until 2) (assert_eq result 9))
+
+; Only the first position observes a persistent trigger. Repeated aliases
+; still need separate triggers, and ->> occurs in the NBA region.
+(case wait_order_persistent_and_aliases
+ (source "persistent.sv" #"module Top(output bit single_done, pair_done, alias_done);
+ event a, b, same;
+ initial begin
+  same=a;
+  ->b; ->a;
+  wait_order(a) single_done=1;
+  fork
+   begin wait_order(a,b) pair_done=1; end
+   begin wait_order(a,same) alias_done=1; end
+  join
+ end
+ initial begin #2 ->>b; #1 ->a; end
+endmodule"#)
+ (top Top) (run_until 0) (assert_eq single_done 1) (assert_eq pair_done 0) (assert_eq alias_done 0)
+ (run_until 2) (assert_eq pair_done 1) (assert_eq alias_done 0)
+ (run_until 3) (assert_eq alias_done 1))

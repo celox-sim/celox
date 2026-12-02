@@ -546,6 +546,18 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "semaphores::one_key_admits_one_process_at_a_time") => {
                             ("compile_error", "compile", "semaphore doesn't name a type")
                         }
+                        ("icarus", "events::wait_order_actions") => {
+                            ("compile_error", "compile", "source_0.sv:3: syntax error")
+                        }
+                        ("icarus", "events::wait_order_persistent_and_aliases") => {
+                            ("compile_error", "compile", "source_0.sv:6: syntax error")
+                        }
+                        ("verilator", "events::wait_order_actions") => {
+                            ("compile_error", "compile", "Unsupported: wait_order")
+                        }
+                        ("verilator", "events::wait_order_persistent_and_aliases") => {
+                            ("compile_error", "compile", "Unsupported: wait_order")
+                        }
                         ("icarus", "events::events_of_class_objects") => {
                             ("compile_error", "compile", "Invalid class item")
                         }

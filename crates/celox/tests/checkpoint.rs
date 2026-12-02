@@ -414,12 +414,11 @@ endmodule
                 let mut corrupt = bytes.clone();
                 *corrupt.last_mut().unwrap() ^= 1;
                 assert!(unsafe { restored.checkpoint_from_bytes(&corrupt) }.is_err());
-                // A well-formed file of version 13, before the transition
-                // bins of covergroups: the version is the first field of the
-                // payload, a one-byte varint, and the checksum is FNV-1a.
-                assert_eq!(bytes[24], 14);
+                // The version is the first payload field, a one-byte varint.
+                // Recompute the checksum after substituting the prior format.
+                assert_eq!(bytes[24], 15);
                 let mut older = bytes.clone();
-                older[24] = 13;
+                older[24] = 14;
                 let hash = older[24..]
                     .iter()
                     .fold(0xcbf29ce484222325u64, |hash, byte| {

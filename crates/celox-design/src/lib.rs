@@ -905,6 +905,10 @@ pub enum ProcessOp {
     /// releases it when the block ends, so its activation is reused
     /// once it finishes.
     SelfHandleInternal,
+    /// Suspend until the listed events occur in order or an event occurs out of order (15.5.4).
+    WaitOrder = 28,
+    /// Read the verdict of this activation's most recent ordered wait.
+    WaitOrderSucceeded = 29,
 }
 impl ProcessOp {
     /// Whether it is an operation on a mailbox.
@@ -952,6 +956,8 @@ impl ProcessOp {
             25 => Self::MailboxPeek,
             26 => Self::MailboxTryPeek,
             27 => Self::SelfHandleInternal,
+            28 => Self::WaitOrder,
+            29 => Self::WaitOrderSucceeded,
             _ => return None,
         })
     }

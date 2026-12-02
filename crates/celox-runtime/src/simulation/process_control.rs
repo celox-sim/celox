@@ -148,6 +148,8 @@ impl<B: SimBackend> SimulationState<B> {
             op,
             ProcessOp::Trigger
                 | ProcessOp::TriggerNonblocking
+                | ProcessOp::WaitOrder
+                | ProcessOp::WaitOrderSucceeded
                 | ProcessOp::WaitEvent
                 | ProcessOp::Triggered
                 | ProcessOp::WaitTriggered
@@ -403,6 +405,8 @@ impl<B: SimBackend> SimulationState<B> {
             ProcessOp::Observe
             | ProcessOp::Trigger
             | ProcessOp::TriggerNonblocking
+            | ProcessOp::WaitOrder
+            | ProcessOp::WaitOrderSucceeded
             | ProcessOp::WaitEvent
             | ProcessOp::Triggered
             | ProcessOp::WaitTriggered
@@ -441,13 +445,14 @@ impl<B: SimBackend> SimulationState<B> {
         request: &HostRequestSite<SignalRef>,
     ) -> Result<bool, Halt> {
         let valid = match op {
-            ProcessOp::WaitEvent => !request.args.is_empty(),
+            ProcessOp::WaitEvent | ProcessOp::WaitOrder => !request.args.is_empty(),
+            ProcessOp::WaitOrderSucceeded => request.args.is_empty(),
             _ => request.args.len() == 1,
         };
         if !valid || request.results.len() != 1 {
             return Err(SimulatorErrorCode::InternalError.into());
         }
-        let handles: Vec<u32> = request
+        let mut handles: Vec<u32> = request
             .args
             .iter()
             .map(|arg| executor.backend().get_as(arg.id))
@@ -491,26 +496,39 @@ impl<B: SimBackend> SimulationState<B> {
                 false
             }
             ProcessOp::WaitTriggered if triggered(&self.process_state, handles[0]) => false,
-            ProcessOp::WaitEvent | ProcessOp::WaitTriggered => {
-                let mut events: Vec<u32> = handles.into_iter().filter(|&h| h != 0).collect();
-                for &handle in &events {
-                    self.process_state
-                        .events
-                        .entry(handle)
-                        .or_default()
-                        .waiters
-                        .push(current);
+            ProcessOp::WaitOrderSucceeded => {
+                value = u32::from(
+                    self.process_state.activations[current]
+                        .control
+                        .ordered_result
+                        .take()
+                        .ok_or(SimulatorErrorCode::InternalError)?,
+                );
+                false
+            }
+            ProcessOp::WaitEvent | ProcessOp::WaitTriggered | ProcessOp::WaitOrder => {
+                if op == ProcessOp::WaitOrder {
+                    // Only the first event can consume a persistent trigger.
+                    handles.reverse();
+                    if triggered(&self.process_state, *handles.last().unwrap()) {
+                        handles.pop();
+                    }
+                    self.process_state.activations[current]
+                        .control
+                        .ordered_result = Some(handles.is_empty());
                 }
-                // A wait for only null events blocks forever; 0 is never
-                // triggered.
-                if events.is_empty() {
-                    events.push(0);
+                for &handle in handles.iter().filter(|&&h| h != 0) {
+                    let waiters = &mut self.process_state.events.entry(handle).or_default().waiters;
+                    if !waiters.contains(&current) {
+                        waiters.push(current);
+                    }
                 }
-                self.process_state.activations[current].control.events = events;
-                // The process resumes from the wait: a flush point of its
-                // deferred assertions (IEEE 1800-2023 16.4.2).
-                value = 1;
-                true
+                // Null handles are never triggered. In an ordered wait a null
+                // still occupies its position in the remaining sequence.
+                let blocked = !handles.is_empty();
+                self.process_state.activations[current].control.events = handles;
+                value = u32::from(blocked);
+                blocked
             }
             _ => unreachable!(),
         };
@@ -558,7 +576,7 @@ impl<B: SimBackend> SimulationState<B> {
         let event = self.process_state.events.entry(handle).or_default();
         event.triggered = Some(now);
         let waiters = std::mem::take(&mut event.waiters);
-        let mut suspended = Vec::new();
+        let mut still_waiting = Vec::new();
         for process in waiters {
             let Some(activation) = self.process_state.activations.get_mut(process) else {
                 continue;
@@ -572,7 +590,7 @@ impl<B: SimBackend> SimulationState<B> {
             let observed = activation.control.level_wait
                 && activation.control.observed_events.contains(&handle);
             if (blocked || observed) && activation.control.suspended.is_some() {
-                suspended.push(process);
+                still_waiting.push(process);
                 continue;
             }
             if observed {
@@ -584,7 +602,20 @@ impl<B: SimBackend> SimulationState<B> {
             if !blocked {
                 continue;
             }
-            // A process waiting for several events stops waiting for all.
+            if let Some(passed) = &mut activation.control.ordered_result {
+                let remaining = &mut activation.control.events;
+                if remaining.last() == Some(&handle) {
+                    remaining.pop();
+                    if !remaining.is_empty() {
+                        if remaining.contains(&handle) {
+                            still_waiting.push(process);
+                        }
+                        continue;
+                    }
+                    *passed = true;
+                }
+            }
+            // The completed wait stops observing all of its events.
             for other in std::mem::take(&mut activation.control.events) {
                 if other != handle
                     && let Some(event) = self.process_state.events.get_mut(&other)
@@ -594,10 +625,10 @@ impl<B: SimBackend> SimulationState<B> {
             }
             self.wake_controlled(process);
         }
-        if !suspended.is_empty()
+        if !still_waiting.is_empty()
             && let Some(event) = self.process_state.events.get_mut(&handle)
         {
-            event.waiters.extend(suspended);
+            event.waiters.extend(still_waiting);
         }
     }
 
