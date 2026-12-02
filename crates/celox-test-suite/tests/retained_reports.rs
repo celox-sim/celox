@@ -961,12 +961,19 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "event_nba::mixed_event_updates") => {
                             ("compile_error", "compile", "source_0.sv:9: syntax error")
                         }
+                        ("icarus", "event_nba::real_counts_in_repeated_event_controls") => {
+                            ("compile_error", "compile", "draw_eval_vec4")
+                        }
                         ("icarus", "event_nba::repeated_queued_triggers") => (
                             "compile_error",
                             "compile",
                             "vvp.tgt sorry: ->> is not currently supported.",
                         ),
-                        ("verilator", "event_nba::repeated_queued_triggers") => (
+                        (
+                            "verilator",
+                            "event_nba::real_counts_in_repeated_event_controls"
+                            | "event_nba::repeated_queued_triggers",
+                        ) => (
                             "compile_error",
                             "compile",
                             "Unsupported: repeat event control",
@@ -3096,6 +3103,18 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq string_ok: expected 0x1, got 0x0",
                         ),
+                        ("icarus", "event_nba::wide_real_counts_in_repeated_event_controls") => (
+                            "compile_error",
+                            "compile",
+                            "->> with repeat event control is not currently supported",
+                        ),
+                        ("verilator", "event_nba::wide_real_counts_in_repeated_event_controls") => {
+                            (
+                                "compile_error",
+                                "compile",
+                                "Unsupported: repeat event control",
+                            )
+                        }
                         _ => panic!("unreviewed failure: {tool} {name}: {status}"),
                     };
                     assert_eq!(status, expected_status, "{name}");

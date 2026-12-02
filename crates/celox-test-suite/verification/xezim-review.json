@@ -5502,6 +5502,22 @@
     },
     {
       "suite": "sv",
+      "name": "event_nba::wide_real_counts_in_repeated_event_controls",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_timing_control_on_event_trigger",
+      "note": "xezim rejects repeat after the nonblocking event-trigger operator before evaluating the count. Under IEEE 1800-2023 9.4.5 and 15.5.1 the trigger may wait for the specified number of events."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::real_counts_in_repeated_event_controls",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_timing_control_on_event_trigger",
+      "note": "xezim rejects the repeat keyword on the controlled nonblocking event trigger before evaluating its real-valued count."
+    },
+    {
+      "suite": "sv",
       "name": "event_nba::recursive_task_ref_signal_writes",
       "status": "mismatch",
       "classification": "xezim_bug",

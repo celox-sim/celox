@@ -9,6 +9,53 @@ fn sources(case: &str) -> String {
     format!("`timescale 1ns/1ns\n{}", design.sources[0].text)
 }
 
+/// Check the stored counts directly: waiting for this many events would
+/// make an end-to-end timing assertion impractical.
+#[test]
+fn repeated_triggers_keep_the_entire_real_event_count() {
+    use num_bigint::BigUint;
+
+    let source = r#"`timescale 1ns/1ns
+module Top;
+    event tick, done;
+    initial begin
+        ->> repeat($bitstoreal(64'h43e0000000000000)) @tick done;
+        ->> repeat($bitstoreal(64'h4630000000000001)) @tick done;
+        ->> repeat($bitstoshortreal(32'h7f7fffff)) @tick done;
+        ->> repeat($bitstoreal(64'h7fefffffffffffff)) @tick done;
+        #1 ->tick;
+    end
+endmodule"#;
+    let one = BigUint::from(1u8);
+    let counts = [
+        &one << 63usize,
+        (&one << 100usize) + (&one << 48usize),
+        (&one << 128usize) - (&one << 104usize),
+        (&one << 1024usize) - (&one << 971usize),
+    ];
+    fn verify<B: SimBackend>(mut sim: Simulation<B>, counts: &[BigUint]) {
+        for ticks in 0..=1u64 {
+            sim.run_until(ticks).unwrap();
+            let state = sim.state.schedule_key();
+            let mut remaining: Vec<_> = state
+                .armed_triggers
+                .into_values()
+                .map(|trigger| trigger.remaining)
+                .collect();
+            remaining.sort_unstable();
+            let expected: Vec<_> = counts.iter().map(|count| count - ticks).collect();
+            assert_eq!(remaining, expected);
+        }
+    }
+    let build = || Simulation::from_sv_sources(vec![(source, Path::new("real_count.sv"))], "Top");
+    verify(build().build_native().unwrap(), &counts);
+    verify(build().build_interpreter().unwrap(), &counts);
+    #[cfg(feature = "cranelift")]
+    verify(build().build_cranelift().unwrap(), &counts);
+    #[cfg(feature = "wasm-runtime")]
+    verify(build().build_wasm().unwrap(), &counts);
+}
+
 #[test]
 fn mutual_status_waits_do_not_consume_the_slot_budget() {
     fn verify<B: SimBackend>(mut sim: Simulation<B>) {
