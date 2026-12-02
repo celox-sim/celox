@@ -169,14 +169,19 @@ mod tests {
     fn keeps_unimplemented_assignment_controls_explicit() {
         for (declarations, statement, diagnostic) in [
             (
-                "bit a,b,clk; real n=1.5;",
-                "a = repeat(n) @(posedge clk) b;",
-                "nonintegral intra-assignment repeat count",
-            ),
-            (
                 "bit a,b,clk; string n=\"x\";",
                 "a = repeat(n) @(posedge clk) b;",
-                "nonintegral intra-assignment repeat count",
+                "nonnumeric intra-assignment repeat count",
+            ),
+            (
+                "bit a,b,clk; event e;",
+                "a = repeat(e) @(posedge clk) b;",
+                "nonnumeric intra-assignment repeat count",
+            ),
+            (
+                "bit a,b,clk; process p;",
+                "a = repeat(p) @(posedge clk) b;",
+                "nonnumeric intra-assignment repeat count",
             ),
             ("bit a,b;", "a = ##1 b;", "intra-assignment cycle control"),
             (

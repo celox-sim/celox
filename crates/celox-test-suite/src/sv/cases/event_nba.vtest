@@ -348,3 +348,64 @@ module Top(output int counted, prior);
 endmodule
 "#)
   (top Top) (run_until 1) (assert_eq prior 0) (assert_eq counted 7))
+
+(case real_counts_in_repeated_event_controls
+  (source "real_count.sv" #"
+module Top(output bit blocked, scheduled, rounded_down, immediate, fired, output int calls);
+  event tick, done;
+  real n = 1.5;
+  shortreal small_count = 1.4;
+  function automatic real count();
+    calls++;
+    return n;
+  endfunction
+  initial begin
+    scheduled <= repeat(count()) @tick 1;
+    rounded_down <= repeat(small_count) @tick 1;
+    immediate <= repeat(-2.5) @tick 1;
+    ->> repeat(count()) @tick done;
+    n = 8.0;
+  end
+  initial blocked = repeat(2.4) @tick 1;
+  always @done fired = 1;
+  initial begin #2 ->tick; #2 ->tick; end
+endmodule
+"#)
+  (top Top)
+  (run_until 0) (assert_eq immediate 1) (assert_eq calls 2)
+  (assert_eq scheduled 0) (assert_eq rounded_down 0) (assert_eq fired 0)
+  (run_until 2) (assert_eq blocked 0) (assert_eq scheduled 0)
+  (assert_eq rounded_down 1) (assert_eq fired 0)
+  (run_until 4) (assert_eq blocked 1) (assert_eq scheduled 1)
+  (assert_eq fired 1) (assert_eq calls 2))
+
+(case wide_real_counts_in_repeated_event_controls
+  (source "wide_real_count.sv" #"
+module Top(output bit at_boundary, at_max, at_short_max, triggered, loop_done,
+           output bit below_half, half, subnormal, negative);
+  event tick, done;
+  real boundary, maximum, huge;
+  shortreal short_maximum;
+  initial begin
+    boundary = 9223372036854775808.0;
+    huge = $bitstoreal(64'h4630000000000000); // 2**100
+    maximum = $bitstoreal(64'h7fefffffffffffff);
+    short_maximum = $bitstoshortreal(32'h7f7fffff);
+    at_boundary <= repeat(boundary) @tick 1;
+    at_max <= repeat(maximum) @tick 1;
+    at_short_max <= repeat(short_maximum) @tick 1;
+    ->> repeat(huge) @tick done;
+    below_half <= repeat($bitstoreal(64'h3fdfffffffffffff)) @tick 1;
+    half <= repeat(0.5) @tick 1;
+    subnormal <= repeat($bitstoshortreal(32'd1)) @tick 1;
+    negative <= repeat(-maximum) @tick 1;
+  end
+  initial begin repeat(9223372036854775808.0) @tick; loop_done = 1; end
+  always @done triggered = 1;
+  initial #1 ->tick;
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq below_half 1) (assert_eq subnormal 1) (assert_eq negative 1) (assert_eq half 0)
+  (run_until 2) (assert_eq half 1) (assert_eq at_boundary 0) (assert_eq at_max 0)
+  (assert_eq at_short_max 0) (assert_eq triggered 0) (assert_eq loop_done 0))
