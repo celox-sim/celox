@@ -653,9 +653,8 @@ enum Finish {
     Tagged(packed_structs::Construction),
     Unary(String),
     Binary(String),
-    /// A conditional; with the layout of the container that receives it
-    /// when its condition may be ambiguous, see [`containers::conditional`].
-    Mux(Option<crate::system_functions::ContainerLayout>),
+    /// A conditional and its element-wise merge, if the type requires one.
+    Mux(Option<Callee>),
     Bits,
     Concat,
     Call {
@@ -1377,7 +1376,13 @@ fn cast_shape(
         None
     };
     Ok(ty
-        .filter(|ty| !ty.members.is_empty())
+        .filter(|ty| {
+            !ty.members.is_empty()
+                || ty.is_chandle() && !ty.unpacked_ranges().is_empty()
+                || ty
+                    .container()
+                    .is_some_and(|container| container.element.is_chandle())
+        })
         .map(|ty| procedural::dimensions_from_type(&ty)))
 }
 
@@ -1783,7 +1788,8 @@ pub(in crate::ast) fn copied_in_target<'a>(
         .and_then(|shapes| shapes.get(position))
         .filter(|shape| {
             chandles::receives_chandle(shape)
-                || (containers::holds_container(shape, tree, session, dimensions)
+                || (shape.chandle && shape.container().is_none()
+                    || containers::holds_container(shape, tree, session, dimensions)
                     || virtual_interfaces::holds_virtual_interface(
                         shape, tree, session, dimensions,
                     ))

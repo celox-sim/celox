@@ -91,14 +91,11 @@ impl BodyBuilder<'_, '_, '_> {
                                 TimingEdge::Neg => EventEdge::Neg,
                                 TimingEdge::Both => EventEdge::Both,
                             };
-                            self.reject_real_edge(&edge, item.expression)?;
+                            self.check_edge_type(&edge, item.expression)?;
                             result.push(EventItemBase {
                                 edge,
                                 expr: self.native_value(item.expression)?,
-                                iff: item
-                                    .iff
-                                    .map(|iff| self.native_chandle_value(iff))
-                                    .transpose()?,
+                                iff: item.iff.map(|iff| self.native_condition(iff)).transpose()?,
                             });
                         }
                         Ok(Stmt::WaitEvent(result))
@@ -212,7 +209,7 @@ impl BodyBuilder<'_, '_, '_> {
                 TimingEdge::Neg => EventEdge::Neg,
                 TimingEdge::Both => EventEdge::Both,
             };
-            self.reject_real_edge(&edge, item.expression)?;
+            self.check_edge_type(&edge, item.expression)?;
             // The member is read below without the binder.
             expression_binding::check_chandle_read(
                 item.expression,
@@ -221,10 +218,7 @@ impl BodyBuilder<'_, '_, '_> {
                 &self.dims,
                 self.session,
             )?;
-            let iff = item
-                .iff
-                .map(|iff| self.native_chandle_value(iff))
-                .transpose()?;
+            let iff = item.iff.map(|iff| self.native_condition(iff)).transpose()?;
             let expr = match virtual_interfaces::native_member(
                 &self.tree,
                 self.session,
@@ -443,6 +437,13 @@ impl BodyBuilder<'_, '_, '_> {
                 value = typical;
             }
         }
+        expression_binding::check_chandle_array_operand(
+            value,
+            native,
+            &self.tree,
+            self.session,
+            &self.dims,
+        )?;
         if parenthesized {
             return self.native_value(value);
         }
@@ -537,11 +538,9 @@ fn unsupported_watch() -> AnalyzerError {
 }
 
 impl BodyBuilder<'_, '_, '_> {
-    /// Rejects an edge event control on a real expression, in any body,
-    /// called or not: `posedge`, `negedge` and `edge` do not apply to real
-    /// variables (IEEE 1800-2023 6.12, 9.4.2). The lowering of the bodies it
-    /// reaches checks those too.
-    fn reject_real_edge(
+    /// An edge samples the low bit of an integral operand (9.4.2).
+    /// Check even a body that is never called.
+    fn check_edge_type(
         &mut self,
         edge: &EventEdge,
         expression: celox_sv_syntax::ExprId,
@@ -560,6 +559,13 @@ impl BodyBuilder<'_, '_, '_> {
         else {
             return Ok(());
         };
+        expression_binding::check_chandle_array_operand(
+            expression,
+            self.syntax().declarations(),
+            &self.tree,
+            self.session,
+            &self.dims,
+        )?;
         if matches!(
             self.session.types.data(ty),
             semantic_types::TyData::Real | semantic_types::TyData::Shortreal

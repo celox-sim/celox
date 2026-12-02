@@ -562,13 +562,18 @@ impl BodyBuilder<'_, '_, '_> {
                                     prologue = stmts;
                                     (LoopKind::For, None, false)
                                 }
-                                None => (
-                                    LoopKind::While,
-                                    Some(self.native_chandle_value(*value)?),
-                                    false,
-                                ),
+                                None => {
+                                    (LoopKind::While, Some(self.native_condition(*value)?), false)
+                                }
                             },
                             LoopSyntax::Repeat(value) => {
+                                expression_binding::check_chandle_array_operand(
+                                    *value,
+                                    native,
+                                    &self.tree,
+                                    self.session,
+                                    &self.dims,
+                                )?;
                                 // The count is evaluated once (12.7.2).
                                 output.extend(self.effects(&[*value])?);
                                 let mut count = self.native_value(*value)?;
@@ -829,7 +834,7 @@ impl BodyBuilder<'_, '_, '_> {
                                     verdict.unwrap_or_else(|| Expr::Literal("1'b1".into())),
                                 )
                             } else {
-                                let value = self.native_value(*condition)?;
+                                let value = self.native_scalar_value(*condition)?;
                                 (std::mem::take(&mut self.pattern_prelude), value)
                             };
                             let mut reads_triggered = events::reads_triggered(&condition);
@@ -1021,7 +1026,8 @@ impl BodyBuilder<'_, '_, '_> {
                                     let mut monitor = self.sequence_stages(*sequence)?;
                                     let disable = disable
                                         .map(|id| {
-                                            self.native_value(id).map(procedural_truth_condition)
+                                            self.native_scalar_value(id)
+                                                .map(procedural_truth_condition)
                                         })
                                         .transpose()?;
                                     if let Some(disable) = &disable {
@@ -1038,12 +1044,12 @@ impl BodyBuilder<'_, '_, '_> {
                                     stages = Some(monitor);
                                     (Expr::Literal("1'b1".into()), &None, Some(disable))
                                 } else {
-                                    let mut operand = self.native_value(*condition)?;
+                                    let mut operand = self.native_scalar_value(*condition)?;
                                     self.concurrent_operand(&operand)?;
                                     // `p iff q` holds when both are true or
                                     // both false; X/Z is false (16.12.8).
                                     if let Some(equivalent) = equivalent {
-                                        let equivalent = self.native_value(*equivalent)?;
+                                        let equivalent = self.native_scalar_value(*equivalent)?;
                                         self.concurrent_operand(&equivalent)?;
                                         operand = Expr::Binary {
                                             left: Box::new(procedural_truth_condition(operand)),
@@ -1052,7 +1058,7 @@ impl BodyBuilder<'_, '_, '_> {
                                         };
                                     }
                                     if let Some(antecedent) = antecedent {
-                                        let antecedent = self.native_value(*antecedent)?;
+                                        let antecedent = self.native_scalar_value(*antecedent)?;
                                         self.concurrent_operand(&antecedent)?;
                                         // A Boolean sequence matches only when true.
                                         // X/Z antecedents have no match (16.12.7).
@@ -1073,7 +1079,8 @@ impl BodyBuilder<'_, '_, '_> {
                                     });
                                     let disable = disable
                                         .map(|id| {
-                                            self.native_value(id).map(procedural_truth_condition)
+                                            self.native_scalar_value(id)
+                                                .map(procedural_truth_condition)
                                         })
                                         .transpose()?;
                                     if let Some(disable) = &disable {
@@ -1939,7 +1946,7 @@ impl BodyBuilder<'_, '_, '_> {
                         });
                         continue;
                     }
-                    let condition = self.native_chandle_value(native)?;
+                    let condition = self.native_condition(native)?;
                     output.push(Stmt::Loop {
                         kind: LoopKind::DoWhile,
                         init: Vec::new(),
@@ -1981,6 +1988,15 @@ impl BodyBuilder<'_, '_, '_> {
         bounds: &[celox_sv_syntax::ExprId],
     ) -> Converted<(Vec<Stmt>, CaseKind, Expr, bool, bool)> {
         let native = self.syntax().declarations();
+        for operand in std::iter::once(&value).chain(bounds) {
+            expression_binding::check_chandle_array_operand(
+                *operand,
+                native,
+                &self.tree,
+                self.session,
+                &self.dims,
+            )?;
+        }
         // A case statement compares with `===` (IEEE 1800-2023 12.5).
         let operator = match (mode, keyword) {
             (Some("inside"), _) => "inside",
@@ -2474,7 +2490,7 @@ impl BodyBuilder<'_, '_, '_> {
                     at: offset,
                     before: order,
                 };
-                let condition = self.native_value(step.expression)?;
+                let condition = self.native_scalar_value(step.expression)?;
                 self.concurrent_operand(&condition)?;
                 let condition = self.sequence_value(&condition, point, &locals, &mut registers)?;
                 let mut calls = Vec::new();
@@ -2949,7 +2965,7 @@ impl BodyBuilder<'_, '_, '_> {
     ) -> Converted<Vec<(u32, Expr, bool)>> {
         let mut steps = Vec::new();
         let mut step = |this: &mut Self, offset: u32, id, antecedent| -> Converted<()> {
-            let value = this.native_value(id)?;
+            let value = this.native_scalar_value(id)?;
             this.concurrent_operand(&value)?;
             steps.push((
                 offset,
@@ -2967,9 +2983,9 @@ impl BodyBuilder<'_, '_, '_> {
                     // `p iff q` holds when both are true or both false
                     // (16.12.8).
                     Some(equivalent) => {
-                        let left = self.native_value(property.condition)?;
+                        let left = self.native_scalar_value(property.condition)?;
                         self.concurrent_operand(&left)?;
-                        let right = self.native_value(equivalent)?;
+                        let right = self.native_scalar_value(equivalent)?;
                         self.concurrent_operand(&right)?;
                         steps.push((
                             0,

@@ -916,6 +916,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "class::methods_called_without_parentheses") => {
                             ("compile_error", "compile", "source_0.sv:27: syntax error")
                         }
+                        ("icarus", "types::fixed_chandle_arrays") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: error: Syntax error in typedef clause.",
+                        ),
                         ("icarus", "types::local_typedefs") => (
                             "compile_error",
                             "compile",

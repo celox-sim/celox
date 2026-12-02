@@ -509,7 +509,7 @@ impl BodyBuilder<'_, '_, '_> {
                                     let (prelude, condition) = self.scoped(&locals, |this| {
                                         Ok::<_, AnalyzerError>((
                                             this.effects(&[*condition])?,
-                                            this.native_chandle_value(*condition)?,
+                                            this.native_condition(*condition)?,
                                         ))
                                     })?;
                                     let frame = Frame::If {

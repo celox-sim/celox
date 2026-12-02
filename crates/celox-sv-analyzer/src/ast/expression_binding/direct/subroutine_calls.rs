@@ -59,7 +59,6 @@ pub(super) fn enter_method_call(
         )?;
         check_written_container(&name, first + position, value, tree, session, dimensions)?;
         let shape = shapes.and_then(|shapes| shapes.get(first + position));
-        let copied_in = copied_in(dimensions, &name, first + position);
         // The formal of an output or inout argument is copied out to the
         // actual; a method whose directions are not known copies none out.
         let written = dimensions
@@ -71,15 +70,8 @@ pub(super) fn enter_method_call(
             check_copy_out(&name, shape, value, native, tree, session, dimensions)?;
         }
         let shape = shape
-            .filter(|shape| {
-                unpacked_structs::holds_struct(shape, tree, session, dimensions)
-                    || chandles::receives_chandle(shape)
-                    || (containers::holds_container(shape, tree, session, dimensions)
-                        || virtual_interfaces::holds_virtual_interface(
-                            shape, tree, session, dimensions,
-                        ))
-                        && copied_in
-            })
+            .filter(|shape| unpacked_structs::holds_struct(shape, tree, session, dimensions))
+            .or_else(|| copied_in_target(tree, session, dimensions, &name, first + position))
             .cloned()
             .map(Arc::new)
             .map(Destination::receiving);
@@ -503,9 +495,22 @@ fn enter_system_call(
 }
     let actuals = args.iter().map(|arg| arg.value).collect::<Vec<_>>();
     for (position, id) in actuals.iter().enumerate() {
-        if function.writes_argument(position)
-            && let Some(id) = id
+        let Some(id) = id else { continue };
+        // Type and array queries have already consumed their operands. The
+        // sampled-value functions can inspect an entire value (16.9.3).
+        if position != 0
+            || !matches!(
+                function,
+                SystemFunction::Sampled
+                    | SystemFunction::Past
+                    | SystemFunction::Stable
+                    | SystemFunction::Changed
+                    | SystemFunction::Fread
+            )
         {
+            chandles::check_scalar(*id, native, tree, session, dimensions)?;
+        }
+        if function.writes_argument(position) {
             // Such as `$fread` into a memory.
             chandles::check_memory(*id, tree, dimensions, session)?;
             check_tagged_copyout(*id, None, tree, session, dimensions)?;

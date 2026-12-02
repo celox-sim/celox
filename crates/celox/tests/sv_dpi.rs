@@ -973,11 +973,32 @@ dpi_backends! {
     fn chandles_pass_c_pointers_through(sim) {
         @build unsafe {
             builder(r#"
-                module Top(input logic clk, input int index, output int value, output bit is_null);
+                module Top(input logic clk, input int index, output int value, output bit is_null,
+                           output bit array_ok, output int selected_value);
                     import "DPI-C" function chandle element(input int index);
                     import "DPI-C" function int read(input chandle handle);
                     chandle handle;
+                    typedef chandle Slots[2:1];
+                    typedef chandle CopySlots[-1:0];
+                    Slots slots;
+                    Slots matrix[2];
+                    chandle combined[5];
                     always_ff @(posedge clk) begin
+                        automatic CopySlots copy, cast_copy;
+                        slots[2] = element(0);
+                        slots[1] = element(1);
+                        copy = slots;
+                        cast_copy = CopySlots'(slots);
+                        matrix[index] = {copy[0],copy[-1]};
+                        combined = {null,slots,matrix[index]};
+                        slots[2] = null;
+                        array_ok <= cast_copy == copy && copy[-1] == element(0) && copy[0] == slots[1] &&
+                                   copy[-1] != copy[0] && slots[2] == null &&
+                                   matrix[index][2] == copy[0] && matrix[index][1] == copy[-1] &&
+                                   combined[0] == null && combined[1] == copy[-1] &&
+                                   combined[2] == copy[0] && combined[3] == copy[0] &&
+                                   combined[4] == copy[-1];
+                        selected_value <= read(copy[index - 1]);
                         handle <= element(index);
                         value <= read(handle);
                         is_null <= handle == null;
@@ -993,14 +1014,77 @@ dpi_backends! {
         sim.tick(clk).unwrap();
         assert_eq!(sim.get(value), BigUint::from(0xffff_ffffu32));
         assert_eq!(sim.get(is_null), BigUint::from(1u32));
+        assert_eq!(sim.get(sim.signal("array_ok")), BigUint::from(1u32));
+        assert_eq!(sim.get(sim.signal("selected_value")), BigUint::from(29u32));
+        sim.modify(|io| io.set(index, 0u32)).unwrap();
         sim.tick(clk).unwrap();
+        assert_eq!(sim.get(sim.signal("selected_value")), BigUint::from(17u32));
         assert_eq!(sim.get(value), BigUint::from(29u32));
         assert_eq!(sim.get(is_null), BigUint::from(0u32));
         sim.modify(|io| io.set(index, 0xffff_ffffu32)).unwrap();
         sim.tick(clk).unwrap();
+        assert_eq!(sim.get(sim.signal("selected_value")), BigUint::from(u32::MAX));
         sim.tick(clk).unwrap();
         assert_eq!(sim.get(value), BigUint::from(0xffff_ffffu32));
         assert_eq!(sim.get(is_null), BigUint::from(1u32));
+    }
+}
+
+dpi_backends! {
+    fn ambiguous_conditional_merges_chandles_by_element(sim) {
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, input logic pick, output bit [3:0] result,
+                           output bit [2:0] nested, output bit [3:0] scalar, output int calls);
+                    import "DPI-C" function chandle element(input int index);
+                    typedef chandle Row[2];
+                    Row a, b, chosen, left_rows[2], right_rows[2], merged[2];
+                    chandle differing, equal;
+                    function automatic Row read_row(bit left_side);
+                        calls++;
+                        return left_side ? a : b;
+                    endfunction
+                    always @(posedge clk) begin
+                        a[0] = element(0); a[1] = element(0);
+                        b[0] = element(0); b[1] = element(1);
+                        calls = 0;
+                        chosen = pick ? read_row(1) : read_row(0);
+                        result = {chosen[0] == a[0], chosen[1] == null,
+                                  chosen[1] == a[1], chosen[1] == b[1]};
+                        differing = pick ? a[0] : b[1];
+                        equal = pick ? a[1] : b[0];
+                        scalar = {equal == b[0], differing == null,
+                                  differing == a[0], differing == b[1]};
+                        left_rows[0] = a;  left_rows[1] = b;
+                        right_rows[0] = b; right_rows[1] = b;
+                        merged = pick ? left_rows : right_rows;
+                        nested = {merged[1] == b, merged[0][0] == null, merged[0][1] == null};
+                    end
+                endmodule
+            "#)
+            .four_state(true)
+            .dpi_function("element", dpi_element_handle as *const ())
+        };
+        let clk = sim.event("clk");
+        let pick = sim.signal("pick");
+        for (value, mask, handles, nested, calls) in [
+            (0u8, 0u8, 9u8, 4u8, 1u8),
+            (1, 0, 10, 4, 1),
+            (0, 1, 12, 7, 2),
+            (1, 1, 12, 7, 2),
+        ] {
+            sim.modify(|io| io.set_four_state(pick, BigUint::from(value), BigUint::from(mask)))
+                .unwrap();
+            sim.tick(clk).unwrap();
+            for (output, expected) in [
+                ("result", handles), ("scalar", handles), ("nested", nested), ("calls", calls),
+            ] {
+                assert_eq!(
+                    sim.get(sim.signal(output)), BigUint::from(expected),
+                    "{output}: value={value} mask={mask}",
+                );
+            }
+        }
     }
 }
 

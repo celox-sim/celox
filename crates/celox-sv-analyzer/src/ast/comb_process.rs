@@ -477,7 +477,7 @@ fn connect_gate_output(
         {
             pending.extend(items.iter().rev().copied());
         } else {
-            parts.push(expression_binding::net_lvalue(
+            parts.push(expression_binding::integral_net_lvalue(
                 id,
                 tree.declarations(),
                 tree,
@@ -793,7 +793,9 @@ pub(super) fn port_connections(
                     parts: parts
                         .iter()
                         .map(|&part| {
-                            expression_binding::net_lvalue(part, native, tree, session, dimensions)
+                            expression_binding::integral_net_lvalue(
+                                part, native, tree, session, dimensions,
+                            )
                         })
                         .collect::<Converted<_>>()?,
                     rhs: value,
@@ -874,7 +876,7 @@ fn continuous_assignments(
                     {
                         pending.extend(items.iter().rev().copied());
                     } else {
-                        parts.push(expression_binding::net_lvalue(
+                        parts.push(expression_binding::integral_net_lvalue(
                             id,
                             native_tree,
                             tree,
@@ -883,6 +885,13 @@ fn continuous_assignments(
                         )?);
                     }
                 }
+                expression_binding::check_chandle_array_operand(
+                    assignment.right,
+                    native_tree,
+                    tree,
+                    session,
+                    dimensions,
+                )?;
                 let rhs = expression_binding::value(
                     assignment.right,
                     native_tree,
@@ -922,7 +931,7 @@ fn continuous_assignments(
                 session,
                 dimensions,
             )?;
-            let rhs = match expression_binding::selected_pattern(
+            let rhs = match expression_binding::selected_assignment(
                 assignment.left,
                 assignment.right,
                 &lhs,

@@ -293,6 +293,12 @@ pub(crate) fn eval_const_expr_in_env_budgeted(
                     .collect::<Option<Vec<_>>>()?;
                 stream.evaluate(&values)
             }
+            Callee::ChandleConditional { .. } => {
+                let [value] = args.as_slice() else {
+                    return None;
+                };
+                eval_const_expr_in_env_budgeted(value, constants, budget)
+            }
             Callee::Lookup { width, signed } => {
                 let (selector, rest) = args.split_first()?;
                 let (default, pairs) = rest.split_last()?;

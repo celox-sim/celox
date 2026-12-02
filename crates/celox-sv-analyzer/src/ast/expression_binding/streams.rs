@@ -746,6 +746,54 @@ pub(in crate::ast) fn pack(
     })
 }
 
+/// Materialize a fixed chandle array operand of an unpacked concatenation
+/// in declaration order (10.10). The typed element copies preserve the
+/// entire pointer representation and evaluate the source expression once.
+pub(in crate::ast) fn fixed_chandle_item(
+    id: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+    target: &ContainerType,
+) -> Converted<Option<Expr>> {
+    let native = tree.declarations();
+    if !target.element.is_chandle() || !session.types.has_chandle() {
+        return Ok(None);
+    }
+    let Ok(ty) = expression_types::type_of(tree, session, id, native, dims) else {
+        return Ok(None);
+    };
+    let semantic_types::TyData::Array {
+        element,
+        kind: semantic_types::ArrayKind::Fixed(range),
+    } = session.types.data(ty)
+    else {
+        return Ok(None);
+    };
+    if !matches!(
+        session.types.data(*element),
+        semantic_types::TyData::Chandle
+    ) {
+        return Ok(None);
+    }
+    let element_width = target.layout.width as usize;
+    let width = usize::try_from(range.size())
+        .ok()
+        .and_then(|count| count.checked_mul(element_width))
+        .ok_or_else(|| unsupported("chandle array concatenation exceeds the storage limit"))?;
+    let layout = StreamArg {
+        width,
+        bits: None,
+        element: Some(element_width),
+    };
+    let value = bind_value(id, native, tree, session, dims, None)?;
+    let stream = heap_stream(vec![Item::Fixed(value, layout)], None, false, None);
+    Ok(Some(stream_op(
+        StreamOp::ToContainer(target.layout.clone()),
+        vec![stream],
+    )))
+}
+
 /// Container value `id` of a dynamically sized array, assigned to the
 /// fixed-size unpacked array `target` of equivalent elements: element `i`
 /// of the container is the target's element at the `i`th index from the

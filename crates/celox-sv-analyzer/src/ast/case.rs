@@ -80,6 +80,10 @@ pub(super) fn expr_is_two_state(
             callee: Callee::Checked { .. },
             ..
         } => false,
+        Expr::Call {
+            callee: Callee::ChandleConditional { .. },
+            ..
+        } => true,
         // The selector is compared with case equality; the result is a value
         // or the default.
         Expr::Call {
