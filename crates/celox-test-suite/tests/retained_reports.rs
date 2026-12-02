@@ -1176,6 +1176,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("verilator", "containers::nested_container_foreach_skipped_index") => {
                             ("compile_error", "compile", "Verilator internal fault")
                         }
+                        ("icarus", "containers::foreach_fixed_row_bounds") => (
+                            "compile_error",
+                            "compile",
+                            "Multi-index foreach loops not supported",
+                        ),
                         ("icarus", "containers::nested_container_foreach") => (
                             "compile_error",
                             "compile",
