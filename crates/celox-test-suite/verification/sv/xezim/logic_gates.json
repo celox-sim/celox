@@ -2,7 +2,7 @@
   "cases": [
     {
       "category": "Combinational",
-      "detail": "logic_gates::bidirectional_switch_array at 705:58: assert_eq b: expected 0xa, got 0xZ",
+      "detail": "logic_gates::bidirectional_switch_array at 708:58: assert_eq b: expected 0xa, got 0xZ",
       "expectation": "Simulation",
       "name": "logic_gates::bidirectional_switch_array",
       "phase": "execute",
@@ -13,7 +13,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "logic_gates::bidirectional_switch_channel at 670:3: assert_eq p: expected 0x0, got 0xZ",
+      "detail": "logic_gates::bidirectional_switch_channel at 673:3: assert_eq p: expected 0x0, got 0xZ",
       "expectation": "Simulation",
       "name": "logic_gates::bidirectional_switch_channel",
       "phase": "execute",
@@ -24,7 +24,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "logic_gates::bidirectional_switch_cycle at 759:62: assert_eq bus: expected 0x7, got 0xZ",
+      "detail": "logic_gates::bidirectional_switch_cycle at 763:62: assert_eq bus: expected 0x7, got 0xZ",
       "expectation": "Simulation",
       "name": "logic_gates::bidirectional_switch_cycle",
       "phase": "execute",
@@ -46,7 +46,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "logic_gates::bidirectional_switch_pulls_and_supplies at 793:30: assert_eq observed: expected 0x8, got 0xZ",
+      "detail": "logic_gates::bidirectional_switch_pulls_and_supplies at 797:30: assert_eq observed: expected 0x8, got 0xZ",
       "expectation": "Simulation",
       "name": "logic_gates::bidirectional_switch_pulls_and_supplies",
       "phase": "execute",
@@ -57,7 +57,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "logic_gates::bidirectional_switch_resistance at 692:43: assert_eq sense: expected 0x3, got 0x0",
+      "detail": "logic_gates::bidirectional_switch_resistance at 695:43: assert_eq sense: expected 0x3, got 0x0",
       "expectation": "Simulation",
       "name": "logic_gates::bidirectional_switch_resistance",
       "phase": "execute",
@@ -68,7 +68,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "logic_gates::bidirectional_switch_strength_at_branches at 745:13: assert_eq value: expected 0xX, got 0xX",
+      "detail": "logic_gates::bidirectional_switch_strength_at_branches at 749:13: assert_eq value: expected 0xX, got 0xX",
       "expectation": "Simulation",
       "name": "logic_gates::bidirectional_switch_strength_at_branches",
       "phase": "execute",
@@ -79,7 +79,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "logic_gates::mos_switch_tables at 638:5: assert_eq yn: expected 0xX, got 0xx",
+      "detail": "logic_gates::mos_switch_tables at 641:5: assert_eq yn: expected 0xX, got 0xx",
       "expectation": "Simulation",
       "name": "logic_gates::mos_switch_tables",
       "phase": "execute",
@@ -90,7 +90,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "logic_gates::pull_sources_and_drive_strength at 611:5: assert_eq z: expected 0x0, got 0x1",
+      "detail": "logic_gates::pull_sources_and_drive_strength at 614:5: assert_eq z: expected 0x0, got 0x1",
       "expectation": "Simulation",
       "name": "logic_gates::pull_sources_and_drive_strength",
       "phase": "execute",
@@ -101,7 +101,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "logic_gates::three_state_gate_high_impedance_strength at 651:33: assert_eq y: expected 0xZ, got 0x1",
+      "detail": "logic_gates::three_state_gate_high_impedance_strength at 654:33: assert_eq y: expected 0xZ, got 0x1",
       "expectation": "Simulation",
       "name": "logic_gates::three_state_gate_high_impedance_strength",
       "phase": "execute",
@@ -137,6 +137,28 @@
       "detail": "logic_gates::udp_sequential_array at 565:28: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "logic_gates::udp_sequential_array",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::bidirectional_switch_control_delay at 731:28: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "logic_gates::bidirectional_switch_control_delay",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::udp_delayed_array at 595:28: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "logic_gates::udp_delayed_array",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,

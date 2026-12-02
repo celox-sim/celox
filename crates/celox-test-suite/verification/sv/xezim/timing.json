@@ -1633,6 +1633,50 @@
           "LIMITATIONS.md#systemverilog-suite"
         ]
       }
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::delayed_concatenated_outputs reads hi with unknown bits in a two-state run",
+      "expectation": "Simulation",
+      "name": "timing::delayed_concatenated_outputs",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::gate_array_independent_pending_transitions at 4380:18: assert_eq y: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::gate_array_independent_pending_transitions",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::gate_transition_delays at 4347:18: assert_eq y: expected 0xZ, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::gate_transition_delays",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::delayed_mixed_state_concatenation at 4435:41: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::delayed_mixed_state_concatenation",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
