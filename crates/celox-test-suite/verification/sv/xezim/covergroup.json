@@ -475,6 +475,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "covergroup::read_strobe_type_option at 842:26: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "covergroup::read_strobe_type_option",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "the simulation ended before the script did",
       "expectation": "Simulation",
       "name": "covergroup::reference_arguments_are_read_at_each_sample",

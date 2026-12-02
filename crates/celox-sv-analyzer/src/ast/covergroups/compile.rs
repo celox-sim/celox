@@ -277,7 +277,7 @@ pub(in crate::ast) fn procedural_member(
         )));
     }
     Ok(match found {
-        Ok((compiled, _)) if !matches!(compiled.0, Member::Strobe) => Ok(compiled),
+        Ok((compiled, _)) => Ok(compiled),
         _ => Err(unsupported(format!(
             "covergroup {structure}.{member} read in a procedure (IEEE 1800-2023 19.7.1)"
         ))),

@@ -1127,6 +1127,10 @@
       "title": "A dynamic array assigned to an element of a fixed-size array of fixed-size arrays is lost: with typedef int pair_t [2], pair_t a [3] and int d [] = '{4, 5}, a[1] = d leaves a[1][1] at 0",
       "standard": "IEEE 1800-2023 7.6, 7.4.5"
     },
+    "sv_covergroup_strobe_read": {
+      "title": "Reading type_option.strobe through a covergroup handle returns X even after construction; reading through the type can expose the raw initializer instead of the converted bit",
+      "standard": "IEEE 1800-2023 19.7.1, 19.10"
+    },
     "sv_covergroup_variables_start_unknown": {
       "title": "A covergroup variable that nothing assigned is not null: with covergroup cg and cg a, a == null is x until a is assigned, as is the comparison of the embedded covergroup variable of an object whose constructor did not construct it",
       "standard": "IEEE 1800-2023 19.3, 19.4, 6.8"
@@ -6060,6 +6064,14 @@
       "classification": "xezim_bug",
       "bug": "sv_dynamic_arrays_to_fixed_subarrays",
       "note": "a is pair_t [3] with typedef int pair_t [2], and d = '{4, 5} has as many equivalent elements as a[1], so a[1] = d assigns them (7.6) and a[1][1] is 5. xezim 0.11.4 leaves a[1][1] at 0 (assert_eq element: expected 0x5, got 0x0); the assignments of d and q to whole variables in the same case (f0, f1, g0, g1, from_queue) pass, as does the wide case containers::fixed_size_arrays_take_wide_dynamic_array_elements."
+    },
+    {
+      "suite": "sv",
+      "name": "covergroup::read_strobe_type_option",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_covergroup_strobe_read",
+      "note": "A direct display reads X from an instance both before and after new. A scoped read of a type initialized with 3 prints the entire 32-bit initializer."
     },
     {
       "suite": "sv",

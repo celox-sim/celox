@@ -1531,6 +1531,17 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("verilator", "covergroup::shallow_copy_has_no_embedded_covergroup") => {
                             ("mismatch", "execute", "assert_eq q: expected 0x7, got 0x5")
                         }
+                        ("icarus", "covergroup::read_strobe_type_option") => {
+                            ("compile_error", "compile", "syntax error")
+                        }
+                        ("verilator", "covergroup::read_strobe_type_option") => (
+                            "compile_error",
+                            "compile",
+                            "invalid use of non-static data member",
+                        ),
+                        ("xezim", "covergroup::read_strobe_type_option") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
                         ("icarus", "covergroup::automatic_bins_of_a_coverpoint") => {
                             ("compile_error", "compile", "Invalid module item")
                         }

@@ -475,6 +475,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "Icarus build exit status: 19; see <case>/build.log\n<case>/source_0.sv:3: syntax error\n<case>/source_0.sv:3: error: Invalid module item.\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: error: Invalid module instantiation\n<case>/source_0.sv:6: error: Invalid module item.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Invalid module item.\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Invalid module instantiation\n<case>/source_0.sv:20: error: Invalid module item.\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:22: error: Invalid module item.\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:23: error: Invalid module instantiation\n<case>/source_0.sv:25: error: Invalid module item.\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:26: error: Invalid module instantiation\n<case>/source_0.sv:28: syntax error\n<case>/source_0.sv:30: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "covergroup::read_strobe_type_option",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus build exit status: 8; see <case>/build.log\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: error: Invalid module item.\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Invalid module item.\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:6: error: Invalid module item.\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:8: error: Invalid module item.\n",
       "expectation": "Simulation",
       "name": "covergroup::reference_arguments_are_read_at_each_sample",
