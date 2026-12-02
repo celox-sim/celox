@@ -168,7 +168,7 @@ pub fn is_source_rejection(code: Option<i32>, log: &str, sources: &[PathBuf]) ->
     if code != Some(1) {
         return false;
     }
-    let mut rejected = false;
+    let mut reviewed_errors = 0;
     for line in log.lines().filter(|line| !line.trim().is_empty()) {
         let error = match line.strip_prefix("error: ") {
             Some(rest) => source_diagnostic(rest, sources),
@@ -179,16 +179,31 @@ pub fn is_source_rejection(code: Option<i32>, log: &str, sources: &[PathBuf]) ->
             if !is_reviewed_rejection(error) {
                 return false;
             }
-            rejected = true;
-        } else if !(is_excerpt(line) || is_file_header(line, sources) || is_parse_summary(line)) {
+            reviewed_errors += 1;
+        } else if !(is_excerpt(line)
+            || is_file_header(line, sources)
+            || is_parse_summary(line, reviewed_errors))
+        {
             return false;
         }
     }
-    rejected
+    reviewed_errors != 0
 }
 
 /// The source diagnostics that establish a language rejection.
 fn is_reviewed_rejection(error: &str) -> bool {
+    // Constant assignment and override rules (6.20, 6.20.5, 23.10.1).
+    if (error.starts_with("cannot override '") || error.starts_with("defparam cannot override '"))
+        && error.contains("' of module '")
+        && (error.ends_with("' — not an overridable parameter") || error.ends_with("' — not an overridable parameter (IEEE 1800-2017 §23.10.1)"))
+        || error.starts_with("parameter/localparam '")
+            && error.contains("' may not be initialized with the specify parameter '")
+            && error.ends_with("' (IEEE 1800-2017 §6.20.5)")
+        || error.starts_with('\'')
+            && error.ends_with("' is a parameter or other constant, not a variable, and cannot be assigned (IEEE 1800-2017 §6.20)")
+    {
+        return true;
+    }
     // IEEE 1800-2023 6.22.2 and 7.6: unpacked arrays of nonequivalent element
     // types or different sizes.
     error.starts_with("cannot assign ")
@@ -198,12 +213,14 @@ fn is_reviewed_rejection(error: &str) -> bool {
                 && error.ends_with(" elements (IEEE 1800-2017 \u{a7}7.6)"))
 }
 
-/// The summary xezim prints once it has parsed the sources without errors.
-fn is_parse_summary(line: &str) -> bool {
+/// A successful parse summary or one accounting for the reviewed source errors.
+fn is_parse_summary(line: &str, errors: usize) -> bool {
     line.strip_prefix("Parsed ")
         .and_then(|rest| rest.split_once(" file(s): "))
         .is_some_and(|(files, rest)| {
-            files.parse::<usize>().is_ok() && rest.ends_with(" descriptions, 0 errors, 0 warnings")
+            files.parse::<usize>().is_ok()
+                && (rest.ends_with(" descriptions, 0 errors, 0 warnings")
+                    || rest.ends_with(&format!(" descriptions, {errors} errors, 0 warnings")))
         })
 }
 
@@ -321,6 +338,20 @@ mod tests {
         let stdout = b"=== xezim 0.11.3 ===\ngit 058f2bba (date)\nhi\n";
         assert_eq!(without_banner(stdout), b"hi\n");
         assert_eq!(without_banner(b"hi\n"), b"hi\n");
+    }
+
+    #[test]
+    fn only_attributed_specparam_errors_count_as_rejections() {
+        let sources = [PathBuf::from("timing.sv")];
+        let diagnostic = "timing.sv:1:41: error: parameter/localparam 'P' may not be initialized with the specify parameter 'D' (IEEE 1800-2017 §6.20.5)";
+        let log = format!("{diagnostic}\nParsed 1 file(s): 1 descriptions, 1 errors, 0 warnings");
+        assert!(is_source_rejection(Some(1), &log, &sources));
+        assert!(!is_source_rejection(
+            Some(1),
+            &log.replace("1 errors", "2 errors"),
+            &sources
+        ));
+        assert!(!is_source_rejection(Some(1), &log, &[]));
     }
 
     #[test]

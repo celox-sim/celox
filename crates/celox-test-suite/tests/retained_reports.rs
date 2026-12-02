@@ -125,6 +125,137 @@ fn retained_reports_are_valid_historical_evidence_for_the_live_catalogue() {
     }
 }
 
+/// Confirm the precise phase and diagnostic of each external specparam failure.
+fn specparam_failure(tool: &str, name: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    if name == "specparam_imports::assignment_pattern_keys" {
+        return match tool {
+            "icarus" => Some(("compile_error", "compile", "syntax error")),
+            "verilator" => Some(("compile_error", "compile", "has no member named")),
+            "xezim" => Some((
+                "mismatch",
+                "execute",
+                "reads constant_value with unknown bits",
+            )),
+            _ => None,
+        };
+    }
+    if name == "specparam_imports::procedural_shadowing" {
+        return match tool {
+            "verilator" => Some(("compile_error", "compile", "has no member named")),
+            "xezim" => Some((
+                "mismatch",
+                "execute",
+                "assert_eq explicit_value: expected 0x2, got 0x7",
+            )),
+            _ => None,
+        };
+    }
+    let case = name.strip_prefix("specparams::")?;
+    Some(match (tool, case) {
+        ("icarus", "local_enumerators_shadow_later_specparam") => {
+            ("compile_error", "compile", "Segmentation fault")
+        }
+        ("icarus", "isolated_specify_blocks") => (
+            "compile_error",
+            "compile",
+            "'N' has already been declared in this scope",
+        ),
+        (
+            "icarus",
+            "reject_assignment_to_instance_parameter"
+            | "reject_block_declaration_range"
+            | "reject_declaration_range"
+            | "reject_defparam_override"
+            | "reject_forward_module_specparam_in_specify"
+            | "reject_forward_usage"
+            | "reject_instance_override"
+            | "reject_nonconstant_mintypmax_arm"
+            | "reject_other_block_reference"
+            | "reject_parameter_dependency",
+        ) => (
+            "unexpected_accept",
+            "execute",
+            "invalid design was accepted: ",
+        ),
+        ("icarus", "reject_procedural_write") => {
+            ("compile_error", "compile", "Could not find variable")
+        }
+        ("verilator", "expression_ranges") => (
+            "compile_error",
+            "compile",
+            "Replication value isn't a constant",
+        ),
+        ("verilator", "isolated_specify_blocks" | "reject_duplicate_block_constant") => (
+            "compile_error",
+            "compile",
+            "Duplicate declaration of signal: 'N'",
+        ),
+        (
+            "verilator",
+            "local_enumerators_shadow_later_specparam"
+            | "module_body_timing_constants"
+            | "real_and_mintypmax"
+            | "reject_forward_module_specparam_in_specify"
+            | "reject_forward_usage"
+            | "reject_nonconstant_mintypmax_arm"
+            | "reject_other_block_reference"
+            | "reject_procedural_write"
+            | "shadowed_uses",
+        ) => ("compile_error", "compile", "has no member named"),
+        ("verilator", "reject_assignment_to_instance_parameter") => (
+            "compile_error",
+            "compile",
+            "Can't convert defparam value to constant",
+        ),
+        ("verilator", "reject_block_declaration_range" | "reject_declaration_range") => (
+            "compile_error",
+            "compile",
+            "left side of bit range isn't a two-state constant",
+        ),
+        ("verilator", "reject_defparam_override" | "reject_instance_override") => (
+            "compile_error",
+            "compile",
+            "Instance attempts to override 'D' as a parameter, but it is a variable",
+        ),
+        ("verilator", "reject_parameter_dependency") => (
+            "compile_error",
+            "compile",
+            "Expecting expression to be constant, but variable isn't const: 'D'",
+        ),
+        ("xezim", "local_enumerators_shadow_later_specparam") => (
+            "mismatch",
+            "execute",
+            "assert_eq named_ok: expected 0x1, got 0x0",
+        ),
+        ("xezim", "isolated_specify_blocks") => {
+            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+        }
+        ("xezim", "real_and_mintypmax") => {
+            ("compile_error", "compile", "Undeclared identifier 'D'")
+        }
+        (
+            "xezim",
+            "reject_assignment_to_instance_parameter"
+            | "reject_block_declaration_range"
+            | "reject_declaration_range"
+            | "reject_forward_module_specparam_in_specify"
+            | "reject_forward_usage"
+            | "reject_nonconstant_mintypmax_arm"
+            | "reject_other_block_reference",
+        ) => (
+            "unexpected_accept",
+            "execute",
+            "invalid design was accepted: ",
+        ),
+        ("xezim", "reject_duplicate_block_constant") => (
+            "compile_error",
+            "compile",
+            "duplicate declaration of 'N' in the same scope",
+        ),
+        _ => return None,
+    })
+}
+
 #[test]
 fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
     let catalogue: BTreeSet<_> = celox_test_suite::sv::cases()
@@ -163,6 +294,26 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
             let name = row["name"].as_str().unwrap();
             let case = celox_test_suite::sv::case(name).unwrap();
             let status = row["status"].as_str().unwrap();
+            if let Some((expected, phase, diagnostic)) = specparam_failure(tool, name) {
+                assert_eq!(status, expected, "{name}");
+                assert_eq!(row["phase"], phase, "{name}");
+                if status == "unexpected_accept" {
+                    assert_eq!(row["detail"], format!("{diagnostic}{name}"));
+                } else {
+                    assert!(
+                        row["detail"].as_str().unwrap().contains(diagnostic),
+                        "{name}"
+                    );
+                }
+                let expectation = if name.starts_with("specparams::reject_") {
+                    celox_test_suite::Expectation::CompilationError
+                } else {
+                    celox_test_suite::Expectation::Simulation
+                };
+                assert_eq!(case.expectation, expectation, "{name}");
+                assert!(row.get("known_issue").is_none(), "{name}");
+                continue;
+            }
             // Reviewed failures stay executable and retain their diagnostics;
             // they are distinct from exclusions and passing cases.
             match status {

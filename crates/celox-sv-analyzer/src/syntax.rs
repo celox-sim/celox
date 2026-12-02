@@ -299,7 +299,89 @@ mod tests {
     }
 
     #[test]
-    fn inert_specparams_do_not_become_value_parameters() {
+    fn specify_timing_items_retain_their_unsupported_diagnostic() {
+        for timing in ["if (clk) (a => y) = D;", "$setup(a, posedge clk, D);"] {
+            let code = format!(
+                "module M(input a, clk, output y); assign y=a; specify specparam D=1; {timing} endspecify endmodule"
+            );
+            let path = Path::new("timing.sv");
+            parse_source(&code, path).unwrap();
+            let err = crate::analyze_source(&code, path).unwrap_err();
+            assert!(
+                matches!(&err, AnalyzerError::Unsupported(reason) if reason.contains("specify block")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn private_specparam_concatenations_require_integral_operands_in_all_arms() {
+        let path = Path::new("timing-concat.sv");
+        for value in [
+            "1:2:{3.0}",
+            "{2{R}}:2:3",
+            "{R+1.0}",
+            "1:({R}:2:3):4",
+            "{real'(3)}",
+        ] {
+            let code = format!(
+                "module M; specify specparam R=1.5; specparam D={value}; endspecify endmodule"
+            );
+            let err = crate::analyze_source(&code, path).unwrap_err();
+            assert!(
+                matches!(&err, AnalyzerError::IllegalOperand { operator, operand: "real" } if operator == "{}"),
+                "{code}: {err}"
+            );
+        }
+        crate::analyze_source(
+            "module M; specify specparam R=1.5; specparam D={2{$rtoi(R)}}; endspecify endmodule",
+            path,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn specparam_array_pattern_keys_are_value_references() {
+        let path = Path::new("timing-pattern.sv");
+        crate::analyze_source(
+            "module M; if (1) begin : g localparam D=0; int a[2]; initial a='{D:9,default:0}; end \
+             specparam D=1; int b[2]; initial b='{D:4,default:0}; endmodule",
+            path,
+        )
+        .unwrap();
+        crate::analyze_source(
+            "module M; typedef struct packed {int D;} S; specify specparam V=S'{D:2}; specparam D=7; endspecify endmodule", path,
+        ).unwrap();
+        // An index key in the same position is still a value read.
+        assert!(crate::analyze_source(
+            "module M; specparam D=0; typedef logic [1:0] A; specify specparam V=A'{D:1'b1, default:1'b0}; specparam D=1; endspecify endmodule",
+            path,
+        ).is_err());
+        for (statements, reason) in [
+            (
+                "int a[2]; initial a='{D:4,default:0}; specparam D=1;",
+                "referenced before its declaration",
+            ),
+            (
+                "int a[int]; initial a='{D:4}; specparam D=1;",
+                "referenced before its declaration",
+            ),
+            (
+                "specparam D=1; localparam int A[2]='{D:4,default:0};",
+                "used in a value parameter initializer",
+            ),
+        ] {
+            let code = format!("module M; {statements} endmodule");
+            let err = crate::analyze_source(&code, path).unwrap_err();
+            assert!(
+                matches!(&err, AnalyzerError::InvalidSpecparamUse { name, reason: actual } if name == "D" && *actual == reason),
+                "{code}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn specparams_cannot_initialize_value_parameters() {
         let path = Path::new("specparams.sv");
         let code = "module M; specparam delay=50; endmodule";
         parse_source(code, path).unwrap();
@@ -310,7 +392,7 @@ mod tests {
         ] {
             let error = crate::analyze_source(code, path).unwrap_err();
             assert!(
-                matches!(error, AnalyzerError::Unsupported(ref reason) if reason == "specparam in value parameter"),
+                matches!(error, AnalyzerError::InvalidSpecparamUse { ref name, reason: "used in a value parameter initializer" } if name == "delay"),
                 "{error}"
             );
         }

@@ -299,6 +299,7 @@ impl Parser<'_> {
             let parameters = self.parameters(")")?;
             let id = ParameterDeclarationId(self.parameter_declarations.len());
             self.parameter_declarations.push(ParameterDeclaration {
+                specparam: false,
                 parameters,
                 tokens: self.range(start),
             });

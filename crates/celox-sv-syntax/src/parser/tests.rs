@@ -9,6 +9,24 @@ fn parse(code: &str) -> Declarations {
 mod illegal_items;
 
 #[test]
+fn specify_block_preserves_directives_between_items() {
+    let syntax = parse(
+        r#"module M; specify
+        `line 20 "generated.sv" 0
+        specparam A = 1;
+        `pragma generated
+        specparam B = A;
+        `line 40 "module.sv" 0
+        endspecify endmodule"#,
+    );
+    assert_eq!(syntax.directives.len(), 3);
+    let BodyItemKind::Specify(block) = &syntax.body_item(syntax.units[0].items[0]).kind else {
+        panic!("expected a specify block");
+    };
+    assert_eq!(block.declarations.len(), 2);
+}
+
+#[test]
 fn checker_scopes_capture_native_control_and_procedure_ownership_without_leaking_items() {
     let syntax = parse(
         "module M;checker C(input logic a=1);logic x;property P;a;endproperty if(a)begin:g final begin end end else always_latch begin end checker D;initial;endchecker:D endchecker:C wire w;endmodule",
@@ -3144,9 +3162,12 @@ fn based_literal_expression_values_are_compact_without_losing_source_tokens() {
 #[test]
 fn specparam_retains_its_body_item_boundary() {
     let native = parse("module M; specparam delay=50; endmodule");
-    assert!(
-        matches!(&native.body_item(native.units[0].items[0]).kind, BodyItemKind::Unconverted { category, .. } if category == "specparam")
-    );
+    let BodyItemKind::Parameter(id) = native.body_item(native.units[0].items[0]).kind else {
+        panic!("expected a parameter declaration");
+    };
+    let declaration = native.parameter_declaration(id);
+    assert!(declaration.specparam);
+    assert_eq!(declaration.parameters[0].name.value(), "delay");
 }
 
 #[test]

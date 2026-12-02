@@ -38,6 +38,8 @@
     "verilator/review_regressions.json",
     "verilator/scan.json",
     "verilator/semaphores.json",
+    "verilator/specparam_imports.json",
+    "verilator/specparams.json",
     "verilator/stochastic_queues.json",
     "verilator/streaming.json",
     "verilator/string.json",
