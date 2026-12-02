@@ -3099,10 +3099,6 @@ fn procedural_options_the_standard_excludes_are_errors() {
             "covergroup option member written other than by an assignment with `=` (`type_option.weight` of covergroup `Top.cg`; IEEE 1800-2023 19.7)",
         ),
         (
-            "initial n = cg::type_option.strobe;",
-            "covergroup type_option.strobe read in a procedure (IEEE 1800-2023 19.7.1)",
-        ),
-        (
             "initial r = c.ca.type_option.real_interval;",
             "covergroup type_option.real_interval read in a procedure (IEEE 1800-2023 19.7.1)",
         ),
@@ -3218,12 +3214,14 @@ fn strobe_follows_the_sampling_event() {
         "covergroup cg; type_option.strobe = 1'b1; endgroup",
         "covergroup cg; type_option.strobe = 0; endgroup",
         "bit clk; covergroup cg @(posedge clk); type_option.strobe = 0; endgroup",
+        "bit clk; covergroup cg @(posedge clk); type_option.strobe = 2; endgroup",
     ] {
         analyze(&format!("module Top; {declaration} cg c = new; endmodule"))
             .unwrap_or_else(|error| panic!("{declaration}: {error}"));
     }
     for (strobe, construct) in [
         ("1", "covergroup strobe sampling (IEEE 1800-2023 19.7.1)"),
+        ("0.6", "covergroup strobe sampling (IEEE 1800-2023 19.7.1)"),
         (
             "2 - 1",
             "covergroup strobe sampling (IEEE 1800-2023 19.7.1)",
