@@ -1,1 +1,3 @@
 Apply private-scope operand type checking to simple module path delays and preserve their shared evidence after the specparam review.
+
+Recognize every path delay's timing-expression span when selecting the typical value, including nested min:typ:max expressions.
