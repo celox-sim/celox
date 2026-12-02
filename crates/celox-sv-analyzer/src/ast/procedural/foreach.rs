@@ -43,28 +43,9 @@ impl BodyBuilder<'_, '_, '_> {
                 _ => return Err(unsupported("foreach array")),
             }
         };
-        // A fixed-size array property iterates the indices of its range
-        // from left to right (IEEE 1800-2023 12.7.3), each element at its
-        // position in the container that holds it.
-        if let Some((left, right)) = container.as_ref().and_then(|container| container.fixed) {
-            let variables = match &header.variables[..] {
-                [variable] => variable.as_ref(),
-                _ => {
-                    return Err(unsupported(
-                        "foreach over a fixed-size array class property with more than one index",
-                    ));
-                }
-            };
-            let Some(variable) = variables else {
-                return Ok(Vec::new());
-            };
-            let name = self.declare(
-                &instances::normalize_identifier(&variable.spelling),
-                super::loops::foreach_index_type(left, right),
-            );
-            return Ok(vec![ForeachLoop::Static(name, left, right)]);
-        }
-        if let Some(container) = container {
+        // Fixed-size properties iterate the dimensions of the declared type.
+        let fixed = container.as_ref().and_then(|ty| ty.fixed_type());
+        if let Some(container) = container.filter(|ty| ty.fixed.is_none()) {
             // Each loop variable iterates one dimension, the first the
             // outermost; the element at the outer indices is the container
             // the next one iterates (IEEE 1800-2023 12.7.3). A skipped
@@ -150,7 +131,12 @@ impl BodyBuilder<'_, '_, '_> {
                     .map(|name| instances::normalize_identifier(&name.spelling))
             })
             .collect();
-        self.foreach_bound_indices(array, variables)
+        let dimensions = fixed
+            .as_ref()
+            .map(dimensions_from_type)
+            .or_else(|| self.dims.get(&array).cloned())
+            .ok_or_else(|| unsupported(format!("foreach over `{array}`")))?;
+        self.foreach_bound_indices(&dimensions, variables)
     }
 
     /// The type of the loop variable that iterates `container`, and for an
