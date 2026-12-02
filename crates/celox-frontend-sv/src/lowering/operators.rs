@@ -204,11 +204,18 @@ pub(super) fn inside_as_comparisons(
             sv::ir::InsideItem::Value(value) => {
                 compare(expr.clone(), sv::ir::BinaryOp::EqWildcard, value.clone())
             }
-            sv::ir::InsideItem::Range { low, high } => compare(
-                compare(expr.clone(), sv::ir::BinaryOp::Ge, low.clone()),
-                sv::ir::BinaryOp::LogicAnd,
-                compare(expr.clone(), sv::ir::BinaryOp::Le, high.clone()),
-            ),
+            sv::ir::InsideItem::Range { low, high } => {
+                match (low.is_unbounded_endpoint(), high.is_unbounded_endpoint()) {
+                    (false, false) => compare(
+                        compare(expr.clone(), sv::ir::BinaryOp::Ge, low.clone()),
+                        sv::ir::BinaryOp::LogicAnd,
+                        compare(expr.clone(), sv::ir::BinaryOp::Le, high.clone()),
+                    ),
+                    (true, false) => compare(expr.clone(), sv::ir::BinaryOp::Le, high.clone()),
+                    (false, true) => compare(expr.clone(), sv::ir::BinaryOp::Ge, low.clone()),
+                    (true, true) => compare(expr.clone(), sv::ir::BinaryOp::Eq, expr.clone()),
+                }
+            }
         })
         .reduce(|left, right| compare(left, sv::ir::BinaryOp::LogicOr, right))
         .unwrap_or_else(|| sv::ir::Expr::Literal("1'b0".to_string()))

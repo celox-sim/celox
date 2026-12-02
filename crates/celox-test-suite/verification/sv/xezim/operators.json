@@ -541,6 +541,17 @@
     },
     {
       "category": "Operators",
+      "detail": "operators::unbounded_inside_ranges at 2429:16: assert_eq result: expected 0x5, got 0x3",
+      "expectation": "Simulation",
+      "name": "operators::unbounded_inside_ranges",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "operators::unknown_logical_operand_evaluates_effectful_right_operand at 1344:5: assert_eq ff_and_hit: expected 0x0, got 0x1",
       "expectation": "Simulation",
       "name": "operators::unknown_logical_operand_evaluates_effectful_right_operand",

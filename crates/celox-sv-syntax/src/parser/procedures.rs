@@ -1800,7 +1800,7 @@ impl Parser<'_> {
                                 } else if state.mode.as_deref() == Some("inside")
                                     && self.peek() == "["
                                 {
-                                    let dimension = self.dimension()?;
+                                    let dimension = self.value_range()?;
                                     let DimensionKind::Range { left, right } = dimension.kind
                                     else {
                                         return Err(self.error("expected inside case range"));
