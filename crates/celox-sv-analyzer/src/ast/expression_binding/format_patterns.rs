@@ -1113,6 +1113,13 @@ pub(in crate::ast) fn format(
             *first = bytes_literal(&template);
         }
     }
+    if !literal
+        && let (Some(&id), Some(value)) = (ids.first(), operands.first_mut())
+        && let Some(text) =
+            streams::byte_array_format(id, value, tree, session, native, dimensions)?
+    {
+        *value = text;
+    }
     // A format read at run time names the scope here in its `%m` there.
     let scope = (!literal)
         .then_some(dimensions.scope_name.as_deref())

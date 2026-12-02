@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_format_from_unpacked_byte_array": {
+      "title": "Unpacked byte arrays used as format strings produce incorrect text",
+      "standard": "IEEE 1800-2023 21.3.3"
+    },
     "sv_format_to_unpacked_byte_array": {
       "title": "Formatting into an unpacked byte array does not store the characters in declared order",
       "standard": "IEEE 1800-2023 21.3.3, 5.9"
@@ -1245,6 +1249,22 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "string_format::byte_arrays_as_runtime_format_strings",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_format_from_unpacked_byte_array",
+      "note": "The formatted strings from an unpacked byte array and a selected row fail the fixed_ok check in xezim 0.11.3."
+    },
+    {
+      "suite": "sv",
+      "name": "string_format::byte_array_class_property_as_runtime_format",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_format_from_unpacked_byte_array",
+      "note": "Using the three bytes %0d in a fixed-size class property as a format for 19 fails the comparison with the string 19 in xezim 0.11.3."
+    },
     {
       "suite": "sv",
       "name": "string_format::format_to_dynamic_byte_arrays_and_queues",

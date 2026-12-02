@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "string_format::byte_arrays_as_runtime_format_strings at 901:3: assert_eq fixed_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string_format::byte_arrays_as_runtime_format_strings",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string_format::byte_array_class_property_as_runtime_format at 919:27: assert_eq property_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string_format::byte_array_class_property_as_runtime_format",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "string_format::format_to_dynamic_byte_arrays_and_queues at 849:3: assert_eq lengths: expected 0x17, got 0x18",
       "expectation": "Simulation",
       "name": "string_format::format_to_dynamic_byte_arrays_and_queues",
