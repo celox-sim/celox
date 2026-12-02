@@ -1,1 +1,3 @@
 Bound compiled execution at delayed named triggers in this layer and compare a native periodic kernel to reference scheduling.
+
+Include the persisted scheduler schema change in the controlled-trigger commit and reject older core checkpoint versions before decoding.
