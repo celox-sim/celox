@@ -1,0 +1,1 @@
+Resolve the CI test-target lint by keeping the queue argument validator next to the other argument checks.
