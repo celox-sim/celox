@@ -1600,6 +1600,8 @@ pub struct NbaSite<A> {
     /// Global precision ticks from evaluation to the NBA update.
     #[serde(default)]
     pub delay: u64,
+    /// The 64-bit delay captured at issue time when the delay is variable.
+    pub delay_slot: Option<A>,
     /// Index of the process in [`RuntimeSchema::processes`].
     pub process: usize,
     /// The assigned object and the static part of the assigned bit range.
@@ -1644,6 +1646,7 @@ impl<A: Copy> NbaSite<A> {
     pub fn map<B>(&self, mut map: impl FnMut(A) -> B) -> NbaSite<B> {
         NbaSite {
             delay: self.delay,
+            delay_slot: self.delay_slot.map(&mut map),
             process: self.process,
             target: map(self.target),
             lsb: self.lsb,

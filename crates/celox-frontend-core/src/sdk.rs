@@ -1352,6 +1352,7 @@ fn lower_statements(
                     .then(|| lowering.hidden.declare(name("pending"), 1, false));
                 let site = NbaSite {
                     delay: 0,
+                    delay_slot: None,
                     process: lowering.process,
                     target: source_id(target.signal()),
                     lsb: target.lsb(),

@@ -699,6 +699,7 @@ fn timing_read_roots(
                 .flat_map(|site| {
                     [
                         Some(site.value),
+                        site.delay_slot,
                         site.position.map(|position| position.offset),
                         site.position.map(|position| position.width),
                         site.pending,

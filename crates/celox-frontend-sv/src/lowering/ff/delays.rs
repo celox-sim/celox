@@ -16,6 +16,26 @@ impl Ff<'_, '_> {
         ticks_per_precision: u64,
         precision_steps_per_tick: u64,
     ) -> Result<(), sv::AnalyzerError> {
+        let (delay, constant) = self.delay_ticks(
+            amount,
+            ticks_per_unit,
+            ticks_per_precision,
+            precision_steps_per_tick,
+        )?;
+        if self.kernel.is_none() {
+            return self.suspend_unit_with(celox_design::ProcessStatus::InactiveDelay, delay);
+        }
+        self.with_kernel(|kernel| kernel.inactive_delay(delay, constant))
+            .map_err(kernel_error)
+    }
+
+    pub(super) fn delay_ticks(
+        &mut self,
+        amount: &sv::ir::Expr,
+        ticks_per_unit: u64,
+        ticks_per_precision: u64,
+        precision_steps_per_tick: u64,
+    ) -> Result<(RegisterId, Option<u64>), sv::AnalyzerError> {
         // Only integral constants are recorded; a real delay counts as
         // variable.
         let mut constant = None;
@@ -88,11 +108,7 @@ impl Ff<'_, '_> {
             ));
             delay = product;
         }
-        if self.kernel.is_none() {
-            return self.suspend_unit_with(celox_design::ProcessStatus::InactiveDelay, delay);
-        }
-        self.with_kernel(|kernel| kernel.inactive_delay(delay, constant))
-            .map_err(kernel_error)
+        Ok((delay, constant))
     }
 
     /// A real delay `amount` in precision steps of the declaring scope:

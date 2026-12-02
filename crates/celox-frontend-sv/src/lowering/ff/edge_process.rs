@@ -563,6 +563,7 @@ impl Ff<'_, '_> {
                 .filter_map(|stage| {
                     stage.site.map(|(value, pending)| NbaSite {
                         delay: stage.delay,
+                        delay_slot: None,
                         process: 0,
                         target: stage.id,
                         lsb: 0,

@@ -1164,6 +1164,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "timing::nonblocking_variable_delay_unknown at 4304:17: assert_eq q: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_variable_delay_unknown",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::output_reads_settle_waiting_processes",

@@ -187,15 +187,18 @@ impl Sites {
         let empty = g.equals(width, 0);
         let present = g.equals(empty, 0);
         g.if_bit(present, 0, |g| {
-            let due = if site.delay != 0 {
+            let due = if site.delay != 0 || site.delay_slot.is_some() {
                 let now = g.load(g.slots.now, 64);
-                let delay = g.constant(site.delay, 64);
+                let delay = match site.delay_slot {
+                    Some(slot) => g.load(slot, 64),
+                    None => g.constant(site.delay, 64),
+                };
                 let due = g.binary(64, now, BinaryOp::Add, delay);
                 let overflow = g.binary(1, due, BinaryOp::LtU, now);
                 g.if_bit(overflow, 0, |g| {
                     g.arena_service(self.queue.service, native_io::NBA_TIME_OVERFLOW, now);
                 });
-                Some(due)
+                Some((due, delay))
             } else {
                 None
             };
@@ -221,7 +224,25 @@ impl Sites {
                     );
                 }
             }
-            if let Some(due) = due {
+            if let Some((due, delay)) = due {
+                // #0 enters the current NBA queue in issue order. A positive
+                // delay enters the time-ordered queue, including at this site.
+                let done = site.delay_slot.map(|_| {
+                    let immediate = g.b.new_block();
+                    let future = g.b.new_block();
+                    let done = g.b.new_block();
+                    let zero = g.equals(delay, 0);
+                    g.b.seal_block(SIRTerminator::Branch {
+                        cond: zero,
+                        true_block: (immediate, Vec::new()),
+                        false_block: (future, Vec::new()),
+                    });
+                    g.b.switch_to_block(immediate);
+                    self.queue.append(g, record);
+                    g.b.seal_block(SIRTerminator::Jump(done, Vec::new()));
+                    g.b.switch_to_block(future);
+                    done
+                });
                 self.queue.write(g, record, DUE, due);
                 let sequence = self.queue.header_load(g, offset_of!(NbaHeader, sequence));
                 self.queue.write(g, record, SEQUENCE, sequence);
@@ -230,6 +251,10 @@ impl Sites {
                 self.queue
                     .header_store(g, offset_of!(NbaHeader, sequence), next);
                 self.queue.delay(g, record);
+                if let Some(done) = done {
+                    g.b.seal_block(SIRTerminator::Jump(done, Vec::new()));
+                    g.b.switch_to_block(done);
+                }
             } else {
                 self.queue.append(g, record);
             }

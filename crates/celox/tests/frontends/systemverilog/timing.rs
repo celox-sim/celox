@@ -436,11 +436,6 @@ fn unimplemented_timing_features_are_rejected() {
             88,
         ),
         (
-            "bit a, b; int d; initial a <= #(d) b;",
-            "nonconstant or overflowing nonblocking assignment delay",
-            88,
-        ),
-        (
             "bit a; task t(input bit x); wait (a ^ x); endtask initial t(0);",
             "wait condition reading a static task argument",
             88,
@@ -889,13 +884,15 @@ fn timing_controls_precede_parenthesized_expressions() {
 #[test]
 fn delayed_nonblocking_updates_survive_checkpoint_and_state_file() {
     let source = r#"
-        module Top(output logic [7:0] q);
+        module Top(input bit [63:0] delay_ticks, output logic [7:0] q);
             timeunit 1ns / 1ns;
             initial begin
                 q=0; q <= #3 8'h11; q <= #6 8'h22;
                 // IEEE 1800-2023 9.4.1: negative delays use the time width.
                 q <= #(4'shf) 8'hee;
                 q <= #(-1) 8'hff;
+                q <= #(delay_ticks) 8'h0;
+                q <= #(delay_ticks + 64'h100000001) 8'h33;
             end
         endmodule
     "#;
@@ -919,12 +916,12 @@ fn delayed_nonblocking_updates_survive_checkpoint_and_state_file() {
         let pending = &file.schedule.as_ref().unwrap().processes.delayed_nba;
         assert_eq!(
             pending.iter().map(|(time, _, _)| *time).collect::<Vec<_>>(),
-            [3, 6, u64::MAX, u64::MAX]
+            [3, 6, 0x100000001, u64::MAX, u64::MAX]
         );
         let mut loaded = build();
         loaded.load_state(&file).unwrap();
         let loaded_q = loaded.signal("q");
-        for (time, expected) in [(4, 0x11u8), (7, 0x22)] {
+        for (time, expected) in [(4, 0x11u8), (7, 0x22), (0x100000001, 0x33)] {
             sim.run_until(time).unwrap();
             loaded.run_until(time).unwrap();
             assert_eq!(sim.get(q), BigUint::from(expected));

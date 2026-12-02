@@ -276,6 +276,7 @@ module Top;
             q <= #3 ticks;
             q <= #1 'x;
             q <= #7 'z;
+            q <= #(ticks % 4) ~ticks;
         end
         words[ticks % 3] <= #2 ticks;
         q[ticks % 60 +: 13] <= #5 ticks;
