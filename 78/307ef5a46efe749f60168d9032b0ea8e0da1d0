@@ -1,0 +1,9 @@
+Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.
+
+Recheck all container kinds for queries deferred during parameter discovery.
+
+Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.
+
+Preserve constant queries of declared dimensions on fixed outer arrays when integrating the dynamic-container constant-query guard.
+
+Register the mixed-dimension cases in the embedded test catalogue as well as the filesystem-loaded suite.
