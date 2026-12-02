@@ -28,7 +28,7 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 
 以下の構文や節は未実装であり、コンパイル時に拒否します。
 
-- **検証・設計構造ブロック:** `checker`、`config`、ユーザー定義プリミティブ（UDP）、`specify` ブロック。clocking ブロックは一部に対応します。[clocking ブロック](#clocking-blocks)を参照してください。covergroup は一部に対応します。[カバーグループ](#covergroups)を参照してください。
+- **検証・設計構造ブロック:** `checker`、`config`、`specify` ブロック。clocking ブロックは一部に対応します。[clocking ブロック](#clocking-blocks)を参照してください。covergroup は一部に対応します。[カバーグループ](#covergroups)を参照してください。
 - **union と配列・コンテナの混在型:** `tagged` union、unpacked union、packed union の代入パターン、`chandle` の固定長 unpacked 配列（`chandle a[4]`、typedef 経由を含む）、動的コンテナの固定長 unpacked 配列（`int a[2][$]`、typedef 経由を含む）、多次元固定長 unpacked 配列を要素とする動的コンテナ（`int a[][2][3]`）。
 - **制御フロー:** task や別インスタンス内のブロックを対象とする `disable` 文。宣言初期化子、`final`、`always_comb`、`always_ff` 内の `fork`（これらの文脈にはスケジューラ用のプロセス基盤がありません）。
 - **集合帰属:** 制約以外の `inside` 式・`case inside` 項目の集合に置いた unpacked 配列（`x inside {arr}`。`arr` の要素を表す、11.4.13）。配列の要素（`x inside {arr[0]}`）と、制約内の配列プロパティは対応しています。
@@ -47,6 +47,7 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 | **複数ドライバのネット（6.6.1–6.6.3）** | 単一モジュール内の `wire`、`tri`、`wand`、`triand`、`wor`、`trior` ネットへの複数継続代入（6.6.1–6.6.3 に従って解決。2値シミュレーションでは X/Z リテラル無し）。`wire`・`tri` ネットへの継続代入とネット宣言時の代入は駆動強度で解決（28.12） | モジュール境界を跨ぐ複数ドライバ（モジュール間のトライステートバスなど）。複数ドライバの `wand`、`triand`、`wor`、`trior` ネットの駆動強度（28.12.4）。複数ドライバの `tri0`、`tri1`、supply ネット。値依存ループを含む関数を呼ぶドライバ。2値シミュレーションでの X・Z リテラル付きドライバ |
 | **未駆動ネットと `inout` ポート** | 下位モジュールの `inout` ポートで両側に継続ドライバが1つずつある場合（例: `assign io = oe ? d : 'z;`）。独立遅延付きネットの未駆動ビット（`z` を読む） | トップモジュールの `inout` ポート。独立遅延の無い未駆動の内部ネット（[#460](https://github.com/celox-sim/celox/issues/460)） |
 | **ゲート・スイッチプリミティブ（Clause 28）** | 遅延・駆動強度の無い単一または1次元インスタンス配列の `and`、`nand`、`or`、`nor`、`xor`、`xnor`、`buf`、`not`、`bufif0`、`bufif1`、`notif0`、`notif1` | その他のゲート・スイッチプリミティブ（スイッチ、プル電源など）。ゲートの遅延・駆動強度・多次元インスタンス配列（[#457](https://github.com/celox-sim/celox/issues/457)）。`bufif0`、`bufif1`、`notif0`、`notif1` が駆動するネットは他のドライバを持てません（出力 L・H は強度で解決されるため、28.12.2） |
+| **ユーザー定義プリミティブ（第29章）** | 組み合わせ・順序 UDP の単一インスタンスと1次元インスタンス配列（29.8）、初期値、駆動強度、単一の伝搬遅延 | 多次元インスタンス配列 |
 | **`defparam` 代入** | `defparam` 文を含むモジュールの直接の子モジュールインスタンスのパラメータ上書き（generate ブロック内を含む） | 子インスタンス越しのパス（`a.b.P`）、`$root` 起点のパス、インスタンス配列要素、interface インスタンス、文自身のスコープのパラメータ |
 | **`let` 宣言（11.12）** | モジュール・interface・program の項目としての宣言（各呼び出し位置で展開） | package・generate ブロック・手続きブロック内の `let`。本体が使う名前を再宣言するスコープでの呼び出し |
 

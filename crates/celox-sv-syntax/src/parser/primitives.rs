@@ -42,7 +42,7 @@ impl Parser<'_> {
             token.kind,
             TokenKind::Identifier | TokenKind::EscapedIdentifier
         ) && self.primitive_names.iter().any(|name| name == word)
-            && (matches!(self.nth(1), "(" | "#") || self.nth(2) == "(")
+            && (matches!(self.nth(1), "(" | "#") || matches!(self.nth(2), "(" | "["))
     }
 
     /// The UDP declaration at the cursor (Syntax 29-1).
