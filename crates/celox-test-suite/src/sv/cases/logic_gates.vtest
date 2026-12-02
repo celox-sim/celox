@@ -481,3 +481,112 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 5) (assert_eq ok 1))
+
+(case udp_drive_strength
+  (four_state)
+  (source "udp_strength.sv" #"
+primitive \and (y,a);
+  output y;
+  input a;
+  table
+    0 : 1;
+    1 : 0;
+  endtable
+endprimitive
+module Top(input logic a, output wire y, native_gate);
+  \and (weak0,supply1) udp_instance (y,a);
+  assign (strong0,strong1) y = a;
+  and (native_gate, a, 1'b1);
+endmodule
+"#)
+  (top Top)
+  (modify (set a 0)) (assert_eq y 1) (assert_eq native_gate 0)
+  (modify (set a 1)) (assert_eq y 1) (assert_eq native_gate 1)
+  (modify (set a (fourstate 1 1))) (assert_eq y (fourstate 1 1))
+  (assert_eq native_gate (fourstate 1 1)))
+
+; IEEE 1800-2023 29.8 and 28.3.6. A scalar input fans out, and the
+; rightmost bit of a vector feeds the rightmost instance in either range direction.
+(case udp_combinational_array
+  (four_state)
+  (source "udp_array.sv" #"
+primitive enabled(q,d,en);
+  output q;
+  input d,en;
+  table
+    ? 0 : 0;
+    0 1 : 0;
+    1 1 : 1;
+  endtable
+endprimitive
+module Top(input wire [4:7] a, input wire en, output wire [8:5] q, output wire joined);
+  enabled gates[9:12]({q[8:7],q[6:5]},a,en);
+  enabled common[2:1](joined,a[4:5],en);
+endmodule
+"#)
+  (top Top)
+  (modify (set en 0) (set a 10)) (assert_eq q 0) (assert_eq joined 0)
+  (modify (set en 1)) (assert_eq q 10) (assert_eq joined (fourstate 1 1))
+  (modify (set a 12)) (assert_eq q 12) (assert_eq joined 1))
+
+(case udp_sequential_array
+  (four_state)
+  (source "udp_state.sv" #"
+primitive keep(q,d,clk);
+  output q;
+  reg q;
+  input d, clk;
+  initial q = 1'b1;
+  table
+    0 r : ? : 0;
+    1 r : ? : 1;
+    ? n : ? : -;
+    * ? : ? : -;
+  endtable
+endprimitive
+module Top(output bit ok);
+  reg [1:0] clk, d;
+  wire [1:0] q;
+  keep #2 ff[4:3](q,d,clk);
+  initial begin
+    ok = 1;
+    #1 if (q !== 2'b11) ok = 0;
+    clk = 0; d = 0;
+    #2 clk = 1;
+    #3 if (q !== 2'b10) ok = 0;
+    clk = 2;
+    #3 if (q !== 2'b00) ok = 0;
+    d = 1;
+    #2 clk = 3;
+    #3 if (q !== 2'b01) ok = 0;
+  end
+endmodule
+"#)
+  (top Top) (run_until 16) (assert_eq ok 1))
+
+; Each instance's pending output survives a transition on a different lane.
+(case udp_delayed_array
+  (source "udp_delayed.sv" #"
+primitive pass(q,d);
+  output q;
+  input d;
+  table
+    0 : 0;
+    1 : 1;
+  endtable
+endprimitive
+module Top(output bit ok);
+  reg [1:0] d;
+  wire [1:0] q;
+  pass #4 drivers[1:0](q,d);
+  initial begin
+    ok = 1;
+    d = 0;
+    #6 d = 1;
+    #3 d = 3;
+    #2 if (q !== 2'b01) ok = 0;
+    #3 if (q !== 2'b11) ok = 0;
+  end
+endmodule
+"#)
+  (top Top) (run_until 16) (assert_eq ok 1))

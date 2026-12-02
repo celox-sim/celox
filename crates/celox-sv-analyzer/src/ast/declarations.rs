@@ -507,9 +507,23 @@ pub(super) fn signals_from_body_item(
     let owner = native.body_item(id);
     // The state and previous inputs of the instances of a sequential UDP.
     if let BodyItemKind::LogicGate(gate) = &owner.kind
-        && let Some(primitive) = primitives::sequential(native, &gate.kind)
+        && gate.user_defined
+        && let Some(primitive) = primitives::primitive(native, &gate.kind)
+        && (primitive.sequential || gate.delay.is_some())
     {
-        primitives::signals(gate, primitive, selected_name, signals);
+        let dimensions = declared_scope(tree, session, env, aliases, signals);
+        for instance in &gate.instances {
+            let count = comb_process::gate_instance_count(instance, tree, session, &dimensions)?;
+            for index in 0..count {
+                primitives::signals(
+                    &primitives::base(gate, instance, index),
+                    primitive,
+                    count > 1 && gate.delay.is_some(),
+                    selected_name,
+                    signals,
+                );
+            }
+        }
         return Ok(());
     }
     // The event, the time and the sampled values of a clocking block.

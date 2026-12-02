@@ -22,6 +22,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn logic_gate(&mut self) -> Result<LogicGate> {
+        let user_defined = !self.logic_gate_start();
         let kind = self.peek();
         let kind = kind.strip_prefix('\\').unwrap_or(kind).to_owned();
         self.at += 1;
@@ -64,7 +65,8 @@ impl Parser<'_> {
             self.assignment_delay()?
         };
         // A three-state gate also has a delay of transitions to z (28.6).
-        let three_state = matches!(kind.as_str(), "bufif0" | "bufif1" | "notif0" | "notif1");
+        let three_state =
+            !user_defined && matches!(kind.as_str(), "bufif0" | "bufif1" | "notif0" | "notif1");
         let (most, words) = if three_state {
             (3, "three")
         } else {
@@ -77,7 +79,7 @@ impl Parser<'_> {
             return Err(self.error(format!("{kind} gate delay has more than {words} values")));
         }
         // An n-output gate's terminals are its outputs and then one input.
-        let outputs = matches!(kind.as_str(), "buf" | "not");
+        let outputs = !user_defined && matches!(kind.as_str(), "buf" | "not");
         let mut instances = Vec::new();
         loop {
             let start = self.at;
@@ -136,6 +138,7 @@ impl Parser<'_> {
         }
         Ok(LogicGate {
             kind,
+            user_defined,
             strength,
             delay,
             instances,

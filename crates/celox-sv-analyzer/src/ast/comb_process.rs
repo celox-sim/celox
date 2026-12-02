@@ -92,7 +92,9 @@ fn comb_processes_from_item(
             for mut process in logic_gate_processes(gate, syntax_tree, session, packed_dimensions)?
             {
                 process.condition = condition.clone();
-                process.drive_strength = drive_strength(gate.strength.as_ref())?;
+                process.drive_strength = process
+                    .drive_strength
+                    .or(drive_strength(gate.strength.as_ref())?);
                 process.three_state_gate = is_three_state_gate(gate);
                 processes.push(substitute_process_constants_with_parameter_literals(
                     syntax_tree,
@@ -249,11 +251,8 @@ fn logic_gate_processes(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<Vec<CombProcess>> {
-    if let Some(primitive) = tree
-        .declarations()
-        .primitives
-        .iter()
-        .find(|primitive| primitive.name.value() == gate.kind)
+    if gate.user_defined
+        && let Some(primitive) = primitives::primitive(tree.declarations(), &gate.kind)
     {
         return primitive_processes(primitive, gate, tree, session, dimensions);
     }
@@ -304,14 +303,7 @@ fn logic_gate_processes(
             }),
             _ => None,
         };
-        let mismatch = |width: Option<usize>| match width {
-            // Too many or too few bits for the instances are an error.
-            Some(width) if count > 1 => Err(AnalyzerError::Parse(format!(
-                "{} gate instance array: a {width}-bit terminal, where {count} instances need 1 or {count} bits (IEEE 1800-2023 28.3.6)",
-                gate.kind
-            ))),
-            _ => Err(unsupported("non-scalar gate terminal")),
-        };
+        let mismatch = |width| Err(gate_width_error(gate, count, width));
         let outputs = if n_output {
             instance.terminals.len() - 1
         } else {
@@ -397,51 +389,89 @@ fn logic_gate_processes(
             };
         }
         for &output in outputs {
-            // An output is a net lvalue or a concatenation of them, nested
-            // to any depth.
-            let mut pending = vec![output];
-            let mut parts = Vec::new();
-            while let Some(id) = pending.pop() {
-                if let celox_sv_syntax::ExprKind::Concatenation(items) =
-                    &tree.declarations().expression(id).kind
-                {
-                    pending.extend(items.iter().rev().copied());
-                } else {
-                    parts.push(expression_binding::net_lvalue(
-                        id,
-                        tree.declarations(),
-                        tree,
-                        session,
-                        dimensions,
-                    )?);
-                }
-            }
-            let width = parts.iter().try_fold(0, |total, part| {
-                Some(total + lvalue_expr_type(&tree.functions, part, dimensions)?.width)
-            });
-            if width == Some(count) {
-                processes.push(gate_output_process(tree, parts, rhs.clone(), dimensions));
-            } else if width == Some(1) {
-                // Every instance drives the one-bit output.
-                for bit in 0..count {
-                    let rhs = if count == 1 {
-                        rhs.clone()
-                    } else {
-                        Expr::Select {
-                            expr: Box::new(rhs.clone()),
-                            msb: ConstExpr::Literal(bit.to_string()),
-                            lsb: ConstExpr::Literal(bit.to_string()),
-                            signed: false,
-                        }
-                    };
-                    processes.push(gate_output_process(tree, parts.clone(), rhs, dimensions));
-                }
-            } else {
-                return mismatch(width);
-            }
+            connect_gate_output(
+                gate,
+                output,
+                count,
+                rhs.clone(),
+                tree,
+                session,
+                dimensions,
+                &mut processes,
+            )?;
         }
     }
     Ok(processes)
+}
+
+pub(super) fn gate_width_error(
+    gate: &celox_sv_syntax::LogicGate,
+    count: usize,
+    width: Option<usize>,
+) -> AnalyzerError {
+    match width {
+        // Too many or too few bits for the instances are an error.
+        Some(width) if count > 1 => AnalyzerError::Parse(format!(
+            "{} gate instance array: a {width}-bit terminal, where {count} instances need 1 or {count} bits (IEEE 1800-2023 28.3.6)",
+            gate.kind
+        )),
+        _ => unsupported("non-scalar gate terminal"),
+    }
+}
+
+fn connect_gate_output(
+    gate: &celox_sv_syntax::LogicGate,
+    output: celox_sv_syntax::ExprId,
+    count: usize,
+    rhs: Expr,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    processes: &mut Vec<CombProcess>,
+) -> Converted<()> {
+    // An output is a net lvalue or a concatenation of them, nested
+    // to any depth.
+    let mut pending = vec![output];
+    let mut parts = Vec::new();
+    while let Some(id) = pending.pop() {
+        if let celox_sv_syntax::ExprKind::Concatenation(items) =
+            &tree.declarations().expression(id).kind
+        {
+            pending.extend(items.iter().rev().copied());
+        } else {
+            parts.push(expression_binding::net_lvalue(
+                id,
+                tree.declarations(),
+                tree,
+                session,
+                dimensions,
+            )?);
+        }
+    }
+    let width = parts.iter().try_fold(0, |total, part| {
+        Some(total + lvalue_expr_type(&tree.functions, part, dimensions)?.width)
+    });
+    if width == Some(count) {
+        processes.push(gate_output_process(tree, parts, rhs, dimensions));
+    } else if width == Some(1) {
+        // Every instance drives the one-bit output.
+        for bit in 0..count {
+            let rhs = if count == 1 {
+                rhs.clone()
+            } else {
+                Expr::Select {
+                    expr: Box::new(rhs.clone()),
+                    msb: ConstExpr::Literal(bit.to_string()),
+                    lsb: ConstExpr::Literal(bit.to_string()),
+                    signed: false,
+                }
+            };
+            processes.push(gate_output_process(tree, parts.clone(), rhs, dimensions));
+        }
+    } else {
+        return Err(gate_width_error(gate, count, width));
+    }
+    Ok(())
 }
 
 /// Whether a gate is a three-state gate, whose net keeps the
@@ -450,15 +480,16 @@ fn logic_gate_processes(
 /// the net they resolve by strength (28.12.2), which nets do not model
 /// for such a gate until L and H are modelled.
 fn is_three_state_gate(gate: &celox_sv_syntax::LogicGate) -> bool {
-    matches!(
-        gate.kind.as_str(),
-        "bufif0" | "bufif1" | "notif0" | "notif1"
-    )
+    !gate.user_defined
+        && matches!(
+            gate.kind.as_str(),
+            "bufif0" | "bufif1" | "notif0" | "notif1"
+        )
 }
 
 /// The number of instances that a gate instance declares (IEEE 1800-2023
 /// 28.3.5): `abs(lhi - rhi) + 1` for a range, one without.
-fn gate_instance_count(
+pub(super) fn gate_instance_count(
     instance: &celox_sv_syntax::LogicGateInstance,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -588,16 +619,6 @@ fn primitive_processes(
     dimensions: &PackedDimensions,
 ) -> Converted<Vec<CombProcess>> {
     let name = primitive.name.value();
-    if gate.strength.is_some()
-        || gate
-            .instances
-            .iter()
-            .any(|instance| !instance.dimensions.is_empty())
-    {
-        return Err(unsupported(
-            "user-defined primitive instance with a drive strength or an array of instances",
-        ));
-    }
     let delay = gate
         .delay
         .as_ref()
@@ -613,84 +634,94 @@ fn primitive_processes(
                 primitive.ports.len()
             )));
         }
-        let mut output = instance.terminals[0];
-        while let celox_sv_syntax::ExprKind::Concatenation(parts) = &native.expression(output).kind
-        {
-            if parts.len() != 1 {
-                return Err(unsupported("non-scalar user-defined primitive terminal"));
-            }
-            output = parts[0];
-        }
-        let lhs = expression_binding::net_lvalue(output, native, tree, session, dimensions)?;
-        if !lvalue_expr_type(&tree.functions, &lhs, dimensions).is_some_and(|ty| ty.width == 1) {
-            return Err(unsupported("non-scalar user-defined primitive terminal"));
-        }
-        let mut inputs = Vec::new();
-        for &input in &instance.terminals[1..] {
-            let input = expression_binding::value(input, native, tree, session, dimensions)?;
-            if expr_static_width(tree, &input, dimensions) != Some(1) {
-                return Err(unsupported("non-scalar user-defined primitive terminal"));
-            }
-            inputs.push(input);
-        }
-        // A sequential UDP drives its output with its state (see
-        // `primitives`).
-        let rhs = if primitive.sequential {
-            Expr::Ident(primitives::state_name(gate, instance))
-        } else {
-            let mut rhs = Expr::Literal("1'bx".into());
-            for row in primitive.rows.iter().rev() {
-                let condition = row
-                    .inputs
-                    .iter()
-                    .zip(&inputs)
-                    .filter_map(|(symbol, value)| primitives::level(symbol, value))
-                    .reduce(|left, right| Expr::Binary {
-                        left: Box::new(left),
-                        op: BinaryOp::LogicAnd,
-                        right: Box::new(right),
-                    });
-                let value = Expr::Literal(
-                    match row.output.as_str() {
-                        "0" => "1'b0",
-                        "1" => "1'b1",
-                        _ => "1'bx",
-                    }
-                    .into(),
+        let count = gate_instance_count(instance, tree, session, dimensions)?;
+        let inputs = primitives::inputs(gate, instance, count, tree, session, dimensions)?;
+        let initial = primitive
+            .initial
+            .map(|value| expression_binding::value(value, native, tree, session, dimensions))
+            .transpose()?;
+        let mut values = Vec::with_capacity(count);
+        for (index, inputs) in inputs.iter().enumerate().rev() {
+            let base = primitives::base(gate, instance, index);
+            let mut value = if primitive.sequential {
+                Expr::Ident(primitives::state_name(&base))
+            } else {
+                primitive_table(primitive, inputs)
+            };
+            // Each instance has its own pending output update (29.8).
+            // Schedule scalar lanes before joining them into the output.
+            if count > 1 && delay.is_some() {
+                let delayed = primitives::delayed_name(&base);
+                let mut driver = CombProcess::new(
+                    CombProcessKind::ContinuousAssign,
+                    None,
+                    vec![Assignment::new(LValue::Ident(delayed.clone()), value)],
                 );
-                rhs = match condition {
-                    Some(condition) => Expr::Mux {
-                        condition: Box::new(condition),
-                        then_expr: Box::new(value),
-                        else_expr: Box::new(rhs),
-                    },
-                    None => value,
-                };
+                driver.delay = delay;
+                driver.delay_initial = initial.clone();
+                driver.drive_strength = Some(crate::ir::DriveStrength::STRONG);
+                processes.push(driver);
+                value = Expr::Ident(delayed);
             }
-            rhs
-        };
-        let mut process = CombProcess::procedural(
-            CombProcessKind::ContinuousAssign,
-            None,
-            vec![Stmt::Assign {
-                lhs,
-                rhs,
-                nonblocking: false,
-            }],
-        );
-        process.delay = delay;
-        // The output of a sequential UDP has its initial value when
-        // simulation begins, before any delay (29.3.3).
-        if primitive.sequential
-            && let Some(value) = primitive.initial
-        {
-            process.delay_initial = Some(expression_binding::value(
-                value, native, tree, session, dimensions,
-            )?);
+            values.push(value);
         }
-        processes.push(process);
+        let rhs = if count == 1 {
+            values.pop().unwrap()
+        } else {
+            Expr::Concat(values)
+        };
+        let start = processes.len();
+        connect_gate_output(
+            gate,
+            instance.terminals[0],
+            count,
+            rhs,
+            tree,
+            session,
+            dimensions,
+            &mut processes,
+        )?;
+        if count == 1 {
+            for process in &mut processes[start..] {
+                process.delay = delay;
+                process.delay_initial = initial.clone();
+            }
+        }
     }
     Ok(processes)
+}
+
+fn primitive_table(primitive: &celox_sv_syntax::Primitive, inputs: &[Expr]) -> Expr {
+    let mut rhs = Expr::Literal("1'bx".into());
+    for row in primitive.rows.iter().rev() {
+        let condition = row
+            .inputs
+            .iter()
+            .zip(inputs)
+            .filter_map(|(symbol, value)| primitives::level(symbol, value))
+            .reduce(|left, right| Expr::Binary {
+                left: Box::new(left),
+                op: BinaryOp::LogicAnd,
+                right: Box::new(right),
+            });
+        let value = Expr::Literal(
+            match row.output.as_str() {
+                "0" => "1'b0",
+                "1" => "1'b1",
+                _ => "1'bx",
+            }
+            .into(),
+        );
+        rhs = match condition {
+            Some(condition) => Expr::Mux {
+                condition: Box::new(condition),
+                then_expr: Box::new(value),
+                else_expr: Box::new(rhs),
+            },
+            None => value,
+        };
+    }
+    rhs
 }
 
 /// The continuous connections of explicitly named ports to their
