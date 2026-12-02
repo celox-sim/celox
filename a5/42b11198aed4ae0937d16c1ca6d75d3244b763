@@ -1,1 +1,6 @@
-Check the size of an inout actual at runtime when a fixed array of string records is copied into the formal.
+Revision history for #5167:
+
+rev 2 (content) 2026-12-02 21:12 UTC — Check the size of an inout actual at runtime when a fixed array of string records is copied into the formal.
+rev 1 (initial) 2026-12-02 21:12 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5167,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"beb1a7b781748e7ce24f34df654248b3d7ccf5ac","timestamp_iso":"2026-12-02T21:12:09Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"beb1a7b781748e7ce24f34df654248b3d7ccf5ac","new_sha":"a542b11198aed4ae0937d16c1ca6d75d3244b763","timestamp_iso":"2026-12-02T21:12:09Z","reason":"Check the size of an inout actual at runtime when a fixed array of string records is copied into the formal.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/beb1a7b781748e7ce24f34df654248b3d7ccf5ac...a542b11198aed4ae0937d16c1ca6d75d3244b763"}]} -->
