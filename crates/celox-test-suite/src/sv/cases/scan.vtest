@@ -227,3 +227,43 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq fixed_ok 1) (assert_eq dynamic_ok 1) (assert_eq picks 1))
+
+(case sscanf_string_and_packed_fields
+  (source "words.sv" #"
+module Top(output bit words_ok, packed_ok, eof_ok);
+    string word, other;
+    logic [11:0] bits12;
+    logic [87:0] wide;
+    int n, ch;
+    initial begin
+        other = "keep";
+        n = $sscanf("  skip abc! tail","%*s%3s%c%S",word,ch,other);
+        words_ok = n==3 && word=="abc" && ch==33 && other=="tail";
+        n = $sscanf("ABCDE 0123456789A", "%s%s", bits12, wide);
+        packed_ok = n==2 && bits12==12'h445 && wide=="0123456789A";
+        n=$sscanf("a b","%s%s",word,word);
+        words_ok &= n==2 && word=="b";
+        n=$sscanf("  ","%s",word);
+        eof_ok=n==-1 && word=="b";
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq words_ok 1) (assert_eq packed_ok 1) (assert_eq eof_ok 1))
+
+(case sscanf_selected_strings
+  (source "selected_words.sv" #"
+module Top(output bit ok, output int picks);
+    class Box; string word; endclass
+    Box dest;
+    string words[2], q[$];
+    int n;
+    function automatic int pick(); return ++picks; endfunction
+    initial begin
+        dest=new; q.push_back("keep");
+        n=$sscanf("one two three","%s%s%s",words[pick()],dest.word,q[0]);
+        ok=n==3 && words[1]=="one" && dest.word=="two" && q[0]=="three";
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1) (assert_eq picks 1))

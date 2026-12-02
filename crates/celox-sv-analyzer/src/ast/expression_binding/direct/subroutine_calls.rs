@@ -668,14 +668,28 @@ pub(super) fn finish_system_call(
     let mut operands = operands;
     // Bind selected string outputs as targets: the read path
     // wraps handles and folds invalid indices to empty strings.
-    let output = usize::from(function == SystemFunction::Ferror);
-    if matches!(function, SystemFunction::Fgets | SystemFunction::Ferror)
-        && let Some(Some(destination)) = args.get(output)
-        && strings::fixed_array_element(tree, session, *destination, native, dimensions)
-    {
-        operands[output] =
-            match lvalues::variable_lvalue(*destination, native, tree, session, dimensions, false)?
+    if matches!(
+        function,
+        SystemFunction::Fgets
+            | SystemFunction::Ferror
+            | SystemFunction::Sscanf
+            | SystemFunction::Fscanf
+    ) {
+        for (position, (id, operand)) in args.iter().zip(&mut operands).enumerate() {
+            let Some(destination) = *id else { continue };
+            if !function.writes_argument(position)
+                || !strings::fixed_array_element(tree, session, destination, native, dimensions)
             {
+                continue;
+            }
+            *operand = match lvalues::variable_lvalue(
+                destination,
+                native,
+                tree,
+                session,
+                dimensions,
+                false,
+            )? {
                 // An element of a fixed array is a variable.
                 LValue::Object { .. } => {
                     return Err(unsupported(
@@ -696,6 +710,7 @@ pub(super) fn finish_system_call(
                     signed,
                 },
             };
+        }
     }
     Ok(if function == SystemFunction::Fread {
         let mut operands = operands.into_iter();
@@ -753,7 +768,6 @@ pub(super) fn finish_system_call(
             | SystemFunction::UrandomRange
             | SystemFunction::ScopeRandomize
     ) {
-        let mut places = Vec::new();
         for (position, arg) in operands.iter_mut().enumerate() {
             if position == 0
                 && function == SystemFunction::Sscanf
@@ -784,19 +798,18 @@ pub(super) fn finish_system_call(
             // writes as an assignment does (21.3.4.3).
             // The scan writes it through the place, with the
             // place's checks (see `place_output`).
-            let place = match args.get(position).copied().flatten() {
-                Some(id)
-                    if matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf)
-                        && position >= 2 =>
-                {
-                    object_place(id, native, tree, session, dimensions)?
+            if matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf)
+                && position >= 2
+                && let Some(id) = args.get(position).copied().flatten()
+            {
+                if writable_string_place(id, arg, tree, session, native, dimensions)? {
+                    continue;
                 }
-                _ => None,
-            };
-            if let Some(place) = &place {
-                places.push((position, place_output(place, tree, dimensions)?));
+                if let Some(place) = object_place(id, native, tree, session, dimensions)? {
+                    *arg = place_output(&place, tree, dimensions)?;
+                    continue;
+                }
             }
-            let place = place.is_some();
             // A member, or a select of one, such as `v.low[3:0]`.
             let member = args.get(position).copied().flatten().is_some_and(|id| {
                 let mut id = ungroup(id, native);
@@ -811,7 +824,6 @@ pub(super) fn finish_system_call(
                 )
             });
             if function.writes_argument(position)
-                && !place
                 && !(if member {
                     expressions::member_actual_is_writable(arg, dimensions)
                 } else {
@@ -825,16 +837,13 @@ pub(super) fn finish_system_call(
                     } else if function == SystemFunction::Fgets {
                         "output argument must be a writable string variable".into()
                     } else if matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf) {
-                        "output argument must be a writable integral, real or shortreal variable"
+                        "output argument must be a writable integral, string, real or shortreal variable"
                             .into()
                     } else {
                         "output/inout argument must be an integral variable".into()
                     },
                 });
             }
-        }
-        for (position, output) in places {
-            operands[position] = output;
         }
         Expr::Call {
             callee: Callee::System(function),
