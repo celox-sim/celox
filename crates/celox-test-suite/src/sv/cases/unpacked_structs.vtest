@@ -1698,3 +1698,40 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq assigned 23) (assert_eq extended_size 4) (assert_eq extended_length 50)
   (assert_eq combined 53) (assert_eq capped 21) (assert_eq passed 43) (assert_eq calls 1))
+
+(case dynamic_string_records_to_fixed_arrays
+  (source "dynamic_string_records_to_fixed_arrays.sv" #"
+typedef struct { string text; int number; } row_t;
+typedef row_t list_t[];
+class Holder;
+  row_t rows[4:3];
+endclass
+module Top(output int assigned, property_copy, calls, receivers);
+  row_t queue[$], first, last;
+  list_t values;
+  Holder holder[1];
+  function automatic list_t get_rows();
+    calls++;
+    return values;
+  endfunction
+  function automatic int selected();
+    receivers++;
+    return 0;
+  endfunction
+  initial begin
+    row_t local_rows[8:7];
+    holder[0]=new;
+    first.text="ab"; first.number=3; last.text="xyz"; last.number=5;
+    values={first,last};
+    local_rows=get_rows();
+    queue={last,first};
+    holder[selected()].rows=queue;
+    values[0].text="new text"; queue.delete();
+    assigned=100*local_rows[8].text.len()+10*local_rows[8].number+local_rows[7].number;
+    property_copy=100*holder[0].rows[4].text.len()+10*holder[0].rows[4].number+holder[0].rows[3].number;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq assigned 235) (assert_eq property_copy 353)
+  (assert_eq calls 1) (assert_eq receivers 1))

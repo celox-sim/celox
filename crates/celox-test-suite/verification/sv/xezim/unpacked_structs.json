@@ -682,6 +682,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::dynamic_string_records_to_fixed_arrays at 1736:3: assert_eq assigned: expected 0xeb, got 0x0",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::dynamic_string_records_to_fixed_arrays",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
