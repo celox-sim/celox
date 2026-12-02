@@ -272,7 +272,8 @@ impl Parser<'_> {
                 }
                 // A `defparam` names a parameter of another scope: it
                 // declares nothing and its target is no net (6.10).
-                BodyItemKind::Defparam(_)
+                BodyItemKind::Specify(_)
+                | BodyItemKind::Defparam(_)
                 | BodyItemKind::Procedure(_)
                 | BodyItemKind::Time(_)
                 | BodyItemKind::Unit(_) => {}

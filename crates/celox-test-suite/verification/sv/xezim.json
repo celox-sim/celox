@@ -41,6 +41,8 @@
     "xezim/review_regressions.json",
     "xezim/scan.json",
     "xezim/semaphores.json",
+    "xezim/specparam_imports.json",
+    "xezim/specparams.json",
     "xezim/streaming.json",
     "xezim/string.json",
     "xezim/string_format.json",

@@ -98,3 +98,110 @@ fn rejects_zero_replications_alone_in_a_concatenation() {
             .unwrap_or_else(|error| panic!("{body}: {error}"));
     }
 }
+
+#[test]
+fn specify_mintypmax_rejects_illegal_real_operands_in_each_arm() {
+    for value in ["(1.0 ==? 1):2:3", "1:(1.0 !=? 2):3", "1:2:(~3.0)"] {
+        for declaration in [
+            format!("specparam D = {value};"),
+            format!("specify specparam D = {value}; endspecify"),
+        ] {
+            let module = format!("module Top; {declaration} endmodule");
+            let error = analyze_source(&module, Path::new("timing.sv")).unwrap_err();
+            assert!(
+                matches!(
+                    error.source_error(),
+                    AnalyzerError::IllegalOperand {
+                        operand: "real",
+                        ..
+                    }
+                ),
+                "{module}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn procedural_imports_hide_only_the_names_bound_in_their_block() {
+    for body in [
+        "initial begin import p::OTHER; y=D; end",
+        "initial begin begin import p::D; y=D; end y=D; end",
+        "initial begin import q::*; y=D; end",
+    ] {
+        let source = format!(
+            "package p; parameter D=2, OTHER=3; endpackage package q; parameter OTHER=4; endpackage module Top(output int y); {body} specparam D=7; endmodule"
+        );
+        let error = analyze_source(&source, Path::new("imports.sv")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("referenced before its declaration"),
+            "{body}: {error}"
+        );
+    }
+}
+
+#[test]
+fn private_specparam_data_queries_use_the_declaring_block() {
+    let module =
+        "module Top; specify specparam [3:0] A=1; specparam B=$bits(A); endspecify endmodule";
+    analyze_source(module, Path::new("private-bits.sv")).unwrap();
+    for scope in [
+        "specify specparam C=$bits(A); endspecify",
+        "localparam C=$bits(A);",
+    ] {
+        let invalid = module.replace("endmodule", &format!("{scope} endmodule"));
+        assert!(
+            analyze_source(&invalid, Path::new("private-bits.sv")).is_err(),
+            "{scope}"
+        );
+    }
+}
+
+#[test]
+fn private_specparam_shapes_hide_enclosing_variables() {
+    let module = "module Top; real D; specify specparam D=2, E=~D; endspecify endmodule";
+    analyze_source(module, Path::new("private-types.sv")).unwrap();
+    let module = "module Top; int D; specify specparam D=2.5, E=~D; endspecify endmodule";
+    let error = analyze_source(module, Path::new("private-types.sv")).unwrap_err();
+    assert!(
+        matches!(
+            error.source_error(),
+            AnalyzerError::IllegalOperand {
+                operand: "real",
+                ..
+            }
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn procedural_typedef_names_hide_specparams_in_data_queries() {
+    let module = "module Top(output int y); initial begin typedef byte D; y=$bits(D); end specparam D=7; endmodule";
+    analyze_source(module, Path::new("local-type.sv")).unwrap();
+    let escaped = "module Top(output int y); initial begin begin typedef byte D; y=$bits(D); end y=D; end specparam D=7; endmodule";
+    let error = analyze_source(escaped, Path::new("local-type.sv")).unwrap_err();
+    assert!(
+        matches!(error.source_error(), AnalyzerError::InvalidSpecparamUse { name, reason: "referenced before its declaration" } if name == "D"),
+        "{error}"
+    );
+}
+
+#[test]
+fn private_specparams_reject_simulation_state_in_evaluated_arms() {
+    for value in ["$time()", "$realtime:2:3", "1:2:$time()", "$bits($time())"] {
+        let module = format!("module Top; specify specparam D={value}; endspecify endmodule");
+        let result = analyze_source(&module, Path::new("constant-call.sv"));
+        if value.starts_with("$bits") {
+            result.unwrap();
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(error.source_error(), AnalyzerError::InvalidSystemTfCall { detail, .. } if detail == "not permitted in a constant-value expression"),
+                "{module}: {error}"
+            );
+        }
+    }
+}
