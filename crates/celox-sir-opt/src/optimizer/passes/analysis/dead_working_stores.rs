@@ -11,6 +11,17 @@ struct WorkingKey {
 }
 
 impl WorkingKey {
+    fn from_access(access: MemoryAccess<'_, RegionedAbsoluteAddr>) -> Option<Self> {
+        if access.addr.region != WORKING_REGION {
+            return None;
+        }
+        Some(Self {
+            addr: access.addr.absolute_addr(),
+            offset: access.offset.constant_bit_offset()?,
+            bits: access.width,
+        })
+    }
+
     fn end(self) -> usize {
         self.offset.saturating_add(self.bits)
     }
@@ -25,27 +36,7 @@ impl WorkingKey {
 }
 
 fn read_working_key(inst: &SIRInstruction<RegionedAbsoluteAddr>) -> Option<WorkingKey> {
-    match inst {
-        SIRInstruction::Load(_, addr, SIROffset::Static(offset), bits)
-            if addr.region == WORKING_REGION =>
-        {
-            Some(WorkingKey {
-                addr: addr.absolute_addr(),
-                offset: *offset,
-                bits: *bits,
-            })
-        }
-        SIRInstruction::Commit(src, _, SIROffset::Static(offset), bits, _)
-            if src.region == WORKING_REGION =>
-        {
-            Some(WorkingKey {
-                addr: src.absolute_addr(),
-                offset: *offset,
-                bits: *bits,
-            })
-        }
-        _ => None,
-    }
+    inst.memory_read().and_then(WorkingKey::from_access)
 }
 
 /// The WORKING ranges `inst` reads: its one static access, or every
@@ -69,52 +60,21 @@ fn read_working_keys(
     )
 }
 
-/// Whether `inst` may read WORKING bits this analysis does not name: at a
-/// dynamic offset, or as a native kernel, which may read any.
-fn is_dynamic_working_read(inst: &SIRInstruction<RegionedAbsoluteAddr>) -> bool {
-    if matches!(inst.state_reads(), StateAccess::Everything) {
-        return true;
-    }
-    match inst {
-        SIRInstruction::Load(
-            _,
-            addr,
-            SIROffset::Dynamic(_) | SIROffset::Element { .. } | SIROffset::ElementRun { .. },
-            _,
-        ) => addr.region == WORKING_REGION,
-        SIRInstruction::Commit(
-            src,
-            _,
-            SIROffset::Dynamic(_) | SIROffset::Element { .. } | SIROffset::ElementRun { .. },
-            _,
-            _,
-        ) => src.region == WORKING_REGION,
-        _ => false,
-    }
+/// A dynamic read, a native kernel, or a change notification that observes
+/// the prior destination can make an otherwise dead working store observable.
+fn may_observe_untracked_working_bits(inst: &SIRInstruction<RegionedAbsoluteAddr>) -> bool {
+    matches!(inst.state_reads(), StateAccess::Everything)
+        || inst.memory_read().is_some_and(|access| {
+            access.addr.region == WORKING_REGION && access.offset.constant_bit_offset().is_none()
+        })
+        || (inst.is_observable()
+            && inst
+                .memory_write()
+                .is_some_and(|w| w.addr.region == WORKING_REGION))
 }
 
 fn working_store_key(inst: &SIRInstruction<RegionedAbsoluteAddr>) -> Option<WorkingKey> {
-    match inst {
-        SIRInstruction::Store(addr, SIROffset::Static(offset), bits, _, _, _)
-            if addr.region == WORKING_REGION =>
-        {
-            Some(WorkingKey {
-                addr: addr.absolute_addr(),
-                offset: *offset,
-                bits: *bits,
-            })
-        }
-        SIRInstruction::Commit(_, dst, SIROffset::Static(offset), bits, _)
-            if dst.region == WORKING_REGION =>
-        {
-            Some(WorkingKey {
-                addr: dst.absolute_addr(),
-                offset: *offset,
-                bits: *bits,
-            })
-        }
-        _ => None,
-    }
+    inst.memory_write().and_then(WorkingKey::from_access)
 }
 
 fn successor_blocks(block: &BasicBlock<RegionedAbsoluteAddr>) -> Vec<BlockId> {
@@ -193,16 +153,7 @@ fn store_transfer(
 /// implicitly read the old destination and a non-static read may alias any
 /// tracked range. Earlier writes still die if overwritten before this point.
 fn observes_pending_state(inst: &SIRInstruction<RegionedAbsoluteAddr>) -> bool {
-    inst.is_host_interaction()
-        || inst.may_fail()
-        || inst.accesses_unknown_state()
-        || (inst.is_observable()
-            && inst
-                .memory_write()
-                .is_some_and(|w| w.addr.region == WORKING_REGION))
-        || inst.memory_read().is_some_and(|r| {
-            r.addr.region == WORKING_REGION && !matches!(r.offset, SIROffset::Static(_))
-        })
+    inst.is_host_interaction() || inst.may_fail() || may_observe_untracked_working_bits(inst)
 }
 
 fn transfer_block(
@@ -218,7 +169,7 @@ fn transfer_block(
             && observes_pending_state(inst)
         {
             live.union_with(external);
-        } else if is_dynamic_working_read(inst) {
+        } else if may_observe_untracked_working_bits(inst) {
             unknown = true;
         } else if inst.has_opaque_state_access() {
             for key in read_working_keys(inst) {
@@ -420,7 +371,7 @@ fn eliminate_stores(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, live_at_exit: 
                 && observes_pending_state(inst)
             {
                 live.union_with(external);
-            } else if is_dynamic_working_read(inst) {
+            } else if may_observe_untracked_working_bits(inst) {
                 unknown = true;
             } else if inst.has_opaque_state_access() {
                 for key in read_working_keys(inst) {
@@ -526,6 +477,69 @@ mod tests {
         eliminate_dead_working_stores(&mut eu);
 
         assert_eq!(eu.blocks[&BlockId(0)].instructions, vec![stage, apply]);
+    }
+
+    #[test]
+    fn packed_array_accesses_use_the_same_logical_ranges_as_element_stores() {
+        let working = address(WORKING_REGION, 0);
+        let stable = address(STABLE_REGION, 0);
+        let packed = SIROffset::PackedElements {
+            bit_offset: 8,
+            element_width: 8,
+        };
+        let before = store(working, 0, 8, 0);
+        let low = store(working, 8, 8, 0);
+        let high = store(working, 16, 8, 1);
+        let after = store(working, 24, 8, 1);
+        let seed = SIRInstruction::Commit(stable, working, packed.clone(), 16, vec![]);
+        let load = SIRInstruction::Load(RegisterId(2), working, packed.clone(), 16);
+        let commit = SIRInstruction::Commit(working, stable, packed, 16, vec![]);
+
+        for read in [load, commit] {
+            let mut eu = unit([BasicBlock {
+                id: BlockId(0),
+                params: vec![],
+                instructions: vec![
+                    before.clone(),
+                    low.clone(),
+                    seed.clone(),
+                    high.clone(),
+                    read.clone(),
+                    after.clone(),
+                ],
+                terminator: SIRTerminator::Return,
+            }]);
+            eliminate_dead_working_stores(&mut eu);
+            assert_eq!(
+                eu.blocks[&BlockId(0)].instructions,
+                vec![seed.clone(), high.clone(), read]
+            );
+        }
+    }
+
+    #[test]
+    fn notifying_packed_write_preserves_the_previous_working_value() {
+        let working = address(WORKING_REGION, 0);
+        let initial = store(working, 0, 8, 0);
+        let notify = SIRInstruction::Store(
+            working,
+            SIROffset::PackedElements {
+                bit_offset: 0,
+                element_width: 8,
+            },
+            16,
+            RegisterId(1),
+            vec![],
+            vec![0],
+        );
+        let mut eu = unit([BasicBlock {
+            id: BlockId(0),
+            params: vec![],
+            instructions: vec![initial.clone(), notify.clone(), store(working, 0, 8, 2)],
+            terminator: SIRTerminator::Return,
+        }]);
+        eliminate_dead_working_stores(&mut eu);
+        assert_eq!(eu.blocks[&BlockId(0)].instructions, vec![initial, notify]);
     }
 
     #[test]
