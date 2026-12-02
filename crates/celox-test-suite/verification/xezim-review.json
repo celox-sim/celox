@@ -311,6 +311,10 @@
       "title": "Static function storage is not kept between calls: the result variable when the call comes from always_ff or a continuous assignment, and output formals in every context",
       "standard": "IEEE 1800-2023 13.4.2, 13.4.1, 13.3"
     },
+    "sv_packed_enum_element_select": {
+      "title": "A multidimensional packed enum array loses the element width when indexed, including when selected from an unpacked array",
+      "standard": "IEEE 1800-2023 7.4.5, 6.19.5.6"
+    },
     "sv_rest-X40": {
       "title": "indexed slice of a multidimensional packed array in a process/continuous assignment becomes a bit part-select",
       "standard": "IEEE 1800-2023 7.4.5 (slice = contiguous elements), 11.5.1"
@@ -4218,6 +4222,14 @@
       "classification": "xezim_bug",
       "bug": "sv_hier-X43",
       "note": "a=10 at time 5 (expected 20): pulse is a static task (module default lifetime), so the second call at t=1 overwrites the shared formal value with 20 before the first call resumes at 5 (13.3.2). xezim gives each overlapping call its own copy of the formals. Reproduced standalone; Icarus gives 20."
+    },
+    {
+      "suite": "sv",
+      "name": "types::enum_methods_on_packed_array_elements",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_packed_enum_element_select",
+      "note": "For E [1:0][2:1] bank[2], assigning {C,A} to bank[1][0] puts C (two bits, value 3) at bank[1][0][2]. Its name is C. In a standalone run xezim 0.11.3 stores 00001101 in bank[1], reads bank[1][0] as one bit, and reads bank[1][0][2] as x, whose name is empty. The one-dimensional packed array returns the expected B and C."
     },
     {
       "suite": "sv",

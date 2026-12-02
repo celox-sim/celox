@@ -278,7 +278,6 @@ covergroup（19 節）は型です。モジュール、interface、program、パ
   - ワイルドカード import（26.3）: モジュール・interface・program・package スコープ、generate ブロック、手続きブロックは、参照位置ごとではなく本体全体で名前を1度だけ束縛します（`export p::x;` は package 内で束縛）。1つの束縛対象内で参照位置により異なる宣言を指す場合は拒否します（[#4646](https://github.com/celox-sim/celox/issues/4646)）。先行する参照がワイルドカード import で取り込んだ名前は、同名を宣言する別パッケージの後続ワイルドカード import の後でも、規格どおりその宣言に束縛されたままです。また、ブロック自身のワイルドカード import を通じて package 変数を読むブロックローカル初期化子も拒否します（[#4350](https://github.com/celox-sim/celox/issues/4350)）。
   - `$unit` 変数を宣言できるソースファイルは1つだけです。
 - **型と式:**
-  - enum の packed 配列の要素に対する enum メソッド（`first`、`next` など）（[#2417](https://github.com/celox-sim/celox/issues/2417)）。
   - ベクタ範囲外に出る定数部分選択の読み取り、および配列要素や内側 packed 次元の宣言範囲を出る定数部分選択の書き込み（[#88](https://github.com/celox-sim/celox/issues/88)）。素の packed ベクタへの一部範囲外定数書き込み（例: `logic [7:0] q` への `q[9:6] = v` で範囲内の `q[7:6]` のみに書く）と全ての実行時選択は標準に従います。
   - packed 構造体のメンバである構造体の packed 配列における、要素メンバへの実行時部分選択および要素選択（`s.regs[i].q[j +: 4]` など）。
   - パラメータ式中の縮約演算子（[#456](https://github.com/celox-sim/celox/issues/456)）。
