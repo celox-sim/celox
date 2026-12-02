@@ -20,7 +20,6 @@ Execution Unit 0:
     r3: logic<8>
     r4: bit<32>
   b0:
-    Commit(src=mem (region=0), dst=mem (region=1), offset=0, bits=32)
     r0 = Load(addr=a (region=0), offset=0, bits=8)
     r1 = Load(addr=b (region=0), offset=0, bits=8)
     r2 = Load(addr=c (region=0), offset=0, bits=8)
