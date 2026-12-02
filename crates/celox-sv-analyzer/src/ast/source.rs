@@ -241,7 +241,7 @@ impl Source {
                             for path in &signal.paths {
                                 imported
                                     .hierarchical_constants
-                                    .insert(path.clone(), literal.clone());
+                                    .insert(path.clone(), (literal.clone(), signal.r#type.clone()));
                             }
                             continue;
                         }

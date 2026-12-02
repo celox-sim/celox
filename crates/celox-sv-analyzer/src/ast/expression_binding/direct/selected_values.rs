@@ -225,30 +225,24 @@ pub(super) fn selected_value(
         base = *expression;
     }
     suffix.reverse();
-    // Hierarchical parameter literals have their declared zero-based packed
-    // width. Read the selection from that value in the target specialization.
+    // Index the literal using the dimensions of the parameter in its
+    // declaring specialization (IEEE 1800-2023 7.4.5 and 23.6).
     if !suffix.is_empty()
-        && let Some(literal) = hierarchical_constant(base, native, tree, session, dimensions)
+        && let Some((literal, ty)) = hierarchical_constant(base, native, tree, session, dimensions)
     {
-        let (width, signed) =
-            crate::typecheck::integral_literal_type_metadata(&literal).ok_or_else(disagreement)?;
-        let ty = Type::resolved(
-            TypeKind::Logic,
-            signed,
-            None,
-            &[(width as i128 - 1, 0)],
-            &[],
-        );
-        let steps = value_selects::steps(root, base, native).ok_or_else(disagreement)?;
-        return value_selects::read(
-            Expr::Literal(literal),
-            &ty,
-            &steps,
-            native,
-            tree,
-            session,
-            dimensions,
-        );
+        // The literal is stored at bit offsets even for a single packed dimension.
+        let key = "$hierarchical_parameter";
+        let mut shape = procedural::dimensions_from_type(&ty);
+        for dimension in &mut shape.packed {
+            dimension.normalize_single = true;
+        }
+        let mut scope = dimensions.clone();
+        scope.insert(key.to_owned(), shape);
+        let selected = parameter_suffix(key.to_owned(), &suffix, native, tree, session, &scope)?;
+        return Ok(substitute_expr_idents(
+            selected,
+            &HashMap::from_iter([(key.to_owned(), Expr::Literal(literal))]),
+        ));
     }
     if let ExprKind::Name(name) = &native.expression(base).kind
         && dimensions
@@ -416,43 +410,7 @@ pub(super) fn selected_value(
         };
     if dimensions.constant_indexed_base && parts.len() == 1 {
         let name = qualified.clone().unwrap_or_else(|| parts[0].clone());
-        let mut indices = Vec::new();
-        let mut range = None;
-        let mut ranged = false;
-        for dimension in &suffix {
-            if ranged {
-                return Err(unsupported("select following a part-select"));
-            }
-            ranged = !matches!(dimension, DimensionKind::Index(_));
-            match dimension {
-                DimensionKind::Index(id) => {
-                    indices.push(read_index_value(*id, native, tree, session, dimensions)?)
-                }
-                DimensionKind::Range { left, right } => {
-                    range = Some(selects::ParameterRange::Bounds(
-                        read_index_value(*left, native, tree, session, dimensions)?,
-                        read_index_value(*right, native, tree, session, dimensions)?,
-                    ))
-                }
-                DimensionKind::Indexed {
-                    base,
-                    operator,
-                    width,
-                } => {
-                    range = Some(selects::ParameterRange::Indexed {
-                        base: read_index_value(*base, native, tree, session, dimensions)?,
-                        width: read_index_value(*width, native, tree, session, dimensions)?,
-                        plus: operator == "+:",
-                    })
-                }
-                _ => return Err(unsupported("select dimension")),
-            }
-        }
-        return if let Some(range) = range {
-            selects::indexed_parameter_range(tree, &session.types, name, indices, range, dimensions)
-        } else {
-            selects::indexed_parameter_indices(tree, &session.types, name, indices, dimensions)
-        };
+        return parameter_suffix(name, &suffix, native, tree, session, dimensions);
     }
     for dimension in &suffix {
         if let DimensionKind::Index(id) = dimension
@@ -475,6 +433,53 @@ pub(super) fn selected_value(
         .map(|(guards, _)| guards)
         .unwrap_or_default();
     packed_structs::checked_value(guards, value, tree, dimensions)
+}
+
+fn parameter_suffix(
+    name: String,
+    suffix: &[&DimensionKind],
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Expr> {
+    let mut indices = Vec::new();
+    let mut range = None;
+    let mut ranged = false;
+    for dimension in suffix {
+        if ranged {
+            return Err(unsupported("select following a part-select"));
+        }
+        ranged = !matches!(dimension, DimensionKind::Index(_));
+        match dimension {
+            DimensionKind::Index(id) => {
+                indices.push(read_index_value(*id, native, tree, session, dimensions)?)
+            }
+            DimensionKind::Range { left, right } => {
+                range = Some(selects::ParameterRange::Bounds(
+                    read_index_value(*left, native, tree, session, dimensions)?,
+                    read_index_value(*right, native, tree, session, dimensions)?,
+                ))
+            }
+            DimensionKind::Indexed {
+                base,
+                operator,
+                width,
+            } => {
+                range = Some(selects::ParameterRange::Indexed {
+                    base: read_index_value(*base, native, tree, session, dimensions)?,
+                    width: read_index_value(*width, native, tree, session, dimensions)?,
+                    plus: operator == "+:",
+                })
+            }
+            _ => return Err(unsupported("select dimension")),
+        }
+    }
+    if let Some(range) = range {
+        selects::indexed_parameter_range(tree, &session.types, name, indices, range, dimensions)
+    } else {
+        selects::indexed_parameter_indices(tree, &session.types, name, indices, dimensions)
+    }
 }
 
 /// The output actual of a system function that writes place `place`, an

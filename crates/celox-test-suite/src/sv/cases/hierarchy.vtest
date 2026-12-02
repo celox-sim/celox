@@ -2202,3 +2202,32 @@ endmodule
   (top Top) (run_until 1)
   (assert_eq first 9) (assert_eq second 23) (assert_eq iterator 1)
   (assert_eq empty_iterator 2) (assert_eq bit_digit 1) (assert_eq local_value 13))
+
+; IEEE 1800-2023 7.4.5 and 23.6. A hierarchical select uses the packed
+; dimensions of the declaration in the selected specialization.
+(case hierarchical_parameter_packed_dimensions
+  (source "ranges.sv" #"
+module Leaf #(parameter int Start=5,
+              parameter logic [Start:Start-3] D=4'b1001,
+              parameter logic [2:5] A=4'b1100,
+              parameter logic [1:0][4:7] M=8'hb4);
+  if (1) begin : g
+    localparam logic [-3:0] S=4'b0110;
+    localparam logic [1:0][4:7] Rows=M;
+  end
+endmodule
+module Top(input bit row, output bit [3:0] selected, output bit [1:0] ascending,
+           output bit [5:0] checks);
+  Leaf #(.Start(7)) a();
+  Leaf #(.Start(3), .M(8'h6d)) b();
+  assign selected = a.M[row];
+  assign ascending = a.A[3+:2];
+  assign checks = {a.D[7], b.D[3], a.g.S[-2], a.M[row][5],
+                   b.g.Rows[row][5], b.g.Rows[0][7]};
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (modify (set row 0)) (run_until 1)
+  (assert_eq selected 4) (assert_eq ascending 2) (assert_eq checks 63)
+  (modify (set row 1)) (run_until 2)
+  (assert_eq selected 11) (assert_eq ascending 2) (assert_eq checks 59))
