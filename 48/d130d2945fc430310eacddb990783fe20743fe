@@ -1,0 +1,8 @@
+Revision history for #5181:
+
+rev 2 (content) 2026-12-06 06:05 UTC — Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.  Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.
+rev 1 (initial) 2026-12-06 06:05 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5181,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"98dc879e848b1ddd80732decbdf193a8fcd553be","timestamp_iso":"2026-12-06T06:05:21Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"98dc879e848b1ddd80732decbdf193a8fcd553be","new_sha":"0d79a5b2f546b8e66201e1cfd87ec05ff91009e8","timestamp_iso":"2026-12-06T06:05:21Z","reason":"Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.\n\nIntegrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/98dc879e848b1ddd80732decbdf193a8fcd553be...0d79a5b2f546b8e66201e1cfd87ec05ff91009e8"}]} -->
+
+Reuse the fixed-value runtime check used by input formal copies for guarded assignment and inout failures.
