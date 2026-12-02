@@ -730,6 +730,10 @@ pub fn parse_sv(
             .sv_ff_next_state_report
             .as_deref()
             .map(std::sync::Arc::from),
+        constant_call_check: diagnostics
+            .sv_constant_call_check
+            .as_deref()
+            .map(std::sync::Arc::from),
         ..diagnostic_policy.sv_options(sv_timescale, legacy_empty_reductions)
     };
     // Several top-level modules are instantiated by one root that stands

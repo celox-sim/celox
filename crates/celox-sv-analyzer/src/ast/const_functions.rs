@@ -95,6 +95,16 @@ pub(crate) struct ConstantFunctions {
     /// Why the module's functions, or one of them by name, could not be
     /// converted: a call of such a function reports this.
     errors: Arc<FunctionErrors>,
+    /// The names of the functions the scan of the sources found constant
+    /// expressions may call, of which alone these are lowered (see
+    /// [`constant_call_names`]); `None` when all are.
+    scanned: Option<Arc<HashSet<String>>>,
+    /// The file the cross-check of the scan reports to, when all functions
+    /// are lowered to check it (see [`Self::check_scanned`]).
+    report: Option<Arc<std::path::Path>>,
+    /// Whether a call the scan missed fails the analysis also in a debug
+    /// build (see [`Self::check_scanned`]).
+    misses_fail: bool,
 }
 
 /// Why function `name` of `functions` could not be converted for constant
@@ -127,6 +137,7 @@ impl ConstantFunctions {
 }
 
 pub(super) fn is_constant_function(functions: &ConstantFunctions, name: &str) -> bool {
+    functions.check_scanned(name);
     functions.functions.contains_key(name)
 }
 
@@ -188,8 +199,173 @@ impl ConstantFunctions {
 }
 
 impl ConstantFunctions {
+    /// No function, of a scope whose functions no constant expression of
+    /// the sources calls (see [`constant_call_names`]).
+    fn none_called(scanned: Arc<HashSet<String>>, misses_fail: bool) -> Self {
+        Self {
+            scanned: Some(scanned),
+            misses_fail,
+            ..Self::default()
+        }
+    }
+
+    /// Check that the scan of the sources found function `name`, which a
+    /// constant expression calls (see [`constant_call_names`]): otherwise it
+    /// was not lowered for constant evaluation. Every call of a constant
+    /// expression is checked here, by the validation of constant
+    /// expressions, before any is evaluated. A call the evaluator only tries
+    /// to fold, in code that runs at simulation time, is not checked: a
+    /// function no constant expression calls is not folded, and runs.
+    ///
+    /// A debug build stops with an internal error at a miss, so that the
+    /// tests find it. A release build, or a test with
+    /// `crate::AnalysisOptions::constant_call_scan_miss`, goes on: the call
+    /// fails as one of a function that is not constant, the analysis fails,
+    /// and the frontend analyzes the design again with every function
+    /// lowered (`crate::AnalysisOptions::lower_all_constant_functions`),
+    /// warning that the scan missed one.
+    ///
+    /// With a cross-check file (`crate::AnalysisOptions::constant_call_check`,
+    /// `CELOX_SV_CONSTANT_CALL_CHECK`), all functions are lowered as if there
+    /// were no scan, and such a call is reported to the file as a `MISS`
+    /// instead; so is each function the evaluator evaluates that the scan
+    /// did not find, as an `EVAL`, which a runtime fold may be.
+    pub(super) fn check_scanned(&self, name: &str) {
+        if !self.scanned_or_unknown(name) {
+            if let Some(report) = &self.report {
+                record_unscanned(report, "MISS", name);
+            } else if cfg!(debug_assertions) && !self.misses_fail {
+                panic!(
+                    "internal error: constant evaluation calls `{name}`, which the scan of the \
+                     constant calls of the sources did not find, so it was not lowered for \
+                     constant evaluation"
+                );
+            }
+        }
+    }
+
+    /// Report an evaluation of function `name` that the scan did not find,
+    /// when the scan is cross-checked (see [`Self::check_scanned`]).
+    fn check_evaluated(&self, name: &str) {
+        if let Some(report) = &self.report
+            && !self.scanned_or_unknown(name)
+        {
+            record_unscanned(report, "EVAL", name);
+        }
+    }
+
+    /// Whether the scan found a function of name `name`, or there was none.
+    fn scanned_or_unknown(&self, name: &str) -> bool {
+        let Some(scanned) = &self.scanned else {
+            return true;
+        };
+        // The scan compares names without their scopes. An escaped
+        // identifier may itself hold `::`, so the name and each suffix that
+        // follows a `::` may be the simple name. So may each suffix that
+        // follows a `$` or a `:` of the name of the copy an instance of an
+        // interface or a generate block makes (`h$width`, `g:width`). The
+        // dispatcher of a virtual method is named after the method; a
+        // function may itself have such a name.
+        std::iter::once(name)
+            .chain(
+                name.match_indices(['$', ':'])
+                    .filter(|&(at, _)| at > 0)
+                    .map(|(at, _)| &name[at + 1..]),
+            )
+            .any(|candidate| {
+                scanned.contains(candidate)
+                    || candidate
+                        .strip_suffix("$virtual")
+                        .is_some_and(|method| scanned.contains(method))
+            })
+    }
+
+    /// The first function that constant expression `expression` calls and
+    /// the scan of the sources did not find, if any (see
+    /// [`Self::check_scanned`]): it was not lowered for constant evaluation,
+    /// so the expression has no value.
+    pub(super) fn missed_call(&self, expression: &ConstExpr) -> Option<String> {
+        let mut missed = None;
+        if self.scanned.is_some() {
+            visit_const_calls(expression, &mut |callee, _| {
+                if let Callee::Subroutine(name) = callee
+                    && missed.is_none()
+                    && !self.scanned_or_unknown(name)
+                {
+                    missed = Some(name.clone());
+                }
+            });
+        }
+        missed
+    }
+
+    /// [`Self::missed_call`] of the bounds of type `ty`.
+    pub(super) fn missed_call_in_type(&self, ty: &Type) -> Option<String> {
+        ty.shape
+            .packed_ranges
+            .iter()
+            .flat_map(|range| [&range.left, &range.right])
+            .chain(
+                ty.shape
+                    .unpacked_ranges
+                    .iter()
+                    .flat_map(|range| [&range.left, &range.right]),
+            )
+            .find_map(|bound| self.missed_call(bound))
+    }
+
+    /// Fail if constant expression `expression` calls a function the scan
+    /// of the sources missed: a consumer that does something else when a
+    /// constant has no value fails instead, so that the frontend analyzes
+    /// the design again with every function lowered (see
+    /// [`Self::check_scanned`]).
+    pub(super) fn reject_missed(&self, expression: &ConstExpr) -> Converted<()> {
+        self.missed_call(expression)
+            .map_or(Ok(()), |name| Err(missed_call_error(&name)))
+    }
+
+    /// [`Self::reject_missed`] of the bounds and widths of shape `shape`.
+    pub(super) fn reject_missed_in_shape(&self, shape: &VariableDimensions) -> Converted<()> {
+        shape
+            .packed
+            .iter()
+            .flat_map(|d| [&d.left, &d.right, &d.width])
+            .chain(
+                shape
+                    .unpacked
+                    .iter()
+                    .flat_map(|d| [&d.left, &d.right, &d.width]),
+            )
+            .try_for_each(|bound| self.reject_missed(bound))
+    }
+
+    /// [`Self::reject_missed`] of the bounds of type `ty`.
+    pub(super) fn reject_missed_in_type(&self, ty: &Type) -> Converted<()> {
+        self.missed_call_in_type(ty)
+            .map_or(Ok(()), |name| Err(missed_call_error(&name)))
+    }
+
+    /// [`Self::check_scanned`] for each function constant expression
+    /// `expression` calls.
+    pub(super) fn check_scanned_calls(&self, expression: &ConstExpr) {
+        if self.scanned.is_some() {
+            visit_const_calls(expression, &mut |callee, _| {
+                if let Callee::Subroutine(name) = callee {
+                    self.check_scanned(name);
+                }
+            });
+        }
+    }
+
     /// Add the functions of `other` that are not known already.
     pub(super) fn extend_missing(&mut self, other: &ConstantFunctions) {
+        if self.scanned.is_none() {
+            self.scanned.clone_from(&other.scanned);
+        }
+        if self.report.is_none() {
+            self.report.clone_from(&other.report);
+        }
+        self.misses_fail |= other.misses_fail;
         let functions = Arc::make_mut(&mut self.functions);
         for (name, function) in other.functions.iter() {
             functions
@@ -284,6 +460,9 @@ impl ConstantFunctions {
             .map(|(local, r#type)| (name(local), r#type.clone()))
             .collect();
         Self {
+            scanned: self.scanned.clone(),
+            report: self.report.clone(),
+            misses_fail: self.misses_fail,
             functions: Arc::new(functions),
             locals: Arc::new(locals),
             errors: Arc::new(FunctionErrors {
@@ -382,6 +561,946 @@ fn scope_flags(tree: &AnalysisContext<'_>) -> (bool, bool) {
     (functions, controls)
 }
 
+/// The names of the functions that constant expressions of the sources
+/// `trees` may call, through any chain of calls (IEEE 1800-2023 11.2.1,
+/// 13.4.3). A call is in a constant expression unless it runs at simulation
+/// time: in a subroutine, a procedural statement, or the initializer of a
+/// variable, a net or a class property, or the arguments of a class's base;
+/// the constant values those hold, such as the dimensions of a local
+/// variable, the width of an indexed select or a replication count (see
+/// `validation::Facts::constant_nodes`), are constant expressions too. A
+/// method called on an object is no constant function. The names the bodies
+/// of the functions of these names call are added. A function of another
+/// name is called by no constant expression of the sources, and is not
+/// lowered for constant evaluation (see [`ConstantFunctions::check_scanned`]).
+/// Names are compared without their scopes: a function of the name in any
+/// scope may be the one called.
+pub(super) fn constant_call_names<'a>(
+    trees: impl Iterator<Item = &'a SyntaxTree>,
+) -> HashSet<String> {
+    use celox_sv_syntax::{CoverageItem, CoverpointItem, DataDeclaration, ExprKind};
+    let mut names = HashSet::default();
+    // Of each function declared in the sources, by its name, the names its
+    // body calls.
+    let mut bodies: HashMap<String, HashSet<String>> = HashMap::default();
+    // The names the bodies name alone, which call a function that needs no
+    // arguments (13.5.5) of the name, if there is one.
+    let mut bare_bodies: HashMap<String, HashSet<String>> = HashMap::default();
+    let mut without_arguments: HashSet<String> = HashSet::default();
+    // The names alone the scan counts in constant parts of code that runs
+    // at simulation time, which call a function that needs no arguments of
+    // the name, if there is one.
+    let mut bare_calls: Vec<String> = Vec::new();
+    for tree in trees {
+        let native = tree.declarations();
+        let constant = super::validation::Facts::of(tree).constant_nodes();
+        without_arguments.extend(
+            native
+                .subroutines
+                .iter()
+                // Formals in the header or declared in the body (13.4,
+                // 13.5.3), all with defaults.
+                .filter(|subroutine| {
+                    subroutine
+                        .ports
+                        .iter()
+                        .flatten()
+                        .chain(
+                            subroutine
+                                .port_declarations
+                                .iter()
+                                .flat_map(|declaration| &declaration.ports),
+                        )
+                        .all(|port| port.default.is_some())
+                })
+                .map(|subroutine| instances::normalize_identifier(&subroutine.name.spelling)),
+        );
+        // A method of an object is no constant function (13.4.3): only a
+        // function of a scope, by its name or through `::`, is.
+        let callee = |id| match &native
+            .expression(super::expression_binding::ungroup(id, native))
+            .kind
+        {
+            ExprKind::Name(name) => Some(instances::normalize_identifier(&name.spelling)),
+            ExprKind::Member {
+                separator, name, ..
+            } if separator == "::" => Some(instances::normalize_identifier(&name.spelling)),
+            _ => None,
+        };
+        // Each call, with whether it is a constant value itself, and whether
+        // it is a name alone: a function with defaults for all its formals
+        // may be called by its name (13.5.5).
+        let calls: Vec<(celox_sv_syntax::TokenRange, String, bool, bool)> = native
+            .expression_nodes()
+            .filter_map(|(id, expression)| match &expression.kind {
+                ExprKind::Call {
+                    expression: called, ..
+                } => Some((
+                    expression.tokens,
+                    callee(*called)?,
+                    constant.contains(&id),
+                    false,
+                )),
+                ExprKind::Name(name) => Some((
+                    expression.tokens,
+                    instances::normalize_identifier(&name.spelling),
+                    constant.contains(&id),
+                    true,
+                )),
+                // A class method named through `::` without parentheses
+                // (13.5.5).
+                ExprKind::Member {
+                    separator, name, ..
+                } if separator == "::" => Some((
+                    expression.tokens,
+                    instances::normalize_identifier(&name.spelling),
+                    constant.contains(&id),
+                    true,
+                )),
+                _ => None,
+            })
+            .collect();
+        // What runs at simulation time: the subroutines, with the defaults of
+        // their formals, the procedural statements, declarations among them,
+        // and the initializers of variables, nets and class properties.
+        // Their constant values, such as the dimensions of a local variable,
+        // are constant nodes.
+        let initializers = native
+            .data_declarations
+            .iter()
+            .filter_map(|declaration| match declaration {
+                DataDeclaration::Variables(declaration)
+                | DataDeclaration::Constructed(declaration) => Some(&declaration.variables),
+                DataDeclaration::Unconverted(_) => None,
+            })
+            .flatten()
+            .chain(
+                native
+                    .net_declarations
+                    .iter()
+                    .flat_map(|declaration| &declaration.variables),
+            )
+            .chain(
+                native
+                    .classes
+                    .iter()
+                    .flat_map(|class| &class.properties)
+                    .flat_map(|property| &property.declaration.variables),
+            )
+            .filter_map(|variable| variable.value)
+            // So are the arguments the bases of classes are constructed
+            // with (8.15).
+            .chain(
+                native
+                    .classes
+                    .iter()
+                    .filter_map(|class| class.base.as_ref()?.arguments.as_ref())
+                    .flatten()
+                    .filter_map(|argument| argument.value),
+            )
+            .map(|value| native.expression(value).tokens)
+            .collect::<Vec<_>>();
+        // A sweep over the tokens finds the innermost of these around each
+        // call, and the subroutine it is in: statements, initializers and
+        // subroutines nest.
+        #[derive(Clone, Copy)]
+        enum Region {
+            Statement,
+            Initializer,
+            Subroutine(usize),
+            // A constraint or a covergroup: solved or sampled at simulation
+            // time, but for its constant parts.
+            Solved,
+            // A constant part of a constraint or a covergroup: an item of a
+            // distribution (18.5.3), or a bin or an option of a covergroup
+            // (19.5, 19.7).
+            Constant,
+            // A select dimension or the argument of a system function: in a
+            // constraint, a constant (18.5.3, 20.9).
+            ConstantInSolved,
+            // The argument of a query of a type (20.6, 20.7): typed, not
+            // evaluated. A call in it is a constant; a name alone is no call
+            // there (a function is no operand of `$bits`).
+            Query,
+            // The dimension of a query of an array (20.7): evaluated. A call
+            // in it is a constant, also a class method named alone (13.5.5).
+            QueryDimension,
+        }
+        // (position, order, outer first, event): regions open before the
+        // calls at their first token and close after those at their end.
+        enum Event {
+            Open(Region, usize),
+            Close,
+            Call(usize),
+        }
+        let mut events: Vec<(usize, u8, std::cmp::Reverse<usize>, Event)> = Vec::new();
+        let mut region = |tokens: celox_sv_syntax::TokenRange, region: Region| {
+            events.push((
+                tokens.start,
+                1,
+                std::cmp::Reverse(tokens.end),
+                Event::Open(region, tokens.end),
+            ));
+            events.push((tokens.end, 0, std::cmp::Reverse(0), Event::Close));
+        };
+        for statement in &native.statements {
+            region(statement.tokens, Region::Statement);
+        }
+        for tokens in initializers {
+            region(tokens, Region::Initializer);
+        }
+        for (index, subroutine) in native.subroutines.iter().enumerate() {
+            region(subroutine.tokens, Region::Subroutine(index));
+        }
+        let constraints = native
+            .classes
+            .iter()
+            .flat_map(|class| &class.constraints)
+            .flat_map(|constraint| constraint.expressions.iter().flatten())
+            .chain(
+                native
+                    .expression_nodes()
+                    .filter_map(|(_, expression)| match &expression.kind {
+                        ExprKind::RandomizeWith { constraints, .. } => constraints.as_ref(),
+                        _ => None,
+                    })
+                    .flatten(),
+            );
+        for &constraint in constraints {
+            region(native.expression(constraint).tokens, Region::Solved);
+        }
+        // A data type is a constant in code that runs at simulation time
+        // too: its dimensions, enum values and class parameters (6.9, 6.19,
+        // 8.25). So are the unpacked dimensions of variables and formals,
+        // and the parameters and type aliases a body declares (6.20, 7.4,
+        // 13.3).
+        for (_, data_type) in native.type_nodes() {
+            region(data_type.tokens, Region::Constant);
+        }
+        for declaration in &native.parameter_declarations {
+            region(declaration.tokens, Region::Constant);
+        }
+        // The delay of a timing control (9.4.1), such as that of a
+        // nonblocking assignment.
+        for control in &native.timing_controls {
+            if let celox_sv_syntax::TimingControlKind::Delay { value, .. } = control.kind {
+                region(native.expression(value).tokens, Region::Constant);
+            }
+        }
+        for alias in &native.type_aliases {
+            region(alias.tokens, Region::Constant);
+        }
+        let local_variables =
+            native
+                .statements
+                .iter()
+                .filter_map(|statement| match &statement.kind {
+                    celox_sv_syntax::StatementKind::Declaration(
+                        celox_sv_syntax::LocalDeclaration::Variables(declaration)
+                        | celox_sv_syntax::LocalDeclaration::Constructed(declaration),
+                    ) => Some(&declaration.variables),
+                    _ => None,
+                });
+        let declarators = native
+            .data_declarations
+            .iter()
+            .filter_map(|declaration| match declaration {
+                DataDeclaration::Variables(declaration)
+                | DataDeclaration::Constructed(declaration) => Some(&declaration.variables),
+                DataDeclaration::Unconverted(_) => None,
+            })
+            .chain(local_variables)
+            .flatten()
+            .chain(
+                native
+                    .net_declarations
+                    .iter()
+                    .flat_map(|declaration| &declaration.variables),
+            )
+            .chain(
+                native
+                    .classes
+                    .iter()
+                    .flat_map(|class| &class.properties)
+                    .flat_map(|property| &property.declaration.variables),
+            );
+        for declarator in declarators {
+            for dimension in &declarator.dimensions {
+                region(dimension.tokens, Region::Constant);
+            }
+        }
+        for subroutine in &native.subroutines {
+            let ports = subroutine.ports.iter().flatten().chain(
+                subroutine
+                    .port_declarations
+                    .iter()
+                    .flat_map(|declaration| &declaration.ports),
+            );
+            for port in ports {
+                for dimension in &port.dimensions {
+                    region(dimension.tokens, Region::Constant);
+                }
+            }
+        }
+        for covergroup in &native.covergroups {
+            region(covergroup.tokens, Region::Solved);
+            for item in &covergroup.items {
+                match item {
+                    CoverageItem::Option(option) => region(option.tokens, Region::Constant),
+                    CoverageItem::Cross(cross) => region(cross.tokens, Region::Constant),
+                    CoverageItem::Coverpoint(coverpoint) => {
+                        for item in &coverpoint.items {
+                            match item {
+                                CoverpointItem::Option(option) => {
+                                    region(option.tokens, Region::Constant)
+                                }
+                                CoverpointItem::Bins(bins) => region(bins.tokens, Region::Constant),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The names of instances and generate blocks, whose array elements
+        // a select names (23.6, 27.4), and of clocking blocks, whose
+        // clockvars a select drives (14.16): their indices are constants in
+        // code that runs at simulation time too.
+        let instance_names: HashSet<String> = native
+            .instantiations
+            .iter()
+            .flat_map(|instantiation| &instantiation.instances)
+            .map(|instance| &instance.name)
+            .chain(
+                native
+                    .body_items
+                    .iter()
+                    .flat_map(|item| match &item.kind {
+                        celox_sv_syntax::BodyItemKind::Block {
+                            leading_label,
+                            label,
+                            ..
+                        } => [leading_label.as_ref(), label.as_ref()],
+                        _ => [None, None],
+                    })
+                    .flatten(),
+            )
+            .map(|name| instances::normalize_identifier(&name.spelling))
+            .collect();
+        let clocking_names: HashSet<String> = native
+            .clockings
+            .iter()
+            .filter_map(|clocking| clocking.name.as_ref())
+            .map(|name| instances::normalize_identifier(&name.spelling))
+            .collect();
+        // A generate block without a name is named `genblk` and its number
+        // (27.6).
+        let instance_names = |name: &str| {
+            instance_names.contains(name)
+                || name.strip_prefix("genblk").is_some_and(|number| {
+                    !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+                })
+        };
+        let names_scope = |id: celox_sv_syntax::ExprId| -> bool {
+            match &native
+                .expression(super::expression_binding::ungroup(id, native))
+                .kind
+            {
+                ExprKind::Name(name) => {
+                    instance_names(&instances::normalize_identifier(&name.spelling))
+                }
+                ExprKind::Member {
+                    expression, name, ..
+                } => {
+                    instance_names(&instances::normalize_identifier(&name.spelling))
+                        || matches!(&native.expression(*expression).kind,
+                            ExprKind::Name(clocking)
+                                if clocking_names.contains(&instances::normalize_identifier(&clocking.spelling)))
+                }
+                _ => false,
+            }
+        };
+        // The targets of procedural forces and releases (10.6.2).
+        for statement in &native.statements {
+            match &statement.kind {
+                celox_sv_syntax::StatementKind::ProceduralForce(id) => {
+                    for assignment in &native.assign_statement(*id).assignments {
+                        region(native.expression(assignment.left).tokens, Region::Constant);
+                    }
+                }
+                celox_sv_syntax::StatementKind::ProceduralRelease(target) => {
+                    region(native.expression(*target).tokens, Region::Constant)
+                }
+                _ => {}
+            }
+        }
+        // The dimensions of covergroup formals (19.3).
+        for covergroup in &native.covergroups {
+            if let celox_sv_syntax::CovergroupKind::Declared { ports, event } = &covergroup.kind {
+                let sample = match event {
+                    Some(celox_sv_syntax::CoverageEvent::Sample(ports)) => Some(ports),
+                    _ => None,
+                };
+                for port in ports.iter().chain(sample).flatten() {
+                    for dimension in &port.dimensions {
+                        region(dimension.tokens, Region::Constant);
+                    }
+                }
+            }
+        }
+        for (_, expression) in native.expression_nodes() {
+            match &expression.kind {
+                ExprKind::Dist { items, .. } => {
+                    for item in items {
+                        region(item.value.tokens, Region::Constant);
+                        if let Some(weight) = item.weight {
+                            region(native.expression(weight.value).tokens, Region::Constant);
+                        }
+                    }
+                }
+                // A select is a constant in a constraint. Its range bounds
+                // and the width of an indexed select are constants anywhere
+                // (11.5.1), as are those of a stream's `with` range
+                // (11.4.14.4).
+                ExprKind::Select {
+                    expression: base,
+                    dimension,
+                } => {
+                    region(dimension.tokens, Region::ConstantInSolved);
+                    if names_scope(*base) {
+                        region(dimension.tokens, Region::Constant);
+                    }
+                    for part in constant_dimension_parts(dimension) {
+                        region(native.expression(part).tokens, Region::Constant);
+                    }
+                }
+                // The range of a stream's `with` (11.4.14.4).
+                ExprKind::StreamSelect { dimension, .. } => {
+                    region(dimension.tokens, Region::Constant)
+                }
+                // The dimension of the index query of an iterator (7.12.4).
+                ExprKind::Call {
+                    expression: called,
+                    arguments,
+                } if matches!(&native.expression(*called).kind,
+                    ExprKind::Member { separator, name, .. }
+                        if separator == "." && name.spelling == "index") =>
+                {
+                    for value in arguments.iter().filter_map(|argument| argument.value) {
+                        region(native.expression(value).tokens, Region::Constant);
+                    }
+                }
+                // The slice size of a stream (11.4.14), the count of a
+                // replication (11.4.12.1), and the keys and the type of an
+                // assignment pattern (10.9).
+                ExprKind::Streaming {
+                    slice: Some(slice), ..
+                } => region(native.expression(*slice).tokens, Region::Constant),
+                ExprKind::Replication { count, .. } => {
+                    region(native.expression(*count).tokens, Region::Constant)
+                }
+                ExprKind::Pattern { target, items } => {
+                    for key in target
+                        .iter()
+                        .chain(items.iter().filter_map(|item| item.key.as_ref()))
+                    {
+                        region(native.expression(*key).tokens, Region::Constant);
+                    }
+                }
+                // The value parameters of a class specialization (8.25) and
+                // the type of a cast (6.24.1).
+                ExprKind::Parameterized { arguments, .. } => {
+                    for value in arguments.iter().filter_map(|argument| argument.value) {
+                        region(native.expression(value).tokens, Region::Constant);
+                    }
+                }
+                ExprKind::Cast { target, .. } => {
+                    region(native.expression(*target).tokens, Region::Constant)
+                }
+                // The arguments of a query of a type or its dimensions
+                // (20.6, 20.7), which are not evaluated but typed.
+                ExprKind::Call {
+                    expression: called,
+                    arguments,
+                } if matches!(&native.expression(*called).kind,
+                    ExprKind::Name(name) if DATA_QUERIES.contains(&name.spelling.as_str())) =>
+                {
+                    for (index, argument) in arguments.iter().enumerate() {
+                        if let Some(value) = argument.value {
+                            region(
+                                native.expression(value).tokens,
+                                if index == 0 {
+                                    Region::Query
+                                } else {
+                                    Region::QueryDimension
+                                },
+                            );
+                        }
+                    }
+                }
+                // The other system functions: in a constraint, their
+                // arguments are constants; anywhere, those the function takes
+                // as constants (see [`system_argument_is_constant`]).
+                ExprKind::Call {
+                    expression: called,
+                    arguments,
+                } if matches!(&native.expression(*called).kind,
+                    ExprKind::Name(name) if name.spelling.starts_with('$')) =>
+                {
+                    let ExprKind::Name(name) = &native.expression(*called).kind else {
+                        unreachable!()
+                    };
+                    for (index, argument) in arguments.iter().enumerate() {
+                        if let Some(value) = argument.value {
+                            let tokens = native.expression(value).tokens;
+                            region(tokens, Region::ConstantInSolved);
+                            if system_argument_is_constant(&name.spelling, index) {
+                                region(tokens, Region::Constant);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (index, (tokens, ..)) in calls.iter().enumerate() {
+            events.push((tokens.start, 2, std::cmp::Reverse(0), Event::Call(index)));
+        }
+        events.sort_by_key(|(at, order, end, _)| (*at, *order, *end));
+        let mut open: Vec<(Region, usize)> = Vec::new();
+        for (at, _, _, event) in events {
+            match event {
+                Event::Open(region, end) => open.push((region, end)),
+                Event::Close => {
+                    while open.last().is_some_and(|&(_, end)| end <= at) {
+                        open.pop();
+                    }
+                }
+                Event::Call(index) => {
+                    let (_, name, constant, bare) = &calls[index];
+                    // Outside the code that runs at simulation time, in a
+                    // constant part of it, or in a select or a system
+                    // function argument of a constraint.
+                    let mut in_constant = false;
+                    let mut counted = true;
+                    for (region, _) in open.iter().rev() {
+                        match region {
+                            Region::Constant => break,
+                            Region::Query if !*bare => break,
+                            Region::Query => {}
+                            Region::QueryDimension => break,
+                            Region::ConstantInSolved => in_constant = true,
+                            Region::Solved => {
+                                counted = in_constant;
+                                break;
+                            }
+                            Region::Statement | Region::Initializer | Region::Subroutine(_) => {
+                                counted = false;
+                                break;
+                            }
+                        }
+                    }
+                    if *constant || counted {
+                        // A name alone in a constant part of code that runs
+                        // at simulation time calls a function only if one
+                        // of the name needs no arguments (13.5.5), which all
+                        // the sources tell; otherwise it names a value.
+                        let runtime = open.iter().any(|(region, _)| {
+                            matches!(
+                                region,
+                                Region::Statement
+                                    | Region::Initializer
+                                    | Region::Subroutine(_)
+                                    | Region::Solved
+                            )
+                        });
+                        if *bare && runtime && !*constant {
+                            bare_calls.push(name.clone());
+                        } else {
+                            names.insert(name.clone());
+                        }
+                    }
+                    if let Some(subroutine) = open.iter().rev().find_map(|(region, _)| match region
+                    {
+                        Region::Subroutine(subroutine) => Some(*subroutine),
+                        _ => None,
+                    }) {
+                        if *bare { &mut bare_bodies } else { &mut bodies }
+                            .entry(instances::normalize_identifier(
+                                &native.subroutines[subroutine].name.spelling,
+                            ))
+                            .or_default()
+                            .insert(name.clone());
+                    }
+                }
+            }
+        }
+    }
+    names.extend(
+        bare_calls
+            .into_iter()
+            .filter(|name| without_arguments.contains(name)),
+    );
+    for (function, named) in bare_bodies {
+        bodies.entry(function).or_default().extend(
+            named
+                .into_iter()
+                .filter(|name| without_arguments.contains(name)),
+        );
+    }
+    let mut pending: Vec<String> = names.iter().cloned().collect();
+    while let Some(name) = pending.pop() {
+        for called in bodies.get(&name).into_iter().flatten() {
+            if names.insert(called.clone()) {
+                pending.push(called.clone());
+            }
+        }
+    }
+    #[cfg(test)]
+    if let Some(missed) = SCAN_MISSES.with(|missed| missed.get()) {
+        names.remove(missed);
+    }
+    names
+}
+
+/// The error of a constant expression that calls `name`, a function the
+/// scan of the constant calls of the sources missed (see
+/// [`ConstantFunctions::reject_missed`]).
+pub(super) fn missed_call_error(name: &str) -> AnalyzerError {
+    unsupported(format!(
+        "constant expression that calls `{name}`, which the scan of the constant calls of the sources missed"
+    ))
+}
+
+/// Append a line to the cross-check report `report` of the scan of
+/// constant calls (see [`ConstantFunctions::check_scanned`]): the kind, the
+/// function, and what is analyzed, the test or the command.
+fn record_unscanned(report: &std::path::Path, kind: &str, name: &str) {
+    use std::io::Write;
+    let context = std::thread::current()
+        .name()
+        .filter(|name| *name != "main")
+        .map(str::to_owned)
+        .unwrap_or_else(|| std::env::args().skip(1).collect::<Vec<_>>().join(" "));
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(report)
+    {
+        let _ = writeln!(file, "{kind}\t{name}\t{context}");
+    }
+}
+
+/// The parts of a dimension that are constants wherever it is (11.5.1): the
+/// bounds of a range, the width of an indexed select and the bound of a
+/// queue; and the start of an indexed select, which a select of more than
+/// one packed dimension, a force and a clocking drive take as a constant
+/// (10.6.2, 14.16). An index is a value in code that runs at simulation
+/// time.
+fn constant_dimension_parts(
+    dimension: &celox_sv_syntax::Dimension,
+) -> impl Iterator<Item = celox_sv_syntax::ExprId> {
+    use celox_sv_syntax::DimensionKind;
+    match dimension.kind {
+        DimensionKind::Range { left, right } => vec![left, right],
+        DimensionKind::Indexed { base, width, .. } => vec![base, width],
+        DimensionKind::Queue(Some(bound)) => vec![bound],
+        _ => Vec::new(),
+    }
+    .into_iter()
+}
+
+/// Whether argument `index` of a call of system function `name` is a
+/// constant, also in code that runs at simulation time: the number of ticks
+/// of `$past` (16.9.3), and every argument of a system function this does
+/// not know to take values. The queries of types and dimensions are
+/// [`DATA_QUERIES`].
+fn system_argument_is_constant(name: &str, index: usize) -> bool {
+    match name {
+        "$past" => index == 1,
+        // The display, file and string tasks and functions (21), the
+        // severity tasks (20.10), conversions (20.5), arithmetic (20.8),
+        // bit vectors but `$countbits`'s controls (20.9), sampled values
+        // (16.9.3), random numbers (18.13, 20.14), plusargs (21.6), and
+        // `$cast` (6.24.2) take values.
+        "$display" | "$displayb" | "$displayh" | "$displayo" | "$write" | "$writeb" | "$writeh"
+        | "$writeo" | "$strobe" | "$strobeb" | "$strobeh" | "$strobeo" | "$monitor"
+        | "$monitorb" | "$monitorh" | "$monitoro" | "$fdisplay" | "$fdisplayb" | "$fdisplayh"
+        | "$fdisplayo" | "$fwrite" | "$fwriteb" | "$fwriteh" | "$fwriteo" | "$fstrobe"
+        | "$fstrobeb" | "$fstrobeh" | "$fstrobeo" | "$fmonitor" | "$fmonitorb" | "$fmonitorh"
+        | "$fmonitoro" | "$swrite" | "$swriteb" | "$swriteh" | "$swriteo" | "$sformat"
+        | "$sformatf" | "$psprintf" | "$fopen" | "$fclose" | "$fgetc" | "$ungetc" | "$fgets"
+        | "$fscanf" | "$sscanf" | "$fread" | "$ftell" | "$fseek" | "$rewind" | "$fflush"
+        | "$feof" | "$ferror" | "$readmemb" | "$readmemh" | "$writememb" | "$writememh"
+        | "$info" | "$warning" | "$error" | "$fatal" | "$signed" | "$unsigned" | "$itor"
+        | "$rtoi" | "$bitstoreal" | "$realtobits" | "$bitstoshortreal" | "$shortrealtobits"
+        | "$clog2" | "$ln" | "$log10" | "$exp" | "$sqrt" | "$pow" | "$floor" | "$ceil" | "$sin"
+        | "$cos" | "$tan" | "$asin" | "$acos" | "$atan" | "$atan2" | "$hypot" | "$sinh"
+        | "$cosh" | "$tanh" | "$asinh" | "$acosh" | "$atanh" | "$countones" | "$onehot"
+        | "$onehot0" | "$isunknown" | "$sampled" | "$rose" | "$fell" | "$stable" | "$changed"
+        | "$random" | "$urandom" | "$urandom_range" | "$dist_uniform" | "$dist_normal"
+        | "$dist_exponential" | "$dist_poisson" | "$dist_chi_square" | "$dist_t"
+        | "$dist_erlang" | "$test$plusargs" | "$value$plusargs" | "$cast" => false,
+        "$countbits" => index > 0,
+        _ => true,
+    }
+}
+
+/// The system functions that query a type or its dimensions (IEEE 1800-2023
+/// 20.6, 20.7): their arguments are typed, not evaluated.
+const DATA_QUERIES: &[&str] = &[
+    "$bits",
+    "$typename",
+    "$isunbounded",
+    "$left",
+    "$right",
+    "$low",
+    "$high",
+    "$increment",
+    "$size",
+    "$dimensions",
+    "$unpacked_dimensions",
+];
+
+#[cfg(test)]
+thread_local! {
+    /// A name the scan of constant calls leaves out, to test what a call it
+    /// missed does (see [`ConstantFunctions::check_scanned`]).
+    pub(super) static SCAN_MISSES: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::SCAN_MISSES;
+
+    const SOURCE: &str = "package p;
+            function automatic int width(); return 4; endfunction
+        endpackage
+        module Top(output logic [p::width()-1:0] x);
+            assign x = '1;
+        endmodule";
+
+    #[test]
+    fn constant_calls_lower_the_functions_they_call() {
+        let ir = crate::analyze_source(SOURCE, std::path::Path::new("scan.sv")).unwrap();
+        assert_eq!(
+            ir.modules()[0].ports()[0].r#type().resolved_width(),
+            Some(4)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "which the scan of the constant calls of the sources did not find")]
+    fn a_constant_call_the_scan_missed_is_an_internal_error() {
+        // Were the scan to miss a constant call, the function would not be
+        // lowered for constant evaluation: the call stops with an internal
+        // error, not with a different error or a different value.
+        SCAN_MISSES.with(|missed| missed.set(Some("width")));
+        let _ = crate::analyze_source(SOURCE, std::path::Path::new("missed.sv"));
+    }
+
+    fn scanned(source: &str) -> crate::ast::HashSet<String> {
+        let tree =
+            crate::source_tree::parse_source(source, std::path::Path::new("scan.sv")).unwrap();
+        super::constant_call_names(std::iter::once(&tree))
+    }
+
+    #[test]
+    fn functions_called_without_parentheses_are_scanned() {
+        // A class method that needs no arguments may be called by its name
+        // alone (13.5.5); a body that names a variable alone calls nothing.
+        let names = scanned(
+            "class K;
+                static int v;
+                static function int helper(); return 4; endfunction
+                static function int needs(int x); return x; endfunction
+                static function int outer(); return helper + v + needs; endfunction
+            endclass
+            module Top;
+                localparam int W = K::outer();
+            endmodule",
+        );
+        assert!(names.contains("outer") && names.contains("helper"));
+        assert!(!names.contains("needs") && !names.contains("v"));
+    }
+
+    #[test]
+    fn constant_operands_of_procedural_code_are_scanned() {
+        // Each function is called in one constant operand of code that runs
+        // at simulation time; `run` and `value` are called as values.
+        let names = scanned(
+            "module Top;
+                logic clk;
+                int a, q, x;
+                int m[4];
+                function automatic int lp(); return 1; endfunction
+                function automatic int rep(); return 2; endfunction
+                function automatic int dly(); return 3; endfunction
+                function automatic int ticks(); return 1; endfunction
+                function automatic int slice(); return 4; endfunction
+                function automatic int key(); return 0; endfunction
+                function automatic int start(); return 0; endfunction
+                function automatic int run(); return 0; endfunction
+                function automatic int value(); return 0; endfunction
+                function automatic int body();
+                    localparam int K = lp();
+                    return K;
+                endfunction
+                always @(posedge clk) q <= $past(a, ticks());
+                initial begin
+                    x = {rep(){1'b1}} + {<<slice(){8'h12}};
+                    #(dly()) m = '{key(): value(), default: 0};
+                    x = x[start() +: 2] + m[run()];
+                    $display(\"%0d\", value());
+                end
+            endmodule",
+        );
+        for name in ["lp", "rep", "dly", "ticks", "slice", "key", "start"] {
+            assert!(names.contains(name), "{name}");
+        }
+        assert!(!names.contains("run") && !names.contains("value"));
+    }
+
+    #[test]
+    fn methods_with_body_formals_that_have_defaults_are_called_without_parentheses() {
+        // A method whose formals, declared in its body, all have defaults
+        // needs no arguments (13.5.5): named alone as the dimension of a
+        // `$size` in procedural code, it is a constant call.
+        let names = scanned(
+            "class K;
+                static function int helper;
+                    input int a = 2;
+                    return a;
+                endfunction
+                static function int needs;
+                    input int a;
+                    return a;
+                endfunction
+            endclass
+            module Top;
+                int m[4][4];
+                int x, y;
+                initial begin
+                    x = $size(m, K::helper);
+                    y = $size(m, K::needs);
+                end
+            endmodule",
+        );
+        assert!(names.contains("helper"));
+        assert!(!names.contains("needs"));
+    }
+
+    #[test]
+    fn scoped_methods_called_without_parentheses_are_scanned() {
+        let names = scanned(
+            "class C;
+                static function int width(); return 4; endfunction
+            endclass
+            module Top;
+                localparam int W = C::width;
+            endmodule",
+        );
+        assert!(names.contains("width"));
+    }
+
+    #[test]
+    fn types_and_class_parameters_of_procedural_code_are_scanned() {
+        let names = scanned(
+            "class C #(int N = 1);
+                static function int n(); return N; endfunction
+            endclass
+            module Top;
+                function automatic int a(); return 1; endfunction
+                function automatic int b(); return 2; endfunction
+                function automatic int c(); return 3; endfunction
+                function automatic int d(); return 4; endfunction
+                function automatic int e(); return 5; endfunction
+                function automatic int run(); return 6; endfunction
+                function automatic int q(); return 7; endfunction
+                initial begin
+                    typedef logic [a():0] t;
+                    logic [b():0] v;
+                    int x, w;
+                    x = C#(c())::n() + $bits(logic [d():0]) + type(v)'(e()) + run()
+                        + $bits(q()) + $bits(w);
+                end
+            endmodule",
+        );
+        for name in ["a", "b", "c", "d", "q"] {
+            assert!(names.contains(name), "{name}");
+        }
+        // A cast's operand and a call in a statement run at simulation time;
+        // a variable a query names alone is no call.
+        assert!(!names.contains("e") && !names.contains("run") && !names.contains("w"));
+    }
+
+    #[test]
+    fn a_function_named_like_a_dispatcher_is_constant_evaluated() {
+        let ir = crate::analyze_source(
+            "module Top(output logic [width$virtual()-1:0] x);
+                function automatic int width$virtual(); return 4; endfunction
+                assign x = '1;
+            endmodule",
+            std::path::Path::new("scan.sv"),
+        )
+        .unwrap();
+        assert_eq!(
+            ir.modules()[0].ports()[0].r#type().resolved_width(),
+            Some(4)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "which the scan of the constant calls of the sources did not find")]
+    fn a_distribution_weight_call_the_scan_missed_is_an_internal_error() {
+        SCAN_MISSES.with(|missed| missed.set(Some("weight")));
+        let _ = crate::analyze_source(
+            "package p;
+                function automatic int weight(); return 3; endfunction
+            endpackage
+            class C;
+                rand int b;
+                constraint c { b dist {7 := p::weight(), 8 := 1}; }
+            endclass
+            module Top;
+                C c;
+                initial begin
+                    c = new;
+                    void'(c.randomize());
+                end
+            endmodule",
+            std::path::Path::new("missed.sv"),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "which the scan of the constant calls of the sources did not find")]
+    fn a_parameter_call_the_scan_missed_is_an_internal_error() {
+        SCAN_MISSES.with(|missed| missed.set(Some("twice")));
+        let _ = crate::analyze_source(
+            "module Top(output int x);
+                function automatic int twice(int v); return 2 * v; endfunction
+                localparam int W = twice(3);
+                assign x = W;
+            endmodule",
+            std::path::Path::new("missed.sv"),
+        );
+    }
+}
+
+/// Whether the scope of `tree` may declare a function that a constant
+/// expression calls (see [`constant_call_names`]).
+fn declares_constant_callee(tree: &AnalysisContext<'_>, session: &Session) -> bool {
+    let Some(names) = session.foreign.constant_calls() else {
+        return true;
+    };
+    if session.foreign.constant_calls_report().is_some() {
+        return true;
+    }
+    tree.declarations().subroutines.iter().any(|subroutine| {
+        names.contains(&instances::normalize_identifier(&subroutine.name.spelling))
+    })
+}
+
 /// The constant functions of the scope of `tree`. `constant_types` holds the
 /// declaration types of the scope's parameters and enum constants, which the
 /// bodies' expressions have (IEEE 1800-2023 6.19.3, 13.4.3).
@@ -420,9 +1539,18 @@ pub(super) fn module_constant_functions_with_variables(
     if !has_functions {
         return ConstantFunctions::default();
     }
+    if !declares_constant_callee(tree, session)
+        && let Some(scanned) = session.foreign.constant_calls()
+    {
+        return ConstantFunctions::none_called(
+            scanned,
+            session.foreign.constant_call_misses_fail(),
+        );
+    }
     let symbolic_parameters = HashSet::default();
     let collect = |tree: &AnalysisContext<'_>, session: &mut Session| {
-        collect_module_constant_functions(
+        let outer = std::mem::replace(&mut session.constant_calls_only, true);
+        let functions = collect_module_constant_functions(
             tree,
             session,
             const_env,
@@ -432,7 +1560,9 @@ pub(super) fn module_constant_functions_with_variables(
             &symbolic_parameters,
             procedural::ClassMethods::StaticFunctions,
             variables,
-        )
+        );
+        session.constant_calls_only = outer;
+        functions
     };
     bootstrapped(tree, session, has_controls, collect)
 }
@@ -627,6 +1757,12 @@ fn collect_module_constant_functions(
         rejected.entry(name).or_insert(error);
     }
     ConstantFunctions {
+        scanned: session
+            .constant_calls_only
+            .then(|| session.foreign.constant_calls())
+            .flatten(),
+        report: session.foreign.constant_calls_report(),
+        misses_fail: session.foreign.constant_call_misses_fail(),
         errors: Arc::new(FunctionErrors {
             all: None,
             by_name: rejected,
@@ -1023,7 +2159,9 @@ fn call_value(
     budget: &mut Budget,
 ) -> Option<Value> {
     budget.charge()?;
-    let function = constants.functions()?.functions.get(name)?;
+    let functions = constants.functions()?;
+    functions.check_evaluated(name);
+    let function = functions.functions.get(name)?;
     if budget.depth >= MAX_DEPTH {
         return None;
     }

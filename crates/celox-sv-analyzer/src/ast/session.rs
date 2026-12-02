@@ -67,6 +67,10 @@ pub(crate) struct Session {
     /// Set once the class methods of the scope being analyzed have their
     /// signatures, after which a new specialization would have none.
     pub(super) class_specializations_frozen: bool,
+    /// Whether the functions lowered for constant evaluation are only those
+    /// a constant expression may call (see
+    /// `const_functions::constant_call_names`).
+    pub(super) constant_calls_only: bool,
     /// The class specializations being made, which their own declarations
     /// may name before they are complete.
     pub(super) class_specializations_building: Vec<String>,

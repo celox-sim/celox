@@ -2164,3 +2164,314 @@ module Top(output int n, result);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq n 2) (assert_eq result 12))
+
+; A function is lowered for constant evaluation only when a constant
+; expression calls it, also from another source, from a local declaration
+; of a procedural body and through another function (IEEE 1800-2023 13.4.3).
+(case constant_functions_called_from_other_scopes_and_declarations
+  (source "p.sv" #"
+package p;
+    function automatic int helper(int x); return x + 1; endfunction
+    function automatic int twice(int x); return helper(x) * 2; endfunction
+endpackage
+"#)
+  (source "top.sv" #"
+module Top(output int o, output int w);
+    localparam int A = p::twice(3);
+    function automatic int local_dims();
+        logic [p::helper(2)-1:0] v;
+        v = '1;
+        return $bits(v);
+    endfunction
+    initial begin
+        o = A;
+        w = local_dims();
+        $display("o=%0d w=%0d", o, w);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq o 8) (assert_eq w 3)
+  (expect_output "o=8 w=3\n"))
+
+; The index of an element of a generate block array is a constant (27.4),
+; also in procedural code.
+(case constant_functions_called_from_generate_block_indices
+  (source "top.sv" #"
+module Top(output int y);
+    function automatic int pick(); int r = 0; for (int i = 0; i < 1; i++) r++; return r; endfunction
+    for (genvar i = 0; i < 2; i++) begin : g
+        int x = i + 5;
+    end
+    initial begin #1 y = g[pick()].x; $display("%0d", y); end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq y 6)
+  (expect_output "6\n"))
+
+; So is the index of an element of a generate block without a name, which
+; is named `genblk` and its number (27.6).
+(case constant_functions_called_from_implicit_generate_block_indices
+  (source "top.sv" #"
+module Top(output int y);
+    function automatic int pick(); int r = 0; for (int i = 0; i < 1; i++) r++; return r; endfunction
+    for (genvar i = 0; i < 2; i++) begin
+        int x = i + 5;
+    end
+    initial begin #1 y = genblk1[pick()].x; $display("%0d", y); end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq y 6)
+  (expect_output "6\n"))
+
+; Selects and queries whose operands are constants in procedural code call
+; constant functions: the index of an element of an instance array (23.6),
+; a class method named without parentheses as the dimension of `$size`
+; (13.5.5, 20.7), the start of an indexed select of several packed
+; dimensions (11.5.1), the bit of a clocking drive (14.16) and the
+; dimension of a covergroup formal (19.3). `f` loops, so the binder does
+; not inline it as an expression.
+(case constant_functions_called_from_instance_array_indices
+  (source "top.sv" #"
+module Sub; logic x = 1; endmodule
+module Top(output logic y);
+    function automatic int f(); int r = 0; for (int i = 0; i < 1; i++) r++; return r; endfunction
+    Sub u[2]();
+    initial begin #1 y = u[f()].x; $display("%b", y); end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq y 1)
+  (expect_output "1\n"))
+
+(case constant_functions_called_from_query_dimensions_without_parentheses
+  (source "top.sv" #"
+class C; static function int one(); return 1; endfunction endclass
+module Top(output int n, output int m);
+    int q[$] = '{1, 2, 3}; int a[4];
+    initial begin n = $size(q, C::one); m = $size(a, C::one); $display("%0d %0d", n, m); end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq n 3) (assert_eq m 4)
+  (expect_output "3 4\n"))
+
+(case constant_functions_called_from_indexed_select_starts
+  (source "top.sv" #"
+module Top(output int y);
+    function automatic int f(); int r = 0; for (int i = 0; i < 1; i++) r++; return r; endfunction
+    logic [3:0][7:0] m = 0;
+    initial begin m[f() +: 2] = 16'h0102; y = m; $display("%h", y); end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq y 66048)
+  (expect_output "00010200\n"))
+
+(case constant_functions_called_from_clocking_drive_selects
+  (source "top.sv" #"
+module Top(output logic [3:0] y);
+    function automatic int f(); int r = 0; for (int i = 0; i < 1; i++) r++; return r; endfunction
+    logic clk = 0; logic [3:0] d = 0;
+    always #5 clk = ~clk;
+    clocking cb @(posedge clk); output d; endclocking
+    initial begin cb.d[f()] <= 1'b1; #20 y = d; $display("%b", y); end
+endmodule
+"#)
+  (top Top) (run_until 21) (assert_eq y 2)
+  (expect_output "0010\n"))
+
+(case constant_functions_called_from_covergroup_formal_dimensions
+  (source "top.sv" #"
+module Top(output int y);
+    function automatic int f(); int r = 0; for (int i = 0; i < 1; i++) r++; return r; endfunction
+    logic clk = 0; logic [3:0] arr [2] = '{4'h1, 4'h2};
+    always #5 clk = ~clk;
+    covergroup cg(ref logic [3:0] a [f() + 1]) @(posedge clk); coverpoint a[0]; endgroup
+    cg c = new(arr);
+    initial begin #20 y = 1; $display("%0d", y); end
+endmodule
+"#)
+  (top Top) (run_until 21) (assert_eq y 1)
+  (expect_output "1\n"))
+
+; Constant operands of expressions in procedural code call constant
+; functions: the slice size of a stream (11.4.14), the number of ticks of
+; `$past` (16.9.3), the keys of an assignment pattern (10.9.1) and the
+; dimension of an array query (20.7).
+(case constant_functions_called_from_stream_slices
+  (source "top.sv" #"
+module Top(output logic [7:0] x);
+    function automatic int width(); return 4; endfunction
+    initial begin x = {<<width(){8'h12}}; $display("%h", x); end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq x 33)
+  (expect_output "21\n"))
+
+(case constant_functions_called_from_past_ticks_and_properties
+  (source "top.sv" #"
+module Top(output int q, output int bad);
+    function automatic int depth(); return 2; endfunction
+    function automatic int adepth(); return 3; endfunction
+    logic clk = 0;
+    int a = 0;
+    always #5 clk = ~clk;
+    always @(posedge clk) a <= a + 1;
+    always @(posedge clk) q <= $past(a, depth());
+    assert property (@(posedge clk) $past(a, adepth()) <= a) else bad++;
+    initial begin
+        bad = 0;
+        #62 $display("%0d %0d %0d", a, q, bad);
+    end
+endmodule
+"#)
+  (top Top) (run_until 63) (assert_eq q 3) (assert_eq bad 0)
+  (expect_output "6 3 0\n"))
+
+(case constant_functions_called_from_past_ticks_in_immediate_assertions
+  (source "top.sv" #"
+module Top(output int q, output int bad);
+    function automatic int depth(); return 2; endfunction
+    function automatic int idepth(); return 1; endfunction
+    logic clk = 0;
+    int a = 0;
+    always #5 clk = ~clk;
+    always @(posedge clk) a <= a + 1;
+    always @(posedge clk) q <= $past(a, depth());
+    always @(posedge clk) assert ($past(a, idepth()) <= a) else bad++;
+    initial begin
+        bad = 0;
+        #62 $display("%0d %0d %0d", a, q, bad);
+    end
+endmodule
+"#)
+  (top Top) (run_until 63) (assert_eq q 3) (assert_eq bad 0)
+  (expect_output "6 3 0\n"))
+
+(case constant_functions_called_from_assignment_pattern_keys
+  (source "top.sv" #"
+module Top(output int o);
+    function automatic int k(); return 1; endfunction
+    int a[3];
+    initial begin a = '{k(): 5, default: 0}; o = a[1]; $display("%0d", o); end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq o 5)
+  (expect_output "5\n"))
+
+(case constant_functions_called_from_array_query_dimensions
+  (source "top.sv" #"
+module Top(output int o);
+    function automatic int dim(); return 2; endfunction
+    logic [3:0] m [5][7];
+    initial begin o = $size(m, dim()) * 10 + $left(m, dim()); $display("%0d", o); end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq o 70)
+  (expect_output "70\n"))
+
+; The unpacked dimensions of a formal are constant expressions (13.3), also
+; of a function only code that runs at simulation time calls.
+(case constant_functions_called_from_formal_dimensions
+  (source "top.sv" #"
+module Top(output int o);
+    function automatic int width(); return 3; endfunction
+    function automatic int sum(input int a[width()]);
+        return a[0] + a[2] + $size(a);
+    endfunction
+    int v[3] = '{1, 2, 4};
+    initial begin o = sum(v); $display("%0d", o); end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq o 8)
+  (expect_output "8\n"))
+
+; An escaped identifier may hold `::` (5.6.1): it names one function, not a
+; scope and a function.
+(case constant_functions_with_escaped_names_holding_scope_separators
+  (source "top.sv" #"
+module Top(output logic [\a::width ()-1:0] x, output int w);
+    function automatic int \a::width (); return 4; endfunction
+    assign x = '1;
+    initial begin w = $bits(x); $display("%0d", w); end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq w 4)
+  (expect_output "4\n"))
+
+; The constant expressions of types in procedural code, of interface and
+; bind parameters, of parameter type defaults and of nested generate
+; conditions call constant functions (IEEE 1800-2023 6.20.3, 13.4.3, 23.11,
+; 27.5).
+(case constant_functions_called_from_types_and_hierarchy
+  (source "p.sv" #"
+package p;
+    function automatic int helper(); return 4; endfunction
+    function automatic int outer(); return helper() + 1; endfunction
+    function automatic int td(); return 2; endfunction
+    function automatic int bits(); return 7; endfunction
+    function automatic int gen(); return 1; endfunction
+    function automatic int ifp(); return 9; endfunction
+    function automatic int ifo(); return 3; endfunction
+    function automatic int pt(); return 10; endfunction
+    function automatic int bw(); return 11; endfunction
+endpackage
+"#)
+  (source "top.sv" #"
+interface I #(parameter int W = p::ifp());
+    logic [W-1:0] x;
+endinterface
+module Leaf #(parameter int W = 1)(output int w);
+    assign w = W;
+endmodule
+module Child(output int w);
+    assign w = 0;
+endmodule
+module Top #(parameter type T = logic [p::pt()-1:0])
+    (output int a, output int o, output int b, output int k);
+    localparam int A = p::outer();
+    I i();
+    I #(.W(p::ifo())) j();
+    Child child(.w());
+    if (1) begin : g
+        if (p::gen() == 1) begin : h
+            assign k = p::gen() + 10;
+        end
+    end
+    initial #1 begin
+        typedef logic [p::td()-1:0] t;
+        a = A * 100 + $bits(t) * 10 + $bits(logic [p::bits()-1:0]);
+        o = $bits(i.x) * 1000 + $bits(j.x) * 100 + $bits(T);
+        b = child.bound.w;
+        $display("%0d %0d %0d %0d", a, o, b, k);
+    end
+endmodule
+bind Child Leaf #(.W(p::bw())) bound(.w());
+"#)
+  (top Top) (run_until 1) (assert_eq a 527) (assert_eq o 9310) (assert_eq b 11) (assert_eq k 11)
+  (expect_output "527 9310 11 11\n"))
+
+; A call in a select of procedural code is no constant function call: it
+; runs, with its system tasks (IEEE 1800-2023 11.2.1, 13.4.3), even with
+; constant arguments.
+; No constant expression calls the function: xezim 0.11.4 runs the system
+; tasks of a constant function call (`localparam int P = show(5);` prints),
+; which 13.4.3 says are ignored, so a constant-called function with a
+; `$display` would not check on xezim.
+(case function_calls_in_procedural_selects_run
+  (source "top.sv" #"
+module Top(output int r, output int s);
+    function automatic int show(int x);
+        $display("show %0d", x);
+        return x;
+    endfunction
+    int m[4];
+    logic [7:0] v;
+    initial begin
+        m[show(3)] = 7;
+        r = m[show(3)];
+        v = 8'h0f;
+        s = v[show(2)];
+        $display("r=%0d s=%0d", r, s);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq r 7) (assert_eq s 1)
+  (expect_output "show 3\nshow 3\nshow 2\nr=7 s=1\n"))

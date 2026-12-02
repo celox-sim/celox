@@ -662,6 +662,17 @@ pub(in crate::ast) fn subroutines_of_classes(
             !static_references::named(tree, &name)
         });
         for native_id in owners {
+            // A function that no constant expression calls is not lowered
+            // for constant evaluation (see `const_functions::constant_call_names`).
+            if session.constant_calls_only
+                && session.foreign.constant_calls_report().is_none()
+                && let Some(names) = session.foreign.constant_calls()
+                && !names.contains(&instances::normalize_identifier(
+                    &tree.declarations().subroutine(native_id).name.spelling,
+                ))
+            {
+                continue;
+            }
             let (item_dimensions, literals) = views.get(item);
             let item_dimensions = if symbolic_parameters.is_empty() {
                 std::borrow::Cow::Borrowed(item_dimensions)
@@ -725,6 +736,19 @@ pub(in crate::ast) fn subroutines_of_classes(
         }
         for class in classes::item_classes(item.id, tree, session) {
             if only_classes.is_some_and(|only| !only.contains(&class)) {
+                continue;
+            }
+            if session.constant_calls_only
+                && session.foreign.constant_calls_report().is_none()
+                && let Some(names) = session.foreign.constant_calls()
+                && !classes::declared_methods(tree, session, &class).is_ok_and(|methods| {
+                    methods.iter().any(|&(id, _)| {
+                        names.contains(&instances::normalize_identifier(
+                            &tree.declarations().subroutine(id).name.spelling,
+                        ))
+                    })
+                })
+            {
                 continue;
             }
             let taken = previous
