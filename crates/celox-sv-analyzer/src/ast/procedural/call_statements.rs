@@ -958,6 +958,32 @@ impl BodyBuilder<'_, '_, '_> {
                     &self.dims,
                     None,
                 )?;
+                if task == SystemTask::Timeformat && index == 2 {
+                    let ty = expression_types::type_of(
+                        &self.tree,
+                        self.session,
+                        id,
+                        declarations,
+                        &self.dims,
+                    )?;
+                    match self.session.types.data(ty) {
+                        semantic_types::TyData::String => {
+                            // Preserve the result type of selected strings through lowering.
+                            return Ok(SystemTaskArg::Expr(expression_binding::string_call(
+                                StringOp::FromHandle,
+                                vec![value],
+                            )));
+                        }
+                        semantic_types::TyData::Packed(_) => {}
+                        _ => {
+                            return Err(AnalyzerError::InvalidSystemTfCall {
+                                name: "$timeformat".into(),
+                                detail: "the suffix must be a string or packed integral value"
+                                    .into(),
+                            });
+                        }
+                    }
+                }
                 Ok(SystemTaskArg::Expr(value))
             })
             .collect::<Result<Vec<_>, AnalyzerError>>()?;
