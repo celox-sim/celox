@@ -29,11 +29,19 @@ pub(super) fn finish_value(
         Finish::Binary(op) => finish_binary(op, operands, dimensions)?,
         Finish::Bits(argument) => {
             let operand = operands.pop().ok_or_else(disagreement)?;
+            if matches!(
+                native.expression(argument).kind,
+                ExprKind::Conditional { .. } | ExprKind::Cast { .. } | ExprKind::Call { .. }
+            ) && let Some(elements) =
+                strings::array_elements(argument, tree, session, dimensions)?
+            {
+                return strings::bit_size(elements, argument, operand, tree, session, dimensions);
+            }
             if strings::string_value(&operand, dimensions)
                 || matches!(native.expression(argument).kind, ExprKind::Call { .. })
                     && strings::native_string(tree, session, argument, native, dimensions)
             {
-                return strings::bit_size(argument, operand, tree, session, dimensions);
+                return strings::bit_size(1, argument, operand, tree, session, dimensions);
             }
             let ty = dimensions::bound_bits_type(tree, &operand, dimensions)
                 .ok_or_else(|| unsupported("operand of `$bits`"))?;

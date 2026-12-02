@@ -60,9 +60,10 @@ pub(super) use streams::{
     take as stream_take, unpack as stream_unpack,
 };
 pub(super) use strings::{
-    alias_name, bit_size as string_bit_size, call as string_call,
-    fixed_array_element as fixed_string_array_element, method as string_method, native_string,
-    string_value, to_string as string_operand, typed_string, unpacked_array,
+    alias_name, array_elements as string_array_elements, bit_size as string_bit_size,
+    call as string_call, fixed_array_element as fixed_string_array_element,
+    method as string_method, native_string, string_value, to_string as string_operand,
+    typed_string, unpacked_array,
 };
 fn disagreement() -> AnalyzerError {
     AnalyzerError::Parse("invalid native expression ownership".into())
@@ -129,7 +130,8 @@ pub(super) fn rereadable(value: &Expr) -> bool {
             Callee::Object(op) => !matches!(
                 **op,
                 ObjectOp::Container {
-                    op: ContainerOp::Convert
+                    op: ContainerOp::Literal
+                        | ContainerOp::Convert
                         | ContainerOp::Bound { .. }
                         | ContainerOp::Slice
                         | ContainerOp::Conditional

@@ -2200,6 +2200,40 @@ pub(super) fn value(
     }
 }
 
+/// Compute the current bit-stream size from a container handle (20.6.2).
+pub(super) fn bit_size(
+    target: &ContainerType,
+    value: Expr,
+    table: &semantic_types::TyTable,
+) -> Converted<Expr> {
+    let invalid =
+        || unsupported("$bits of a container whose element bit-stream size is unavailable");
+    let mut element = target.element_id(table).ok_or_else(invalid)?;
+    let mut depth = 0;
+    let element_bits = loop {
+        if let Some(Some(bits)) = table.bit_stream(element) {
+            // The result is a 32-bit integer, including on overflow.
+            break Some(bits as u32);
+        }
+        match table.data(element) {
+            semantic_types::TyData::String => break None,
+            semantic_types::TyData::Array { element: inner, .. } => {
+                depth += 1;
+                element = *inner;
+            }
+            _ => return Err(invalid()),
+        }
+    };
+    Ok(call(
+        ContainerOp::BitSize {
+            depth,
+            element_bits,
+        },
+        target.layout.clone(),
+        vec![value],
+    ))
+}
+
 pub(super) fn query(
     id: ExprId,
     native: &celox_sv_syntax::Declarations,
@@ -2245,7 +2279,12 @@ pub(super) fn query(
     }
     // A fixed-size array property is of its type, however it is held: the
     // queries of that type answer for it (IEEE 1800-2023 20.7).
-    if target.fixed.is_some() {
+    if target.fixed.is_some()
+        && !(name.spelling == "$bits"
+            && target
+                .element_id(&session.types)
+                .is_some_and(|id| session.types.bit_stream(id) == Some(None)))
+    {
         return Ok(None);
     }
     if matches!(
@@ -2303,32 +2342,7 @@ pub(super) fn query(
                 "$bits of a dynamically sized expression with side effects",
             ));
         }
-        let invalid =
-            || unsupported("$bits of a container whose element bit-stream size is unavailable");
-        let mut element = target.element_id(&session.types).ok_or_else(invalid)?;
-        let mut depth = 0;
-        let element_bits = loop {
-            if let Some(Some(bits)) = session.types.bit_stream(element) {
-                // The result is a 32-bit integer, including on overflow.
-                break Some(bits as u32);
-            }
-            match session.types.data(element) {
-                semantic_types::TyData::String => break None,
-                semantic_types::TyData::Array { element: inner, .. } => {
-                    depth += 1;
-                    element = *inner;
-                }
-                _ => return Err(invalid()),
-            }
-        };
-        return Ok(Some(call(
-            ContainerOp::BitSize {
-                depth,
-                element_bits,
-            },
-            target.layout.clone(),
-            vec![value],
-        )));
+        return bit_size(&target, value, &session.types).map(Some);
     }
     if matches!(
         target.layout.kind,

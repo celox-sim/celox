@@ -224,6 +224,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::fixed_array_bit_stream_size at 647:3: assert_eq empty_bits: expected 0x0, got 0x1800",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_bit_stream_size",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::fixed_array_bit_stream_size_conditional at 673:3: assert_eq chosen: expected 0x50, got 0x1",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_bit_stream_size_conditional",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
