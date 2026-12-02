@@ -1,1 +1,6 @@
-Sync the remaining formatted input and output changes after the lower PRs merged.
+Revision history for #5118:
+
+rev 2 (rebase) 2026-12-02 15:48 UTC — Sync the remaining formatted input and output changes after the lower PRs merged.
+rev 1 (initial) 2026-12-02 15:48 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5118,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"3b49d8f92665148ed8e85428f3deecd05ca9ce38","timestamp_iso":"2026-12-02T15:48:55Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"3b49d8f92665148ed8e85428f3deecd05ca9ce38","new_sha":"ade8ee3d22db6270fe56c67de1e32a277235e532","timestamp_iso":"2026-12-02T15:48:55Z","reason":"Sync the remaining formatted input and output changes after the lower PRs merged.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/3b49d8f92665148ed8e85428f3deecd05ca9ce38...ade8ee3d22db6270fe56c67de1e32a277235e532"}]} -->
