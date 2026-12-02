@@ -246,6 +246,8 @@ mod block_imports;
 #[path = "frontends/systemverilog/import_positions.rs"]
 mod import_positions;
 
+#[path = "frontends/systemverilog/configuration_instances.rs"]
+mod configuration_instances;
 #[path = "frontends/systemverilog/top_level_modules.rs"]
 mod top_level_modules;
 #[path = "frontends/systemverilog/virtual_interfaces.rs"]

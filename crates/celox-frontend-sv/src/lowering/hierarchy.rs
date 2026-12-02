@@ -213,7 +213,7 @@ pub(super) fn compose(
 
 /// The specialized hierarchy, for following names through it.
 pub(super) struct Hierarchy<'a> {
-    root: (&'a LoweredSvModuleKey, ModuleId),
+    root: ModuleId,
     /// The root is the generated root of several top-level modules, which
     /// stands for `$root` (23.3.1).
     hidden_root: bool,
@@ -315,7 +315,7 @@ impl Found {
 
 impl<'a> Hierarchy<'a> {
     pub(super) fn new(
-        root: (&'a LoweredSvModuleKey, ModuleId),
+        root: ModuleId,
         hidden_root: bool,
         keys: &'a HashMap<ModuleId, &'a LoweredSvModuleKey>,
         module_ids: &'a HashMap<LoweredSvModuleKey, ModuleId>,
@@ -604,7 +604,7 @@ impl<'a> Hierarchy<'a> {
     /// The path of the only instance of `module` in the design, from the top
     /// instance; `None` if it has several instances.
     fn instance_path(&self, module: ModuleId) -> Option<Vec<(String, usize)>> {
-        if module == self.root.1 {
+        if module == self.root {
             return Some(Vec::new());
         }
         let [parent] = self.parents.get(&module)?.as_slice() else {
@@ -803,13 +803,16 @@ fn root_name(
 ) -> Result<Option<(HierarchicalStart, Found)>, sv::AnalyzerError> {
     let start = if hierarchy.hidden_root {
         1
-    } else if components.get(1) == Some(&hierarchy.root.0.name) {
+    } else if components
+        .get(1)
+        .is_some_and(|name| name == hierarchy.authored_name(hierarchy.root))
+    {
         2
     } else {
         return Ok(None);
     };
     Ok(hierarchy
-        .walk(hierarchy.root.1, components, start, lookup)?
+        .walk(hierarchy.root, components, start, lookup)?
         .map(|found| (HierarchicalStart::Root, found)))
 }
 

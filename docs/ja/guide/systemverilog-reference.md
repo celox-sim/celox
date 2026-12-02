@@ -70,6 +70,12 @@ endconfig
 `Model` の各インスタンスを `FastModel` に結び付けてから、
 そのパラメータとポート接続を解決します（IEEE 1800-2023 33.4.1）。
 
+`instance` の規則は `cell` の規則より優先されます。たとえば
+`instance Top.left.u use work.DebugModel;` は `Top.left.u` に
+`DebugModel` を選びます。同じ親モジュールの他のインスタンスには元の子が残ります。
+パスは各階層で選択された実装内の子をたどります。generate ブロック、
+インスタンス配列、interface ポートを持つモジュールの差し替えは未対応です。
+
 ### 階層参照 {#hierarchical-references}
 
 | 観点 | 対応 | 未対応 |

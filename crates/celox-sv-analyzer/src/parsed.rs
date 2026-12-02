@@ -1,6 +1,7 @@
 //! Reusable syntax and module metadata for hierarchy specialization.
 
 pub(crate) mod configuration;
+mod configuration_instances;
 
 use std::path::{Path, PathBuf};
 
@@ -232,6 +233,16 @@ impl ParsedSource {
         roots: Option<&[&str]>,
         options: crate::AnalysisOptions,
     ) -> Result<Packages, AnalyzerError> {
+        Self::analyze_packages_with_plan(sources, roots, options, None)
+    }
+
+    /// Analyze package time queries in the hierarchy selected for elaboration.
+    pub fn analyze_packages_with_plan(
+        sources: &[&ParsedSource],
+        roots: Option<&[&str]>,
+        options: crate::AnalysisOptions,
+        plan: Option<&crate::NativeInterfacePlan>,
+    ) -> Result<Packages, AnalyzerError> {
         let trees: Vec<_> = sources
             .iter()
             .map(|source| (source.tree.as_ref(), source.path.as_path()))
@@ -273,7 +284,7 @@ impl ParsedSource {
                     }
                 }
             }
-            let mut packages = Packages::analyze_with_options(&trees, roots, options)?;
+            let mut packages = Packages::analyze_with_options(&trees, roots, options, plan)?;
             packages.interface_names = design_units
                 .into_iter()
                 .filter_map(|(name, kind)| {
@@ -322,6 +333,9 @@ impl ParsedSource {
             packages.build_virtual_interface_calls()?;
             packages.build_design_subroutines();
             packages.check_unreferenced_interfaces(&trees)?;
+            if let Some(plan) = plan {
+                packages.interface_plan = std::sync::Arc::new(plan.clone());
+            }
             Ok(packages)
         })();
         match packages {
