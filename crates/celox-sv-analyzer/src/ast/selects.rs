@@ -444,7 +444,10 @@ pub(super) fn indexed_range_values(
     let width = eval_ast_const_expr(functions, &width, &dimensions.const_env)
         .ok_or_else(|| unsupported("indexed part-select width that is not constant"))?;
     let start = self_determined_index(tree, base.clone(), dimensions);
-    if eval_ast_const_expr(functions, &start, &dimensions.const_env).is_none()
+    // A start that calls a function that runs a system task runs it, and is
+    // not folded to its value (13.4.3).
+    if (eval_ast_const_expr(functions, &start, &dimensions.const_env).is_none()
+        || functions.constant_calls_system_tasks(&start))
         && let Ok(width) = usize::try_from(width)
         && let Some(shape) = dynamic_indexed_shape_values(
             &tree.functions,

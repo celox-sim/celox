@@ -2475,3 +2475,61 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq r 7) (assert_eq s 1)
   (expect_output "show 3\nshow 3\nshow 2\nr=7 s=1\n"))
+
+; An assignment operator evaluates the index expressions of its target once
+; (IEEE 1800-2023 11.4.1): the select's call runs once per statement, for an
+; element of an unpacked array, a bit and an indexed part-select.
+(case assignment_operators_evaluate_target_indices_once
+  (source "top.sv" #"
+module Top(output int count, output int m1, output int v);
+    int m[4] = '{0, 0, 0, 0};
+    logic [7:0] bits = 0;
+    function automatic int next();
+        count++;
+        return 1;
+    endfunction
+    initial begin
+        count = 0;
+        m[next()] += 5;
+        m[next()] -= 2;
+        bits[next()] |= 1'b1;
+        bits[next() +: 2] += 2'd1;
+        m1 = m[1];
+        v = bits;
+        $display("count=%0d m1=%0d v=%0d", count, m1, v);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq count 4) (assert_eq m1 3) (assert_eq v 4)
+  (expect_output "count=4 m1=3 v=4\n"))
+
+; A call in code that runs at simulation time runs its function's system
+; tasks, which only a constant function call ignores (IEEE 1800-2023
+; 13.4.3): an index or the start of an indexed select is not folded to the
+; value of a function that runs them. The function is called by no constant
+; expression: xezim 0.11.4 runs the system tasks of a constant function call
+; too.
+(case functions_that_run_system_tasks_run_in_procedural_indices
+  (source "top.sv" #"
+module Top(output int r);
+    function automatic int show(int x);
+        $display("show %0d", x);
+        return x;
+    endfunction
+    int m[8];
+    logic [7:0] v = 8'hff;
+    initial begin
+        m[show(1)] = 1;
+        r = m[show(2)];
+        r = v[show(3)];
+        if (show(4) == 4) r = 1;
+        r = show(5) + 1;
+        case (show(6)) 6: r = 2; default: r = 3; endcase
+        for (int i = 0; i < show(7); i += 7) r = i;
+        r = v[show(0) +: 2];
+        $display("r=%0d", r);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq r 3)
+  (expect_output "show 1\nshow 2\nshow 3\nshow 4\nshow 5\nshow 6\nshow 7\nshow 7\nshow 0\nr=3\n"))

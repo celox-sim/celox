@@ -761,6 +761,28 @@ pub(super) fn expr_to_index_const(
     expr: Expr,
     dimensions: &PackedDimensions,
 ) -> Option<ConstExpr> {
+    index_const(tree, session, expr, dimensions, false)
+}
+
+/// [`expr_to_index_const`] of an index evaluated at run time that calls a
+/// function that runs a system task: a concatenation's calls keep their
+/// call sites in the copied bits (see `IndexBitSource`), so each runs once.
+pub(super) fn expr_to_runtime_index_const(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    expr: Expr,
+    dimensions: &PackedDimensions,
+) -> Option<ConstExpr> {
+    index_const(tree, session, expr, dimensions, true)
+}
+
+fn index_const(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    expr: Expr,
+    dimensions: &PackedDimensions,
+    keep_calls: bool,
+) -> Option<ConstExpr> {
     let functions = &tree.functions;
     match expr {
         Expr::Resize {
@@ -772,7 +794,7 @@ pub(super) fn expr_to_index_const(
                 return Some(ConstExpr::Literal("0".into()));
             }
             Some(ConstExpr::Resize {
-                expr: Box::new(expr_to_index_const(tree, session, *expr, dimensions)?),
+                expr: Box::new(index_const(tree, session, *expr, dimensions, keep_calls)?),
                 width,
                 signed,
             })
@@ -781,12 +803,12 @@ pub(super) fn expr_to_index_const(
         Expr::Literal(value) => Some(ConstExpr::Literal(value)),
         Expr::Unary { op, expr } => Some(ConstExpr::Unary {
             op,
-            expr: Box::new(expr_to_index_const(tree, session, *expr, dimensions)?),
+            expr: Box::new(index_const(tree, session, *expr, dimensions, keep_calls)?),
         }),
         Expr::Binary { left, op, right } => Some(ConstExpr::Binary {
-            left: Box::new(expr_to_index_const(tree, session, *left, dimensions)?),
+            left: Box::new(index_const(tree, session, *left, dimensions, keep_calls)?),
             op,
-            right: Box::new(expr_to_index_const(tree, session, *right, dimensions)?),
+            right: Box::new(index_const(tree, session, *right, dimensions, keep_calls)?),
         }),
         Expr::Select {
             expr,
@@ -795,7 +817,7 @@ pub(super) fn expr_to_index_const(
             signed,
         } if !matches!(&*expr, Expr::Concat(_) | Expr::RepeatConcat { .. }) => {
             Some(ConstExpr::SelectRange {
-                expr: Box::new(expr_to_index_const(tree, session, *expr, dimensions)?),
+                expr: Box::new(index_const(tree, session, *expr, dimensions, keep_calls)?),
                 msb: Box::new(msb),
                 lsb: Box::new(lsb),
                 signed,
@@ -806,9 +828,15 @@ pub(super) fn expr_to_index_const(
             then_expr,
             else_expr,
         } => Some(ConstExpr::Mux {
-            condition: Box::new(expr_to_index_const(tree, session, *condition, dimensions)?),
-            then_expr: Box::new(expr_to_index_const(tree, session, *then_expr, dimensions)?),
-            else_expr: Box::new(expr_to_index_const(tree, session, *else_expr, dimensions)?),
+            condition: Box::new(index_const(
+                tree, session, *condition, dimensions, keep_calls,
+            )?),
+            then_expr: Box::new(index_const(
+                tree, session, *then_expr, dimensions, keep_calls,
+            )?),
+            else_expr: Box::new(index_const(
+                tree, session, *else_expr, dimensions, keep_calls,
+            )?),
         }),
         Expr::Call {
             callee,
@@ -816,14 +844,18 @@ pub(super) fn expr_to_index_const(
             arg_order,
         } => {
             // Pure calls were expanded before index conversion. Retaining a
-            // named call here would discard the order of its procedural effects.
-            if !arg_order.is_empty() {
+            // named call here would discard the order of its procedural
+            // effects, unless its arguments have none, which a runtime index
+            // of a call that runs a system task keeps.
+            if !arg_order.is_empty()
+                && !(keep_calls && !args.iter().flatten().any(inlining::calls_subroutine))
+            {
                 return None;
             }
             Some(ConstExpr::call(
                 callee,
                 args.into_iter()
-                    .map(|arg| expr_to_index_const(tree, session, arg?, dimensions))
+                    .map(|arg| index_const(tree, session, arg?, dimensions, keep_calls))
                     .collect::<Option<_>>()?,
                 session,
             ))
@@ -853,7 +885,7 @@ pub(super) fn expr_to_index_const(
                 expr @ (Expr::Concat(_) | Expr::RepeatConcat { .. }) => {
                     // Extracting only some operands must not discard calls
                     // with effects. Pure calls have already been expanded.
-                    if inlining::calls_subroutine(&expr) {
+                    if !keep_calls && inlining::calls_subroutine(&expr) {
                         return None;
                     }
                     let source = IndexBitSource::from_expr(tree, session, expr, dimensions)?;
@@ -862,7 +894,7 @@ pub(super) fn expr_to_index_const(
                         .collect::<Option<_>>()?
                 }
                 expr => {
-                    let expr = expr_to_index_const(tree, session, expr, dimensions)?;
+                    let expr = index_const(tree, session, expr, dimensions, keep_calls)?;
                     positions
                         .map(|bit| ConstExpr::Select {
                             expr: Box::new(expr.clone()),
@@ -876,7 +908,7 @@ pub(super) fn expr_to_index_const(
         expr @ (Expr::Concat(_) | Expr::RepeatConcat { .. }) => {
             // Bit extraction retains self-determined operand widths and X/Z.
             // Never duplicate a call whose effects have not been expanded.
-            if inlining::calls_subroutine(&expr) {
+            if !keep_calls && inlining::calls_subroutine(&expr) {
                 return None;
             }
             let source = IndexBitSource::from_expr(tree, session, expr, dimensions)?;
