@@ -1,0 +1,1 @@
+Capture numeric arguments in the same 32-bit expression context when a runtime suffix or subsequent argument calls a subroutine, as requested in review.
