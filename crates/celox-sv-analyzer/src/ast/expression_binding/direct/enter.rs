@@ -905,8 +905,7 @@ fn enter_inside(
         return Err(unsupported("inside expression"));
     };
     // An unpacked array in the set stands for its elements (IEEE 1800-2023
-    // 11.4.13), which is not implemented: it is rejected rather than taken
-    // as a singular value. The left operand is singular.
+    // 11.4.13). The left operand is singular.
     let array = |session: &mut Session, id: ExprId| {
         expression_types::type_of(tree, session, id, native, dimensions)
             .is_ok_and(|ty| matches!(session.types.data(ty), semantic_types::TyData::Array { .. }))
@@ -919,11 +918,12 @@ fn enter_inside(
     for item in items {
         match item.kind {
             DimensionKind::Index(id) => {
-                if array(session, id) {
-                    return Err(unsupported("an unpacked array in the set of inside"));
-                }
+                ranges.push(if array(session, id) {
+                    InsideMember::Array(InsideArray::of(id, tree, session, dimensions)?)
+                } else {
+                    InsideMember::Value
+                });
                 children.push((id, None));
-                ranges.push(InsideMember::Value);
             }
             DimensionKind::Range { left, right } => {
                 let lower_open = unbounded_endpoint(left, native, dimensions);
@@ -941,15 +941,23 @@ fn enter_inside(
             _ => return Err(unsupported("inside range")),
         }
     }
-    let strings = children
+    let types: Vec<_> = children
         .iter()
-        .map(|(id, _)| strings::typed_string(tree, session, *id, native, dimensions))
-        .collect::<Vec<_>>();
-    if !strings.contains(&true) {
-        return Ok((Finish::Inside(ranges, None), children));
-    }
-    let integral = strings.into_iter().map(|string| !string).collect();
-    Ok((Finish::Inside(ranges, Some(integral)), children))
+        .map(|(id, _)| inside_element_type(tree, session, *id, native, dimensions))
+        .collect();
+    let mut types = types.iter().map(|id| id.map(|id| session.types.data(id)));
+    let is_string =
+        |ty: Option<&semantic_types::TyData>| matches!(ty, Some(semantic_types::TyData::String));
+    let comparison = if types.clone().any(is_string) {
+        InsideComparison::String {
+            integral: types.map(|ty| !is_string(ty)).collect(),
+        }
+    } else {
+        // An array contributes its element width. An open bound contributes no operand.
+        let fill_width = types.try_fold(1, |width, ty| Some(width.max(inside_packed_width(ty?)?)));
+        InsideComparison::Numeric { fill_width }
+    };
+    Ok((Finish::Inside(ranges, comparison), children))
 }
 
 /// The typed literal of the value of the parameter of another instance that

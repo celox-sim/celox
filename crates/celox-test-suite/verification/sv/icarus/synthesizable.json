@@ -2,6 +2,50 @@
   "cases": [
     {
       "category": "Combinational",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:2: sorry: unpacked array parameters are not supported yet.\n<case>/source_0.sv:3: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:3: error: localparam must have a value.\n",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_array_inside_constant",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:7: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:9: error: Incomprehensible case expression.\n",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_array_inside_membership",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:5: sorry: \"inside\" expressions not supported yet.\n",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_array_inside_wildcard",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:5: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:7: error: Incomprehensible case expression.\n",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_subarray_inside_membership",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::always_star_and_edge_sensitive_always_match_the_systemverilog_keywords",

@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "string::fixed_string_array_inside at 656:27: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::fixed_string_array_inside",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::fixed_string_subarray_inside at 675:27: assert_eq result: expected 0x5, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::fixed_string_subarray_inside",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "string::assignment_and_display",
