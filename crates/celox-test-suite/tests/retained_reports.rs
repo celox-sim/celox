@@ -1652,6 +1652,19 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "covergroup::handles_are_null_until_constructed") => {
                             ("compile_error", "compile", "Invalid module item")
                         }
+                        ("icarus", "file_core::string_memory_loads_follow_address_order") => (
+                            "runtime_error",
+                            "execute",
+                            "exited without reaching $finish",
+                        ),
+                        ("verilator", "file_core::string_memory_loads_follow_address_order") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported or unknown PLI call: '$sreadmemh'",
+                        ),
+                        ("xezim", "file_core::string_memory_loads_follow_address_order") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
                         ("icarus", "covergroup::arguments_of_new_and_of_sample") => {
                             ("compile_error", "compile", "Invalid module item")
                         }
@@ -2137,6 +2150,7 @@ fn xezim_retained_failures_match_their_review() {
                 matches!(
                     classification,
                     "xezim_bug"
+                        | "optional_annex_d_task"
                         | "suite_issue"
                         | "lrm_ambiguous"
                         | "lrm_permitted_race"

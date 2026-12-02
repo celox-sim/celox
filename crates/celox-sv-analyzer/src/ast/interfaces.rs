@@ -2471,10 +2471,11 @@ fn readmem_destination(call: &native::Expr, file: &File<'_>) -> Converted<Option
     let Some(name) = expression_name(*expression, file.syntax_tree.declarations()) else {
         return Ok(None);
     };
-    if !matches!(SystemTask::from_name(&name), Some(SystemTask::Readmem(_))) {
+    let Some(position) = SystemTask::from_name(&name).and_then(SystemTask::memory_destination)
+    else {
         return Ok(None);
-    }
-    Ok(arguments.get(1).and_then(|argument| argument.value))
+    };
+    Ok(arguments.get(position).and_then(|argument| argument.value))
 }
 
 /// Whether `code` has a backtick outside comments and string literals, for

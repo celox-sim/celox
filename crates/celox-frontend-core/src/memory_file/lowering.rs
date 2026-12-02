@@ -72,8 +72,22 @@ pub fn frozen_bytes<A>(b: &mut SIRBuilder<A>, bytes: &[u8]) -> RegisterId {
     heap_call(b, ops::FREEZE, &[buffer])
 }
 
-/// Run `load` when the code executes, reading the file string `file` (its
-/// handle, or `load.file` when `None`), from address `range.0` toward
+/// The source of the memory words in a procedural load.
+pub enum MemoryInput<'a> {
+    /// A dynamic filename or the constant name in the load descriptor.
+    File(Option<RegisterId>),
+    /// A sequence of literal data and address tokens (IEEE 1800-2023 D.14).
+    Text(&'a str),
+}
+
+impl From<Option<RegisterId>> for MemoryInput<'_> {
+    fn from(file: Option<RegisterId>) -> Self {
+        Self::File(file)
+    }
+}
+
+/// Run `load` when the code executes, reading words from `source`,
+/// from address `range.0` toward
 /// `range.1` when given as signed 64-bit registers; `range.2` holds the
 /// flags of `MEMORY_FILE_RANGE` (an address with an unknown bit, or beyond a
 /// signed 64-bit integer), either of which loads nothing. `cx` is the lowering
@@ -82,25 +96,30 @@ pub fn frozen_bytes<A>(b: &mut SIRBuilder<A>, bytes: &[u8]) -> RegisterId {
 /// the array; a word keeps its unknown bits when `four_state` is set and has
 /// them as zero otherwise (IEEE 1800-2023 21.4.2). The block open when it is
 /// called stays open after it, at the end of the load.
-pub fn lower_memory_file_load<C, A>(
+pub fn lower_memory_file_load<'a, C, A>(
     cx: &mut C,
     builder: impl Fn(&mut C) -> &mut SIRBuilder<A>,
     load: &MemoryFileLoad,
-    file: Option<RegisterId>,
+    source: impl Into<MemoryInput<'a>>,
     range: Option<(RegisterId, RegisterId, RegisterId)>,
     four_state: bool,
     mut store: impl FnMut(&mut C, RegisterId, RegisterId),
 ) -> MemoryFileMessages {
     let b = builder(cx);
     let descriptor = frozen_bytes(b, &super::encode_descriptor(load));
-    let file = match file {
-        Some(file) => file,
-        None => frozen_bytes(b, load.file.as_bytes()),
+    let (source, text) = match source.into() {
+        MemoryInput::File(Some(file)) => (file, false),
+        MemoryInput::File(None) => (frozen_bytes(b, load.file.as_bytes()), false),
+        MemoryInput::Text(text) => (frozen_bytes(b, text.as_bytes()), true),
     };
     if let Some((start, finish, unknown)) = range {
         heap_call(b, ops::MEMORY_FILE_RANGE, &[start, finish, unknown]);
     }
-    let count = heap_call(b, ops::MEMORY_FILE_LOAD, &[descriptor, file]);
+    let count = heap_call(
+        b,
+        ops::encode(ops::MEMORY_FILE_LOAD, u64::from(text)),
+        &[descriptor, source],
+    );
     let zero = constant64(b, 0);
     // for (k = 0; k < count; k++) store word k at its position.
     let head_index = b.alloc_bit(64, false);

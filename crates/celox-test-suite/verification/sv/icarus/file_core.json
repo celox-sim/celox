@@ -1,0 +1,19 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
+      "expectation": "Simulation",
+      "name": "file_core::string_memory_loads_follow_address_order",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": true,
+      "tag_reasons": {
+        "optional_annex_d_task": "Requires an optional system task described in informative Annex D of IEEE 1800-2023."
+      },
+      "tags": [
+        "optional_annex_d_task"
+      ]
+    }
+  ]
+}

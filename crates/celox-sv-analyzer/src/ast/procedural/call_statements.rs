@@ -857,8 +857,12 @@ impl BodyBuilder<'_, '_, '_> {
             }
             system_functions::SystemCall::Task(task) => task,
         };
-        if matches!(task, SystemTask::Readmem(_) | SystemTask::Writemem(_))
-            && let Some(memory) = arguments.get(1).and_then(|arg| arg.value)
+        let memory_position = task
+            .memory_destination()
+            .or_else(|| matches!(task, SystemTask::Writemem(_)).then_some(1));
+        if let Some(memory) = memory_position
+            .and_then(|i| arguments.get(i))
+            .and_then(|arg| arg.value)
         {
             expression_binding::check_chandle_memory(memory, &self.tree, &self.dims, self.session)?;
         }
@@ -883,6 +887,23 @@ impl BodyBuilder<'_, '_, '_> {
             .iter()
             .enumerate()
             .map(|(index, arg)| {
+                if matches!(task, SystemTask::Sreadmem(_)) && index >= 3 {
+                    let literal = arg
+                        .value
+                        .and_then(|id| match &declarations.expression(id).kind {
+                            celox_sv_syntax::ExprKind::Literal(text) => {
+                                expression_binding::string_literal_bytes(text)
+                            }
+                            _ => None,
+                        })
+                        .ok_or_else(|| AnalyzerError::InvalidSystemTfCall {
+                            name: task.name().into(),
+                            detail: "memory data must be a string literal".into(),
+                        })?;
+                    return Ok(SystemTaskArg::Str(
+                        String::from_utf8_lossy(&literal).into_owned(),
+                    ));
+                }
                 let Some(id) = arg.value else {
                     return Ok(SystemTaskArg::Empty);
                 };
@@ -904,9 +925,11 @@ impl BodyBuilder<'_, '_, '_> {
                 }
                 // Filenames use the normal packed-string expression binder,
                 // including octal/hex escapes and multiline literal delimiters.
-                if !matches!(task, SystemTask::Vcd(system_functions::VcdTask::File))
-                    && let celox_sv_syntax::ExprKind::Literal(text) =
-                        &declarations.expression(id).kind
+                if !matches!(
+                    task,
+                    SystemTask::Vcd(system_functions::VcdTask::File) | SystemTask::Sreadmem(_)
+                ) && let celox_sv_syntax::ExprKind::Literal(text) =
+                    &declarations.expression(id).kind
                     && let Some(text) = text
                         .strip_prefix('"')
                         .and_then(|text| text.strip_suffix('"'))
@@ -915,8 +938,7 @@ impl BodyBuilder<'_, '_, '_> {
                 }
                 // An associative array is loaded by the stores of its
                 // elements (21.4.1).
-                if matches!(task, SystemTask::Readmem(_))
-                    && index == 1
+                if task.memory_destination() == Some(index)
                     && let Some(store) =
                         containers::memory_load(id, &self.tree, self.session, &self.dims)?
                 {

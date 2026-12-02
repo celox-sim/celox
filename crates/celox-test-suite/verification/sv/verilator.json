@@ -8,6 +8,7 @@
     "verilator/containers.json",
     "verilator/covergroup.json",
     "verilator/events.json",
+    "verilator/file_core.json",
     "verilator/file_io.json",
     "verilator/fork.json",
     "verilator/fork_control.json",

@@ -9,6 +9,7 @@
     "icarus/containers.json",
     "icarus/covergroup.json",
     "icarus/events.json",
+    "icarus/file_core.json",
     "icarus/fork.json",
     "icarus/fork_control.json",
     "icarus/fork_deferred.json",
