@@ -189,6 +189,12 @@ fn bind_in_context(
             }
             Job::Enter(id) => match &native.expression(id).kind {
                 ExprKind::Group(inner) => jobs.push(Job::Enter(*inner)),
+                // A configuration's parameter expressions use the typical timing value (11.11, 33.4.3).
+                ExprKind::MinTypMax { typical, .. }
+                    if configuration_parameters::contains_expression(native, id) =>
+                {
+                    jobs.push(Job::Enter(*typical));
+                }
                 ExprKind::Literal(text)
                     if typecheck::integral_literal_type_metadata(text).is_some()
                         || (text.contains(['.', 'e', 'E'])

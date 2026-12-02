@@ -1,4 +1,5 @@
 //! Path-specific module bindings of a configuration (IEEE 1800-2023 33.4.1.3).
+use super::configuration::Rule;
 use super::*;
 use crate::ast::interfaces::{NativeInterfacePlan, NativeModulePlan};
 use celox_sv_syntax::{BodyItemId, BodyItemKind, DataTypeKind, Declarations, Unit};
@@ -69,7 +70,7 @@ fn child(
 }
 
 pub(super) fn specialize(
-    rules: &std::collections::BTreeMap<Vec<String>, String>,
+    rules: &std::collections::BTreeMap<Vec<String>, Rule>,
     sources: &[&ParsedSource],
     plan: &mut NativeInterfacePlan,
     paths: &mut crate::InterfaceMemberPaths,
@@ -157,7 +158,10 @@ pub(super) fn specialize(
                     prefix.join(".")
                 )));
             }
-            let selected = rules.get(prefix).filter(|target| *target != &original);
+            let rule = rules.get(prefix);
+            let selected = rule
+                .and_then(|r| r.target.as_ref())
+                .filter(|target| *target != &original);
             if let Some(target) = selected
                 && (has_interface_ports(&original) || has_interface_ports(target))
             {
@@ -193,6 +197,12 @@ pub(super) fn specialize(
                 selected.clone()
             };
             if let (Some(parent), Some(key)) = (parent, key) {
+                if let Some(rule) = rule {
+                    plan.instance_parameters
+                        .entry(parent.clone())
+                        .or_default()
+                        .insert(key, rule.parameters.clone());
+                }
                 plan.configured_children
                     .entry(parent)
                     .or_default()
