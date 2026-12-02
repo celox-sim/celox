@@ -188,7 +188,9 @@ fn bind_in_context(
                 values.push(value);
             }
             Job::Enter(id) => match &native.expression(id).kind {
-                ExprKind::Group(inner) => jobs.push(Job::Enter(*inner)),
+                ExprKind::Group(inner) | ExprKind::MinTypMax { typical: inner, .. } => {
+                    jobs.push(Job::Enter(*inner));
+                }
                 ExprKind::Literal(text)
                     if typecheck::integral_literal_type_metadata(text).is_some()
                         || (text.contains(['.', 'e', 'E'])

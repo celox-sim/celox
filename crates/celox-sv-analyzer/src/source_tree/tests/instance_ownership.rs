@@ -449,16 +449,22 @@ mod parameter_tests {
         assert_eq!(number(value), 1);
     }
     #[test]
-    fn native_override_special_forms_preserve_existing_diagnostics() {
+    fn native_override_special_forms_bind_the_selected_value() {
         let tree = super::parse_source(
             "module C#(parameter N=0)();endmodule module M;C#(.N(1:2:3))c();endmodule",
             Path::new("native-unsupported-override.sv"),
         )
         .unwrap();
-        assert!(
-            matches!(Source::from_syntax(&tree),Err(AnalyzerError::Unsupported(message)) if message=="mintypmax expression"),
-            "1:2:3"
-        );
+        let source = Source::from_syntax(&tree).unwrap();
+        let module = source
+            .modules()
+            .iter()
+            .find(|module| module.name() == "M")
+            .unwrap();
+        let value = module.instances()[0].parameter_overrides()[0]
+            .value()
+            .unwrap();
+        assert_eq!(number(value), 2);
         let tree = super::parse_source(
             "module C#(parameter N=0)();endmodule module M;C#(.N($))c();endmodule",
             Path::new("native-unbounded-override.sv"),
