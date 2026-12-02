@@ -2448,3 +2448,77 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq function_value 20) (assert_eq nested_value 6)
   (assert_eq left_value 5) (assert_eq right_value 3) (assert_eq outer_value 109))
+
+(case let_captures_module_signals_in_shadowing_blocks
+  (source "capture.sv" #"
+module Child(input logic [7:0] data, output int named, omitted);
+  logic [7:0] offset;
+  let value(v = data) = offset + v;
+  let nested(v) = value(v) + 1;
+  initial begin
+    offset = 2;
+    begin : inner
+      int data, offset;
+      data = 40;
+      offset = 9;
+      #1;
+      named = nested(.v(offset + data));
+      omitted = value();
+    end
+  end
+endmodule
+module Top(output int a, b, c, d);
+  Child left(8'd3,a,b), right(8'd8,c,d);
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq a 52) (assert_eq b 5)
+  (assert_eq c 52) (assert_eq d 10))
+
+; A call binds its explicit argument at the call site. The body and the
+; default argument still use the parameter values of the declaring instance.
+(case let_captures_specialized_module_parameters
+  (source "parameter_capture.sv" #"
+module Child #(parameter int P = 3)(output int answer, generated);
+  localparam int Q = P + 1;
+  let captured(v=Q) = P + v;
+  function automatic int calculate(input int P);
+    int Q;
+    Q = 30;
+    return captured(P) + captured();
+  endfunction
+  initial answer = calculate(5);
+  for (genvar P=0; P<1; P++) begin : g
+    initial generated = captured(1);
+  end
+endmodule
+module Top(output int a,b,c,d);
+  Child left(a,b);
+  Child #(.P(9)) right(c,d);
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq a 15) (assert_eq b 4)
+  (assert_eq c 33) (assert_eq d 10))
+
+(case let_captures_generate_parameters_and_signals
+  (source "captures.sv" #"
+module M #(parameter int P=2)(input int a, output int direct, nested, selected);
+  let f = a;
+  let k = P;
+  if (1) begin : g
+    int a = 9;
+    localparam int P = 0;
+    let h(M) = f + M;
+    assign direct = f;
+    assign nested = h(3);
+    if (k == 2) assign selected = 1;
+    else assign selected = 5;
+  end
+endmodule
+module Top(output int a, b, c, d, e, f);
+  M left(4, a, b, c);
+  M #(.P(7)) right(10, d, e, f);
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq a 4) (assert_eq b 7) (assert_eq c 1)
+  (assert_eq d 10) (assert_eq e 13) (assert_eq f 5))

@@ -17,7 +17,7 @@ pub(super) use scope_views::ScopeViews;
 // Temporary identifiers protect definition-site bindings while functions are
 // inlined into a generate scope. They are removed when that item's names are
 // qualified, and never reach the public analyzer IR.
-const OUTER_BINDING: &str = "\0generate_outer:";
+pub(super) const OUTER_BINDING: &str = "\0generate_outer:";
 
 /// Component `name` of a hierarchical name as one spells it: an escaped
 /// identifier keeps the white space that ends it (IEEE 1800-2023 5.6.1).
