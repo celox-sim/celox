@@ -1,0 +1,69 @@
+(group checkers (category sequential))
+
+; F.4.2 substitutes the event and casts the actual for a typed input.
+; The assertion samples before the NBA, and the action reads the live value.
+(case compilation_unit_event_and_data
+ (source "external.sv" #"
+checker watch(event ck, input bit value);
+  a: assert property (@ck value == 0)
+    $display("pass %0d", value); else $display("fail %0d", value);
+endchecker : watch
+module Top(output bit done);
+  bit clk;
+  bit [2:0] bus = 2;
+  watch observe(.value(bus), .ck(posedge clk));
+  always @(posedge clk) bus <= 3;
+  initial begin #1 clk=1; #1 clk=0; #1 clk=1; #1 done=1; end
+endmodule
+"#)
+ (top Top) (run_until 4) (assert_eq done 1)
+ (expect_output "pass 1\nfail 1\n"))
+
+(case module_scope_cover_instances
+ (source "local.sv" #"
+module Top(input bit clk, a, b);
+  checker hit(event ck, input logic d);
+    c: cover property (@ck d) $display("hit");
+  endchecker
+  hit h1(posedge clk, a);
+  hit h2(negedge clk, b);
+endmodule
+"#)
+ (top Top) (run_until 0) (set a 1) (set b 0) (run_until 1) (set clk 1)
+ (run_until 2) (set clk 0) (set a 0) (set b 1)
+ (run_until 3) (set clk 1) (run_until 4) (set clk 0)
+ (expect_output "hit\nhit\n"))
+
+(case data_clock_and_disabled_implication
+ (source "clock_port.sv" #"
+checker guarded(untyped clk, input logic reset, en, input logic [3:0] payload);
+  a: assert property (@(posedge clk) disable iff (reset) en |-> payload == 4'hd)
+        $display("ok"); else $display("bad");
+endchecker
+module Top(input bit clk, reset, en, input logic [7:0] bus);
+  guarded ck(clk, reset, en, bus);
+endmodule
+"#)
+ (top Top) (run_until 0) (set reset 1) (set en 1) (set bus 12)
+ (run_until 1) (set clk 1) (run_until 2) (set clk 0) (set reset 0)
+ (set bus 29) (run_until 3) (set clk 1) (run_until 4) (set clk 0)
+ (set bus 12) (run_until 5) (set clk 1)
+ (expect_output "ok\nbad\n"))
+
+; A formal inside a type query refers to the actual's type or the declared
+; formal type. Grouping an event formal retains the edge of its actual.
+(case grouped_clocks_and_type_operands
+ (source "typed.sv" #"checker checked(event ck, input logic [1:0] narrow, untyped data);
+  a: assert property (@(((ck))) type(narrow)'(7) == narrow &&
+                                type(data)'(15) == data)
+      $display("pass"); else $display("fail");
+endchecker
+module Top(input bit clk, input bit [3:0] bus);
+  bit data, narrow;
+  checked check_it(negedge clk, bus, bus);
+endmodule"#)
+ (top Top) (run_until 0) (set bus 15) (run_until 1) (set clk 1)
+ (run_until 2) (set bus 7) (run_until 3) (set clk 0)
+ (run_until 4) (set clk 1) (run_until 5) (set bus 15)
+ (run_until 6) (set clk 0) (run_until 7)
+ (expect_output "fail\npass\n"))

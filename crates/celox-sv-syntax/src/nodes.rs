@@ -831,6 +831,12 @@ pub enum BodyItemKind {
     Data(DataDeclarationId),
     Net(NetDeclarationId),
     Instance(InstantiationId),
+    /// A statically bound checker with its instantiated concurrent assertions (17.3).
+    CheckerInstance {
+        call: InstantiationId,
+        name: Name,
+        items: Vec<BodyItemId>,
+    },
     Dpi(DpiId),
     Parameter(ParameterDeclarationId),
     Assign(AssignId),

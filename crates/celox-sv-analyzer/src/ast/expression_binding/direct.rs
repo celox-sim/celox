@@ -535,11 +535,16 @@ pub(in crate::ast) fn cast_target_native(
     }
     if let ExprKind::Type(id) = native.expression(target).kind
         && let Some(ty) = type_binding::binding::bind_in(id, native, tree, session, dimensions)?
-        && matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal)
     {
-        return Ok(casts::RuntimeCastTarget::Real {
-            short: ty.kind() == TypeKind::Shortreal,
-        });
+        match ty.kind() {
+            TypeKind::String => return Ok(casts::RuntimeCastTarget::String),
+            TypeKind::Real | TypeKind::Shortreal => {
+                return Ok(casts::RuntimeCastTarget::Real {
+                    short: ty.kind() == TypeKind::Shortreal,
+                });
+            }
+            _ => {}
+        }
     }
     // The operand of a size or signing cast is integral (6.24.1).
     let check_integral = |session: &mut Session, cast: &str| {
@@ -590,7 +595,7 @@ pub(in crate::ast) fn cast_target_native(
                         | "integer"
                         | "time"
                 ) => {}
-            celox_sv_syntax::DataTypeKind::Named(_) => {}
+            celox_sv_syntax::DataTypeKind::Named(_) | celox_sv_syntax::DataTypeKind::TypeOf(_) => {}
             _ => return Err(unsupported("cast target type")),
         }
         let ty = type_binding::binding::bind_in(id, native, tree, session, dimensions)?
