@@ -4,3 +4,5 @@ rev 2 (rebase) 2026-12-02 15:52 UTC — Integrate the scan output and format han
 rev 1 (initial) 2026-12-02 15:52 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":5124,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"b283a8351656e3d482bbc5082dc7a60a168263cb","timestamp_iso":"2026-12-02T15:52:32Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"b283a8351656e3d482bbc5082dc7a60a168263cb","new_sha":"c6cee3f0cd7350d2e8a8abf4d1687ca0a0e07dc5","timestamp_iso":"2026-12-02T15:52:32Z","reason":"Integrate the scan output and format handling now on master while preserving file text destination semantics.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b283a8351656e3d482bbc5082dc7a60a168263cb...c6cee3f0cd7350d2e8a8abf4d1687ca0a0e07dc5"}]} -->
+
+Synchronize the external comparison test with the reviewed Icarus and Verilator results after the base changed.
