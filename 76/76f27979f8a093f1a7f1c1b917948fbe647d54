@@ -1,0 +1,1 @@
+Recognize an index-to-position conversion as read-only when a nested record member is assembled from several fields.
