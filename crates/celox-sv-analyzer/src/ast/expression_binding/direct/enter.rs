@@ -64,9 +64,12 @@ pub(super) fn enter(
                     .into(),
             ));
         }
-        values.push(containers::assignment(
-            id, tree, session, dimensions, container,
-        )?);
+        let value = if container.fixed.is_some() {
+            containers::fixed_assignment(id, tree, session, dimensions, container)?
+        } else {
+            containers::assignment(id, tree, session, dimensions, container)?
+        };
+        values.push(value);
         return Ok(());
     }
     if let Some(shape) = target.as_deref()

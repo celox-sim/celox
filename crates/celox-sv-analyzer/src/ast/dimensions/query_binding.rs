@@ -410,14 +410,34 @@ pub(in crate::ast) fn query_value(
         && expression_binding::native_string(tree, session, argument, native, &context)
     {
         let value = expression_binding::bind(argument, tree, session, &context)?;
-        return expression_binding::string_bit_size(argument, value, tree, session, &context)
+        return expression_binding::string_bit_size(1, argument, value, tree, session, &context)
             .map(Some);
     }
     let mut shape = shape(argument, tree, session, &context)?;
     if function == SystemFunction::Bits
+        && let Some(shape) = &shape
+        && shape.string
+        && !shape.unpacked.is_empty()
+        && !bound_type_operand(argument, tree, &context)?
+        && !matches!(
+            native
+                .expression(expression_binding::ungroup(argument, native))
+                .kind,
+            ExprKind::Type(_)
+        )
+    {
+        let elements =
+            expression_binding::string_array_elements(argument, tree, session, &context)?
+                .ok_or_else(|| unsupported("$bits of a string array of unknown size"))?;
+        let value = expression_binding::bind(argument, tree, session, &context)?;
+        return expression_binding::string_bit_size(
+            elements, argument, value, tree, session, &context,
+        )
+        .map(Some);
+    }
+    if function == SystemFunction::Bits
         && shape.as_ref().is_some_and(|shape| {
-            shape.container().is_some_and(|c| c.fixed.is_none())
-                || shape.string && shape.unpacked.is_empty()
+            shape.container().is_some_and(|c| c.fixed.is_none()) || shape.string
         })
     {
         return Err(AnalyzerError::InvalidSystemTfCall {
