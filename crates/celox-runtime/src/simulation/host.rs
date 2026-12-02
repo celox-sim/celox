@@ -228,6 +228,13 @@ pub trait HostBoundary: UnitExecutor {
     /// Live values kept in dynamic process frames, outside backend state memory.
     fn retain_process_values(&mut self, _values: &[(crate::SignalRef, crate::timing::Value)]) {}
 
+    /// Captured assignment payloads kept outside backend memory until their NBA region.
+    fn retain_queued_nbas<'a>(&mut self, _updates: impl Iterator<Item = &'a super::NbaUpdate>)
+    where
+        Self: Sized,
+    {
+    }
+
     /// The frames of the calls that activations are suspended inside, kept
     /// outside backend state memory: each with the kernel it runs, called
     /// after [`Self::retain_process_values`] at the same safepoint.

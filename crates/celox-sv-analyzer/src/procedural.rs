@@ -921,7 +921,7 @@ impl<E, L> StmtBase<E, L> {
                 visit(body);
             }
             StmtBase::Fork {
-                join: celox_design::ForkJoin::None,
+                join: celox_design::ForkJoin::None | celox_design::ForkJoin::Arm,
                 ..
             } if !detached => {}
             StmtBase::Fork { branches, .. } => {

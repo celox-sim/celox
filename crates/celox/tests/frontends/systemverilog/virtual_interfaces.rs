@@ -265,16 +265,17 @@ fn writes_to_input_modport_members_are_rejected() {
 }
 
 /// A chandle member read through a virtual interface is a chandle (IEEE
-/// 1800-2023 6.14, 25.9): it compares with null, and is no integral operand.
+/// 1800-2023 6.14, 25.9): it compares with null and can gate an event.
 #[test]
 fn chandle_members_through_virtual_interfaces_are_chandles() {
     let source = |test: &str| {
         format!(
-            "interface bus_if; chandle h; endinterface
+            "interface bus_if; chandle h; bit clk; endinterface
              module Top;
                  bus_if bus();
                  virtual bus_if v;
                  int n;
+                 initial begin v = bus; @(posedge v.clk iff v.h); end
                  initial begin v = bus; n = {test} ? 1 : 0; end
              endmodule"
         )
@@ -639,36 +640,30 @@ fn waits_follow_design_storage_handles() {
     assert_eq!(sim.get(by_variable), num_bigint::BigUint::from(3u8));
 }
 
-/// A named event through a virtual interface is waited for as any named
-/// event is (IEEE 1800-2023 15.5.2), so an event control that mixes it with
-/// a value member, which is not supported for named events either, is
-/// rejected with that error.
+/// A wait through a virtual interface accepts either the selected event
+/// object or a change of its selected value member (9.4.2, 15.5.2).
 #[test]
-fn waits_mixing_named_events_through_virtual_interfaces_with_values_are_unsupported() {
-    let source = "interface bfm(input logic clk); event go; logic d; endinterface
+fn waits_on_a_named_event_or_value_through_a_virtual_interface() {
+    let source = "`timescale 1ns/1ns
+        interface bfm(input logic clk); event go; logic d; endinterface
         package p;
             class h;
                 virtual bfm v;
                 task w(); @(v.go or v.d); endtask
             endclass
         endpackage
-        module top;
+        module top(output int q);
             logic clk = 0;
             bfm b(clk);
             p::h x;
-            initial begin x = new; x.v = b; x.w(); end
+            initial begin x = new; x.v = b; repeat (2) begin x.w(); q++; end end
+            initial begin #1 ->b.go; #1 b.d=1; end
         endmodule";
-    let Err(error) = celox::Simulation::from_sv_sources(vec![(source, Path::new("vif.sv"))], "top")
+    let mut sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("vif.sv"))], "top")
         .build_interpreter()
-    else {
-        panic!("a wait mixing a named event with a value is unsupported");
-    };
-    assert!(
-        error
-            .to_string()
-            .contains("event control mixing named events with other events"),
-        "{error}"
-    );
+        .unwrap();
+    sim.run_until(2).unwrap();
+    assert_eq!(sim.get(sim.signal("q")), 2u8.into());
 }
 
 /// A wait through a virtual interface that a ref formal names would follow

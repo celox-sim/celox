@@ -512,6 +512,9 @@ struct SharedAlways<'a> {
     temporaries: bool,
     /// The module's signals that hierarchical names in other modules denote.
     foreign_references: &'a HashSet<String>,
+    /// An independent event control in the design may observe consecutive
+    /// writes through an instance connection or a hierarchical reference.
+    armed_event_ports: bool,
     /// No module or package of the design can construct a covergroup, so
     /// the design has no covergroup instance and `$get_coverage` is 100
     /// (IEEE 1800-2023 19.11). False when the lowering does not know the
@@ -526,6 +529,7 @@ impl Default for SharedAlways<'_> {
         Self {
             temporaries: false,
             foreign_references: &EMPTY,
+            armed_event_ports: false,
             no_covergroups: false,
         }
     }

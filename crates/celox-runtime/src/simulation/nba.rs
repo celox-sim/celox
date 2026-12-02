@@ -80,6 +80,71 @@ impl<B: SimBackend> SimulationState<B> {
         Ok(())
     }
 
+    /// Capture the writes of the same NBA region that precede this trigger.
+    /// Deferred assignment sites may still hold a value in backend memory.
+    pub(super) fn queue_nba_event(
+        &mut self,
+        backend: &mut B,
+        handle: u32,
+        due: Option<u64>,
+    ) -> Result<(), Halt> {
+        self.capture_flagged(backend, false)?;
+        let state = &mut self.process_state;
+        if let Some(time) = due {
+            let mut preceding = Vec::new();
+            if let Some(delayed) = state.delayed_nba.get_mut(&time) {
+                preceding.extend(
+                    delayed
+                        .extract_if(.., |(program, _)| !*program)
+                        .map(|(_, update)| update),
+                );
+                if delayed.is_empty() {
+                    state.delayed_nba.remove(&time);
+                }
+            }
+            state
+                .delayed_events
+                .entry(time)
+                .or_default()
+                .push(crate::timing::NbaEvent { handle, preceding });
+        } else {
+            state.nba_events.push(crate::timing::NbaEvent {
+                handle,
+                preceding: std::mem::take(&mut state.nba_queue),
+            });
+        }
+        Ok(())
+    }
+
+    /// Freeze the pending values in issue order before observer execution
+    /// can reach their staging slots again (4.6, 10.4.2).
+    fn capture_flagged(&mut self, backend: &mut B, program: bool) -> Result<(), Halt> {
+        if self.model.has_pending_nba_sites {
+            for process in 0..self.model.processes.len() {
+                if self.model.processes[process].program.is_some() != program {
+                    continue;
+                }
+                self.capture_process_nba(backend, process)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Move one process's staged values into their respective queues.
+    pub(super) fn capture_process_nba(
+        &mut self,
+        backend: &mut B,
+        process: usize,
+    ) -> Result<(), Halt> {
+        for site in 0..self.model.processes[process].nba_sites.len() {
+            let pending = self.model.processes[process].nba_sites[site].pending;
+            if pending.is_some_and(|flag| backend.get_as::<u8>(flag) != 0) {
+                self.queue_nba(backend, process, site)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Publish the queued and flagged nonblocking assignments of process
     /// kernels (the NBA region, IEEE 1800-2023 4.5): the queued ones in
     /// issue order, then the flagged ones.
@@ -98,7 +163,11 @@ impl<B: SimBackend> SimulationState<B> {
         // Pending flags are set by process kernels and by fused flip-flop
         // domains staging a delayed update, so a round in which only
         // domains ran may still have flagged sites to publish.
-        let flagged = if self.model.has_pending_nba_sites {
+        let observing = !self.process_state.nba_observers.is_empty();
+        let flagged = if observing {
+            self.capture_flagged(executor.backend_mut(), false)?;
+            0
+        } else if self.model.has_pending_nba_sites {
             let backend = executor.backend();
             self.model
                 .processes
@@ -115,8 +184,42 @@ impl<B: SimBackend> SimulationState<B> {
         let events = !self.process_state.nba_events.is_empty();
         if events {
             let now = self.scheduler.time;
-            for handle in std::mem::take(&mut self.process_state.nba_events) {
-                self.trigger_event(handle, now);
+            let end = self.process_state.nba_events.len();
+            self.event_values(executor.backend(), &mut round.before);
+            round.transitions.clear();
+            while self.process_state.delivered_nba_events < end {
+                let index = self.process_state.delivered_nba_events;
+                let event = &mut self.process_state.nba_events[index];
+                let handle = event.handle;
+                let preceding = std::mem::take(&mut event.preceding);
+                if !preceding.is_empty() {
+                    self.publish_queued(executor, round, &preceding, true, false)?;
+                    // Refresh expression operands before sampling a named item's gate.
+                    if self.model.has_named_waits {
+                        executor.eval_comb()?;
+                        self.record_transitions(executor.backend(), round);
+                    }
+                    round.track_stable_edges = true;
+                }
+                self.trigger_event(executor.backend_mut(), handle, now)?;
+                self.process_state.delivered_nba_events += 1;
+                // A controlled trigger can append the next occurrence during delivery.
+                if index + 1 < self.process_state.nba_events.len()
+                    && self.resume_event_observers(false)
+                {
+                    break;
+                }
+            }
+            if self.process_state.delivered_nba_events == end {
+                self.process_state.nba_events.drain(..end);
+                self.process_state.delivered_nba_events = 0;
+            }
+            let transitions = std::mem::take(&mut round.transitions);
+            self.mark_occurrences(executor.backend_mut(), round, &transitions);
+            round.transitions = transitions;
+            round.transitions.clear();
+            if !self.process_state.nba_events.is_empty() {
+                return Ok(true);
             }
         }
         let mut queued = std::mem::take(&mut self.process_state.nba_queue);
@@ -131,10 +234,12 @@ impl<B: SimBackend> SimulationState<B> {
             self.event_values(executor.backend(), &mut round.before);
             round.transitions.clear();
         }
-        self.publish_queued(executor, round, &queued, several)?;
+        self.publish_queued(executor, round, &queued, several, false)?;
         // Keep the queue's storage for the next time slot.
-        queued.clear();
-        self.process_state.nba_queue = queued;
+        if self.process_state.nba_queue.is_empty() {
+            queued.clear();
+            self.process_state.nba_queue = queued;
+        }
         if flagged > 0 {
             self.publish_flagged(executor, round, false, several)?;
         }
@@ -161,7 +266,11 @@ impl<B: SimBackend> SimulationState<B> {
     where
         E: SimulationExecutor<Backend = B>,
     {
-        let any_flagged = self.model.has_pending_nba_sites && {
+        let observing = !self.process_state.nba_observers.is_empty();
+        if observing {
+            self.capture_flagged(executor.backend_mut(), true)?;
+        }
+        let any_flagged = !observing && self.model.has_pending_nba_sites && {
             let backend = executor.backend();
             self.model
                 .program_processes
@@ -175,10 +284,12 @@ impl<B: SimBackend> SimulationState<B> {
         }
         self.event_values(executor.backend(), &mut round.before);
         let mut queued = std::mem::take(&mut self.process_state.re_nba_queue);
-        self.publish_queued(executor, round, &queued, true)?;
+        self.publish_queued(executor, round, &queued, true, true)?;
         // Keep the queue's storage for the next time slot.
-        queued.clear();
-        self.process_state.re_nba_queue = queued;
+        if self.process_state.re_nba_queue.is_empty() {
+            queued.clear();
+            self.process_state.re_nba_queue = queued;
+        }
         if any_flagged {
             self.publish_flagged(executor, round, true, true)?;
         }
@@ -193,6 +304,7 @@ impl<B: SimBackend> SimulationState<B> {
         round: &mut Round,
         queued: &[NbaUpdate],
         record: bool,
+        reactive: bool,
     ) -> Result<(), Halt>
     where
         E: SimulationExecutor<Backend = B>,
@@ -200,6 +312,9 @@ impl<B: SimBackend> SimulationState<B> {
         for update in queued {
             let new = NbaValue::Queued(&update.value);
             self.publish_update(executor.backend_mut(), update, new)?;
+            if !self.process_state.nba_observers.is_empty() {
+                self.run_nba_observers(executor, reactive, update.target)?;
+            }
             if record {
                 self.record_transitions(executor.backend(), round);
             }
