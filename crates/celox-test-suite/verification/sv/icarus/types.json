@@ -24,6 +24,17 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:3: syntax error\n<case>/source_0.sv:3: error: Syntax error in typedef clause.\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Row doesn't name a type.\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Invalid module instantiation\n<case>/source_0.sv:9: error: Invalid module item.\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Syntax error defining function.\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Invalid module item.\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:1: error: Error in task/function port item after port name Row.\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Syntax error defining function.\n<case>/source_0.sv:18: sorry: Overriding the default variable lifetime is not yet supported.\n<case>/source_0.sv:19: sorry: Overriding the default variable lifetime is not yet supported.\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: Syntax in assignment statement l-value.\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Invalid module instantiation\n<case>/source_0.sv:22: error: Invalid module instantiation\n<case>/source_0.sv:23: error: Invalid module instantiation\n<case>/source_0.sv:24: error: Invalid module instantiation\n<case>/source_0.sv:25: error: Invalid module instantiation\n<case>/source_0.sv:26: error: Invalid module instantiation\n<case>/source_0.sv:27: error: Invalid module instantiation\n<case>/source_0.sv:28: error: Invalid module instantiation\n<case>/source_0.sv:29: error: Invalid module instantiation\n<case>/source_0.sv:30: error: Invalid module instantiation\n<case>/source_0.sv:31: error: Invalid module instantiation\n<case>/source_0.sv:32: error: Invalid module instantiation\n<case>/source_0.sv:33: error: Invalid module instantiation\n<case>/source_0.sv:34: error: Invalid module instantiation\n<case>/source_0.sv:35: error: Invalid module instantiation\n<case>/source_0.sv:36: error: Invalid module instantiation\n<case>/testbench.sv:11: error: Invalid module item.\n<case>/testbench.sv:24: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:2: assert: pform.cc:1478: failed assertion lexical_scope == cur_module\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "types::fixed_chandle_arrays",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus build exit status: 8; see <case>/build.log\n:0: Sorry: Queue of type `9netenum_t` is not yet supported.\n:0: Sorry: Queue of type `9netenum_t` is not yet supported.\n<case>/source_0.sv:81: error: Unable to bind parameter `HIGH3' in `celox_suite_tb.dut.$unm_blk_10'\n:0: error: queue bound must be constant.\n<case>/source_0.sv:23: error: Unable to bind wire/reg/memory `HIGH' in `celox_suite_tb.dut.pick'\n<case>/source_0.sv:69: error: Unable to bind wire/reg/memory `Q' in `celox_suite_tb.dut.$unm_blk_8'\n<case>/source_0.sv:76: error: Unable to bind wire/reg/memory `HIGH2' in `celox_suite_tb.dut.$unm_blk_9'\n<case>/source_0.sv:83: error: Unable to bind wire/reg/memory `LOW3' in `celox_suite_tb.dut.$unm_blk_10'\n8 error(s) during elaboration.\n",
       "expectation": "Simulation",
       "name": "types::local_typedefs",

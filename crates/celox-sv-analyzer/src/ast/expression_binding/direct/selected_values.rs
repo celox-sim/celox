@@ -37,6 +37,7 @@ fn operand_value(
     dimensions: &PackedDimensions,
     runs: bool,
 ) -> Converted<ConstExpr> {
+    chandles::check_scalar(id, native, tree, session, dimensions)?;
     let value = bind_value(id, native, tree, session, dimensions, None)?;
     if real_value(&value, dimensions) {
         return Err(unsupported("real-valued select index"));
@@ -261,7 +262,7 @@ pub(super) fn selected_value(
         selected_container_element(root, native, tree, session, dimensions)?
     {
         let steps = value_selects::steps(root, element, native).ok_or_else(disagreement)?;
-        let value = bind_value(element, native, tree, session, dimensions, None)?;
+        let value = array_value(element, native, tree, session, dimensions)?;
         return value_selects::read(value, &r#type, &steps, native, tree, session, dimensions);
     }
     let mut base = root;

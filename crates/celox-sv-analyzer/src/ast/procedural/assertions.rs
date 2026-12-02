@@ -14,7 +14,7 @@ impl BodyBuilder<'_, '_, '_> {
         if !matches!(keyword, "assert" | "assume" | "cover") {
             return Err(unsupported("immediate assertion keyword"));
         }
-        self.native_chandle_value(*condition)
+        self.native_condition(*condition)
             .map(procedural_truth_condition)
     }
 
@@ -892,7 +892,7 @@ impl BodyBuilder<'_, '_, '_> {
             if register_of.contains_key(expression) {
                 continue;
             }
-            let condition = self.native_value(*expression)?;
+            let condition = self.native_scalar_value(*expression)?;
             self.concurrent_operand(&condition)?;
             registers.push(SequenceRegister {
                 now: procedural_truth_condition(sampled(condition)),

@@ -1080,3 +1080,47 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq names_ok 1) (assert_eq iteration_ok 1)
   (assert_eq anonymous_ok 1) (assert_eq invalid_ok 1))
+
+(case fixed_chandle_arrays
+  (source "fixed.sv" #"
+module Top(output bit dims_ok, copy_ok, select_ok, nested_ok);
+  typedef chandle Row[2:1];
+  class Holder;
+    Row handles;
+  endclass
+  Holder owner;
+  Row first, second, rows[$];
+  chandle combined[3];
+  function automatic Row copy_row(input Row row);
+    return row;
+  endfunction
+  chandle matrix[-1:0][2];
+  function automatic bit all_null(input Row row);
+    return row[2] == null && !row[1];
+  endfunction
+  initial begin
+    automatic int i=1;
+    automatic chandle h=first[i];
+    dims_ok=($unpacked_dimensions(matrix)==2 && $size(first)==2 && $left(first)==2
+             && $right(first)==1 && $left(matrix)==-1 && $right(matrix)==0);
+    first='{h,null};
+    second={first[2],null};
+    first=second;
+    combined={first,null};
+    copy_ok=all_null(second) && second==first && combined[0]==h && combined[2]==null;
+    matrix[-1]=first;
+    matrix[i-1]={h,null};
+    matrix[-1][i]=second[1];
+    h=matrix[-1][i];
+    select_ok=(h==null && !matrix[0][0]);
+    owner=new;
+    owner.handles=first;
+    rows.push_back(second);
+    first=copy_row(rows[0]);
+    nested_ok=(owner.handles[2]==first[2] && rows[0][1]==null);
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq dims_ok 1) (assert_eq copy_ok 1)
+  (assert_eq select_ok 1) (assert_eq nested_ok 1))

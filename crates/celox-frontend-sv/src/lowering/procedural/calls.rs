@@ -12,7 +12,9 @@ impl ProcModule<'_> {
         match callee {
             sv::ir::Callee::System(sv::ir::SystemFunction::DelayTicks { .. }) => true,
             sv::ir::Callee::System(function) => function.reads_simulation_state(),
-            sv::ir::Callee::Lookup { .. } | sv::ir::Callee::Stream(_) => false,
+            sv::ir::Callee::ChandleConditional { .. }
+            | sv::ir::Callee::Lookup { .. }
+            | sv::ir::Callee::Stream(_) => false,
             sv::ir::Callee::String(_)
             | sv::ir::Callee::Object(_)
             | sv::ir::Callee::Checked { .. } => true,

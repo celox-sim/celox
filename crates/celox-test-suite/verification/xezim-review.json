@@ -703,6 +703,10 @@
       "title": "A tagged union expression whose payload is an unparenthesized identifier or literal (`tagged Full data`, `tagged Full 8'd4`) is a parse error",
       "standard": "IEEE 1800-2023 11.9 Syntax 11-6, A.8.4"
     },
+    "sv_chandle_array_dimensions": {
+      "title": "Dimension queries do not preserve the fixed unpacked dimensions of chandle arrays",
+      "standard": "IEEE 1800-2023 6.14, 7.4, 20.7"
+    },
     "sv_new-X10": {
       "title": "A tagged union expression as an arm of the conditional operator loses its payload",
       "standard": "IEEE 1800-2023 11.9, 11.4.11"
@@ -4654,6 +4658,14 @@
       "classification": "xezim_bug",
       "bug": "sv_packed_enum_element_select",
       "note": "For E [1:0][2:1] bank[2], assigning {C,A} to bank[1][0] puts C (two bits, value 3) at bank[1][0][2]. Its name is C. In a standalone run xezim 0.11.3 stores 00001101 in bank[1], reads bank[1][0] as one bit, and reads bank[1][0][2] as x, whose name is empty. The one-dimensional packed array returns the expected B and C."
+    },
+    {
+      "suite": "sv",
+      "name": "types::fixed_chandle_arrays",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_chandle_array_dimensions",
+      "note": "The dimensions check on the fixed chandle row and multidimensional typedef returns zero."
     },
     {
       "suite": "sv",
