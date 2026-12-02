@@ -267,3 +267,36 @@ module Top(output bit ok, output int picks);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1) (assert_eq picks 1))
+
+; Identical bytes within each native word make the binary records endian independent.
+(case sscanf_unformatted_two_state_words
+  (source "two_value.sv" #"
+module Top(output bit ok);
+    logic [35:0] wide;
+    bit [4:0] narrow;
+    int n, ch;
+    initial begin
+        n=$sscanf("    BBBB%%%%!","%u%u%c",wide,narrow,ch);
+        ok=n==3 && wide==36'h2_20202020 && narrow==5 && ch==33;
+        narrow=17;
+        n=$sscanf("ab","%u",narrow);
+        ok &= n==-1 && narrow==17;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
+(case sscanf_unformatted_four_state_vectors
+  (four_state)
+  (source "four_value.sv" #"
+module Top(output bit ok);
+    logic [35:0] wide;
+    bit [7:0] known;
+    int n;
+    initial begin
+        n=$sscanf("UUUU3333UUUU3333UUUU3333","%z%z",wide,known);
+        ok=n==2 && wide==={9{4'b01zx}} && known==8'h44;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
