@@ -2470,6 +2470,40 @@ endmodule
   (run_to_finish)
   (expect_output "[                1500]\n[    1.500 ns] [2.000 ns]\n    7.000 ns\nf[    1.500 ns]\n[2ns]\n[1500]\n[3ns\n] [-3ns\n] [07ns\n]\n[                1500]\n7000|[7.0 ns]\n[1.5]\n[1.50]\n[1.500] [1.235]\n"))
 
+(case time_format_captures_a_runtime_suffix
+  (source "time_format_runtime_suffix.sv" #"
+module Top(output bit ok);
+    string unit_name;
+    bit [279:0] packed_name;
+    string a, b, c, d;
+    string names[2];
+    function automatic string unit_suffix();
+        return {unit_name, "s"};
+    endfunction
+    initial begin
+        unit_name = "n";
+        $timeformat(-9, 0, unit_suffix(), 0);
+        unit_name = "p";
+        a = $sformatf("%0t", 7);
+        names[1] = unit_name;
+        $timeformat(-9, 0, names[1], 0);
+        names[1] = "changed";
+        unit_name = "";
+        b = $sformatf("%0t", 7);
+        packed_name = "0123456789abcdefghijklmnopqrstuv";
+        $timeformat(-9, 0, packed_name, 0);
+        packed_name = 0;
+        c = $sformatf("%0t", 7);
+        $timeformat(-9, 0, unit_name, 0);
+        d = $sformatf("%0t", 7);
+        ok = a == "7ns" && b == "7p" && c == "70123456789abcdefghijklmnopqrstuv" && d == "7";
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 0)
+  (assert_eq ok 1))
+
 ; `$timeformat` in an `always_ff` procedure, a host request like file output.
 (case time_format_in_an_always_ff_procedure
   (source "time_format_ff.sv" #"
