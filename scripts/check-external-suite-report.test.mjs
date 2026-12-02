@@ -682,6 +682,8 @@ test("every retained baseline accepts only its existing failures", () => {
                 "references::ref_class_property_names_the_object_of_the_call",
                 "scan::sscanf_string_and_packed_fields",
                 "scan::sscanf_unpacked_byte_sequences",
+                "stochastic_queues::fifo_lifo_and_status",
+                "stochastic_queues::statistics_follow_simulation_time",
                 "string_format::byte_array_class_property_as_runtime_format",
                 "string_format::byte_arrays_as_runtime_format_strings",
                 "string_format::display_empty_arguments_and_later_formats",
