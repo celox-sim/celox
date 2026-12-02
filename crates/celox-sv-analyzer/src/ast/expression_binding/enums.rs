@@ -94,11 +94,6 @@ pub(in crate::ast) fn domain(
         return Ok(Some(domain));
     }
     let id = ungroup(id, native);
-    if selects_packed_enum_element(tree, session, id, native, dimensions)? {
-        return Err(unsupported(
-            "method of an element of a packed array of enums",
-        ));
-    }
     // `first`, `last`, `next` and `prev` return a member of the type of the
     // value they are called on, `process::state` included.
     let callee = match &native.expression(id).kind {
@@ -137,73 +132,6 @@ pub(super) fn cast_type(
     } else {
         None
     })
-}
-
-/// Whether native expression `id` selects an element of a packed array of
-/// enums, whose methods are not supported: such an element is selected by
-/// more indices than the array it is in has unpacked dimensions.
-fn selects_packed_enum_element(
-    tree: &AnalysisContext<'_>,
-    session: &mut Session,
-    id: ExprId,
-    native: &Declarations,
-    dimensions: &PackedDimensions,
-) -> Converted<bool> {
-    let mut root = ungroup(id, native);
-    let mut selects = 0;
-    while let ExprKind::Select {
-        expression,
-        dimension,
-    } = &native.expression(root).kind
-    {
-        if !matches!(dimension.kind, DimensionKind::Index(_))
-            || (selects == 0
-                && containers::native_type(*expression, native, tree, session, dimensions)?
-                    .is_some())
-        {
-            return Ok(false);
-        }
-        selects += 1;
-        root = ungroup(*expression, native);
-    }
-    if selects == 0 {
-        return Ok(false);
-    }
-    let (unpacked, packed_enum) = match &native.expression(root).kind {
-        ExprKind::Name(name)
-            if let Some(shape) =
-                dimensions.get(&instances::normalize_identifier(&name.spelling)) =>
-        {
-            (
-                shape.unpacked.len(),
-                shape.container().is_none() && shape.enumeration_in(&session.types).packed,
-            )
-        }
-        // A static property or a package variable.
-        ExprKind::Member { .. }
-            if let Some(shape) =
-                objects::static_property(tree, session, root, native, dimensions)?
-                    .or_else(|| call_name(tree, root, native))
-                    .and_then(|name| dimensions.get(&name)) =>
-        {
-            (
-                shape.unpacked.len(),
-                shape.container().is_none() && shape.enumeration_in(&session.types).packed,
-            )
-        }
-        ExprKind::Name(_) | ExprKind::Member { .. } => {
-            match objects::property(tree, session, root, native, dimensions)? {
-                Some((property, _)) => (
-                    property.r#type.unpacked_ranges.len(),
-                    property.r#type.container().is_none()
-                        && property.r#type.enumeration_in(&session.types).packed,
-                ),
-                None => return Ok(false),
-            }
-        }
-        _ => return Ok(false),
-    };
-    Ok(packed_enum && selects > unpacked)
 }
 
 /// The value of `method` of `domain` called on `receiver` with `count`.
