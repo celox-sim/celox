@@ -2211,7 +2211,10 @@ fn working_region_addrs<'u>(
                             .filter(|addr| addr.region == WORKING_REGION)
                             .map(|addr| addr.absolute_addr()),
                     ),
-                    SIRInstruction::Store(addr, _, _, _, _, _) if addr.region == WORKING_REGION => {
+                    SIRInstruction::Load(_, addr, _, _)
+                    | SIRInstruction::Store(addr, _, _, _, _, _)
+                        if addr.region == WORKING_REGION =>
+                    {
                         addrs.insert(addr.absolute_addr());
                     }
                     SIRInstruction::Commit(src, dst, _, _, _) => {
@@ -2235,12 +2238,19 @@ mod working_region_tests {
     use super::*;
 
     #[test]
-    fn allocates_the_working_objects_of_called_functions() {
+    fn allocates_working_objects_read_directly_or_written_by_called_functions() {
         let object = AbsoluteAddr {
             instance_id: InstanceId(0),
             var_id: celox_design::StateObjectId(4),
         };
         let working = RegionedAbsoluteAddr::from_absolute_addr(WORKING_REGION, object);
+        let read_only = RegionedAbsoluteAddr::from_absolute_addr(
+            WORKING_REGION,
+            AbsoluteAddr {
+                var_id: celox_design::StateObjectId(6),
+                ..object
+            },
+        );
         let stable = RegionedAbsoluteAddr::from_absolute_addr(
             STABLE_REGION,
             AbsoluteAddr {
@@ -2255,18 +2265,21 @@ mod working_region_tests {
                 crate::ir::BasicBlock {
                     id: BlockId(0),
                     params: Vec::new(),
-                    instructions: vec![SIRInstruction::Call {
-                        function: celox_sir::FunctionId(0),
-                        frame: RegisterId(0),
-                        args: Vec::new(),
-                        outputs: Vec::new(),
-                        dst: None,
-                        effects: std::sync::Arc::new(celox_sir::CallEffects {
-                            reads: vec![stable],
-                            writes: vec![working],
-                            ..Default::default()
-                        }),
-                    }],
+                    instructions: vec![
+                        SIRInstruction::Load(RegisterId(0), read_only, SIROffset::Static(0), 32),
+                        SIRInstruction::Call {
+                            function: celox_sir::FunctionId(0),
+                            frame: RegisterId(0),
+                            args: Vec::new(),
+                            outputs: Vec::new(),
+                            dst: None,
+                            effects: std::sync::Arc::new(celox_sir::CallEffects {
+                                reads: vec![stable],
+                                writes: vec![working],
+                                ..Default::default()
+                            }),
+                        },
+                    ],
                     terminator: SIRTerminator::Return,
                 },
             )]
@@ -2276,7 +2289,7 @@ mod working_region_tests {
         };
         assert_eq!(
             working_region_addrs(std::iter::once(&unit)),
-            [object].into_iter().collect()
+            [object, read_only.absolute_addr()].into_iter().collect()
         );
     }
 }
