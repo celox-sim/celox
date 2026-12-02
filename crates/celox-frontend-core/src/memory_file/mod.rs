@@ -288,14 +288,23 @@ pub struct MemoryFileWord {
 /// represent is an error of the destination.
 fn scan_memory_words(
     content: &str,
-    radix: u32,
-    width: usize,
+    load: &MemoryFileLoad,
     address_bits: u32,
     signed: bool,
     start: Option<i128>,
     finish: Option<i128>,
 ) -> (Vec<MemoryFileWord>, Option<String>, Option<MemoryFileError>) {
     let address_bits = address_bits.min(64);
+    let invalid_key = |pattern: u128| {
+        load.index_members
+            .as_ref()
+            .filter(|members| !members.contains(&pattern))
+            .map(|_| {
+                MemoryFileError::destination(format!(
+                    "address {pattern} is not a member of the enum index type"
+                ))
+            })
+    };
     let (index_low, index_high): (i128, i128) = match (signed, address_bits) {
         (_, 0) => (0, 0),
         (true, bits) => (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1),
@@ -350,10 +359,14 @@ fn scan_memory_words(
                 )));
                 break;
             }
+            if let Some(key_error) = invalid_key(pattern) {
+                error = Some(key_error);
+                break;
+            }
             address = Some(index);
             continue;
         }
-        let (value, mask) = match parse_memory_word(&token, radix, width) {
+        let (value, mask) = match parse_memory_word(&token, load.radix, load.element_width) {
             Ok(word) => word,
             Err(word_error) => {
                 error = Some(word_error);
@@ -376,6 +389,16 @@ fn scan_memory_words(
         if let Some(index) = address.filter(|index| (low..=high).contains(index)) {
             // The index's bit pattern, of its width.
             let pattern = (index as u64) & (u64::MAX >> (64 - address_bits.max(1)));
+            if let Some(key_error) = invalid_key(u128::from(pattern)) {
+                error = Some(key_error);
+                break;
+            }
+            if !valid_enum_word(load, &value, &mask) {
+                error = Some(MemoryFileError::destination(format!(
+                    "value {value} is not a member of the enum element type"
+                )));
+                break;
+            }
             words.push(MemoryFileWord {
                 address: pattern,
                 value,
@@ -654,44 +677,8 @@ fn parse_memory_content(
             start,
             finish,
         } => {
-            let (mut words, warning, mut error) = scan_memory_words(
-                content,
-                load.radix,
-                width,
-                address_bits,
-                signed,
-                start,
-                finish,
-            );
-            // An address that is not a member of the enumerated index type
-            // names no element, and a word that is not a member of the
-            // enumerated element type is no value of one (6.19): the load
-            // ends before it.
-            let foreign = words.iter().position(|word| {
-                load.index_members
-                    .as_ref()
-                    .is_some_and(|members| !members.contains(&u128::from(word.address)))
-                    || !valid_enum_word(load, &word.value, &word.mask)
-            });
-            if let Some(position) = foreign {
-                let word = &words[position];
-                let index_foreign = load
-                    .index_members
-                    .as_ref()
-                    .is_some_and(|members| !members.contains(&u128::from(word.address)));
-                error = Some(MemoryFileError::destination(if index_foreign {
-                    format!(
-                        "address {} is not a member of the enum index type",
-                        word.address
-                    )
-                } else {
-                    format!(
-                        "value {} is not a member of the enum element type",
-                        word.value
-                    )
-                }));
-                words.truncate(position);
-            }
+            let (words, warning, error) =
+                scan_memory_words(content, load, address_bits, signed, start, finish);
             return MemoryLoad {
                 warning: warning.map(|detail| format!("{task} reading {source}: {detail}")),
                 error: error.map(|error| format!("{task} reading {source}: {}", error.message)),
@@ -883,12 +870,31 @@ mod tests {
     #[test]
     fn associative_loads_read_addresses_as_index_patterns() {
         let addresses = |content: &str, signed, start, finish| {
-            let (words, warning, error) =
-                scan_memory_words(content, 16, 8, 16, signed, start, finish);
+            let load = MemoryFileLoad {
+                radix: 16,
+                file: String::new(),
+                base: None,
+                base_key: None,
+                element_width: 8,
+                addressing: MemoryFileAddressing::Associative {
+                    address_bits: 16,
+                    signed,
+                    start,
+                    finish,
+                },
+                location: None,
+                index_members: None,
+                word_members: None,
+            };
+            let outcome = load_memory_text(&load, "$sreadmemh", content);
             (
-                words.iter().map(|word| word.address).collect::<Vec<_>>(),
-                warning.is_some(),
-                error.map(|error| error.message),
+                outcome
+                    .keyed
+                    .iter()
+                    .map(|word| word.address)
+                    .collect::<Vec<_>>(),
+                outcome.warning.is_some(),
+                outcome.error,
             )
         };
         assert_eq!(
