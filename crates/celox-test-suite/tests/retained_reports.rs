@@ -316,6 +316,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Type names are not valid expressions here.",
                         ),
+                        ("icarus", "containers::string_container_dimension_counts") => (
+                            "compile_error",
+                            "compile",
+                            "Type names are not valid expressions here.",
+                        ),
                         ("verilator", "containers::integral_associative_bounds") => (
                             "mismatch",
                             "execute",
