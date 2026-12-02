@@ -7,6 +7,7 @@ mod assignments;
 mod body;
 mod classes;
 mod clocking;
+mod configurations;
 mod constraints;
 mod coverage;
 #[cfg(test)]
@@ -107,6 +108,8 @@ pub struct Declarations {
     pub randsequences: Vec<Randsequence>,
     /// The user-defined primitives the source declares.
     pub primitives: Vec<Primitive>,
+    /// Configurations declared at compilation-unit scope (33.4.1).
+    pub configurations: Vec<Configuration>,
 }
 
 impl Declarations {
@@ -176,6 +179,7 @@ impl Declarations {
             default_nettype: Some("wire".to_string()),
             primitive_names: Vec::new(),
             primitives: Vec::new(),
+            configurations: Vec::new(),
         };
         parser.primitive_names = parser.primitive_names();
         let units = parser.units()?;
@@ -242,6 +246,7 @@ impl Declarations {
             classes,
             randsequences,
             primitives,
+            configurations: parser.configurations,
             sources,
             tokens,
             units,
@@ -505,6 +510,7 @@ struct Parser<'a> {
     /// The names of the user-defined primitives the source declares.
     primitive_names: Vec<String>,
     primitives: Vec<Primitive>,
+    configurations: Vec<Configuration>,
 }
 
 impl Parser<'_> {
