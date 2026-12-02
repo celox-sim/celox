@@ -754,7 +754,16 @@ pub(super) fn finish_system_call(
             | SystemFunction::ScopeRandomize
     ) {
         let mut places = Vec::new();
-        for (position, arg) in operands.iter().enumerate() {
+        for (position, arg) in operands.iter_mut().enumerate() {
+            if position == 0
+                && function == SystemFunction::Sscanf
+                && let Some(id) = args.first().copied().flatten()
+                && let Some(stream) =
+                    streams::byte_array_stream(id, arg, tree, session, native, dimensions)?
+            {
+                *arg = streams::scan_bytes(stream);
+                continue;
+            }
             let real_output = matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf)
                 && position >= 2
                 && real_value(arg, dimensions);
@@ -824,7 +833,6 @@ pub(super) fn finish_system_call(
                 });
             }
         }
-        let mut operands = operands;
         for (position, output) in places {
             operands[position] = output;
         }

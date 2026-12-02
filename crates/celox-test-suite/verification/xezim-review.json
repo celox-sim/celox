@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_sscanf_unpacked_byte_source": {
+      "title": "$sscanf reads incorrect fields from an unpacked byte array",
+      "standard": "IEEE 1800-2023 21.3.4.3"
+    },
     "sv_format_from_unpacked_byte_array": {
       "title": "Unpacked byte arrays used as format strings produce incorrect text",
       "standard": "IEEE 1800-2023 21.3.3"
@@ -1249,6 +1253,14 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_unpacked_byte_sequences",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_sscanf_unpacked_byte_source",
+      "note": "The fixed byte array and selected row containing NUL bytes fail the fixed_ok check in xezim 0.11.3. IEEE 1800-2023 21.3.4.3 allows unpacked byte input and treats NUL as whitespace except for a character conversion."
+    },
     {
       "suite": "sv",
       "name": "string_format::byte_arrays_as_runtime_format_strings",
