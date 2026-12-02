@@ -384,7 +384,12 @@ fn writes(stmts: &[Stmt], name: &str) -> bool {
 /// assignment, also through a concatenation, or through an output, inout
 /// or `ref` actual of a call; with `delayed`, by a nonblocking assignment
 /// with an intra-assignment delay only.
-fn assigns(stmts: &[Stmt], name: &str, subroutines: &[Subroutine], delayed: bool) -> bool {
+pub(super) fn assigns(
+    stmts: &[Stmt],
+    name: &str,
+    subroutines: &[Subroutine],
+    delayed: bool,
+) -> bool {
     let mut pending = vec![stmts];
     let mut visited: HashSet<&str> = HashSet::default();
     let mut found = false;

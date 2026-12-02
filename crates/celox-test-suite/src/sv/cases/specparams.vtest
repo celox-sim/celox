@@ -122,6 +122,158 @@ endmodule
   (source "later.sv" "module Top; specify specparam A=D+1; endspecify specparam D=3; endmodule")
   (top Top) (expect reject))
 
+(case scalar_module_paths
+  (source "paths.sv" #"
+module Cell(input wire \a.b , b, output wire \y[pin] , z, copy);
+  specparam BASE=2;
+  assign \y[pin] =\a.b ;
+  assign z=~b;
+  assign copy=\y[pin] ;
+  specify
+    (\a.b => \y[pin] ) = SLOW;
+    specparam SLOW=BASE+3;
+    (b *> z) = (1:2:4);
+  endspecify
+endmodule
+module Top(input bit a, b, output wire y, z, copy);
+  Cell dut(a, b, y, z, copy);
+endmodule
+"#)
+  (top Top) (run_until 5) (assert_eq y 0) (assert_eq copy 0) (assert_eq z 1)
+  (set a 1) (set b 1) (run_until 6) (assert_eq y 0) (assert_eq copy 0) (assert_eq z 1)
+  (run_until 7) (assert_eq z 0) (assert_eq y 0)
+  (run_until 10) (assert_eq y 1) (assert_eq copy 1))
+
+(case module_path_inertial
+  (source "pulse.sv" #"
+module Top(input wire a, b, output wire y);
+  assign y=a | b;
+  specify
+    (a => y) = 5;
+    (b *> y) = (5);
+  endspecify
+endmodule
+"#)
+  (top Top) (run_until 0) (set a 0) (set b 0) (run_until 5) (assert_eq y 0)
+  (set a 1) (run_until 7) (set a 0)
+  (run_until 12) (assert_eq y 0)
+  (set a 1) (run_until 14) (set b 1) (set a 0)
+  (run_until 16) (assert_eq y 0) (run_until 17) (assert_eq y 1)
+  (set b 0) (run_until 22) (assert_eq y 0))
+
+(case module_path_rounding
+  (source "fractional.sv" #"
+module Top(input wire a, output wire y, z);
+  assign y=a;
+  assign z=a;
+  specify
+    specparam DELAY=2.5;
+    (a => y) = DELAY;
+    (a => z) = -2;
+  endspecify
+endmodule
+"#)
+  (top Top) (run_until 0) (set a 0) (run_until 3) (assert_eq y 0)
+  (set a 1) (run_until 3) (assert_eq z 1) (assert_eq y 0)
+  (run_until 5) (assert_eq y 0) (run_until 6) (assert_eq y 1))
+
+(case reject_internal_module_path_source
+  (source "terminal.sv" "module Top(input a, output y); wire tmp=a; assign y=tmp; specify (tmp=>y)=2; endspecify endmodule")
+  (top Top) (expect reject))
+
+(case module_path_four_state
+  (source "four_state.sv" #"
+module Cell(input wire a, output wire y);
+  assign y=a;
+  specify (a=>y)=2; endspecify
+endmodule
+module Top(output bit ok);
+  logic a;
+  wire y;
+  Cell c(.*);
+  initial begin
+    a=1'bz;
+    #1 ok=(y===1'bx);
+    #2 ok &= (y===1'bz);
+    a=1'b1;
+    #3 ok &= (y===1'b1);
+    a=1'bx;
+    #3 ok &= (y===1'bx);
+  end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 9) (assert_eq ok 1))
+
+(case module_path_transition_tables
+  (source "transitions.sv" #"
+module Cell(input wire a, output wire y2, y3, y6, y12);
+  assign y2=a, y3=a, y6=a, y12=a;
+  specify
+    specparam R=1:2:3;
+    (a=>y2)=(R,7);
+    (a=>y3)=(R,7,5);
+    (a*>y6)=(2,3,4,5,6,7);
+    (a=>y12)=(2,3,4,5,6,7,8,9,10,11,12,13);
+  endspecify
+endmodule
+module Top(output bit ok);
+  logic a;
+  wire y2, y3, y6, y12;
+  Cell c(.*);
+  task automatic transition(input logic old_v, new_v, input int d2,d3,d6,d12);
+    a=new_v;
+    for (int n=1; n<=15; n++) begin
+      #1;
+      if (n!=d2)  ok &= (y2 ===(n<d2 ?old_v:new_v));
+      if (n!=d3)  ok &= (y3 ===(n<d3 ?old_v:new_v));
+      if (n!=d6)  ok &= (y6 ===(n<d6 ?old_v:new_v));
+      if (n!=d12) ok &= (y12===(n<d12?old_v:new_v));
+    end
+  endtask
+  initial begin
+    a=0; #15; ok=(y2===0 && y3===0 && y6===0 && y12===0);
+    transition(0,1,2,2,2,2);
+    transition(1,1'bz,7,5,6,6);
+    transition(1'bz,0,7,7,7,7);
+    transition(0,1'bx,2,2,2,8);
+    transition(1'bx,1'bz,7,5,6,12);
+    transition(1'bz,1,2,2,5,5);
+    transition(1,1'bx,7,5,3,10);
+    transition(1'bx,0,7,7,7,11);
+    transition(0,1'bz,2,5,4,4);
+    transition(1'bz,1'bx,2,2,5,13);
+    transition(1'bx,1,2,2,5,9);
+    transition(1,0,7,7,3,3);
+  end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 195) (assert_eq ok 1))
+
+(case module_path_cancelled_leading_edge
+  (source "replaced.sv" #"
+module Cell(input wire a, output wire y);
+  assign y=a;
+  specify (a=>y)=(10,10,6,1,3,5); endspecify
+endmodule
+module Top(output bit ok);
+  logic a;
+  wire y; Cell c(.*);
+  initial begin
+    a=0;
+    #20 ok=(y===0); a=1;
+    #2 a=1'bz;
+    #2 ok &= (y===0);
+    #2 ok &= (y===1'bz);
+    #5 ok &= (y===1'bz);
+  end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 31) (assert_eq ok 1))
+
+(case reject_module_path_delay_count
+  (source "count.sv" "module Top(input a, output y); assign y=a; specify (a=>y)=(1,2,3,4); endspecify endmodule")
+  (top Top) (expect reject))
+
 (case local_enumerators_shadow_later_specparam
   (source "shadowed_enum.sv" #"
 module Top(output bit named_ok, inline_ok);
