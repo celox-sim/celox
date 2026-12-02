@@ -86,34 +86,27 @@ fn let_calls_expand_and_bind_their_actuals() {
     }
 }
 
-/// The body's names resolve where the `let` is declared: a call in a scope
-/// that declares one of them again, a block or the blocks of a generate
-/// loop whose index has that name, is rejected, while a declaration of
-/// another scope, such as another block or a nested module, hides none. A
-/// name that a scope around the call declares again is no call of the
-/// `let`; a nested module's own function of that name is its own.
+/// A call captures signals and parameters of its declaring module when the caller shadows
+/// them. A hidden local or genvar with no qualified binding is diagnosed.
+/// A sibling scope or nested module does not hide names in the caller.
 #[test]
 fn let_bodies_resolve_their_names_where_they_are_declared() {
     for source in [
+        "module M; logic a; let f = a; initial begin int a; $display(f); end endmodule",
+        "module M; logic a; let f(x) = x + a; function int g(int a); return f(1); endfunction endmodule",
         "module M; logic a; let f = a; initial begin int a; end initial $display(f); endmodule",
         "module M; logic a; let f = a; module N; logic a; endmodule initial $display(f); endmodule",
+        "module M; localparam int i = 5; let f = i; for (genvar i = 0; i < 2; i++) begin : g \
+         initial $display(f); end endmodule",
         "module M; localparam int i = 5; let f = i; for (genvar i = 0; i < 2; i++) begin : g end \
          initial $display(f); endmodule",
     ] {
         assert_eq!(calls_of_f(&expanded(source)), 0, "{source}");
     }
-    for source in [
-        "module M; logic a; let f = a; initial begin int a; $display(f); end endmodule",
-        "module M; localparam int i = 5; let f = i; for (genvar i = 0; i < 2; i++) begin : g \
-         initial $display(f); end endmodule",
-        "module M; logic a; let f(x) = x + a; function int g(int a); return f(1); endfunction endmodule",
-        "module M; initial begin int a; let f = a; begin int a; $display(f); end end endmodule",
-    ] {
-        let error = expand(source)
-            .err()
-            .unwrap_or_else(|| panic!("accepted {source}"));
-        assert!(error.contains("declares again"), "{source}: {error}");
-    }
+    let source =
+        "module M; initial begin int a; let f = a; begin int a; $display(f); end end endmodule";
+    let error = expand(source).expect_err("the call shadows the captured procedural variable");
+    assert!(error.contains("declares again"), "{source}: {error}");
     let tree = expanded(
         "module M; let f(x) = x + 1; initial begin int f; f = 2; end \
          module N; function int f(int x); return x; endfunction initial $display(f(1)); endmodule \
@@ -249,4 +242,43 @@ fn deep_let_bodies_expand_iteratively() {
         .join()
         .unwrap();
     assert!(expanded);
+}
+
+#[test]
+fn nested_let_formals_preserve_the_inner_declarations_bindings() {
+    let ir = crate::analyze_source(
+        "module M; localparam int P = 7; let f = P; let h(P) = f + P; \
+         localparam int X = h(3); endmodule",
+        Path::new("nested_let.sv"),
+    )
+    .unwrap();
+    let x = ir.modules()[0]
+        .parameters()
+        .iter()
+        .find(|p| p.name() == "X")
+        .unwrap();
+    assert_eq!(x.resolved_value(), Some(10));
+}
+
+#[test]
+fn captured_parameters_are_available_in_dependent_initializers() {
+    let ir = crate::analyze_source(
+        "module M #(parameter int P = 3); let f = P; \
+         function automatic int width(input int P); return f; endfunction \
+         let count(P) = f; localparam X = {width(0){1'b1}}, Y = {count(0){1'b1}}; endmodule",
+        Path::new("let_replication_count.sv"),
+    )
+    .unwrap();
+    let x = ir.modules()[0]
+        .parameters()
+        .iter()
+        .find(|p| p.name() == "X")
+        .unwrap();
+    assert_eq!(x.resolved_value(), Some(7));
+    let y = ir.modules()[0]
+        .parameters()
+        .iter()
+        .find(|p| p.name() == "Y")
+        .unwrap();
+    assert_eq!(y.resolved_value(), Some(7));
 }
