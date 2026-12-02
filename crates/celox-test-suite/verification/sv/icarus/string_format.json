@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:18: error: Array rows['sd1] needs 2 indices, but got only 1.\n1 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "string_format::format_to_fixed_byte_arrays",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
       "expectation": "Simulation",
       "name": "string_format::formatted_strings_into_integral_outputs",

@@ -204,6 +204,14 @@ impl BodyBuilder<'_, '_, '_> {
             native,
             &self.dims,
         )?;
+        if property
+            .as_ref()
+            .is_some_and(|(prop, _)| prop.storage.is_some())
+        {
+            return Err(unsupported(
+                "formatted output to a fixed array class property",
+            ));
+        }
         let string = match &property {
             Some((property, _)) => {
                 property.field.handle == Some(system_functions::HandleProperty::String)
@@ -247,9 +255,8 @@ impl BodyBuilder<'_, '_, '_> {
         Ok(stmts)
     }
 
-    /// The statements that put the bits of string `value` into a hidden
-    /// local of the integral type of `output`, and that local: each
-    /// character in turn shifts in from the right, so the last ones remain.
+    /// Materialize the characters of one formatted value for assignment to a
+    /// packed integral variable or to a fixed-size unpacked byte array (5.9).
     pub(super) fn string_bits(
         &mut self,
         output: celox_sv_syntax::ExprId,
@@ -265,28 +272,70 @@ impl BodyBuilder<'_, '_, '_> {
         if expression_binding::real_value(&current, &self.dims) {
             return Err(unsupported("`$sformat` output that is not a string"));
         }
-        let ty = dimensions::bound_bits_type(&self.tree, &current, &self.dims)
-            .ok_or_else(|| unsupported("`$sformat` output that is not a string"))?;
+        let native = self.syntax().declarations();
+        let output_type =
+            expression_types::type_of(&self.tree, self.session, output, native, &self.dims).ok();
+        let byte_count = match output_type.map(|ty| self.session.types.data(ty)) {
+            Some(semantic_types::TyData::Array {
+                kind: semantic_types::ArrayKind::Fixed(range),
+                element,
+            }) if matches!(self.session.types.data(*element), semantic_types::TyData::Packed(packed) if packed.keyword == Some("byte")) => {
+                Some(
+                    usize::try_from(range.size())
+                        .map_err(|_| unsupported("formatted byte array length"))?,
+                )
+            }
+            Some(semantic_types::TyData::Array { .. }) => {
+                return Err(unsupported("formatted output to this unpacked array type"));
+            }
+            _ => None,
+        };
+        let width = match byte_count {
+            Some(count) => count
+                .checked_mul(8)
+                .ok_or_else(|| unsupported("formatted byte array width"))?,
+            None => {
+                dimensions::bound_bits_type(&self.tree, &current, &self.dims)
+                    .ok_or_else(|| unsupported("formatted output to a nonintegral variable"))?
+                    .width
+            }
+        };
         let mut bits = Type::new(TypeKind::Logic);
-        if ty.width > 1 {
+        if width > 1 {
             bits.packed_ranges = vec![PackedRange::new(
-                ConstExpr::Literal((ty.width - 1).to_string()),
+                ConstExpr::Literal((width - 1).to_string()),
                 ConstExpr::Literal("0".into()),
             )];
         }
-        let (text_source, text) =
+        let (_, text) =
             self.hidden(type_binding::builtin_type("string", None).expect("a builtin type"));
         let (bits_source, bits) = self.hidden(bits);
         let (_, index) =
             self.hidden(type_binding::builtin_type("int", None).expect("a builtin type"));
-        let _ = text_source;
         let mut value = value;
         self.rename_expr(&mut value);
         let string = |op, args: Vec<Expr>| expression_binding::string_call(op, args);
+        // The leftmost unpacked element occupies the low byte of the
+        // flattened array. Read the required prefix backwards, including
+        // zero bytes from getc past the end of the formatted string.
+        let (length, character_index) = match byte_count {
+            Some(count) => (
+                Expr::Literal(count.to_string()),
+                Expr::Binary {
+                    left: Box::new(Expr::Literal((count - 1).to_string())),
+                    op: BinaryOp::Sub,
+                    right: Box::new(Expr::Ident(index.clone())),
+                },
+            ),
+            None => (
+                string(StringOp::Len, vec![Expr::Ident(text.clone())]),
+                Expr::Ident(index.clone()),
+            ),
+        };
         let character = Expr::Binary {
             left: Box::new(string(
                 StringOp::Getc,
-                vec![Expr::Ident(text.clone()), Expr::Ident(index.clone())],
+                vec![Expr::Ident(text.clone()), character_index],
             )),
             op: BinaryOp::BitAnd,
             right: Box::new(Expr::Literal("8'hff".into())),
@@ -312,7 +361,7 @@ impl BodyBuilder<'_, '_, '_> {
                 condition: Some(Expr::Binary {
                     left: Box::new(Expr::Ident(index.clone())),
                     op: BinaryOp::Lt,
-                    right: Box::new(string(StringOp::Len, vec![Expr::Ident(text.clone())])),
+                    right: Box::new(length),
                 }),
                 step: vec![Stmt::Assign {
                     lhs: LValue::Ident(index.clone()),
