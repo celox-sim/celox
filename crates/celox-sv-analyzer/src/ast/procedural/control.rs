@@ -103,6 +103,10 @@ enum Job {
         sensitivity: usize,
         parent_body: system_functions::Body,
     },
+    WaitOrderPass {
+        id: StatementId,
+        start: usize,
+    },
     IfNext(IfState),
     IfBranch {
         state: IfState,
@@ -750,6 +754,37 @@ impl BodyBuilder<'_, '_, '_> {
                             items: Vec::new(),
                             default: None,
                         }));
+                    }
+                    StatementKind::WaitOrder {
+                        events: names,
+                        success,
+                        ..
+                    } => {
+                        self.allow_timing("wait order statement")?;
+                        let mut handles = Vec::with_capacity(names.len());
+                        for &name in names {
+                            if !events::is_handle(
+                                &self.tree,
+                                self.session,
+                                name,
+                                native,
+                                &self.dims,
+                            ) {
+                                return Err(unsupported("wait_order operand must name an event"));
+                            }
+                            handles.push(self.native_value(name)?);
+                        }
+                        output.push(Stmt::Eval(events::call(
+                            celox_design::ProcessOp::WaitOrder,
+                            handles,
+                        )));
+                        jobs.push(Job::WaitOrderPass {
+                            id,
+                            start: output.len(),
+                        });
+                        if let Some(success) = success {
+                            jobs.push(Job::Enter(*success));
+                        }
                     }
                     StatementKind::Wait { condition, body } => {
                         self.allow_timing("wait statement")?;
@@ -1510,6 +1545,27 @@ impl BodyBuilder<'_, '_, '_> {
                         output.push(assertion_control::checked(attempt));
                     } else {
                         output.extend(attempt);
+                    }
+                }
+                Job::WaitOrderPass { id, start } => {
+                    let statement = native.statement(id);
+                    let StatementKind::WaitOrder { failure, .. } = &statement.kind else {
+                        return Err(disagreement());
+                    };
+                    let passed =
+                        events::call(celox_design::ProcessOp::WaitOrderSucceeded, Vec::new());
+                    let body = output.split_off(start);
+                    jobs.push(Job::IfFinish {
+                        branches: vec![(passed, body)],
+                        start,
+                    });
+                    if let Some(failure) = failure {
+                        jobs.push(Job::Enter(*failure));
+                    } else {
+                        output.extend(assertion_failure(
+                            "wait_order",
+                            super::source_span(statement.tokens, &self.tree),
+                        ));
                     }
                 }
                 Job::IfNext(state) => {

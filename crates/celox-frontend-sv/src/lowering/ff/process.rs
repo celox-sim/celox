@@ -35,6 +35,8 @@ impl Ff<'_, '_> {
                     | ProcessOp::SemaphoreGet
                     | ProcessOp::Await
                     | ProcessOp::Observe
+                    | ProcessOp::WaitOrder
+                    | ProcessOp::WaitOrderSucceeded
                     | ProcessOp::WaitEvent
                     | ProcessOp::WaitTriggered
             ))
@@ -139,7 +141,10 @@ impl Ff<'_, '_> {
         // trigger, which the host reports with a nonzero result, reaches a
         // flush point of its deferred assertions (IEEE 1800-2023 16.4.2), in
         // a kernel and in a unit alike.
-        if matches!(op, ProcessOp::WaitEvent | ProcessOp::WaitTriggered) {
+        if matches!(
+            op,
+            ProcessOp::WaitEvent | ProcessOp::WaitTriggered | ProcessOp::WaitOrder
+        ) {
             self.flush_if_suspended(id);
         }
         // `triggered` is a one-bit value in its expression (IEEE 1800-2023

@@ -345,6 +345,40 @@ endmodule
 }
 
 /// Forms of named events that Celox does not implement are rejected.
+/// An in-memory checkpoint preserves the next expected event, including
+/// while the waiter is suspended. A missing failure action reports $error.
+#[test]
+fn wait_order_checkpoint_and_failure_report() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output bit done);
+    event a, b, c;
+    process waiter;
+    initial begin waiter = process::self(); wait_order(a,b,c) done=1; end
+    initial begin #1 ->a; waiter.suspend(); #1 ->c; #1 waiter.resume(); #1 ->b; ->c; end
+    initial begin #4; wait_order(c,a,b); end
+    initial #5 ->b;
+endmodule"#;
+    let mut sim = simulation(source).build().unwrap();
+    sim.set_fail_on(None);
+    sim.run_until(2).unwrap();
+    let saved = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        sim.restore(&saved).unwrap();
+        sim.run_until(5).unwrap();
+        assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+        let errors = sim
+            .drain_runtime_events()
+            .into_iter()
+            .filter(|event| {
+                matches!(event,
+            celox::RuntimeEvent::Report(report) if report.severity == celox::Severity::Error
+                && report.message == b"wait_order failed")
+            })
+            .count();
+        assert_eq!(errors, 1);
+    }
+}
+
 #[test]
 fn unsupported_named_event_forms_are_rejected() {
     for (body, construct) in [
@@ -355,6 +389,10 @@ fn unsupported_named_event_forms_are_rejected() {
         (
             "event e; logic c; initial @(e or posedge c);",
             "event control mixing named events with other events",
+        ),
+        (
+            "bit e; initial wait_order(e);",
+            "wait_order operand must name an event",
         ),
         ("event e[2];", "array of named events"),
         ("event e[]; initial e = new[2];", "array of named events"),

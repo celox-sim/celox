@@ -43,6 +43,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:3:26: Unsupported: wait_order\n    3 |  initial wait_order(a,b,c) result[0]=1; else result[1]=1;\n      |                          ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:4:26: Unsupported: wait_order\n    4 |  initial wait_order(a,c,b) result[2]=1; else result[3]=1;\n      |                          ^\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "events::wait_order_actions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:6:15: Unsupported: wait_order\n    6 |   wait_order(a) single_done=1;\n      |               ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:8:24: Unsupported: wait_order\n    8 |    begin wait_order(a,b) pair_done=1; end\n      |                        ^\n%Error-UNSUPPORTED: <case>/source_0.sv:9:27: Unsupported: wait_order\n    9 |    begin wait_order(a,same) alias_done=1; end\n      |                           ^\n%Error: Exiting due to 3 error(s)\n",
+      "expectation": "Simulation",
+      "name": "events::wait_order_persistent_and_aliases",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

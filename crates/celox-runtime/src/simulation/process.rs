@@ -201,7 +201,7 @@ impl<B: SimBackend> SimulationState<B> {
         };
         let parked = match ProcessOp::from_code(site.operation & 0xff) {
             Some(ProcessOp::MailboxPut | ProcessOp::MailboxGet | ProcessOp::MailboxPeek) => 0u32,
-            Some(ProcessOp::WaitEvent | ProcessOp::WaitTriggered) => 1,
+            Some(ProcessOp::WaitEvent | ProcessOp::WaitTriggered | ProcessOp::WaitOrder) => 1,
             _ => return,
         };
         if let Some(result) = site.results.first() {

@@ -601,7 +601,8 @@ impl<B: SimBackend> Simulator<B> {
             || state.activations.iter().any(|activation| {
                 let control = &activation.control;
                 activation.live
-                    && (!control.events.is_empty()
+                    && (control.ordered_result.is_some()
+                        || !control.events.is_empty()
                         || (control.level_wait && !control.observed_events.is_empty()))
             })
         {

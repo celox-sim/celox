@@ -40,6 +40,10 @@ pub struct ProcessControl {
     /// wait read: a trigger of one checks the predicate again.
     #[serde(default)]
     pub observed_events: Vec<u32>,
+    /// While an ordered wait is pending, `events` holds its remaining sequence
+    /// in reverse order. Its verdict remains here until the action block runs.
+    #[serde(default)]
+    pub ordered_result: Option<bool>,
     /// The semaphore whose keys the process is blocked on.
     #[serde(default)]
     pub semaphore: Option<u32>,

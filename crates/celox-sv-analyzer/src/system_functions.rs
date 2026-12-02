@@ -276,6 +276,8 @@ impl SystemFunction {
                 celox_design::ProcessOp::Observe => "process observation",
                 celox_design::ProcessOp::Trigger => "->",
                 celox_design::ProcessOp::TriggerNonblocking => "->>",
+                celox_design::ProcessOp::WaitOrder => "wait_order",
+                celox_design::ProcessOp::WaitOrderSucceeded => "wait_order result",
                 celox_design::ProcessOp::WaitEvent => "event control",
                 celox_design::ProcessOp::Triggered => "event.triggered",
                 celox_design::ProcessOp::WaitTriggered => "wait(event.triggered)",
