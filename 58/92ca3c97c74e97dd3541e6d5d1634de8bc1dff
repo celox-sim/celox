@@ -1,0 +1,1 @@
+Capture the string case selector before a range-label function can change its value, with an executable regression for PR 5089.
