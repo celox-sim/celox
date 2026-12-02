@@ -1813,12 +1813,12 @@ fn rejects_coverage_calls_whose_result_is_not_known() {
 #[test]
 fn known_unsupported_system_tasks_are_reported_by_name() {
     let source = "module Top(output logic y);
-        int q_id, status;
-        initial $q_initialize(q_id, 1, 8, status);
+        reg [1:0] memory[2]; reg [1:0] a, b;
+        initial $async$and$array(memory, a, b);
         assign y = 1'b0;
     endmodule";
     let error = build_error(source);
-    assert!(error.contains("$q_initialize"), "{error}");
+    assert!(error.contains("$async$and$array"), "{error}");
 }
 
 /// A constant function ignores its system task calls (IEEE 1800-2023
@@ -1847,9 +1847,9 @@ fn constant_functions_ignore_coverage_database_tasks() {
 fn reports_where_a_known_system_function_is_not_supported() {
     let cases = [
         (
-            "system function `$q_full` in an expression",
+            "system function `$getpattern` in an expression",
             "module Top(output logic y);
-                localparam int P = $q_full(0);
+                localparam int P = $getpattern(0);
                 assign y = 1'b0;
             endmodule",
         ),
@@ -3948,4 +3948,120 @@ fn readmem_reports_an_address_beyond_64_bits() {
         matches!(&errors[..], [error] if error.contains("address is outside the destination range")),
         "{errors:?}"
     );
+}
+
+#[test]
+fn stochastic_queue_checkpoint_and_examining_time_unit() {
+    let source = r#"
+        module Producer;
+            timeunit 1ps / 1ps;
+            integer status;
+            initial begin
+                $q_initialize(73, 1, 1, status);
+                #250; $q_add(73, 32'habcd, 14, status);
+            end
+        endmodule
+        module Top(output bit ok);
+            timeunit 1ns / 1ps;
+            Producer producer();
+            integer status, job, info;
+            time age;
+            initial begin
+                #1.75; $q_exam(73, 5, age, status);
+                ok = status == 0 && age == 2;
+                $q_remove(73, job, info, status);
+                ok &= status == 0 && job == 32'habcd && info == 14;
+            end
+        endmodule"#;
+    let mut sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("queues.sv"))], "Top")
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(500).unwrap();
+    assert!(matches!(
+        sim.save_state(),
+        Err(celox::StateError::StochasticQueues)
+    ));
+    let checkpoint = sim.checkpoint().unwrap();
+    let bytes = checkpoint.to_bytes().unwrap();
+    // SAFETY: this simulation produced the bytes above.
+    let decoded = unsafe { sim.checkpoint_from_bytes(&bytes) }.unwrap();
+    for saved in [&checkpoint, &decoded] {
+        sim.restore(saved).unwrap();
+        sim.run_until(1750).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u8.into());
+    }
+}
+
+#[test]
+fn stochastic_queue_rejects_nonvariable_outputs() {
+    for statement in ["$q_add(1, 2, 3, 4);", "s = $q_full(1, 1 + 2);"] {
+        let source = format!("module Top; integer s; initial {statement} endmodule");
+        let error = build_error(&source);
+        assert!(error.contains("argument must be"), "{error}");
+    }
+}
+
+#[test]
+fn stochastic_queue_rejects_nonintegral_arguments() {
+    for statement in [
+        "$q_add(1, r, 3, s);",
+        "$q_remove(1, s, r, s);",
+        "s = $q_full(1, r);",
+    ] {
+        let source = format!("module Top; integer s; real r; initial {statement} endmodule");
+        let error = build_error(&source);
+        assert!(error.contains("must be integral"), "{error}");
+    }
+}
+
+#[test]
+fn stochastic_queue_writes_class_and_container_destinations() {
+    let source = r#"module Top(output bit ok);
+        class Result;
+            integer job, status;
+        endclass
+        Result r;
+        integer info[$];
+        int full;
+        initial begin
+            r = new; info.push_back(0);
+            $q_initialize(1, 1, 1, r.status);
+            $q_add(1, 5, 12, r.status);
+            full = $q_full(1, r.status);
+            ok = full == 1 && r.status == 0;
+            $q_remove(1, r.job, info[0], r.status);
+            ok &= r.status == 0 && r.job == 5 && info[0] == 12;
+        end endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("queue_outputs.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
+    sim.run_until(0).unwrap();
+    assert_eq!(sim.get(sim.signal("ok")), 1u8.into());
+}
+
+#[test]
+fn stochastic_queue_undefined_statistics_and_pending_waits() {
+    let source = r#"module Top(output bit ok);
+        timeunit 1ps / 1ps;
+        integer s, value, job, info;
+        initial begin
+            $q_initialize(1, 1, 2, s);
+            $q_exam(1, 2, value, s); ok = s == 10 && value === 32'bx;
+            $q_exam(1, 7, value, s); ok &= s == 8 && value === 32'bx;
+            value = $q_full(2, s); ok &= s == 2 && value === 32'bx;
+            $q_remove(1, job, info, s); ok &= s == 3 && job === 32'bx && info === 32'bx;
+            $q_add(1, 11, 0, s);
+            #4; $q_add(1, 12, 0, s);
+            #1; $q_remove(1, job, info, s);
+            $q_exam(1, 6, value, s); ok &= s == 0 && value == 3;
+        end
+    endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("queue_errors.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+    sim.run_until(5).unwrap();
+    assert_eq!(sim.get(sim.signal("ok")), 1u8.into());
 }
