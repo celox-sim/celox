@@ -324,6 +324,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "class::members_of_call_results",
                 "class::method_ranges_of_scope_declarations",
                 "class::methods_called_without_parentheses",
+                "class::multidimensional_fixed_properties",
                 "class::named_aggregate_type_arguments",
                 "class::nested_value_selects",
                 "class::output_arguments_write_class_properties",

@@ -224,3 +224,26 @@ fn pattern_format_reads_an_enum_at_a_signed_property_index() {
         .to_string();
     assert!(error.contains("effects"), "{error}");
 }
+
+#[test]
+fn multidimensional_property_defaults_and_out_of_range_reads_survive_row_writes() {
+    let source = r#"module Top;
+        class C;
+            logic [7:0] grid[2][2][2];
+            bit bits[2][2][2][2];
+        endclass
+        C h, other;
+        initial begin
+            h=new; other=new;
+            h.bits[0][0][0][0]=0;
+            $display("%0d %0d", h.bits==other.bits, h.bits[5]==other.bits[0]);
+            h.bits[0][0][0][0]=1; $display("%0d", h.bits==other.bits);
+            $display("%b %b",h.grid[0][0][0],h.grid[5][1][0]);
+            h.grid[1][0][1]=31; h.grid[5][1][1]=42;
+            $display("%0d %b",h.grid[1][0][1],h.grid[1][1][1]);
+        end endmodule"#;
+    assert_eq!(
+        display(source, true),
+        ["1 1", "0", "xxxxxxxx xxxxxxxx", "31 xxxxxxxx"]
+    );
+}

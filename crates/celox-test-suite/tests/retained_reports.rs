@@ -664,6 +664,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unsupported: Multiple '::' package/class reference",
                         ),
+                        ("icarus", "class::multidimensional_fixed_properties") => (
+                            "compile_error",
+                            "compile",
+                            "Syntax in assignment statement l-value.",
+                        ),
                         ("icarus", "class::fixed_property_negative_bounds") => {
                             ("compile_error", "compile", "syntax error")
                         }
