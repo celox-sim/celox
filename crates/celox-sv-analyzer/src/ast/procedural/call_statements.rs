@@ -902,11 +902,37 @@ impl BodyBuilder<'_, '_, '_> {
                     )?;
                     return Ok(SystemTaskArg::Str(text));
                 }
+                if let SystemTask::Queue(op) = task {
+                    expression_binding::check_queue_argument(
+                        op,
+                        index,
+                        id,
+                        &self.tree,
+                        self.session,
+                        &self.dims,
+                    )?;
+                }
+                let queue_output = matches!(task, SystemTask::Queue(op) if op.writes(index));
+                if queue_output
+                    && let Some(place) = expression_binding::object_place(
+                        id,
+                        declarations,
+                        &self.tree,
+                        self.session,
+                        &self.dims,
+                    )?
+                {
+                    return Ok(SystemTaskArg::Expr(expression_binding::place_output(
+                        &place, &self.tree, &self.dims,
+                    )?));
+                }
                 // Filenames use the normal packed-string expression binder,
                 // including octal/hex escapes and multiline literal delimiters.
-                if !matches!(task, SystemTask::Vcd(system_functions::VcdTask::File))
-                    && let celox_sv_syntax::ExprKind::Literal(text) =
-                        &declarations.expression(id).kind
+                if !matches!(
+                    task,
+                    SystemTask::Vcd(system_functions::VcdTask::File) | SystemTask::Queue(_)
+                ) && let celox_sv_syntax::ExprKind::Literal(text) =
+                    &declarations.expression(id).kind
                     && let Some(text) = text
                         .strip_prefix('"')
                         .and_then(|text| text.strip_suffix('"'))
@@ -984,6 +1010,19 @@ impl BodyBuilder<'_, '_, '_> {
                         }
                     }
                 }
+                if queue_output
+                    && !expression_binding::writable_system_actual(
+                        id,
+                        declarations,
+                        &value,
+                        &self.dims,
+                    )
+                {
+                    return Err(AnalyzerError::InvalidSystemTfCall {
+                        name: task.name().into(),
+                        detail: "output argument must be a writable integral variable".into(),
+                    });
+                }
                 Ok(SystemTaskArg::Expr(value))
             })
             .collect::<Result<Vec<_>, AnalyzerError>>()?;
@@ -1017,6 +1056,12 @@ impl BodyBuilder<'_, '_, '_> {
             Ok(Some(value))
         };
         scale_time_conversions(task, &mut args, divisor, &mut bind)?;
+        if matches!(
+            task,
+            SystemTask::Queue(celox_design::StochasticQueueOp::Examine)
+        ) {
+            args.push(SystemTaskArg::Expr(Expr::Literal(format!("64'd{divisor}"))));
+        }
         if matches!(task, SystemTask::Timeformat) {
             // A constant units number is a time unit, from 2 to -15; the
             // precision and minimum field width are not negative (IEEE

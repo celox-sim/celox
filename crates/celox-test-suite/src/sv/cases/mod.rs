@@ -144,6 +144,10 @@ pub(super) const GROUPS: &[Group] = &[
         text: include_str!("random_plusargs.vtest"),
     },
     Group {
+        file: "src/sv/cases/stochastic_queues.vtest",
+        text: include_str!("stochastic_queues.vtest"),
+    },
+    Group {
         file: "src/sv/cases/program.vtest",
         text: include_str!("program.vtest"),
     },

@@ -33,7 +33,7 @@ These constructs and clauses are not implemented and are always rejected at comp
 - **Unions and mixed array/container types:** `tagged` unions, unpacked unions, packed union assignment patterns, fixed-size unpacked arrays of `chandle` (`chandle a[4]`, including via `typedef`), fixed-size unpacked arrays of dynamic containers (`int a[2][$]`, including via `typedef`), and dynamic containers of multidimensional fixed-size unpacked arrays (`int a[][2][3]`).
 - **Control flow:** Task and cross-instance targets of `disable`. A `fork` inside a declaration initializer, `final`, `always_comb`, or `always_ff` also requires a process scheduler that these contexts lack.
 - **Set membership:** unpacked arrays in the set of an `inside` expression or `case inside` item outside constraints (`x inside {arr}`, which stands for the elements of `arr`, 11.4.13); elements of arrays (`x inside {arr[0]}`) are supported, and so are array properties in constraints.
-- **Timing and system tasks:** Any unimplemented IEEE 1800-2023 or Annex D system task/function. Celox knows every standard name and reports unsupported ones by name wherever written, including in unused parameters and function bodies (e.g., `$q_initialize`).
+- **Timing and system tasks:** Any unimplemented IEEE 1800-2023 or Annex D system task/function. Celox knows every standard name and reports unsupported ones by name wherever written, including in unused parameters and function bodies (e.g., `$async$and$array`).
 
 ## Partially supported features {#partial-support}
 
@@ -549,6 +549,10 @@ Clause 4.7 permits either order in the cases below; Celox is deterministic:
   order. Relative order of package and module variable initializers that
   call constructors or functions is likewise unspecified (6.8, 10.5); do
   not rely on it.
+
+### Stochastic queues {#stochastic-queues}
+
+The five queue operations in 20.15 share queue IDs across all scopes of a timed simulation. `$q_exam` reports elapsed times in the time unit of its caller, rounded to the nearest integer. Average wait time includes the elapsed waits of entries still in the queue. It returns status 8 for an unknown statistic code and 10 when the requested statistic has no samples. Use a simulation checkpoint to save or restore initialized queues and their statistics.
 
 ### Random numbers {#random-numbers}
 

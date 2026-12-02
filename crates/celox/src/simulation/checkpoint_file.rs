@@ -22,7 +22,8 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // of a covergroup with their sequences, and with each instance the threads of
 // its transitions under way and the values they still need.
 // Version 15 keeps the verdict of an ordered named-event wait in its activation.
-const VERSION: u32 = 15;
+// Version 16 appends the state of the stochastic queue system tasks.
+const VERSION: u32 = 16;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {
@@ -56,7 +57,7 @@ impl<B: SimBackend> SimulationCheckpoint<B> {
     /// objects. No effect-handler state or machine-code addresses are included.
     /// This is a versioned implementation format, not a portable StateFile.
     pub fn to_bytes(&self) -> Result<Vec<u8>, CheckpointFileError> {
-        let payload = postcard::to_allocvec(&CoreState {
+        let mut payload = postcard::to_allocvec(&CoreState {
             version: VERSION,
             release: env!("CARGO_PKG_VERSION").into(),
             architecture: std::env::consts::ARCH.into(),
@@ -65,6 +66,7 @@ impl<B: SimBackend> SimulationCheckpoint<B> {
             schedule: self.schedule.persisted(),
             host_writes: self.host_writes.clone(),
         })?;
+        payload.extend(postcard::to_allocvec(&self.simulator.stochastic_queues)?);
         let mut bytes = Vec::with_capacity(24 + payload.len());
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
@@ -97,10 +99,15 @@ impl<B: SimBackend> Simulation<B> {
             return Err(CheckpointFileError::InvalidContainer);
         }
         // Check the leading version before decoding the build-specific layout.
-        if postcard::take_from_bytes::<u32>(payload)?.0 != VERSION {
+        if !matches!(postcard::take_from_bytes::<u32>(payload)?.0, 15 | VERSION) {
             return Err(CheckpointFileError::InvalidContainer);
         }
         let (state, remainder): (CoreState, _) = postcard::take_from_bytes(payload)?;
+        let (queues, remainder) = if state.version == VERSION {
+            postcard::take_from_bytes(remainder)?
+        } else {
+            (Default::default(), remainder)
+        };
         if !remainder.is_empty()
             || state.release != env!("CARGO_PKG_VERSION")
             || state.architecture != std::env::consts::ARCH
@@ -108,8 +115,10 @@ impl<B: SimBackend> Simulation<B> {
         {
             return Err(CheckpointFileError::InvalidContainer);
         }
+        let mut simulator = state.simulator.bind(&self.simulator)?;
+        simulator.stochastic_queues = queues;
         Ok(SimulationCheckpoint {
-            simulator: state.simulator.bind(&self.simulator)?,
+            simulator,
             // SAFETY: the caller guarantees a trusted checkpoint and bind above
             // checked that its core layout belongs to this design.
             schedule: unsafe {
