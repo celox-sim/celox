@@ -23,6 +23,10 @@
       "title": "Formatting into an unpacked byte array does not store the characters in declared order",
       "standard": "IEEE 1800-2023 21.3.3, 5.9"
     },
+    "sv_let_free_names_bound_at_caller": {
+      "title": "A let expression and its default argument use shadowing call-site declarations",
+      "standard": "IEEE 1800-2023 11.12, 13.5.4"
+    },
     "sv_qualified_module_port_in_function": {
       "title": "A module-qualified input port reads X in a function whose formal hides the port name",
       "standard": "IEEE 1800-2023 23.6, 23.8, 13.4.1"
@@ -1344,6 +1348,30 @@
       "classification": "xezim_bug",
       "bug": "sv_format_to_unpacked_byte_array",
       "note": "The first two elements of a four-byte array must hold A and 1 after $sformat formats \"%s%0d\" with those values. xezim 0.11.3 reads zero from all four elements."
+    },
+    {
+      "suite": "sv",
+      "name": "operators::let_captures_generate_parameters_and_signals",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_let_free_names_bound_at_caller",
+      "note": "Inside g, the let f captures module input a. With a connected to 4, xezim 0.11.3 instead reads the generate-local a initialized to 9. Verilator 5.052 returns the module input and selects the expected branch for each specialization."
+    },
+    {
+      "suite": "sv",
+      "name": "operators::let_captures_module_signals_in_shadowing_blocks",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_let_free_names_bound_at_caller",
+      "note": "In Child, offset is 2 and the two data inputs are 3 and 8. The explicit actual uses the block variables 9 and 40. xezim 0.11.3 returns 59, 49, 59, 49, using the block variables in both the let body and the omitted argument. The declaring-instance bindings yield 52, 5, 52, 10."
+    },
+    {
+      "suite": "sv",
+      "name": "operators::let_captures_specialized_module_parameters",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_let_free_names_bound_at_caller",
+      "note": "With instance P values 3 and 9, the body and omitted actual bind P and Q=P+1 in each declaring instance. xezim 0.11.3 returns 45, 1, 45, 1, using the function formal P=5, local Q=30 and generate index P=0. The expected values are 15, 4, 33, 10."
     },
     {
       "suite": "sv",
