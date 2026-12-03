@@ -66,6 +66,8 @@ impl<B: SimBackend> Simulator<B> {
                 .map(|value| {
                     if value.value_kind == ValueKind::StrRef {
                         Target::String
+                    } else if value.is_string {
+                        Target::FixedBytes(value.width / 8)
                     } else {
                         Target::Numeric(Destination {
                             width: value.width,

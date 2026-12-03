@@ -664,6 +664,27 @@ pub(super) fn finish_method_call(call: Box<MethodCall>, operands: Vec<Expr>) -> 
     })
 }
 
+/// Preserve the storage location of a text output, including a selected row
+/// index. Reading the variable here would apply read conversions to its value.
+fn text_output_variable(place: LValue) -> Option<Expr> {
+    match place {
+        LValue::Ident(name) => Some(Expr::Ident(name)),
+        LValue::Select {
+            name,
+            msb,
+            lsb,
+            signed,
+            ..
+        } => Some(Expr::Select {
+            expr: Box::new(Expr::Ident(name)),
+            msb,
+            lsb,
+            signed,
+        }),
+        LValue::Object { .. } => None,
+    }
+}
+
 /// The call of system function `function`, named `name`, of its bound
 /// actuals, whose native expressions are `args`.
 pub(super) fn finish_system_call(
@@ -693,34 +714,11 @@ pub(super) fn finish_system_call(
             {
                 continue;
             }
-            *operand = match lvalues::variable_lvalue(
-                destination,
-                native,
-                tree,
-                session,
-                dimensions,
-                false,
-            )? {
-                // An element of a fixed array is a variable.
-                LValue::Object { .. } => {
-                    return Err(unsupported(
-                        "string output to a class property or container element",
-                    ));
-                }
-                LValue::Ident(name) => Expr::Ident(name),
-                LValue::Select {
-                    name,
-                    msb,
-                    lsb,
-                    signed,
-                    ..
-                } => Expr::Select {
-                    expr: Box::new(Expr::Ident(name)),
-                    msb,
-                    lsb,
-                    signed,
-                },
-            };
+            let place =
+                lvalues::variable_lvalue(destination, native, tree, session, dimensions, false)?;
+            *operand = text_output_variable(place).ok_or_else(|| {
+                unsupported("string output to a class property or container element")
+            })?;
         }
     }
     Ok(if function == SystemFunction::Fread {
@@ -788,6 +786,36 @@ pub(super) fn finish_system_call(
                     streams::byte_array_stream(id, arg, tree, session, native, dimensions)?
             {
                 *arg = streams::scan_bytes(stream);
+                continue;
+            }
+            if matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf)
+                && position >= 2
+                && let Some(id) = args.get(position).copied().flatten()
+                && let Ok(ty) = expression_types::type_of(tree, session, id, native, dimensions)
+                && let semantic_types::TyData::Array {
+                    kind: semantic_types::ArrayKind::Fixed(range),
+                    element,
+                } = session.types.data(ty)
+                && matches!(session.types.data(*element), semantic_types::TyData::Packed(packed) if packed.keyword == Some("byte") && packed.bits() == 8)
+            {
+                let width = usize::try_from(range.size())
+                    .ok()
+                    .and_then(|n| n.checked_mul(8))
+                    .ok_or_else(|| unsupported("fixed scan byte array width"))?;
+                let target =
+                    lvalues::variable_lvalue(id, native, tree, session, dimensions, false)?;
+                if dimensions
+                    .array_parameter_values
+                    .contains_key(target.name())
+                {
+                    return Err(unsupported("scan output must be a writable byte array"));
+                }
+                let target = text_output_variable(target)
+                    .ok_or_else(|| unsupported("scan output to this byte array place"))?;
+                if !expressions::query_actual_is_writable(&target, dimensions) {
+                    return Err(unsupported("scan output must be a writable byte array"));
+                }
+                *arg = classes::object_call(ObjectOp::ScanByteArray { width }, vec![target]);
                 continue;
             }
             let real_output = matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf)
