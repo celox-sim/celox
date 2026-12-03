@@ -81,21 +81,18 @@ impl Ff<'_, '_> {
             } else {
                 arg
             };
-            let count = op == ProcessOp::TriggerOnEvent && index == 0;
-            let signed = count && self.expr_signed(&arg);
-            let context = if count {
-                None
+            let value = if op == ProcessOp::TriggerOnEvent && index == 0 {
+                self.repeat_count(&arg)?
             } else {
                 let width = if op == ProcessOp::TriggerNonblocking && index == 1 {
                     64
                 } else {
                     32
                 };
-                Some((width, false))
+                self.eval(&arg, Some((width, false)))?
             };
-            let value = self.eval(&arg, context)?;
             let width = self.b.register(&value).width();
-            let (id, _) = self.m.temp("process_argument", width, signed, !string);
+            let (id, _) = self.m.temp("process_argument", width, false, !string);
             self.store(id, SIROffset::Static(0), width, value);
             // The receiver of a process method is a process handle, which a
             // process blocked in `await` holds while it waits.
@@ -111,7 +108,7 @@ impl Ff<'_, '_> {
             values.push(HostRequestValue {
                 id,
                 width,
-                signed,
+                signed: false,
                 is_string: false,
                 value_kind,
                 float_precision: None,
