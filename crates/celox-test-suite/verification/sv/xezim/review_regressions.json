@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Regression",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "review_regressions::blocking_write_preserves_extracted_snapshot",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "review_regressions::blocking_write_preserves_extracted_snapshot_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
       "detail": "invalid design was accepted: review_regressions::body_parameters_are_local_with_a_parameter_port_list",
       "expectation": "CompilationError",
       "name": "review_regressions::body_parameters_are_local_with_a_parameter_port_list",
@@ -35,6 +57,28 @@
     },
     {
       "category": "Regression",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "review_regressions::exhaustive_case_preserves_fixed_selector_bits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "review_regressions::fixed_case_bits_preserve_unknown_input_fallback",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
       "detail": "review_regressions::folds_compound_four_state_case_labels at 402:7: assert_eq dynamic_y: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "review_regressions::folds_compound_four_state_case_labels",
@@ -57,11 +101,11 @@
     },
     {
       "category": "Regression",
-      "detail": "review_regressions::lowers_parameter_casts_in_conditional_generate at 219:5: assert_eq comb_y: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "review_regressions::lowers_parameter_casts_in_conditional_generate",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -200,11 +244,11 @@
     },
     {
       "category": "Regression",
-      "detail": "review_regressions::resolves_generate_local_alias_casts_for_all_processes at 124:5: assert_eq comb_y: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "review_regressions::resolves_generate_local_alias_casts_for_all_processes",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

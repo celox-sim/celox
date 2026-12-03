@@ -15,6 +15,17 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "edges::declaration_initialized_both_edges_no_time_zero_fall",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "edges::gated_clock_edges_from_unknown_levels",
       "phase": "execute",
       "status": "passed",
@@ -51,6 +62,17 @@
       "name": "edges::register_clock_two_state_edges",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "edges::runtime_initialized_both_edges_no_time_zero_fall at 204:3: assert_eq neg: expected 0x0, got 0x1",
+      "expectation": "Simulation",
+      "name": "edges::runtime_initialized_both_edges_no_time_zero_fall",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

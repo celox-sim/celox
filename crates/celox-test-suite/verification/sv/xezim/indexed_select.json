@@ -13,7 +13,18 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::constant_parameter_initializers_preserve_imported_shapes at 382:3: assert_eq down: expected 0xb, got 0xa",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "indexed_select::constant_invalid_unpacked_indices_read_defaults_and_ignore_writes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Arrays",
+      "detail": "indexed_select::constant_parameter_initializers_preserve_imported_shapes at 383:3: assert_eq down: expected 0xb, got 0xa",
       "expectation": "Simulation",
       "name": "indexed_select::constant_parameter_initializers_preserve_imported_shapes",
       "phase": "execute",
@@ -35,7 +46,7 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::constant_parameter_initializers_preserve_overhanging_parts at 425:3: assert_eq checks: expected 0x1fff, got 0x1",
+      "detail": "indexed_select::constant_parameter_initializers_preserve_overhanging_parts at 426:3: assert_eq checks: expected 0x1fff, got 0x1",
       "expectation": "Simulation",
       "name": "indexed_select::constant_parameter_initializers_preserve_overhanging_parts",
       "phase": "execute",
@@ -46,7 +57,7 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::constant_parameter_initializers_preserve_selections at 322:3: assert_eq down: expected 0xb, got 0xa",
+      "detail": "indexed_select::constant_parameter_initializers_preserve_selections at 323:3: assert_eq down: expected 0xb, got 0xa",
       "expectation": "Simulation",
       "name": "indexed_select::constant_parameter_initializers_preserve_selections",
       "phase": "execute",
@@ -57,7 +68,7 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::constant_parameter_initializers_preserve_unknown_indices at 456:3: assert_eq checks: expected 0x3ff, got 0x30",
+      "detail": "indexed_select::constant_parameter_initializers_preserve_unknown_indices at 457:3: assert_eq checks: expected 0x3ff, got 0x30",
       "expectation": "Simulation",
       "name": "indexed_select::constant_parameter_initializers_preserve_unknown_indices",
       "phase": "execute",
@@ -90,7 +101,7 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::constant_parameter_initializers_short_circuit_repetitions_and_selections at 253:3: assert_eq checks: expected 0x3f, got 0x37",
+      "detail": "indexed_select::constant_parameter_initializers_short_circuit_repetitions_and_selections at 254:3: assert_eq checks: expected 0x3f, got 0x37",
       "expectation": "Simulation",
       "name": "indexed_select::constant_parameter_initializers_short_circuit_repetitions_and_selections",
       "phase": "execute",
@@ -156,9 +167,31 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::constant_part_select_indices_read_and_write_unpacked_arrays at 1496:5: assert_eq up: expected 0x12, got 0x24",
+      "detail": "",
       "expectation": "Simulation",
       "name": "indexed_select::constant_part_select_indices_read_and_write_unpacked_arrays",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Arrays",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "indexed_select::constant_part_selects_partly_outside_write_the_bits_inside",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Arrays",
+      "detail": "indexed_select::disjoint_negative_single_bit_array_drivers at 2254:3: assert_eq q: expected 0x5, got 0x0",
+      "expectation": "Simulation",
+      "name": "indexed_select::disjoint_negative_single_bit_array_drivers",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,
@@ -169,7 +202,51 @@
       "category": "Arrays",
       "detail": "",
       "expectation": "Simulation",
-      "name": "indexed_select::constant_part_selects_partly_outside_write_the_bits_inside",
+      "name": "indexed_select::disjoint_shifted_single_bit_array_drivers",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Arrays",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "indexed_select::disjoint_single_bit_array_drivers",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Arrays",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "indexed_select::generated_pipeline_with_explicit_generate_branches",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Arrays",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "indexed_select::generated_pipeline_with_unselected_invalid_array_element",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Arrays",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "indexed_select::generated_pipeline_with_unselected_invalid_array_element_four_state",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -266,7 +343,7 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::indexed_initializers_preserve_four_state_parameters at 634:3: assert_eq high: expected 0xa, got 0x0",
+      "detail": "indexed_select::indexed_initializers_preserve_four_state_parameters at 635:3: assert_eq high: expected 0xa, got 0x0",
       "expectation": "Simulation",
       "name": "indexed_select::indexed_initializers_preserve_four_state_parameters",
       "phase": "execute",
@@ -288,7 +365,7 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::indexed_parameter_initializers_resolve_enum_constants at 573:3: assert_eq enum_dependent: expected 0xa, got 0x0",
+      "detail": "indexed_select::indexed_parameter_initializers_resolve_enum_constants at 574:3: assert_eq enum_dependent: expected 0xa, got 0x0",
       "expectation": "Simulation",
       "name": "indexed_select::indexed_parameter_initializers_resolve_enum_constants",
       "phase": "execute",
@@ -310,7 +387,7 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::indexed_parameter_ports_preserve_declared_ranges at 592:3: assert_eq down: expected 0xa, got 0x0",
+      "detail": "indexed_select::indexed_parameter_ports_preserve_declared_ranges at 593:3: assert_eq down: expected 0xa, got 0x0",
       "expectation": "Simulation",
       "name": "indexed_select::indexed_parameter_ports_preserve_declared_ranges",
       "phase": "execute",
@@ -376,7 +453,7 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::indexed_selections_in_constant_declaration_contexts at 1738:3: assert_eq width: expected 0xa, got 0x1",
+      "detail": "indexed_select::indexed_selections_in_constant_declaration_contexts at 1739:3: assert_eq width: expected 0xa, got 0x1",
       "expectation": "Simulation",
       "name": "indexed_select::indexed_selections_in_constant_declaration_contexts",
       "phase": "execute",
@@ -387,7 +464,7 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::indexed_size_queries_preserve_parameter_dimensions at 730:3: assert_eq packed_down: expected 0xb, got 0x0",
+      "detail": "indexed_select::indexed_size_queries_preserve_parameter_dimensions at 731:3: assert_eq packed_down: expected 0xb, got 0x0",
       "expectation": "Simulation",
       "name": "indexed_select::indexed_size_queries_preserve_parameter_dimensions",
       "phase": "execute",
@@ -409,11 +486,11 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::indexed_unsigned_bases_cross_zero reads minus with unknown bits in a two-state run",
+      "detail": "",
       "expectation": "Simulation",
       "name": "indexed_select::indexed_unsigned_bases_cross_zero",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -436,6 +513,17 @@
       "name": "indexed_select::indexed_widths_preserve_parameter_selections",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Arrays",
+      "detail": "indexed_select::invalid_unpacked_elements_preserve_type_in_conditionals at 2132:3: assert_eq width: expected 0x10, got 0x8",
+      "expectation": "Simulation",
+      "name": "indexed_select::invalid_unpacked_elements_preserve_type_in_conditionals",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -497,7 +585,7 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::out_of_range_inner_indices_stay_in_their_element at 1170:7: assert_eq b: expected 0xX, got 0x0 (b)",
+      "detail": "indexed_select::out_of_range_inner_indices_stay_in_their_element at 1171:7: assert_eq b: expected 0xX, got 0x0 (b)",
       "expectation": "Simulation",
       "name": "indexed_select::out_of_range_inner_indices_stay_in_their_element",
       "phase": "execute",
@@ -508,7 +596,7 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::out_of_range_inner_indices_stay_in_their_multidimensional_unpacked_element at 1260:5: assert_eq n: expected 0x0, got 0xX (n)",
+      "detail": "indexed_select::out_of_range_inner_indices_stay_in_their_multidimensional_unpacked_element at 1261:5: assert_eq n: expected 0x0, got 0xX (n)",
       "expectation": "Simulation",
       "name": "indexed_select::out_of_range_inner_indices_stay_in_their_multidimensional_unpacked_element",
       "phase": "execute",
@@ -629,18 +717,18 @@
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::runtime_indexed_reads_follow_the_declared_direction at 1032:5: assert_eq bit_up: expected 0x0, got 0x1 (up[i])",
+      "detail": "",
       "expectation": "Simulation",
       "name": "indexed_select::runtime_indexed_reads_follow_the_declared_direction",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Arrays",
-      "detail": "indexed_select::runtime_indexed_writes_keep_unselected_bits_and_clip_overhang at 1070:5: assert_eq minus_write: expected 0xa5, got 0x0 (minus_write)",
+      "detail": "indexed_select::runtime_indexed_writes_keep_unselected_bits_and_clip_overhang at 1071:5: assert_eq minus_write: expected 0xa5, got 0x0 (minus_write)",
       "expectation": "Simulation",
       "name": "indexed_select::runtime_indexed_writes_keep_unselected_bits_and_clip_overhang",
       "phase": "execute",
@@ -698,6 +786,28 @@
       "detail": "indexed_select::signed_indices_access_clocked_negative_range_arrays reads direct with unknown bits in a two-state run",
       "expectation": "Simulation",
       "name": "indexed_select::signed_indices_access_clocked_negative_range_arrays",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Arrays",
+      "detail": "indexed_select::wide_parameter_index_bounds at 2281:3: assert_eq q: expected 0x22, got 0x11",
+      "expectation": "Simulation",
+      "name": "indexed_select::wide_parameter_index_bounds",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Arrays",
+      "detail": "indexed_select::wide_parameter_unknown_index_bounds at 2300:3: assert_eq q: expected 0x12, got 0x34",
+      "expectation": "Simulation",
+      "name": "indexed_select::wide_parameter_unknown_index_bounds",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,

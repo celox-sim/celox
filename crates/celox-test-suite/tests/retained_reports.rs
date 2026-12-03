@@ -232,18 +232,30 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                     assert!(!row["detail"].as_str().unwrap().is_empty(), "{name}");
                     assert!(row.get("known_issue").is_none(), "{name}");
                     let (phase, expectation) = match status {
+                        // xezim rejects these as required, with a diagnostic
+                        // that names no source location.
                         "compile_error"
-                            if matches!(
-                                name,
+                            if let Some(diagnostic) = match name {
                                 "types::ranged_enum_reject_unknown_bound"
-                                    | "types::ranged_enum_reject_zero_count"
-                            ) =>
+                                | "types::ranged_enum_reject_zero_count" => {
+                                    Some("error: enum name sequence 'Unused'")
+                                }
+                                "program::programs_reject_always_procedures" => Some(
+                                    "error: an always procedure is not allowed in a program block",
+                                ),
+                                "program::programs_reject_instances" => Some(
+                                    "error: a module instantiation is not allowed in a program block",
+                                ),
+                                "timing::blocking_intra_assignment_rejects_net"
+                                | "timing::blocking_intra_assignment_rejects_net_port_select" => {
+                                    Some("error: net 'w' is the target of a procedural assignment")
+                                }
+                                _ => None,
+                            } =>
                         {
                             assert!(
-                                row["detail"]
-                                    .as_str()
-                                    .unwrap()
-                                    .contains("error: enum name sequence 'Unused'")
+                                row["detail"].as_str().unwrap().contains(diagnostic),
+                                "{name}"
                             );
                             ("compile", celox_test_suite::Expectation::CompilationError)
                         }

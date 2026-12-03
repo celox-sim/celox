@@ -5190,5 +5190,37 @@
         "containers::element_stores_of_their_values_preserve_event_waits"
       ]
     }
+  },
+  {
+    "id": "sv_xezim_repeat_event_control_without_count",
+    "category": "simulator_runtime_limitation",
+    "phase": "execute",
+    "observed_version": "xezim version 0.11.4",
+    "reason": "xezim 0.11.4 does not complete intra-assignment repeat event controls whose count is 0, a negative signed value, or unknown or high impedance (a = repeat(n) @(posedge clk) value++ with no clock edge): its memory grows until its memory watchdog kills it (more than 12 GiB on a 16 GiB runner), so the result is neither stable nor finished. IEEE 1800-2023 9.4.5 makes such an assignment occur as if there is no repeat construct.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/timing.vtest"
+    ],
+    "cases": {
+      "xezim": [
+        "timing::blocking_intra_assignment_nonpositive_unknown_repeat"
+      ]
+    }
+  },
+  {
+    "id": "sv_xezim_program_end_without_finish",
+    "category": "simulator_runtime_limitation",
+    "phase": "execute",
+    "observed_version": "xezim version 0.11.4",
+    "reason": "xezim 0.11.4 does not end the simulation when the last initial procedure of a program ends, so a module that counts in a forever loop keeps counting until the test harness stops the run, and the count it then reads changes from run to run. IEEE 1800-2023 24.3 makes the end of every program initial procedure end the simulation as $finish does, at time 3 with n = 3 here.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/program.vtest"
+    ],
+    "cases": {
+      "xezim": [
+        "program::simulation_ends_when_program_procedures_end"
+      ]
+    }
   }
 ]

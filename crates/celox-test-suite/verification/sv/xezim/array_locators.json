@@ -79,6 +79,17 @@
     },
     {
       "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "array_locators::array_locator_iterator_names",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "array_locators::array_locator_min_max_unique at 60:27: assert_eq flags: expected 0x7f, got 0x5c",
       "expectation": "Simulation",
       "name": "array_locators::array_locator_min_max_unique",
@@ -95,6 +106,28 @@
       "name": "array_locators::array_locator_struct_elements",
       "phase": "execute",
       "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "array_locators::array_locator_unique_class_handles",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "array_locators::ordering_methods_with_expressions",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

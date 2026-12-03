@@ -1,0 +1,125 @@
+{
+  "cases": [
+    {
+      "category": "ControlFlow",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:17:26: error: expected Semicolon, found IntegerLiteral '8'd9'\n    17 |         v = tagged Valid 8'd9;\n       |                          ^~~~\nParsed 3 file(s): 3 descriptions, 1 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "pattern_matching::ambiguous_predicate_merges_arms",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:15:24: error: expected Colon, found LParen '('\n    15 |             tagged Jmp (tagged JmpU .a) : $display(\"jmpu %0d\", a);\n       |                        ^\n<case>/source_0.sv:15:41: error: expected Semicolon, found Colon ':'\n    15 |             tagged Jmp (tagged JmpU .a) : $display(\"jmpu %0d\", a);\n       |                                         ^\n<case>/source_0.sv:15:41: error: expected expression, found Colon ':'\n    15 |             tagged Jmp (tagged JmpU .a) : $display(\"jmpu %0d\", a);\n       |                                         ^\n<case>/source_0.sv:15:43: error: expected Colon, found SystemIdentifier '$display'\n    15 |             tagged Jmp (tagged JmpU .a) : $display(\"jmpu %0d\", a);\n       |                                           ^~~~~~~~\n<case>/source_0.sv:16:24: error: expected Colon, found LParen '('\n    16 |             tagged Jmp (tagged JmpC '{addr:.a, cc:.c}) : $display(\"jmpc c=%0d a=%0d\", c, a);\n       |                        ^\n<case>/source_0.sv:16:44: error: expected expression, found Dot '.'\n    16 |             tagged Jmp (tagged JmpC '{addr:.a, cc:.c}) : $display(\"jmpc c=%0d a=%0d\", c, a);\n       |                                            ^\n<case>/source_0.sv:16:45: error: expected RBrace, found Identifier 'a'\n    16 |             tagged Jmp (tagged JmpC '{addr:.a, cc:.c}) : $display(\"jmpc c=%0d a=%0d\", c, a);\n       |                                             ^\n<case>/source_0.sv:16:45: error: expected RParen, found Identifier 'a'\n    16 |             tagged Jmp (tagged JmpC '{addr:.a, cc:.c}) : $display(\"jmpc c=%0d a=%0d\", c, a);\n       |                                             ^\n<case>/source_0.sv:16:45: error: expected Semicolon, found Identifier 'a'\n    16 |             tagged Jmp (tagged JmpC '{addr:.a, cc:.c}) : $display(\"jmpc c=%0d a=%0d\", c, a);\n       |                                             ^\n<case>/source_0.sv:16:46: error: expected Colon, found Comma ','\n    16 |             tagged Jmp (tagged JmpC '{addr:.a, cc:.c}) : $display(\"jmpc c=%0d a=%0d\", c, a);\n       |                                              ^\n<case>/source_0.sv:16:46: error: expected expression, found Comma ','\n    16 |             tagged Jmp (tagged JmpC '{addr:.a, cc:.c}) : $display(\"jmpc c=%0d a=%0d\", c, a);\n       |                                              ^\n<case>/source_0.sv:16:48: error: expected Semicolon, found Identifier 'cc'\n    16 |             tagged Jmp (tagged JmpC '{addr:.a, cc:.c}) : $display(\"jmpc c=%0d a=%0d\", c, a);\n       |                                                ^~\n<case>/source_0.sv:16:51: error: expected expression, found Dot '.'\n    16 |             tagged Jmp (tagged JmpC '{addr:.a, cc:.c}) : $display(\"jmpc c=%0d a=%0d\", c, a);\n       |                                                   ^\n<case>/source_0.sv:16:52: error: expected Semicolon, found Identifier 'c'\n    16 |             tagged Jmp (tagged JmpC '{addr:.a, cc:.c}) : $display(\"jmpc c=%0d a=%0d\", c, a);\n       |                                                    ^\n<case>/source_0.sv:16:53: error: expected Colon, found RBrace '}'\n    16 |             tagged Jmp (tagged JmpC '{addr:.a, cc:.c}) : $display(\"jmpc c=%0d a=%0d\", c, a);\n       |                                                     ^\n<case>/source_0.sv:16:53: error: expected expression, found RBrace '}'\n    16 |             tagged Jmp (tagged JmpC '{addr:.a, cc:.c}) : $display(\"jmpc c=%0d a=%0d\", c, a);\n       |                                                     ^\n<case>/source_0.sv:16:54: error: expected Semicolon, found RParen ')'\n    16 |             tagged Jmp (tagged JmpC '{addr:.a, cc:.c}) : $display(\"jmpc c=%0d a=%0d\", c, a);\n       |                                                      ^\n<case>/source_0.sv:16:54: error: expected expression, found RParen ')'\n    16 |             tagged Jmp (tagged JmpC '{addr:.a, cc:.c}) : $display(\"jmpc c=%0d a=%0d\", c, a);\n       |                                                      ^\nParsed 3 file(s): 3 descriptions, 24 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "pattern_matching::case_matches_nested_and_named",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "pattern_matching::case_matches_tagged_union at 40:3: expect_output: expected [97, 114, 109, 50, 32, 118, 49, 61, 51, 32, 118, 50, 61, 53, 10, 97, 114, 109, 49, 32, 118, 61, 55, 10, 118, 111, 105, 100, 45, 111, 107, 10], got [97, 114, 109, 68, 10, 97, 114, 109, 68, 10, 118, 111, 105, 100, 45, 111, 107, 10]",
+      "expectation": "Simulation",
+      "name": "pattern_matching::case_matches_tagged_union",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:13:26: error: expected Semicolon, found IntegerLiteral '8'd5'\n    13 |         v = tagged Valid 8'd5;\n       |                          ^~~~\nParsed 3 file(s): 3 descriptions, 1 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "pattern_matching::clauses_short_circuit",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 3 descriptions, 0 errors, 0 warnings\nSimulation error: Undeclared identifier 'y' at <case>/source_0.sv:12:50\n",
+      "expectation": "Simulation",
+      "name": "pattern_matching::conditional_matches",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "pattern_matching::constant_patterns_and_filters at 161:3: expect_output: expected [102, 105, 108, 116, 101, 114, 45, 111, 107, 10, 102, 105, 108, 116, 101, 114, 45, 102, 97, 108, 108, 116, 104, 114, 111, 117, 103, 104, 10, 101, 120, 97, 99, 116, 45, 111, 107, 10, 99, 97, 115, 101, 122, 45, 111, 107, 10, 103, 114, 111, 117, 112, 101, 100, 32, 99, 111, 110, 115, 116, 97, 110, 116, 32, 111, 107, 10], got [102, 105, 108, 116, 101, 114, 45, 111, 107, 10, 102, 105, 108, 116, 101, 114, 45, 102, 97, 108, 108, 116, 104, 114, 111, 117, 103, 104, 10, 101, 120, 97, 99, 116, 45, 111, 107, 10, 99, 97, 115, 101, 122, 45, 110, 103, 10, 103, 114, 111, 117, 112, 101, 100, 32, 99, 111, 110, 115, 116, 97, 110, 116, 32, 111, 107, 10]",
+      "expectation": "Simulation",
+      "name": "pattern_matching::constant_patterns_and_filters",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 3 descriptions, 0 errors, 0 warnings\nSimulation error: Undeclared identifier 'x' at <case>/source_0.sv:11:52\n",
+      "expectation": "Simulation",
+      "name": "pattern_matching::if_matches_clauses",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:19:26: error: expected Semicolon, found IntegerLiteral '8'd41'\n    19 |         v = tagged Valid 8'd41;\n       |                          ^~~~~\nParsed 3 file(s): 3 descriptions, 1 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "pattern_matching::packed_and_integral_patterns",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:40:38: error: expected Semicolon, found IntegerLiteral '8'd41'\n    40 |                 #10 v = tagged Valid 8'd41;\n       |                                      ^~~~~\n<case>/source_0.sv:41:38: error: expected Semicolon, found IntegerLiteral '8'd42'\n    41 |                 #10 v = tagged Valid 8'd42;\n       |                                      ^~~~~\n<case>/source_0.sv:59:17: error: expected Colon, found Comma ','\n    59 |             4'd1, 4'd2 : $display(\"multi-ok\");\n       |                 ^\n<case>/source_0.sv:59:17: error: expected expression, found Comma ','\n    59 |             4'd1, 4'd2 : $display(\"multi-ok\");\n       |                 ^\n<case>/source_0.sv:59:19: error: expected Semicolon, found IntegerLiteral '4'd2'\n    59 |             4'd1, 4'd2 : $display(\"multi-ok\");\n       |                   ^~~~\nParsed 3 file(s): 3 descriptions, 6 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "pattern_matching::pattern_more_contexts",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:50:26: error: expected Semicolon, found IntegerLiteral '8'hff'\n    50 |         v = tagged Valid 8'hff;\n       |                          ^~~~~\n<case>/source_0.sv:71:38: error: expected Semicolon, found IntegerLiteral '8'd42'\n    71 |                 #10 v = tagged Valid 8'd42;\n       |                                      ^~~~~\nParsed 3 file(s): 3 descriptions, 2 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "pattern_matching::pattern_repeated_evaluation",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:14:26: error: expected Semicolon, found IntegerLiteral '8'd1'\n    14 |         v = tagged Valid 8'd1;\n       |                          ^~~~\n<case>/source_0.sv:44:26: error: expected Semicolon, found IntegerLiteral '8'd1'\n    44 |         v = tagged Valid 8'd1;\n       |                          ^~~~\nParsed 3 file(s): 3 descriptions, 2 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "pattern_matching::pattern_value_contexts",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

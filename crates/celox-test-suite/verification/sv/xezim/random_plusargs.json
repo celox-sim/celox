@@ -24,11 +24,11 @@
     },
     {
       "category": "Sequential",
-      "detail": "random_plusargs::dist_uniform_reference_sequence at 114:3: assert_eq ok: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "random_plusargs::dist_uniform_reference_sequence",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

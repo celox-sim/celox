@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "clocking::drives_before_an_event_mature_in_their_order",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "clocking::drives_through_virtual_interfaces_mature_at_the_event at 148:20: assert_eq v6: expected 0x3, got 0x0",
       "expectation": "Simulation",
       "name": "clocking::drives_through_virtual_interfaces_mature_at_the_event",
@@ -18,6 +29,17 @@
       "name": "clocking::interface_clocking_blocks_through_virtual_interfaces",
       "phase": "execute",
       "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "clocking::synchronous_drives_of_recursive_functions",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

@@ -43,6 +43,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "literals::time_literals_scale_to_the_time_unit",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "literals::unsized_decimal_literals_wider_than_32_bits_stay_positive at 118:3: assert_eq positive_34: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "literals::unsized_decimal_literals_wider_than_32_bits_stay_positive",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

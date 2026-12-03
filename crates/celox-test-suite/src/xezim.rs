@@ -196,6 +196,12 @@ fn is_reviewed_rejection(error: &str) -> bool {
             && error.contains(": element types ")
             || error.contains(": the arrays have ")
                 && error.ends_with(" elements (IEEE 1800-2017 \u{a7}7.6)"))
+        // IEEE 1800-2023 11.5.1: constant part-select bounds and a constant
+        // indexed part-select width.
+        || error
+            == "the width of an indexed part-select must be a constant expression (IEEE 1800-2017 \u{a7}11.5.1)"
+        || (error.starts_with("the bounds of a part-select `[l:r]` must be constant expressions")
+            && error.ends_with("(IEEE 1800-2017 \u{a7}11.5.1)"))
 }
 
 /// The summary xezim prints once it has parsed the sources without errors.
