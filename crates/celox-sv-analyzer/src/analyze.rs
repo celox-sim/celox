@@ -94,6 +94,10 @@ fn publish(
                     Some(ast::Expr::Literal(value)) if value == "$"
                 )),
             );
+            let resolved_literal = match &literal {
+                Some(ast::Expr::Literal(text)) => Some(text.clone()),
+                _ => None,
+            };
             if let Some(literal) = literal {
                 parameter_literals.insert(parameter.name().to_string(), literal);
             }
@@ -109,6 +113,7 @@ fn publish(
                 parameter.name().to_string(),
                 value,
                 resolved_value,
+                resolved_literal,
                 resolved_type.map(|r#type| r#type.width),
                 resolved_type.map(|r#type| r#type.signed),
                 parameter.declared_width(),
