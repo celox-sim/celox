@@ -1,0 +1,147 @@
+{
+  "cases": [
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::bidirectional_switch_array at 705:58: assert_eq b: expected 0xa, got 0xZ",
+      "expectation": "Simulation",
+      "name": "logic_gates::bidirectional_switch_array",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::bidirectional_switch_channel at 670:3: assert_eq p: expected 0x0, got 0xZ",
+      "expectation": "Simulation",
+      "name": "logic_gates::bidirectional_switch_channel",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::bidirectional_switch_cycle at 759:62: assert_eq bus: expected 0x7, got 0xZ",
+      "expectation": "Simulation",
+      "name": "logic_gates::bidirectional_switch_cycle",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::bidirectional_switch_generated_bus reads b with unknown bits in a two-state run",
+      "expectation": "Simulation",
+      "name": "logic_gates::bidirectional_switch_generated_bus",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::bidirectional_switch_pulls_and_supplies at 793:30: assert_eq observed: expected 0x8, got 0xZ",
+      "expectation": "Simulation",
+      "name": "logic_gates::bidirectional_switch_pulls_and_supplies",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::bidirectional_switch_resistance at 692:43: assert_eq sense: expected 0x3, got 0x0",
+      "expectation": "Simulation",
+      "name": "logic_gates::bidirectional_switch_resistance",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::bidirectional_switch_strength_at_branches at 745:13: assert_eq value: expected 0xX, got 0xX",
+      "expectation": "Simulation",
+      "name": "logic_gates::bidirectional_switch_strength_at_branches",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::mos_switch_tables at 638:5: assert_eq yn: expected 0xX, got 0xx",
+      "expectation": "Simulation",
+      "name": "logic_gates::mos_switch_tables",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::pull_sources_and_drive_strength at 611:5: assert_eq z: expected 0x0, got 0x1",
+      "expectation": "Simulation",
+      "name": "logic_gates::pull_sources_and_drive_strength",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::three_state_gate_high_impedance_strength at 651:33: assert_eq y: expected 0xZ, got 0x1",
+      "expectation": "Simulation",
+      "name": "logic_gates::three_state_gate_high_impedance_strength",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::udp_combinational_array at 528:34: assert_eq q: expected 0x0, got 0xz",
+      "expectation": "Simulation",
+      "name": "logic_gates::udp_combinational_array",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:11:9: error: expected expression, found KwWeak0 'weak0'\n    11 |   \\and (weak0,supply1) udp_instance (y,a);\n       |         ^~~~~\n<case>/source_0.sv:11:15: error: expected expression, found KwSupply1 'supply1'\n    11 |   \\and (weak0,supply1) udp_instance (y,a);\n       |               ^~~~~~~\n<case>/source_0.sv:11:24: error: expected Semicolon, found Identifier 'udp_instance'\n    11 |   \\and (weak0,supply1) udp_instance (y,a);\n       |                        ^~~~~~~~~~~~\nParsed 2 file(s): 3 descriptions, 3 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "logic_gates::udp_drive_strength",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "logic_gates::udp_sequential_array at 565:28: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "logic_gates::udp_sequential_array",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}
