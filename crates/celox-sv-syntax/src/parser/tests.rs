@@ -522,7 +522,7 @@ fn expression_arena_grows_with_the_source() {
 }
 
 #[test]
-fn mintypmax_is_structural_and_keeps_semantic_rejection_downstream() {
+fn mintypmax_preserves_all_three_operands() {
     let syntax = parse("module M #(parameter A=1:2:3, B=(4:5:6)); endmodule");
     let parameters = syntax.units[0].parameters.as_ref().unwrap();
     assert!(matches!(
