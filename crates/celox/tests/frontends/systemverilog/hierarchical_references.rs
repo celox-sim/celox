@@ -791,23 +791,6 @@ fn wide_parameters_of_other_instances() {
     );
 }
 
-// A parameter wider than 128 bits whose value has unknown or
-// high-impedance bits is rejected: a `bit` parameter's value has them
-// cleared, which the literal of the value would not.
-#[test]
-fn parameters_of_other_instances_with_unknown_bits_are_rejected() {
-    for declaration in ["bit [199:0] P = 200'hx", "logic [199:0] P = 200'bz"] {
-        let error = build_error(&format!(
-            "module Core; parameter {declaration}; endmodule \
-             module Top; Core c(); logic [199:0] v; assign v = c.P; endmodule"
-        ));
-        assert!(
-            error.contains("parameter `P`, whose value has unknown or high-impedance bits"),
-            "{declaration}: {error}"
-        );
-    }
-}
-
 // A hierarchical name of a parameter is no constant expression (IEEE
 // 1800-2023 11.2.1, A.8.4), so a declaration's range cannot use one.
 #[test]

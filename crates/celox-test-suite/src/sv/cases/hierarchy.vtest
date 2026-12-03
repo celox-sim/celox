@@ -2143,3 +2143,27 @@ endmodule
   (top Top) (run_until 1)
   (assert_eq left_state 4) (assert_eq right_state 9)
   (assert_eq left 33) (assert_eq right 38))
+
+; IEEE 1800-2023 6.11.2, 6.20.2 and 23.6. A hierarchical read sees the
+; specialization's parameter after assignment to its declared type.
+(case hierarchical_parameters_preserve_four_state_values
+  (four_state)
+  (source "parameter_states.sv" #"
+module Child #(parameter logic [199:0] P = 200'hxz51,
+               parameter bit   [199:0] B = P);
+  localparam logic [199:0] Inverted = ~P;
+endmodule
+module Top(output bit [5:0] checks);
+  Child left();
+  Child #(.P(200'hzxA2)) right();
+  initial begin
+    checks[0] = left.P === 200'hxz51;
+    checks[1] = right.P === 200'hzxA2;
+    checks[2] = left.B === 200'h51;
+    checks[3] = right.B === 200'hA2;
+    checks[4] = left.Inverted === 200'hxxAE;
+    checks[5] = right.Inverted === 200'hxx5D;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq checks 63))
