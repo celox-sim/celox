@@ -358,7 +358,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "basic::test_comb_function_condition_output_is_guarded_after_early_return at 997:3: assert_eq q_output: expected 0x0, got 0x7",
+      "detail": "basic::test_comb_function_condition_output_is_guarded_after_early_return at 998:3: assert_eq q_output: expected 0x0, got 0x7",
       "expectation": "Simulation",
       "name": "basic::test_comb_function_condition_output_is_guarded_after_early_return",
       "phase": "execute",
@@ -435,7 +435,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "basic::test_comb_value_system_function_after_dynamic_break_stays_inactive at 837:3: assert_eq q_output: expected 0xb, got 0x0",
+      "detail": "basic::test_comb_value_system_function_after_dynamic_break_stays_inactive at 838:3: assert_eq q_output: expected 0xb, got 0x0",
       "expectation": "Simulation",
       "name": "basic::test_comb_value_system_function_after_dynamic_break_stays_inactive",
       "phase": "execute",
@@ -446,7 +446,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "basic::test_comb_value_system_function_statement_applies_argument_outputs at 798:3: assert_eq q: expected 0xb, got 0x0",
+      "detail": "basic::test_comb_value_system_function_statement_applies_argument_outputs at 799:3: assert_eq q: expected 0xb, got 0x0",
       "expectation": "Simulation",
       "name": "basic::test_comb_value_system_function_statement_applies_argument_outputs",
       "phase": "execute",

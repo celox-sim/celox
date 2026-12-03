@@ -87,10 +87,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-runtime-system-calls"
         ],
         "id": "veryl_runtime_system_calls",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 requires an evaluable argument for these direct $clog2/$onehot calls (UnevaluableValue). Runtime operands prevent emission.",
         "upstream": []
@@ -111,10 +112,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-runtime-system-calls"
         ],
         "id": "veryl_runtime_system_calls",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 requires an evaluable argument for these direct $clog2/$onehot calls (UnevaluableValue). Runtime operands prevent emission.",
         "upstream": []
@@ -212,10 +214,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-runtime-system-calls"
         ],
         "id": "veryl_runtime_system_calls",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 requires an evaluable argument for these direct $clog2/$onehot calls (UnevaluableValue). Runtime operands prevent emission.",
         "upstream": []
@@ -236,10 +239,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-runtime-system-calls"
         ],
         "id": "veryl_runtime_system_calls",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 requires an evaluable argument for these direct $clog2/$onehot calls (UnevaluableValue). Runtime operands prevent emission.",
         "upstream": []

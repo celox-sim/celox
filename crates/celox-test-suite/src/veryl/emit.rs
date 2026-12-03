@@ -82,10 +82,14 @@ pub fn emit_verification_sources(sources: &[(&str, &Path)], top: &str) -> Emitte
 /// external tool: negative cases verify its rejection, while Celox can lower
 /// the connection as ordered glue. Native testbenches retain loop diagnostics.
 fn blocks_emission(error: &veryl_analyzer::AnalyzerError, testbench: Option<&str>) -> bool {
+    // Celox lowers a function's output arguments copied out of a port
+    // connection, which the suite's Celox adapter allows; the simulators
+    // decide whether they accept the emitted call.
     error.is_error()
         && !matches!(
             error,
             veryl_analyzer::AnalyzerError::NonConstantOutputSelect { .. }
+                | veryl_analyzer::AnalyzerError::FunctionOutputInPortConnection { .. }
         )
         && (testbench.is_some()
             || !matches!(

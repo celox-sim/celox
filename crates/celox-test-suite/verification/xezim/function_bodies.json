@@ -15,6 +15,28 @@
       "category": "Functions",
       "detail": "",
       "expectation": "Simulation",
+      "name": "function_bodies::test_conditional_function_static_partial_not",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "function_bodies::test_conditional_function_static_partial_not_four_state at 396:3: assert_eq q: expected 0x3Z00, got 0x3X00",
+      "expectation": "Simulation",
+      "name": "function_bodies::test_conditional_function_static_partial_not_four_state",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "function_bodies::test_dynamic_index_write_to_function_local",
       "phase": "execute",
       "status": "passed",
@@ -46,7 +68,7 @@
     },
     {
       "category": "Functions",
-      "detail": "function_bodies::test_path_without_return_yields_unknown at 167:3: assertion failed: 0x0 != 0xff",
+      "detail": "function_bodies::test_path_without_return_yields_unknown at 170:3: assertion failed: 0x0 != 0xff",
       "expectation": "Simulation",
       "name": "function_bodies::test_path_without_return_yields_unknown",
       "phase": "execute",

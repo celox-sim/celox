@@ -31,10 +31,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-negative-for-bounds"
         ],
         "id": "veryl_negative_for_bounds",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects negative bounds in elaborated for loops (InvalidForRange::NegativeBound). This is a frontend restriction, not an external simulator mismatch.",
         "upstream": []
@@ -293,6 +294,17 @@
       "detail": "",
       "expectation": "Simulation",
       "name": "synth_dynamic_loop::test_signed_xor_step_uses_loop_counter_width",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "synth_dynamic_loop::test_static_nested_loop_local_bindings_are_distinct",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
