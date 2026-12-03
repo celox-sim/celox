@@ -508,12 +508,12 @@ impl<B: SimBackend> Simulator<B> {
         parts: ScheduleParts<B>,
         strings: &mut Vec<Vec<u8>>,
     ) -> Result<ScheduleRecord, StateError> {
-        let signal_paths: HashMap<usize, String> = self
-            .state_schema()
+        let schema = self.state_schema();
+        let signal_objects: HashMap<_, _> = schema
             .objects
             .iter()
             .rev()
-            .map(|object| (object.signal.offset, object.path.clone()))
+            .map(|object| (object.signal.offset, object))
             .collect();
         let event_path = |event: B::Event| self.program.get_path(&event.addr());
         // An event normally drives its own signal. Name that signal by the
@@ -524,9 +524,9 @@ impl<B: SimBackend> Simulator<B> {
             if own.offset == event.signal.offset {
                 event_path(event.event_ref)
             } else {
-                signal_paths
+                signal_objects
                     .get(&event.signal.offset)
-                    .cloned()
+                    .map(|o| o.path.clone())
                     .unwrap_or_default()
             }
         };
@@ -536,7 +536,7 @@ impl<B: SimBackend> Simulator<B> {
             signal: signal_path(event),
             value: event.next_val,
         };
-        let processes = self.name_processes(&parts, &signal_paths, strings)?;
+        let processes = self.name_processes(&parts, &signal_objects, strings)?;
         Ok(ScheduleRecord {
             time: parts.time,
             clocks: parts
@@ -579,13 +579,13 @@ impl<B: SimBackend> Simulator<B> {
     fn name_processes(
         &self,
         parts: &ScheduleParts<B>,
-        signal_paths: &HashMap<usize, String>,
+        objects: &HashMap<usize, &NamedObject>,
         strings: &mut Vec<Vec<u8>>,
     ) -> Result<ProcessRecord, StateError> {
         let path = |signal: SignalRef| {
-            signal_paths
+            objects
                 .get(&signal.offset)
-                .cloned()
+                .map(|o| o.path.clone())
                 .unwrap_or_default()
         };
         let statuses = self.process_statuses();
@@ -618,6 +618,43 @@ impl<B: SimBackend> Simulator<B> {
             }
         };
         let kernel = |index: usize| state.activations.get(index).map_or(index, |a| a.kernel);
+        let mut name_nba = |update: &celox_runtime::NbaUpdate| -> Result<NbaRecord, StateError> {
+            let target = path(update.target);
+            let string_ids = objects
+                .get(&update.target.offset)
+                .is_some_and(|o| o.strings);
+            let mut value = update.value.0.to_bytes_le();
+            if string_ids {
+                if !update.lsb.is_multiple_of(celox_design::HANDLE_WIDTH)
+                    || !update.width.is_multiple_of(celox_design::HANDLE_WIDTH)
+                    || value.len() > update.width / 8
+                    || update.value.1 != BigUint::default()
+                {
+                    return Err(activations::mismatch(format!(
+                        "invalid queued string assignment to {target}"
+                    )));
+                }
+                value.resize(update.width / 8, 0);
+                for element in value.as_chunks_mut::<{ celox_heap::HANDLE_BYTES }>().0 {
+                    self.capture_string(element, strings)?;
+                }
+            }
+            Ok(NbaRecord {
+                target,
+                string_ids,
+                lsb: update.lsb as u64,
+                width: update.width as u64,
+                value,
+                mask: update.value.1.to_bytes_le(),
+                drive: update.drive,
+            })
+        };
+        let mut delayed_nba = Vec::new();
+        for (&time, updates) in &state.delayed_nba {
+            for (program, update) in updates {
+                delayed_nba.push((time, *program, name_nba(update)?));
+            }
+        }
         let mut record = ProcessRecord {
             wakeups: parts
                 .process_wakeups
@@ -701,47 +738,19 @@ impl<B: SimBackend> Simulator<B> {
                 })
                 .collect(),
             ready: state.ready.iter().map(|&index| process(index)).collect(),
+            nba_observers: state.nba_observers.iter().map(|&id| process(id)).collect(),
             deferred_ready: state
                 .deferred_ready
                 .iter()
                 .map(|&index| process(index))
                 .collect(),
             inactive: state.inactive.iter().map(|&index| process(index)).collect(),
-            delayed_nba: state
-                .delayed_nba
-                .iter()
-                .flat_map(|(&time, updates)| {
-                    updates
-                        .iter()
-                        .map(|(program, update)| {
-                            (
-                                time,
-                                *program,
-                                NbaRecord {
-                                    target: path(update.target),
-                                    lsb: update.lsb as u64,
-                                    width: update.width as u64,
-                                    value: update.value.0.to_bytes_le(),
-                                    mask: update.value.1.to_bytes_le(),
-                                    drive: update.drive,
-                                },
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect(),
+            delayed_nba,
             nba_queue: state
                 .nba_queue
                 .iter()
-                .map(|update| NbaRecord {
-                    target: path(update.target),
-                    lsb: update.lsb as u64,
-                    width: update.width as u64,
-                    value: update.value.0.to_bytes_le(),
-                    mask: update.value.1.to_bytes_le(),
-                    drive: update.drive,
-                })
-                .collect(),
+                .map(&mut name_nba)
+                .collect::<Result<_, _>>()?,
             domain_counters: self
                 .counted_signals()
                 .into_iter()
@@ -761,15 +770,8 @@ impl<B: SimBackend> Simulator<B> {
             re_nba_queue: state
                 .re_nba_queue
                 .iter()
-                .map(|update| NbaRecord {
-                    target: path(update.target),
-                    lsb: update.lsb as u64,
-                    width: update.width as u64,
-                    value: update.value.0.to_bytes_le(),
-                    mask: update.value.1.to_bytes_le(),
-                    drive: update.drive,
-                })
-                .collect(),
+                .map(name_nba)
+                .collect::<Result<_, _>>()?,
             ..ProcessRecord::default()
         };
         self.capture_activation_values(state, &mut record, strings)?;
@@ -855,6 +857,7 @@ impl<B: SimBackend> Simulator<B> {
             .iter()
             .map(|(name, _)| name)
             .chain(&record.ready)
+            .chain(&record.nba_observers)
             .chain(&record.inactive)
             .chain(&record.reactive)
             .chain(&record.observed)
@@ -864,6 +867,23 @@ impl<B: SimBackend> Simulator<B> {
             .map(ToString::to_string)
             .collect();
         let process = |name: &ProcessRef| processes.get(name).copied();
+        let mut nba_observers = Vec::with_capacity(record.nba_observers.len());
+        let mut seen_observers = crate::HashSet::default();
+        for name in &record.nba_observers {
+            if let Some(id) = process(name) {
+                if seen_observers.insert(id)
+                    && activations.get(id).is_some_and(|activation| {
+                        id >= self.program.runtime_schema.processes.len()
+                            && activation.live
+                            && activation.parent.is_none()
+                    })
+                {
+                    nba_observers.push(id);
+                } else {
+                    unknown.push(format!("{name} invalid event-controlled update"));
+                }
+            }
+        }
         let wakeups: Vec<_> = record
             .wakeups
             .iter()
@@ -913,6 +933,9 @@ impl<B: SimBackend> Simulator<B> {
                 site.terms.len() == waiter.baselines.len()
                     && site.terms.iter().zip(&waiter.baselines).enumerate().all(
                         |(index, ((signal, _), baseline))| {
+                            if site.named.contains(&index) {
+                                return matches!(baseline, BaselineRecord::Value { .. });
+                            }
                             let gated =
                                 site.gate(index).is_some_and(|gate| gate.counters.is_some());
                             match baseline {
@@ -998,12 +1021,7 @@ impl<B: SimBackend> Simulator<B> {
             );
         }
         let mut nba_queue = Vec::new();
-        for update in record
-            .nba_queue
-            .iter()
-            .chain(&record.re_nba_queue)
-            .chain(record.delayed_nba.iter().map(|(_, _, update)| update))
-        {
+        for update in record.queued_nbas() {
             match signals.get(&update.target) {
                 // A queued assignment covers a nonempty range of its target.
                 Some(&target)
@@ -1202,6 +1220,7 @@ impl<B: SimBackend> Simulator<B> {
                 waiters,
                 ready,
                 deferred_ready,
+                nba_observers,
                 inactive,
                 nba_queue,
                 delayed_nba,
@@ -1213,6 +1232,7 @@ impl<B: SimBackend> Simulator<B> {
                 // Like process control, named events stay out of state files.
                 events: Default::default(),
                 nba_events: Vec::new(),
+                delivered_nba_events: 0,
                 delayed_events: Default::default(),
                 armed_triggers: Default::default(),
                 next_trigger_id: 0,

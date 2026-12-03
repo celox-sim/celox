@@ -4,6 +4,15 @@ use celox_sv_syntax::{
     EventControl, ExprId, ExprKind, TimingControlId, TimingControlKind, TimingEdge,
 };
 
+/// An independent process registered before its issuer can trigger its event.
+pub(super) fn arm(body: Vec<Stmt>) -> Stmt {
+    Stmt::Fork {
+        join: celox_design::ForkJoin::Arm,
+        unseeded: true,
+        branches: vec![body],
+    }
+}
+
 impl BodyBuilder<'_, '_, '_> {
     /// A controlled ->> schedules work independent of the issuing activation (15.5.1).
     pub(super) fn controlled_event_trigger(
@@ -62,9 +71,20 @@ impl BodyBuilder<'_, '_, '_> {
                     _ => None,
                 };
                 let Some(handles) = handles else {
-                    return Err(unsupported(
-                        "nonblocking trigger controlled by an edge or signal",
-                    ));
+                    let ty = classes::handle(&mut self.session.types, events::CLASS);
+                    let (_, name) = self.hidden(ty);
+                    statements.push(Stmt::Local {
+                        name: name.clone(),
+                        init: Some(target),
+                    });
+                    let mut body =
+                        self.repeated_control(control, repeat_count, true, &mut statements)?;
+                    body.push(Stmt::Eval(events::call(
+                        ProcessOp::TriggerNonblocking,
+                        vec![Expr::Ident(name)],
+                    )));
+                    statements.push(arm(body));
+                    return Ok(statements);
                 };
                 let count = if let Some(id) = repeat_count {
                     self.control_repeat_count(id, &mut statements)?
@@ -101,6 +121,39 @@ impl BodyBuilder<'_, '_, '_> {
             return Err(unsupported("nonintegral intra-assignment repeat count"));
         }
         Ok(value)
+    }
+
+    /// Capture the repeat count in the issuing activation. Independent
+    /// controls keep their own count across later executions of this site.
+    pub(super) fn repeated_control(
+        &mut self,
+        control: TimingControlId,
+        repeat_count: Option<ExprId>,
+        independent: bool,
+        output: &mut Vec<Stmt>,
+    ) -> Converted<Vec<Stmt>> {
+        let waits = self.timing_control_statements(control)?;
+        let Some(count) = repeat_count else {
+            return Ok(waits);
+        };
+        let value = self.control_repeat_count(count, output)?;
+        let value = if independent {
+            let (_, name) = self.hidden_of(count)?;
+            output.push(Stmt::Local {
+                name: name.clone(),
+                init: Some(value),
+            });
+            Expr::Ident(name)
+        } else {
+            value
+        };
+        Ok(vec![Stmt::Loop {
+            kind: LoopKind::Repeat(value),
+            init: Vec::new(),
+            condition: None,
+            step: Vec::new(),
+            body: waits,
+        }])
     }
 
     pub(super) fn native_timing_control(
@@ -145,36 +198,22 @@ impl BodyBuilder<'_, '_, '_> {
                 self.allow_timing("event control")?;
                 match event {
                     EventControl::Items(items)
-                        if items.iter().any(|item| {
-                            events::is_handle(
-                                &self.tree,
-                                self.session,
-                                item.expression,
-                                self.syntax().declarations(),
-                                &self.dims,
-                            )
-                        }) =>
-                    {
-                        // `@(e1 or e2)` waits for a trigger of either event
-                        // (IEEE 1800-2023 15.5.2).
-                        let mut handles = Vec::with_capacity(items.len());
-                        for item in items {
-                            if item.edge != TimingEdge::Any
-                                || item.iff.is_some()
-                                || !events::is_handle(
+                        if items.iter().all(|item| {
+                            item.edge == TimingEdge::Any
+                                && item.iff.is_none()
+                                && events::is_handle(
                                     &self.tree,
                                     self.session,
                                     item.expression,
                                     self.syntax().declarations(),
                                     &self.dims,
                                 )
-                            {
-                                return Err(unsupported(
-                                    "event control mixing named events with other events",
-                                ));
-                            }
-                            handles.push(self.native_value(item.expression)?);
-                        }
+                        }) =>
+                    {
+                        let handles = items
+                            .iter()
+                            .map(|item| self.native_value(item.expression))
+                            .collect::<Converted<Vec<_>>>()?;
                         Ok(Stmt::Eval(events::call(
                             celox_design::ProcessOp::WaitEvent,
                             handles,
@@ -192,7 +231,7 @@ impl BodyBuilder<'_, '_, '_> {
                             self.reject_real_edge(&edge, item.expression)?;
                             result.push(EventItemBase {
                                 edge,
-                                expr: self.native_value(item.expression)?,
+                                expr: self.event_item_value(item.expression, item.edge)?,
                                 iff: item
                                     .iff
                                     .map(|iff| self.native_chandle_value(iff))
@@ -227,6 +266,28 @@ impl BodyBuilder<'_, '_, '_> {
                 }
             }
         }
+    }
+
+    /// A named item captures its event object when the wait begins (15.5.2).
+    /// Keep the intrinsic on the item to distinguish its trigger from a
+    /// change of the handle variable in a value expression.
+    fn event_item_value(&mut self, id: ExprId, edge: TimingEdge) -> Converted<Expr> {
+        let named = events::is_handle(
+            &self.tree,
+            self.session,
+            id,
+            self.syntax().declarations(),
+            &self.dims,
+        );
+        let value = self.native_value(id)?;
+        if named && edge != TimingEdge::Any {
+            return Err(unsupported("edge qualifier on a named event"));
+        }
+        Ok(if named {
+            events::call(celox_design::ProcessOp::WaitEvent, vec![value])
+        } else {
+            value
+        })
     }
 
     /// An event control whose events are members of interface instances
@@ -323,6 +384,20 @@ impl BodyBuilder<'_, '_, '_> {
                 .iff
                 .map(|iff| self.native_chandle_value(iff))
                 .transpose()?;
+            if events::is_handle(
+                &self.tree,
+                self.session,
+                item.expression,
+                native,
+                &self.dims,
+            ) {
+                events.push(EventItemBase {
+                    edge,
+                    expr: self.event_item_value(item.expression, item.edge)?,
+                    iff,
+                });
+                continue;
+            }
             let expr = match virtual_interfaces::native_member(
                 &self.tree,
                 self.session,
@@ -331,12 +406,17 @@ impl BodyBuilder<'_, '_, '_> {
                 &self.dims,
             ) {
                 Some((handle, ty, member)) => {
-                    // A named event is triggered, not changed (15.5.1): it
-                    // is waited for with other named events only.
                     if virtual_interfaces::is_event_member(self.session, &ty, &member)? {
-                        return Err(unsupported(
-                            "event control mixing named events with other events",
-                        ));
+                        if item.edge != TimingEdge::Any {
+                            return Err(unsupported("edge qualifier on a named event"));
+                        }
+                        let event = self.native_value(item.expression)?;
+                        events.push(EventItemBase {
+                            edge,
+                            expr: events::call(celox_design::ProcessOp::WaitEvent, vec![event]),
+                            iff,
+                        });
+                        continue;
                     }
                     let handle = self.native_value(handle)?;
                     if self.reads_reference_formal(&handle) {

@@ -143,7 +143,12 @@ impl<B: SimBackend> SimulationState<B> {
         let result = self.run_activation(executor, current_time, process, kernel, returns);
         self.save_call_stack(executor.backend_mut(), process);
         self.save_activation(executor.backend(), process);
-        if matches!(result, Ok(false)) {
+        if matches!(result, Ok(false))
+            && executor
+                .backend()
+                .get_as::<u8>(self.model.processes[process].status)
+                != ProcessStatus::Arm.code()
+        {
             self.release_children(process);
             // A false reevaluation remains at the same wait. Announcing it
             // as a state change can make mutual status observers wake forever.
@@ -281,11 +286,16 @@ impl<B: SimBackend> SimulationState<B> {
                     }
                     self.register_waiter(executor.backend(), process, site)?;
                 }
-                Some(ProcessStatus::Fork) => {
+                Some(status @ (ProcessStatus::Fork | ProcessStatus::Arm)) => {
                     let encoded = delay();
                     *returns += 1;
                     self.charge(*returns, Some(process))?;
-                    return self.fork_activation(executor.backend_mut(), process, encoded);
+                    return self.fork_activation(
+                        executor.backend_mut(),
+                        process,
+                        encoded,
+                        status == ProcessStatus::Arm,
+                    );
                 }
                 Some(ProcessStatus::WaitFork) => return Ok(self.wait_for_children(process)),
                 Some(ProcessStatus::DisableFork) => {
@@ -392,6 +402,11 @@ impl<B: SimBackend> SimulationState<B> {
         }
         while let Some(process) = resume_process
             .take()
+            .or_else(|| {
+                let id = self.ready_observer(reactive)?;
+                self.region_ready(reactive).remove(&id);
+                Some(id)
+            })
             .or_else(|| self.next_spawned(reactive))
             .or_else(|| self.region_ready(reactive).pop_first())
         {
@@ -417,6 +432,17 @@ impl<B: SimBackend> SimulationState<B> {
                 // does not write what processes write.
                 if again || !self.region_ready(reactive).is_empty() {
                     self.observe_driven_unsettled(executor.backend_mut())?;
+                }
+                if again && self.settle_event_observer_inputs(executor, None)? {
+                    self.record_transitions(executor.backend(), round);
+                }
+                if again && self.resume_event_observers(reactive) {
+                    // Deliver the occurrence and re-arm repeated controls
+                    // before a later statement can issue another update
+                    // or trigger the same named event again.
+                    self.region_ready(reactive).insert(process);
+                    self.spawned.push_front(process);
+                    break;
                 }
                 if !again {
                     break;
@@ -452,6 +478,111 @@ impl<B: SimBackend> SimulationState<B> {
             }
         }
         Ok(())
+    }
+
+    /// Re-arm each independent event control (9.4.5) before the next
+    /// occurrence. It can be driven by another process in either region;
+    /// its final update still uses the NBA or Re-NBA queue of its issuer.
+    pub(super) fn resume_event_observers(&mut self, reactive: bool) -> bool {
+        let state = &mut self.process_state;
+        let (current, other) = if reactive {
+            (&mut state.reactive, &mut state.ready)
+        } else {
+            (&mut state.ready, &mut state.reactive)
+        };
+        if !other.is_empty() {
+            for process in &state.nba_observers {
+                if other.remove(process) {
+                    current.insert(*process);
+                }
+            }
+        }
+        self.ready_observer(reactive).is_some()
+    }
+
+    /// A generated wait can read a combinational event expression or truth
+    /// value. Refresh these before judging an occurrence at a write boundary
+    /// (9.4.2.3), including a transition followed immediately by another one.
+    fn settle_event_observer_inputs<E>(
+        &mut self,
+        executor: &mut E,
+        written: Option<crate::SignalRef>,
+    ) -> Result<bool, Halt>
+    where
+        E: SimulationExecutor<Backend = B>,
+    {
+        let state = &self.process_state;
+        let needed = state.nba_observers.iter().any(|&process| {
+            let Some(waiter) = state.waiters.get(process) else {
+                return false;
+            };
+            let kernel = state.activations[process].kernel;
+            let gates = self
+                .model
+                .wait_gates
+                .get(kernel)
+                .and_then(|sites| sites.get(waiter.site));
+            self.model.processes[process].wait_sites[waiter.site]
+                .iter()
+                .enumerate()
+                .any(|(index, term)| {
+                    !term.named
+                        && ((term.driven && Some(term.signal) != written)
+                            || gates
+                                .and_then(|site| site.get(index))
+                                .copied()
+                                .flatten()
+                                .is_some_and(|gate| !gate.at_write))
+                })
+        });
+        if needed {
+            executor.eval_comb()?;
+            self.observe_settled(executor.backend_mut())?;
+        }
+        Ok(needed)
+    }
+
+    /// A signal NBA can wake an independent control before the next NBA
+    /// writes the same signal. Run only generated continuations here: each
+    /// re-arms its wait or enqueues its captured assignment or trigger.
+    pub(super) fn run_nba_observers<E>(
+        &mut self,
+        executor: &mut E,
+        reactive: bool,
+        written: crate::SignalRef,
+    ) -> Result<(), Halt>
+    where
+        E: SimulationExecutor<Backend = B>,
+    {
+        self.settle_event_observer_inputs(executor, Some(written))?;
+        if self.resume_event_observers(reactive) {
+            let mut returns = 0;
+            while let Some(process) = self.ready_observer(reactive) {
+                self.region_ready(reactive).remove(&process);
+                while self.run_process(executor, self.scheduler.time, process, &mut returns)? {}
+                // Keep this observer's staged value before running the next
+                // one. Its update follows the original batch in its own region.
+                self.capture_process_nba(executor.backend_mut(), process)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ready_observer(&self, reactive: bool) -> Option<usize> {
+        let state = &self.process_state;
+        let ready = if reactive {
+            &state.reactive
+        } else {
+            &state.ready
+        };
+        if ready.is_empty() {
+            return None;
+        }
+        state
+            .nba_observers
+            .iter()
+            .copied()
+            .find(|id| ready.contains(id))
     }
 
     /// The next child a process released when it blocked that is ready in

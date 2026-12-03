@@ -283,6 +283,7 @@ impl SystemFunction {
                 celox_design::ProcessOp::SetRandstate => "process.set_randstate",
                 celox_design::ProcessOp::Observe => "process observation",
                 celox_design::ProcessOp::Trigger => "->",
+                celox_design::ProcessOp::NamedWaitMatched => "named event wait result",
                 celox_design::ProcessOp::TriggerOnEvent => "controlled nonblocking event trigger",
                 celox_design::ProcessOp::TriggerNonblocking => "->>",
                 celox_design::ProcessOp::WaitOrder => "wait_order",

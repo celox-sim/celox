@@ -220,6 +220,7 @@ impl ProbeRefs {
 /// One term of a wait site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TermRefs {
+    pub named: bool,
     pub signal: SignalRef,
     pub kind: CounterKind,
     /// The counter of `kind`, if the signal is counted.
@@ -480,6 +481,13 @@ pub fn planes_occur(kind: CounterKind, old: &[u8], new: &[u8], width: usize) -> 
     edge(kind, lsb(old), lsb(new))
 }
 
+/// A named trigger and the design-region writes that precede it at its due time.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NbaEvent {
+    pub handle: u32,
+    pub preceding: Vec<NbaUpdate>,
+}
+
 /// Mutable process scheduling state beyond the delay queue: who waits for
 /// what, the inactive and post-NBA queues, and the queued nonblocking
 /// assignments. All of it is empty in a design without process kernels.
@@ -499,6 +507,9 @@ pub struct ProcessState {
     /// Runnable continuations placed after other work of their current region.
     #[serde(default)]
     pub deferred_ready: std::collections::BTreeSet<usize>,
+    /// Independent event-controlled assignments, in issue order (4.6, 10.4.2).
+    #[serde(default)]
+    pub nba_observers: Vec<usize>,
     /// Processes that resume in the inactive region (`#0`).
     pub inactive: std::collections::BTreeSet<usize>,
     /// Queued nonblocking assignments, in issue order.
@@ -528,10 +539,14 @@ pub struct ProcessState {
     /// Events `->>` triggers in the nonblocking assignment region of the
     /// current time (15.5.1), in issue order.
     #[serde(default)]
-    pub nba_events: Vec<u32>,
+    pub nba_events: Vec<NbaEvent>,
+    /// Delivered prefix of the current batch while an event-controlled
+    /// assignment re-arms between named triggers in the same NBA region.
+    #[serde(default)]
+    pub delivered_nba_events: usize,
     /// Named events due in a future NBA region, in issue order at each time.
     #[serde(default)]
-    pub delayed_events: std::collections::BTreeMap<u64, Vec<u32>>,
+    pub delayed_events: std::collections::BTreeMap<u64, Vec<NbaEvent>>,
     /// Issue order for one-shot triggers waiting on named events.
     #[serde(default)]
     pub next_trigger_id: u64,

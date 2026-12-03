@@ -599,6 +599,187 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("verilator", "events::wait_order_persistent_and_aliases") => {
                             ("compile_error", "compile", "Unsupported: wait_order")
                         }
+                        ("icarus", "timing::blocking_intra_assignment_real_string") => {
+                            ("runtime_error", "execute", "model.vvp:80: syntax error")
+                        }
+                        ("icarus", "timing::blocking_intra_assignment_wide_repeat") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq unknown_done: expected 0x1, got 0x0",
+                        ),
+                        ("icarus", "event_nba::event_nba_named_and_edge") => {
+                            ("compile_error", "compile", "source_0.sv:9: syntax error")
+                        }
+                        ("icarus", "event_nba::event_nba_snapshots") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq bits_out: expected 0xa, got 0x0",
+                        ),
+                        ("icarus", "event_nba::event_nba_values_and_lifetime") => (
+                            "compile_error",
+                            "compile",
+                            "ivl: eval_vec4.c:1359: draw_eval_vec4: Assertion `ivl_expr_value(expr) == IVL_VT_BOOL || ivl_expr_value(expr) == IVL_VT_VECTOR' failed.",
+                        ),
+                        ("icarus", "event_nba::mixed_concurrent_tasks") => {
+                            ("compile_error", "compile", "source_0.sv:5: syntax error")
+                        }
+                        ("icarus", "event_nba::mixed_event_updates") => {
+                            ("compile_error", "compile", "source_0.sv:9: syntax error")
+                        }
+                        ("icarus", "event_nba::repeated_queued_triggers") => (
+                            "compile_error",
+                            "compile",
+                            "vvp.tgt sorry: ->> is not currently supported.",
+                        ),
+                        ("verilator", "event_nba::repeated_queued_triggers") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("icarus", "event_nba::nba_writes_interleave_with_named_event_gates") => (
+                            "compile_error",
+                            "compile",
+                            "Malformed event control expression.",
+                        ),
+                        ("icarus", "floating_point::whole_real_arrays_preserve_their_payloads") => {
+                            (
+                                "compile_error",
+                                "compile",
+                                "the type of the variable 'one' doesn't match the context type.",
+                            )
+                        }
+                        (
+                            "verilator",
+                            "event_nba::nba_writes_interleave_with_named_event_gates",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq seen: expected 0x1, got 0x0",
+                        ),
+                        (
+                            "verilator",
+                            "floating_point::whole_real_arrays_preserve_their_payloads",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq nba_bits: expected 0x400e000000000000, got 0x0",
+                        ),
+                        ("icarus", "floating_point::copies_of_real_array_slices") => (
+                            "compile_error",
+                            "compile",
+                            "the type of the variable 'values['sd3:'sd3]' doesn't match the context type.",
+                        ),
+                        ("verilator", "event_nba::repeat_counts_each_signal_write") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "floating_point::copies_of_real_array_slices") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq short_bits: expected 0x3f000000, got 0x0",
+                        ),
+                        ("verilator", "event_nba::repeat_counts_each_nba_signal_write") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("icarus", "event_nba::repeat_samples_qualified_and_derived_signals") => (
+                            "compile_error",
+                            "compile",
+                            "Malformed event control expression.",
+                        ),
+                        (
+                            "verilator",
+                            "event_nba::repeat_samples_qualified_and_derived_signals",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("icarus", "event_nba::recursive_task_ref_signal_writes") => (
+                            "compile_error",
+                            "compile",
+                            "Reference ports not supported yet.",
+                        ),
+                        ("icarus", "event_nba::recursive_task_signal_writes") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq prior: expected 0x0, got 0x7",
+                        ),
+                        ("verilator", "event_nba::recursive_task_ref_signal_writes") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "event_nba::recursive_task_signal_writes") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("icarus", "event_nba::mixed_wait_and_iff") => {
+                            ("compile_error", "compile", "source_0.sv:7: syntax error")
+                        }
+                        ("icarus", "timing::nonblocking_intra_assignment_real_string") => (
+                            "compile_error",
+                            "compile",
+                            "ivl: eval_vec4.c:1359: draw_eval_vec4: Assertion `ivl_expr_value(expr) == IVL_VT_BOOL || ivl_expr_value(expr) == IVL_VT_VECTOR' failed.",
+                        ),
+                        ("icarus", "event_nba::triggered_by_edge_and_signal") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:9: sorry: ->> with event control is not currently supported.",
+                        ),
+                        ("verilator", "timing::blocking_intra_assignment_concatenation") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq low: expected 0x7, got 0x0",
+                        ),
+                        ("verilator", "timing::blocking_intra_assignment_real_string") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "event_nba::event_nba_issue_order") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "event_nba::event_nba_named_and_edge") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "event_nba::event_nba_snapshots") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "event_nba::event_nba_values_and_lifetime") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq real_ok: expected 0x1, got 0x0",
+                        ),
+                        ("verilator", "event_nba::mixed_concurrent_tasks") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq ones: expected 0x1, got 0x0",
+                        ),
+                        ("verilator", "event_nba::mixed_event_updates") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "event_nba::mixed_wait_and_iff") => (
+                            "compile_error",
+                            "compile",
+                            "Assignment to and from event in statically scheduled context.",
+                        ),
+                        ("verilator", "event_nba::triggered_by_edge_and_signal") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
                         ("icarus", "events::events_of_class_objects") => {
                             ("compile_error", "compile", "Invalid class item")
                         }

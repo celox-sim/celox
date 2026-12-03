@@ -1,0 +1,169 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:11:16: Unsupported: repeat event control\n   11 |     counted <= repeat(2) @f 6;\n      |                ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::event_nba_issue_order",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:9:14: Unsupported: repeat event control\n    9 |     ready <= repeat(2) @(posedge clk iff enable) 1;\n      |              ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::event_nba_named_and_edge",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:10:23: Unsupported: repeat event control\n   10 |     n=0; immediate <= repeat(n) @a 42;\n      |                       ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:11:22: Unsupported: repeat event control\n   11 |     n=2; returned <= repeat(n) @a 17;\n      |                      ^~~~~~\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::event_nba_snapshots",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::event_nba_values_and_lifetime at 110:17: assert_eq real_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "event_nba::event_nba_values_and_lifetime",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::mixed_concurrent_tasks at 218:17: assert_eq ones: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "event_nba::mixed_concurrent_tasks",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:8:10: Unsupported: repeat event control\n    8 |     q <= repeat(count) @(e or posedge clk) 21;\n      |          ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:9:9: Unsupported: repeat event control\n    9 |     ->> repeat(count) @(e iff enable or posedge clk) dest;\n      |         ^~~~~~\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::mixed_event_updates",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:6:11: Assignment to and from event in statically scheduled context.\n                                           : ... note: In instance 'celox_suite_tb.dut'\n                                           : Static event scheduling won't be able to handle this.\n                                           : ... Suggest move the event into a completely dynamic context, eg. a class,  and reference it only from such context.\n    6 |     source=a;\n      |           ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:14:14: Assignment to and from event in statically scheduled context.\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : Static event scheduling won't be able to handle this.\n                                            : ... Suggest move the event into a completely dynamic context, eg. a class,  and reference it only from such context.\n   14 |     #1 source=b; ->b; ->a; clk=1;\n      |              ^\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::mixed_wait_and_iff",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::nba_writes_interleave_with_named_event_gates at 254:17: assert_eq seen: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "event_nba::nba_writes_interleave_with_named_event_gates",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:11:22: Unsupported: repeat event control\n   11 |   initial counted <= repeat(2) @(posedge clk) 7;\n      |                      ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::recursive_task_ref_signal_writes",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:12:16: Unsupported: repeat event control\n   12 |     counted <= repeat(2) @(posedge clk) 7;\n      |                ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:13:16: Unsupported: repeat event control\n   13 |     changes <= repeat(3) @(clk) 9;\n      |                ^~~~~~\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::recursive_task_signal_writes",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:5:15: Unsupported: repeat event control\n    5 |     direct <= repeat(2) @(posedge clk) 7;\n      |               ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:6:16: Unsupported: repeat event control\n    6 |     changes <= repeat(3) @(clk) 5;\n      |                ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:7:16: Unsupported: repeat event control\n    7 |     delayed <= repeat(2) @(negedge other) 9;\n      |                ^~~~~~\n%Error: Exiting due to 3 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::repeat_counts_each_nba_signal_write",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:5:15: Unsupported: repeat event control\n    5 |     direct <= repeat(2) @(posedge clk) 7;\n      |               ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:6:16: Unsupported: repeat event control\n    6 |     changed <= repeat(3) @(clk) 5;\n      |                ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:9:23: Unsupported: repeat event control\n    9 |   initial separate <= repeat(2) @(posedge other) 9;\n      |                       ^~~~~~\n%Error: Exiting due to 3 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::repeat_counts_each_signal_write",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:7:15: Unsupported: repeat event control\n    7 |     direct <= repeat(2) @(posedge clk iff enable) 7;\n      |               ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:8:18: Unsupported: repeat event control\n    8 |     qualified <= repeat(2) @(posedge clk iff (gate == enable)) 8;\n      |                  ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:9:17: Unsupported: repeat event control\n    9 |     rejected <= repeat(2) @(posedge clk iff (gate == 0)) 1;\n      |                 ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:10:17: Unsupported: repeat event control\n   10 |     computed <= repeat(2) @(posedge (clk && mask)) 9;\n      |                 ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:11:21: Unsupported: repeat event control\n   11 |     blocking_clk <= repeat(2) @(posedge block_clk iff (gate == enable)) 10;\n      |                     ^~~~~~\n%Error: Exiting due to 5 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::repeat_samples_qualified_and_derived_signals",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:5:14: Unsupported: repeat event control\n    5 |         q <= repeat(2) @e 9;\n      |              ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:6:18: Unsupported: repeat event control\n    6 |         mixed <= repeat(3) @(e or f) 12;\n      |                  ^~~~~~\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::repeated_queued_triggers",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:12:9: Unsupported: repeat event control\n   12 |     ->> repeat(count) @(posedge clk iff gate) target;\n      |         ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:15:9: Unsupported: repeat event control\n   15 |     ->> repeat(0) @(negedge clk) target;\n      |         ^~~~~~\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::triggered_by_edge_and_signal",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

@@ -1,0 +1,136 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Malformed event control expression.\n",
+      "expectation": "Simulation",
+      "name": "event_nba::event_nba_named_and_edge",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::event_nba_snapshots at 38:17: assert_eq bits_out: expected 0xa, got 0x0",
+      "expectation": "Simulation",
+      "name": "event_nba::event_nba_snapshots",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\nivl: eval_vec4.c:1359: draw_eval_vec4: Assertion `ivl_expr_value(expr) == IVL_VT_BOOL || ivl_expr_value(expr) == IVL_VT_VECTOR' failed.\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::event_nba_values_and_lifetime",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Syntax error in task/function port declaration.\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Malformed event control expression.\n<case>/source_0.sv:6: error: Malformed statement\n<case>/source_0.sv:6: error: Invalid event control.\n",
+      "expectation": "Simulation",
+      "name": "event_nba::mixed_concurrent_tasks",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Malformed event control expression.\n<case>/source_0.sv:9: sorry: ->> with repeat event control is not currently supported.\n",
+      "expectation": "Simulation",
+      "name": "event_nba::mixed_event_updates",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 10; see <case>/build.log\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Malformed event control expression.\n<case>/source_0.sv:7: error: Malformed statement\n<case>/source_0.sv:7: error: Invalid event control.\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed event control expression.\n<case>/source_0.sv:10: error: Invalid event control.\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Malformed event control expression.\n<case>/source_0.sv:11: error: Invalid event control.\n",
+      "expectation": "Simulation",
+      "name": "event_nba::mixed_wait_and_iff",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 12; see <case>/build.log\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Malformed event control expression.\n<case>/source_0.sv:6: error: Invalid event control.\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Malformed event control expression.\n<case>/source_0.sv:7: error: Invalid event control.\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Malformed event control expression.\n<case>/source_0.sv:8: error: Invalid event control.\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Malformed event control expression.\n<case>/source_0.sv:9: error: Invalid event control.\n",
+      "expectation": "Simulation",
+      "name": "event_nba::nba_writes_interleave_with_named_event_gates",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:4: sorry: Reference ports not supported yet.\n<case>/source_0.sv:8: sorry: Reference ports not supported yet.\n2 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "event_nba::recursive_task_ref_signal_writes",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::recursive_task_signal_writes at 333:3: assert_eq prior: expected 0x0, got 0x7",
+      "expectation": "Simulation",
+      "name": "event_nba::recursive_task_signal_writes",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 11; see <case>/build.log\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Malformed event control expression.\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Malformed event control expression.\n<case>/source_0.sv:8: error: Malformed statement\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Malformed event control expression.\n<case>/source_0.sv:9: error: Malformed statement\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Malformed event control expression.\n<case>/source_0.sv:11: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "event_nba::repeat_samples_qualified_and_derived_signals",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:7: vvp.tgt sorry: ->> is not currently supported.\n<case>/source_0.sv:7: vvp.tgt sorry: ->> is not currently supported.\n<case>/source_0.sv:7: vvp.tgt sorry: ->> is not currently supported.\nerror: Code generation had 3 error(s).\n",
+      "expectation": "Simulation",
+      "name": "event_nba::repeated_queued_triggers",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:9: sorry: ->> with event control is not currently supported.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: error: Malformed event control expression.\n<case>/source_0.sv:12: sorry: ->> with repeat event control is not currently supported.\n<case>/source_0.sv:14: sorry: ->> with event control is not currently supported.\n<case>/source_0.sv:15: sorry: ->> with repeat event control is not currently supported.\n",
+      "expectation": "Simulation",
+      "name": "event_nba::triggered_by_edge_and_signal",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}
