@@ -1,1 +1,6 @@
-Keep sampling changes in the frontend. Both ends of sampled and initial copies are observation roots and always use packed storage, as confirmed across seven execution modes.
+Revision history for #5200:
+
+rev 2 (content) 2026-12-03 02:45 UTC — Keep sampling changes in the frontend. Both ends of sampled and initial copies are observation roots and always use packed storage, as confirmed across seven execution modes.
+rev 1 (initial) 2026-12-03 02:45 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5200,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"bb657649821e644a915346d74c13bf7099e089f1","timestamp_iso":"2026-12-03T02:45:37Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"bb657649821e644a915346d74c13bf7099e089f1","new_sha":"a4636e8cd8f4b61bb6bfa0dc402faf61f05b9be9","timestamp_iso":"2026-12-03T02:45:37Z","reason":"Keep sampling changes in the frontend. Both ends of sampled and initial copies are observation roots and always use packed storage, as confirmed across seven execution modes.","replay_sha":"3cf89937bc0aa16b0d83b38a0e3b02b71ba642be","compare_url":"https://github.com/celox-sim/celox/compare/bb657649821e644a915346d74c13bf7099e089f1...3cf89937bc0aa16b0d83b38a0e3b02b71ba642be"}]} -->
