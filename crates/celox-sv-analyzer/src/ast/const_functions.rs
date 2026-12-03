@@ -968,11 +968,17 @@ pub(super) fn constant_call_names<'a>(
                     !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
                 })
         };
+        // A select of a select names a scope when the innermost base does,
+        // as `grid[0][i]` of a two-dimensional interface array.
         let names_scope = |id: celox_sv_syntax::ExprId| -> bool {
-            match &native
-                .expression(super::expression_binding::ungroup(id, native))
-                .kind
+            let mut id = super::expression_binding::ungroup(id, native);
+            while let ExprKind::Select {
+                expression: base, ..
+            } = &native.expression(id).kind
             {
+                id = super::expression_binding::ungroup(*base, native);
+            }
+            match &native.expression(id).kind {
                 ExprKind::Name(name) => {
                     instance_names(&instances::normalize_identifier(&name.spelling))
                 }
