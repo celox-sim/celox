@@ -1999,3 +1999,85 @@ endmodule";
         ["r=1"].map(String::from)
     );
 }
+
+#[test]
+fn constant_operands_take_enum_methods_and_data_queries_of_method_calls() {
+    // `num`, `first` and `last` of an enum are constant (IEEE 1800-2023
+    // 6.19.5), and a data query does not evaluate its operand (20.6), so they
+    // give the bounds and the width of part-selects, also with a method of
+    // an object in the query. xezim 0.11.4 rejects both, so this is no
+    // shared case.
+    let source = "class K;
+    function int f(int a); return a; endfunction
+    function bit [1:0] g(); return 0; endfunction
+endclass
+module Top(output int a, output int b, output int c, output int d);
+    typedef enum {A, B, C} e_t;
+    logic [7:0] v = 8'h5a;
+    e_t e;
+    string s, t = \"ab\";
+    K obj;
+    initial begin
+        obj = new;
+        a = v[e.num():0];
+        b = v[e.last():e.first()];
+        c = v[1 +: $bits(obj.g())];
+        s = {obj.f(2){t}};
+        d = s.len();
+        $display(\"%0d %0d %0d %0d\", a, b, c, d);
+    end
+endmodule";
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["10 2 1 4"].map(String::from)
+    );
+}
+
+#[test]
+fn part_select_bounds_take_next_of_constant_enums() {
+    // `next` of an enum parameter is a constant expression (IEEE 1800-2023
+    // 6.19.5.3, 11.2.1). xezim 0.11.4 rejects enum methods in bounds, so
+    // this is no shared case.
+    let source = "module Top(output int a, output int b);
+    typedef enum {A, B, C} e_t;
+    localparam e_t p = A;
+    logic [7:0] v = 8'h5a;
+    initial begin
+        a = v[p.next():0];
+        b = v[p.next().next():p.next()];
+        $display(\"%0d %0d\", a, b);
+    end
+endmodule";
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["2 1"].map(String::from)
+    );
+}
+
+#[test]
+fn string_replications_of_conditionals_take_counts_from_methods_of_objects() {
+    // A replication of strings may have a count that is not constant
+    // (IEEE 1800-2023 11.4.12.2), also of a conditional of strings. xezim
+    // 0.11.4 gives `ab ab` for the first, so this is no shared case.
+    let source = "class K;
+    function int f(int a); return a; endfunction
+endclass
+module Top(output int d);
+    string s, t = \"ab\", u = \"xyz\";
+    bit flag = 1;
+    K obj;
+    initial begin
+        obj = new;
+        s = {obj.f(2){flag ? t : u}};
+        d = s.len();
+        $display(\"%0d %s\", d, s);
+        flag = 0;
+        s = {obj.f(2){flag ? t : u}};
+        $display(\"%0d %s\", s.len(), s);
+    end
+endmodule";
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["4 abab", "6 xyzxyz"].map(String::from)
+    );
+}
