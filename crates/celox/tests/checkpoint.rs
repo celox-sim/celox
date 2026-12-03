@@ -416,7 +416,7 @@ endmodule
                 assert!(unsafe { restored.checkpoint_from_bytes(&corrupt) }.is_err());
                 // The version is the first payload field, a one-byte varint.
                 // Recompute the checksum after substituting the prior format.
-                assert_eq!(bytes[24], 15);
+                assert_eq!(bytes[24], 16);
                 let mut older = bytes.clone();
                 older[24] = 14;
                 let hash = older[24..]

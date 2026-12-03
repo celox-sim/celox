@@ -844,6 +844,9 @@ backends = ["native", "native-parallel", "cranelift", "cranelift-parallel", "was
 [sv.groups.checkers]
 add = ["native-image", "interpreter"]
 
+[sv.groups.event_triggers]
+add = ["native-image"]
+
 [sv.groups.events]
 add = ["native-image"]
 

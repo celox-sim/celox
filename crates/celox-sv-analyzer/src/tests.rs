@@ -3794,8 +3794,8 @@ fn rejects_unlowered_constructs() {
 fn rejects_unimplemented_timing_constructs() {
     for (body, construct) in [
         (
-            "event e; initial ->> @(e) e;",
-            "delayed nonblocking event trigger",
+            "event e; initial ->> @* e;",
+            "implicit nonblocking event trigger control",
         ),
         (
             "event e; logic c; initial @(e or posedge c);",
