@@ -1,0 +1,1 @@
+Split out fixed-array sampled history support and preserve chandle array destinations for sampled values and class method outputs.
