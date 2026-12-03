@@ -126,3 +126,24 @@ fn rejects_parameters_that_depend_on_their_own_value() {
             .unwrap_or_else(|error| panic!("{body}: {error}"));
     }
 }
+
+#[test]
+fn constant_calls_in_later_indices_of_interface_arrays_are_scanned() {
+    // Each index of an element of a multidimensional interface array is a
+    // constant expression (IEEE 1800-2023 23.6), also past the first, so the
+    // scan of the constant calls lowers its function. A caller of the
+    // analyzer gets no second analysis with every function lowered.
+    let source = "interface Cell;
+            int value;
+        endinterface
+        module Top(output int y);
+            function automatic int pick();
+                int r = 0;
+                for (int i = 0; i < 1; i++) r++;
+                return r;
+            endfunction
+            Cell grid[2][2]();
+            initial #1 y = grid[0][pick()].value;
+        endmodule";
+    analyze_source(source, Path::new("grid.sv")).unwrap();
+}

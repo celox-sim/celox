@@ -2223,6 +2223,28 @@ endmodule
   (top Top) (run_until 1) (assert_eq y 6)
   (expect_output "6\n"))
 
+; So is each index of an element of a multidimensional interface array
+; (23.6), also past the first.
+(case constant_functions_called_from_multidimensional_interface_array_indices
+  (source "top.sv" #"
+interface Cell;
+    int value;
+endinterface
+module Top(output int y);
+    function automatic int pick(); int r = 0; for (int i = 0; i < 1; i++) r++; return r; endfunction
+    Cell grid[2][2]();
+    initial begin
+        grid[0][0].value = 5;
+        grid[0][1].value = 7;
+        grid[1][1].value = 9;
+        #1 y = grid[0][pick()].value;
+        $display("%0d", y);
+    end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq y 7)
+  (expect_output "7\n"))
+
 ; Selects and queries whose operands are constants in procedural code call
 ; constant functions: the index of an element of an instance array (23.6),
 ; a class method named without parentheses as the dimension of `$size`
