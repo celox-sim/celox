@@ -1,0 +1,1 @@
+Keep sampling changes in the frontend. Both ends of sampled and initial copies are observation roots and always use packed storage, as confirmed across seven execution modes.
