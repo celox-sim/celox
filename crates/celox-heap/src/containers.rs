@@ -3,8 +3,15 @@
 //! values. Persistent trees share unchanged nodes between versions, so retaining
 //! intermediate updates until a heap safepoint does not retain a full copy per
 //! update. Class handles inside elements retain reference semantics.
+//!
+//! A store into a container nothing else shares changes it in place: the
+//! result takes the container under a new handle, and the handle it was
+//! made from keeps its contents as a record of the element the store
+//! replaced, which reading it rebuilds. A store of an element of a large
+//! array then copies no path of its tree.
 
 use imbl::{OrdMap, Vector};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::{Fault, Handle, Heap, Root};
@@ -350,26 +357,45 @@ pub(crate) struct Container {
     default: Option<Element>,
     pub(crate) contents: Contents,
 }
-/// A key of the heap's container lookup: a published container with the
-/// hash of its layout, default and contents. Its hash is the digest, which
-/// stores keep up to date (see [`contents_digest`]), so that looking a
-/// container up does not visit every element; equality still compares the
-/// contents, so containers that are equal have one handle.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Interned {
-    digest: u64,
-    container: Arc<Container>,
+/// The contents of a container that a store changed in place (see
+/// [`Heap::store_in_place`]): those of container `newer`, the store's
+/// result, with the element the store replaced as it was. The container
+/// keeps its handle, its digest and its place in the container lookup. A
+/// collection that keeps it stores it rebuilt, so that it no longer needs
+/// the results of the stores after it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Superseded {
+    pub(crate) newer: Handle,
+    /// The layout of the container, which stores do not change.
+    layout: u64,
+    undo: Undo,
 }
-impl PartialEq for Interned {
-    fn eq(&self, other: &Self) -> bool {
-        self.digest == other.digest
-            && (Arc::ptr_eq(&self.container, &other.container) || self.container == other.container)
-    }
+
+/// The element a store replaced, as it was before the store.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum Undo {
+    /// Entry `key` of an associative array, which it did not have when
+    /// there is no element.
+    Entry(Key, Option<Element>),
+    /// Element `index` of a sequence.
+    Element(usize, Element),
 }
-impl Eq for Interned {}
-impl std::hash::Hash for Interned {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        state.write_u64(self.digest);
+impl Undo {
+    /// Put the element back into `container`, the contents of the store's
+    /// result.
+    fn apply(&self, container: &mut Container) {
+        match (self, &mut container.contents) {
+            (Undo::Entry(key, Some(element)), Contents::Associative(v)) => {
+                v.insert(key.clone(), *element);
+            }
+            (Undo::Entry(key, None), Contents::Associative(v)) => {
+                v.remove(key);
+            }
+            (Undo::Element(index, element), Contents::Sequence(v)) => {
+                v.set(*index, *element);
+            }
+            _ => unreachable!("a store's undo record of another kind of container"),
+        }
     }
 }
 
@@ -483,8 +509,8 @@ impl Heap {
     /// Copy the bytes of a byte array or queue in element order, including NUL.
     pub fn sequence_bytes(&self, handle: Handle) -> Vec<u8> {
         match self
-            .containers
-            .get(&handle)
+            .container(handle)
+            .as_deref()
             .map(|container| &container.contents)
         {
             Some(Contents::Sequence(elements)) => {
@@ -497,8 +523,8 @@ impl Heap {
     /// The number of elements of sequence `handle`; 0 for the empty one.
     pub(crate) fn sequence_len(&self, handle: Handle) -> usize {
         match self
-            .containers
-            .get(&handle)
+            .container(handle)
+            .as_deref()
             .map(|container| &container.contents)
         {
             Some(Contents::Sequence(elements)) => elements.len(),
@@ -509,8 +535,8 @@ impl Heap {
     /// The value of element `index` of sequence `handle`.
     pub(crate) fn sequence_element(&self, handle: Handle, index: usize) -> Option<u64> {
         match self
-            .containers
-            .get(&handle)
+            .container(handle)
+            .as_deref()
             .map(|container| &container.contents)
         {
             Some(Contents::Sequence(elements)) => elements.get(index).map(|element| element.value),
@@ -527,8 +553,7 @@ impl Heap {
         elements: Vec<u64>,
     ) -> Handle {
         let layout = Layout(
-            self.containers
-                .get(&handle)
+            self.stored_container(handle)
                 .map_or(layout, |container| container.layout),
         );
         let mut container = Container::empty(layout);
@@ -576,7 +601,7 @@ impl Heap {
         if let Some(&digest) = self.container_digests.get(&handle) {
             return digest;
         }
-        let Some(container) = self.containers.get(&handle) else {
+        let Some(container) = self.container(handle) else {
             return 0;
         };
         let digest = contents_digest(&container.contents);
@@ -586,32 +611,238 @@ impl Heap {
     /// The handle of container `handle`: of the published container with
     /// the same contents, if there is one (the container is then dropped).
     fn finish_container(&mut self, handle: Handle) -> Handle {
-        let digest = self.container_digest(handle);
-        let Some(container) = self.containers.get(&handle) else {
+        self.finish_container_from(handle, None)
+    }
+    /// [`Self::finish_container`] of `handle`, which a store in place made
+    /// from container `source` when there is one.
+    fn finish_container_from(&mut self, handle: Handle, source: Option<Handle>) -> Handle {
+        self.build_container_lookup();
+        let Some(key) = self.lookup_key(handle) else {
             return handle;
         };
         #[cfg(test)]
-        assert_eq!(
-            digest,
-            contents_digest(&container.contents),
-            "the digest a store kept is that of the contents"
-        );
-        let key = Interned {
-            digest: container.key_digest(digest),
-            container: container.clone(),
-        };
-        if let Some(&canonical) = self.container_lookup.get(&key) {
-            if canonical != handle {
-                self.containers.remove(&handle);
-                self.container_digests.remove(&handle);
+        if let Some(container) = self.containers.get(&handle) {
+            assert_eq!(
+                self.container_digests.get(&handle).copied(),
+                Some(contents_digest(&container.contents)),
+                "the digest a store kept is that of the contents"
+            );
+        }
+        let canonical = self.container_lookup.get(&key).and_then(|handles| {
+            handles
+                .iter()
+                .copied()
+                .find(|&other| other != handle && self.same_container(other, handle))
+        });
+        match canonical {
+            Some(canonical) => {
+                self.replace_container(handle, canonical, source);
+                canonical
             }
-            canonical
-        } else {
-            self.container_lookup.insert(key, handle);
-            handle
+            None => {
+                let handles = self.container_lookup.entry(key).or_default();
+                if !handles.contains(&handle) {
+                    handles.push(handle);
+                }
+                handle
+            }
         }
     }
+    /// The hash of the lookup key of container `handle` (see
+    /// [`Container::key_digest`]).
+    fn lookup_key(&mut self, handle: Handle) -> Option<u64> {
+        let digest = self.container_digest(handle);
+        Some(self.container(handle)?.key_digest(digest))
+    }
+    /// Whether containers `a` and `b` have the same layout, default and
+    /// contents.
+    fn same_container(&self, a: Handle, b: Handle) -> bool {
+        match (self.container(a), self.container(b)) {
+            (Some(a), Some(b)) => *a == *b,
+            _ => false,
+        }
+    }
+    /// Fill the container lookup, which a deserialized heap does not have,
+    /// from the containers.
+    fn build_container_lookup(&mut self) {
+        if self.container_lookup_built {
+            return;
+        }
+        self.container_lookup_built = true;
+        let mut handles: Vec<Handle> = self
+            .containers
+            .keys()
+            .chain(self.superseded.keys())
+            .copied()
+            .collect();
+        handles.sort_unstable();
+        for handle in handles {
+            if let Some(key) = self.lookup_key(handle) {
+                self.container_lookup.entry(key).or_default().push(handle);
+            }
+        }
+    }
+    /// Drop container `handle` for `canonical`, which has its contents. A
+    /// `source` that a store in place made `handle` from has the contents
+    /// of `canonical` with its element as it was; a `canonical` that a
+    /// store changed in place since takes the container back.
+    fn replace_container(&mut self, handle: Handle, canonical: Handle, source: Option<Handle>) {
+        let container = self.containers.remove(&handle);
+        self.container_digests.remove(&handle);
+        let Some(source) = source.filter(|source| {
+            self.superseded
+                .get(source)
+                .is_some_and(|superseded| superseded.newer == handle)
+        }) else {
+            return;
+        };
+        if self.superseded.remove(&canonical).is_some() {
+            self.containers.insert(
+                canonical,
+                container.expect("the result of a store in place has its container"),
+            );
+        }
+        if let Some(superseded) = self.superseded.get_mut(&source) {
+            superseded.newer = canonical;
+        }
+    }
+    /// Container `handle`: the one stored, or, of a container that a store
+    /// changed in place since, the one it was, rebuilt from the store's
+    /// result.
+    pub(crate) fn container(&self, handle: Handle) -> Option<Cow<'_, Container>> {
+        if let Some(container) = self.containers.get(&handle) {
+            return Some(Cow::Borrowed(&**container));
+        }
+        let mut undo = Vec::new();
+        let mut at = handle;
+        while let Some(superseded) = self.superseded.get(&at) {
+            undo.push(&superseded.undo);
+            at = superseded.newer;
+        }
+        if undo.is_empty() {
+            return None;
+        }
+        let mut container = Container::clone(self.containers.get(&at)?);
+        for undo in undo.iter().rev() {
+            undo.apply(&mut container);
+        }
+        Some(Cow::Owned(container))
+    }
+    /// Store container `handle` rebuilt if a store changed it in place
+    /// since, so that the operations that read it find it as it is.
+    pub(crate) fn materialize(&mut self, handle: Handle) {
+        if self.containers.contains_key(&handle) || !self.superseded.contains_key(&handle) {
+            return;
+        }
+        let container = self.container(handle).map(Cow::into_owned);
+        if let Some(container) = container {
+            self.superseded.remove(&handle);
+            self.containers.insert(handle, Arc::new(container));
+        }
+    }
+    /// The container whose contents those of `handle` are made from: itself,
+    /// or the last of the results of the stores in place made from it.
+    fn stored_container(&self, mut handle: Handle) -> Option<&Container> {
+        while let Some(superseded) = self.superseded.get(&handle) {
+            handle = superseded.newer;
+        }
+        self.containers.get(&handle).map(|container| &**container)
+    }
+    /// The result of SET into container `a` of element `index` or `key`,
+    /// `value`, made by changing `a` in place when nothing else shares it:
+    /// `a` keeps its contents as a [`Superseded`] record. A store a
+    /// sequence's SET makes a new element at does not change it in place.
+    fn store_in_place(
+        &mut self,
+        a: Handle,
+        index: u64,
+        key: &Key,
+        value: Element,
+    ) -> Option<Handle> {
+        if !self
+            .containers
+            .get_mut(&a)
+            .is_some_and(|entry| Arc::get_mut(entry).is_some())
+        {
+            return None;
+        }
+        let digest = self.container_digest(a);
+        let container = Arc::get_mut(self.containers.get_mut(&a)?)?;
+        let layout = container.layout;
+        let (undo, digest) = match &mut container.contents {
+            Contents::Associative(v) => {
+                let before = v.insert(key.clone(), value);
+                let digest = digest
+                    .wrapping_add(entry_hash(key, value))
+                    .wrapping_sub(before.map_or(0, |before| entry_hash(key, before)));
+                (Undo::Entry(key.clone(), before), digest)
+            }
+            Contents::Sequence(v) => {
+                let index = usize::try_from(index)
+                    .ok()
+                    .filter(|&index| index < v.len())?;
+                let before = v.set(index, value);
+                (
+                    Undo::Element(index, before),
+                    digest.wrapping_add(sequence_change(index, before, value)),
+                )
+            }
+        };
+        let container = self.containers.remove(&a)?;
+        let handle = self.next_object;
+        self.next_object = handle
+            .checked_add(1)
+            .expect("heap container handle space exhausted");
+        self.containers.insert(handle, container);
+        self.container_digests.insert(handle, digest);
+        self.superseded.insert(
+            a,
+            Superseded {
+                newer: handle,
+                layout,
+                undo,
+            },
+        );
+        self.created += 1;
+        self.last_set = Some((handle, a, index));
+        Some(handle)
+    }
     pub(crate) fn container_roots(&self, handle: Handle) -> Vec<Root> {
+        // A container that a store changed in place keeps the store's result
+        // and the elements of its own that the store replaced.
+        if let Some(superseded) = self.superseded.get(&handle) {
+            let mut roots = vec![Root {
+                kind: crate::HandleKind::Object,
+                handle: superseded.newer,
+            }];
+            {
+                let layout = superseded.layout;
+                let (key, element) = match &superseded.undo {
+                    Undo::Entry(key, element) => (Some(key), *element),
+                    Undo::Element(_, element) => (None, Some(*element)),
+                };
+                if layout & (1 << 46) != 0
+                    && let Some(Key::Integer(handle)) = key
+                {
+                    roots.push(Root {
+                        kind: crate::HandleKind::Object,
+                        handle: *handle as Handle,
+                    });
+                }
+                let kind = match (layout >> 8) & 3 {
+                    1 => Some(crate::HandleKind::String),
+                    2 => Some(crate::HandleKind::Object),
+                    _ => None,
+                };
+                if let (Some(kind), Some(element)) = (kind, element) {
+                    roots.push(Root {
+                        kind,
+                        handle: element.value as Handle,
+                    });
+                }
+            }
+            return roots;
+        }
         let Some(container) = self.containers.get(&handle) else {
             return Vec::new();
         };
@@ -660,8 +891,8 @@ impl Heap {
         };
         let mut out = b"'{".to_vec();
         match self
-            .containers
-            .get(&handle)
+            .container(handle)
+            .as_deref()
             .map(|container| &container.contents)
         {
             None => {}
@@ -721,7 +952,7 @@ impl Heap {
         if nested
             && let Some(inner) = [x.value, y.value]
                 .into_iter()
-                .find_map(|handle| self.containers.get(&(handle as Handle)))
+                .find_map(|handle| self.stored_container(handle as Handle))
         {
             return self.equality(
                 x.value as Handle,
@@ -784,8 +1015,9 @@ impl Heap {
         records: Option<Records>,
     ) -> u8 {
         let empty = Container::empty(layout);
-        let left = self.containers.get(&a).map_or(&empty, |entry| &**entry);
-        let right = self.containers.get(&b).map_or(&empty, |entry| &**entry);
+        let (left, right) = (self.container(a), self.container(b));
+        let left = left.as_deref().unwrap_or(&empty);
+        let right = right.as_deref().unwrap_or(&empty);
         let mut unknown = false;
         let mut compare =
             |x: Element, y: Element| match self.element_equality(x, y, case, layout, records) {
@@ -820,9 +1052,8 @@ impl Heap {
     /// The [`MERGE`] of containers `a` and `b`.
     fn merge(&mut self, a: Handle, b: Handle, layout: Layout) -> Handle {
         let [left, right] = [a, b].map(|handle| {
-            self.containers
-                .get(&handle)
-                .map(|entry| (**entry).clone())
+            self.container(handle)
+                .map(Cow::into_owned)
                 .unwrap_or_else(|| Container::empty(layout))
         });
         // Logically equivalent operands give the first (11.4.11); an
@@ -860,6 +1091,7 @@ impl Heap {
 
     /// The [`BOUND`] of container `handle` at nesting depth `depth`.
     fn bound(&mut self, handle: Handle, depth: u64, layout: Layout) -> Handle {
+        self.materialize(handle);
         let Some(container) = self.containers.get(&handle).cloned() else {
             return handle;
         };
@@ -908,6 +1140,15 @@ impl Heap {
         b: u64,
         c: u64,
     ) -> u64 {
+        // The operations below read the containers they are given as they
+        // are stored. Only arguments that are containers are rebuilt: a key,
+        // index or count can equal the handle of one.
+        if !matches!(op, NEW | WITH_DEFAULT | HANDLE_PATTERN) {
+            self.materialize(a as Handle);
+        }
+        if matches!(op, EQUAL | CASE_EQUAL | CONCAT | NEW | MERGE) {
+            self.materialize(b as Handle);
+        }
         if op == BOUND {
             return self.bound(a as Handle, b, Layout(parameter)) as u64;
         }
@@ -961,6 +1202,15 @@ impl Heap {
         }
         let layout = Layout(parameter);
         let key = layout.key(self, b);
+        if op == SET {
+            let value = Element {
+                value: c & layout.bits(),
+                mask: 0,
+            };
+            if let Some(handle) = self.store_in_place(a as Handle, b, &key, value) {
+                return handle as u64;
+            }
+        }
         let existing = self.containers.get(&(a as Handle));
         let default = existing
             .and_then(|entry| entry.default)
@@ -1083,7 +1333,23 @@ impl Heap {
                 }
                 // A store that leaves its element as it was leaves the
                 // container it was made from: the rest of its contents,
-                // layout and default are that container's.
+                // layout and default are that container's. One made in
+                // place gives the container back.
+                if let (Some(source), Some((after, _))) = (source, stored)
+                    && let Some(superseded) = self.superseded.get(&source)
+                    && superseded.newer == handle
+                    && match &superseded.undo {
+                        Undo::Entry(_, before) => *before == Some(after),
+                        Undo::Element(_, before) => *before == after,
+                    }
+                {
+                    self.superseded.remove(&source);
+                    self.container_digests.remove(&handle);
+                    if let Some(container) = self.containers.remove(&handle) {
+                        self.containers.insert(source, container);
+                    }
+                    return self.finish_container(source) as u64;
+                }
                 if let (Some(source), Some((after, len))) = (source, stored)
                     && let Some(original) = self.containers.get(&source)
                     && original.len() == len
@@ -1096,7 +1362,25 @@ impl Heap {
                     self.container_digests.remove(&handle);
                     return self.finish_container(source) as u64;
                 }
-                return self.finish_container(handle) as u64;
+                // The same store into the same container gave this result
+                // before: a container that another array made the same
+                // stores into, as two memories loaded from one file are,
+                // is that one, which no comparison of contents needs to find.
+                if let (Some(source), Some((after, _))) = (source, stored) {
+                    let store = (source, layout.0, key, after);
+                    if let Some(&earlier) = self.store_results.get(&store)
+                        && earlier != handle
+                        && (self.containers.contains_key(&earlier)
+                            || self.superseded.contains_key(&earlier))
+                    {
+                        self.replace_container(handle, earlier, Some(source));
+                        return earlier as u64;
+                    }
+                    let result = self.finish_container_from(handle, Some(source));
+                    self.store_results.insert(store, result);
+                    return result as u64;
+                }
+                return self.finish_container_from(handle, source) as u64;
             }
             SLICE => {
                 let mut result = Container::empty(layout);
@@ -1791,6 +2075,257 @@ mod tests {
         assert_eq!(call(&mut heap, SET_MASK, p, set, 7, 0), handle);
     }
 
+    /// SET and its SET_MASK, as a store of element `key` compiles.
+    fn store(heap: &mut Heap, p: u64, handle: u64, key: u64, value: u64) -> u64 {
+        let set = call(heap, SET, p, handle, key, value);
+        call(heap, SET_MASK, p, set, key, 0)
+    }
+
+    /// An associative array of `n` elements, element `k` holding `k`.
+    fn counting(heap: &mut Heap, p: u64, n: u64) -> u64 {
+        (0..n).fold(0, |handle, key| store(heap, p, handle, key, key))
+    }
+
+    /// A store into a container nothing else shares changes it in place;
+    /// the handle it was made from keeps its contents, however many stores
+    /// follow, and a store into that one makes a container of its own.
+    #[test]
+    fn stores_in_place_keep_the_contents_of_the_handles_they_were_made_from() {
+        let mut heap = Heap::new();
+        let p = parameter(8, true, 0, 2, 0, false, false, false);
+        let before = counting(&mut heap, p, 100);
+        let after = store(&mut heap, p, before, 5, 99);
+        assert_ne!(after, before);
+        assert!(heap.superseded.contains_key(&(before as Handle)));
+        assert_eq!(call(&mut heap, GET, p, before, 5, 0), 5);
+        assert_eq!(call(&mut heap, GET, p, after, 5, 0), 99);
+        let mut latest = after;
+        for key in 0..50 {
+            latest = store(&mut heap, p, latest, key, 200);
+        }
+        let added = store(&mut heap, p, latest, 1000, 1);
+        for (handle, key, value) in [(before, 3, 3), (after, 3, 3), (latest, 3, 200)] {
+            assert_eq!(call(&mut heap, GET, p, handle, key, 0), value);
+        }
+        assert_eq!(call(&mut heap, EXISTS, p, latest, 1000, 0), 0);
+        assert_eq!(call(&mut heap, EXISTS, p, added, 1000, 0), 1);
+        assert_eq!(call(&mut heap, LEN, p, latest, 0, 0), 100);
+        assert_eq!(call(&mut heap, LEN, p, added, 0, 0), 101);
+        let fork = store(&mut heap, p, before, 1, 77);
+        assert_eq!(call(&mut heap, GET, p, fork, 1, 0), 77);
+        assert_eq!(call(&mut heap, GET, p, before, 1, 0), 1);
+        assert_eq!(call(&mut heap, GET, p, added, 1, 0), 200);
+        let copy = counting_copy(&mut heap, p);
+        assert_eq!(copy, before, "equal contents have one handle");
+        assert_eq!(call(&mut heap, GET, p, fork, 1, 0), 77);
+        assert_eq!(call(&mut heap, GET, p, added, 1, 0), 200);
+        assert_eq!(call(&mut heap, EQUAL, p, before, after, 0), 0);
+        assert_eq!(
+            heap.container_pattern(after as Handle, p).len(),
+            heap.container_pattern(before as Handle, p).len() + 1
+        );
+    }
+
+    /// A store whose key is the handle of a container a store changed in
+    /// place leaves that container as it is: a key is no container.
+    #[test]
+    fn keys_that_equal_handles_rebuild_no_container() {
+        let mut heap = Heap::new();
+        let p = parameter(8, true, 0, 2, 0, false, false, false);
+        let mut handle = counting(&mut heap, p, 10);
+        let superseded = handle;
+        handle = store(&mut heap, p, handle, 0, 1);
+        for _ in 0..100 {
+            handle = store(&mut heap, p, handle, superseded, 5);
+            handle = store(&mut heap, p, handle, superseded, 6);
+            assert!(heap.superseded.contains_key(&(superseded as Handle)));
+        }
+        assert_eq!(call(&mut heap, GET, p, superseded, 0, 0), 0);
+        assert_eq!(call(&mut heap, GET, p, handle, superseded, 0), 6);
+    }
+
+    /// Two arrays loaded alike, as two memories from one file, have the
+    /// same handles for the same contents, without comparing the contents
+    /// of the versions of the first that the second makes again.
+    #[test]
+    fn arrays_loaded_alike_store_in_place() {
+        let mut heap = Heap::new();
+        let p = parameter(8, true, 0, 2, 0, false, false, false);
+        let first = counting(&mut heap, p, 3000);
+        assert!(heap.superseded.len() >= 2990, "{}", heap.superseded.len());
+        assert_eq!(counting(&mut heap, p, 3000), first);
+        let near = counting(&mut heap, p, 2950);
+        assert_eq!(call(&mut heap, LEN, p, near, 0, 0), 2950);
+        assert_eq!(call(&mut heap, LEN, p, first, 0, 0), 3000);
+        assert_eq!(call(&mut heap, GET, p, first, 2999, 0), 2999 & 0xff);
+    }
+
+    /// The first stores into two arrays of different elements, an int and a
+    /// string, of one key and one element value have no container to store
+    /// into and give two containers: the string array's keeps its string.
+    #[test]
+    fn first_stores_of_arrays_of_other_elements_give_their_own_containers() {
+        let mut heap = Heap::new();
+        let ints = parameter(32, true, 0, 2, 0, false, false, false);
+        let strings = parameter(32, true, 1, 2, 0, false, false, false);
+        let text = heap.intern(b"kept");
+        let int_array = store(&mut heap, ints, 0, 3, text as u64);
+        let string_array = store(&mut heap, strings, 0, 3, text as u64);
+        assert_ne!(int_array, string_array);
+        heap.collect([Root::object(string_array as Handle)]);
+        assert!(heap.contains(text));
+        assert_eq!(
+            call(&mut heap, GET, strings, string_array, 3, 0),
+            text as u64
+        );
+    }
+
+    /// A copy taken once of an array that stores then change many times
+    /// keeps its contents, and after each collection only the stores since
+    /// it remain recorded: the copy does not keep every store's result.
+    #[test]
+    fn collections_bound_the_stores_a_copy_keeps() {
+        let mut heap = Heap::new();
+        let p = parameter(8, true, 0, 2, 0, false, false, false);
+        let copy = counting(&mut heap, p, 100);
+        let mut array = copy;
+        for round in 0..20u64 {
+            for key in 0..100 {
+                array = store(&mut heap, p, array, key, (key + round + 1) & 0xff);
+            }
+            heap.collect([Root::object(copy as Handle), Root::object(array as Handle)]);
+            assert!(heap.superseded.is_empty(), "{}", heap.superseded.len());
+            assert!(heap.containers.len() <= 2, "{}", heap.containers.len());
+        }
+        for key in [0, 50, 99] {
+            assert_eq!(call(&mut heap, GET, p, copy, key, 0), key);
+            assert_eq!(call(&mut heap, GET, p, array, key, 0), (key + 20) & 0xff);
+        }
+    }
+
+    /// The array [`counting`] makes, made again from no array.
+    fn counting_copy(heap: &mut Heap, p: u64) -> u64 {
+        let mut handle = 0;
+        for key in (0..100).rev() {
+            let set = call(heap, SET, p, handle, key, key);
+            handle = call(heap, SET_MASK, p, set, key, 0);
+        }
+        handle
+    }
+
+    /// Equal contents have one handle, also of a container a store changed
+    /// in place since: a store back to an earlier value gives the earlier
+    /// handle, as stores that copy did.
+    #[test]
+    fn stores_back_to_earlier_contents_give_their_handles() {
+        let mut heap = Heap::new();
+        let p = parameter(8, true, 0, 2, 0, false, false, false);
+        let x = counting(&mut heap, p, 20);
+        let y = store(&mut heap, p, x, 5, 42);
+        assert_eq!(store(&mut heap, p, y, 5, 42), y);
+        assert_eq!(store(&mut heap, p, y, 5, 5), x);
+        assert_eq!(store(&mut heap, p, x, 5, 42), y);
+        assert_eq!(store(&mut heap, p, y, 5, 5), x);
+        assert_eq!(call(&mut heap, GET, p, y, 5, 0), 42);
+        assert_eq!(call(&mut heap, GET, p, x, 5, 0), 5);
+        // A store of a new key and its deletion.
+        let z = store(&mut heap, p, x, 500, 1);
+        assert_eq!(call(&mut heap, DELETE, p, z, 500, 0), x);
+        // A sequence's element.
+        let q = parameter(8, true, 0, 1, 0, false, false, false);
+        let mut queue = 0;
+        for index in 0..10 {
+            queue = store(&mut heap, q, queue, index, index);
+        }
+        let pushed = queue;
+        let changed = store(&mut heap, q, pushed, 3, 30);
+        assert!(heap.superseded.contains_key(&(pushed as Handle)));
+        assert_eq!(call(&mut heap, GET, q, pushed, 3, 0), 3);
+        assert_eq!(call(&mut heap, GET, q, changed, 3, 0), 30);
+        assert_eq!(store(&mut heap, q, changed, 3, 3), pushed);
+        let longer = store(&mut heap, q, pushed, 10, 10);
+        assert_eq!(call(&mut heap, LEN, q, longer, 0, 0), 11);
+        assert_eq!(call(&mut heap, LEN, q, pushed, 0, 0), 10);
+    }
+
+    /// A copy of the heap, such as a checkpoint holds, keeps its containers
+    /// as they were: they are shared, so stores into the heap copy them.
+    #[test]
+    fn stores_leave_copies_of_the_heap_as_they_were() {
+        let mut heap = Heap::new();
+        let p = parameter(8, true, 0, 2, 0, false, false, false);
+        let a = counting(&mut heap, p, 30);
+        let mut snapshot = heap.clone();
+        let b = store(&mut heap, p, a, 1, 9);
+        assert!(!heap.superseded.contains_key(&(a as Handle)));
+        assert_eq!(call(&mut snapshot, GET, p, a, 1, 0), 1);
+        assert_eq!(call(&mut heap, GET, p, b, 1, 0), 9);
+        // The copy's own stores change only the copy.
+        let c = store(&mut snapshot, p, a, 2, 8);
+        assert_eq!(call(&mut heap, GET, p, a, 2, 0), 2);
+        assert_eq!(call(&mut snapshot, GET, p, c, 2, 0), 8);
+        // Heaps compare by contents, however stores changed them.
+        let mut in_place = Heap::new();
+        let x = counting(&mut in_place, p, 30);
+        let y = store(&mut in_place, p, x, 1, 9);
+        assert!(in_place.superseded.contains_key(&(x as Handle)));
+        let mut copying = Heap::new();
+        assert_eq!(counting(&mut copying, p, 30), x);
+        let _snapshot = copying.clone();
+        assert_eq!(store(&mut copying, p, x, 1, 9), y);
+        assert!(!copying.superseded.contains_key(&(x as Handle)));
+        assert!(in_place.same_contents(&copying));
+    }
+
+    /// A collection keeps a container a store changed in place, rebuilt,
+    /// with the strings of its elements, and not the stores after it.
+    #[test]
+    fn collections_keep_containers_stores_changed_in_place() {
+        let mut heap = Heap::new();
+        let p = parameter(32, true, 1, 2, 0, false, false, false);
+        let old = heap.intern(b"old");
+        let new = heap.intern(b"new");
+        let mut handle = 0;
+        for key in 0..10 {
+            handle = store(&mut heap, p, handle, key, old as u64);
+        }
+        let before = handle;
+        let after = store(&mut heap, p, before, 4, new as u64);
+        let later = store(&mut heap, p, after, 6, new as u64);
+        heap.collect([Root::object(before as Handle)]);
+        assert!(heap.contains(old));
+        assert!(
+            !heap.contains(new),
+            "the collection kept the container rebuilt"
+        );
+        assert!(heap.superseded.is_empty());
+        for key in 0..10 {
+            assert_eq!(call(&mut heap, GET, p, before, key, 0), old as u64);
+        }
+        assert_eq!(call(&mut heap, LEN, p, before, 0, 0), 10);
+        let _ = later;
+        heap.collect([]);
+        assert!(heap.superseded.is_empty() && heap.containers.is_empty());
+        assert!(!heap.contains(old));
+    }
+
+    /// A serialized heap keeps the containers stores changed in place, and
+    /// fills its lookup again: a store back to earlier contents gives the
+    /// earlier handle.
+    #[test]
+    fn serialized_heaps_keep_containers_stores_changed_in_place() {
+        let mut heap = Heap::new();
+        let p = parameter(8, true, 0, 2, 0, false, false, false);
+        let x = counting(&mut heap, p, 20);
+        let y = store(&mut heap, p, x, 5, 42);
+        // As a checkpoint file encodes it.
+        let data = postcard::to_allocvec(&heap).unwrap();
+        let mut restored: Heap = postcard::from_bytes(&data).unwrap();
+        assert!(restored.same_contents(&heap));
+        assert_eq!(call(&mut restored, GET, p, x, 5, 0), 5);
+        assert_eq!(store(&mut restored, p, y, 5, 5), x);
+    }
+
     #[test]
     fn completed_updates_intern_values_and_collection_releases_lookup_entries() {
         let mut heap = Heap::new();
@@ -1802,7 +2337,7 @@ mod tests {
         assert_eq!(call(&mut heap, SET_MASK, p, same, 0, 0), b);
         assert_eq!(call(&mut heap, NEW, p, 2, b, 0), b);
         heap.collect([Root::object(b as Handle)]);
-        assert_eq!(heap.container_lookup.len(), 1);
+        assert_eq!(heap.container_lookup.values().flatten().count(), 1);
         let old = b;
         heap.collect([]);
         assert!(heap.container_lookup.is_empty());
