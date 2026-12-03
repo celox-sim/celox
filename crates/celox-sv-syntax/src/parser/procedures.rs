@@ -1434,6 +1434,17 @@ impl Parser<'_> {
                             // event_trigger (IEEE 1800-2023 A.6.5)
                             self.at += 1;
                             let nonblocking = word == "->>";
+                            let repeat_count = if nonblocking && self.eat("repeat") {
+                                let count = self.parenthesized_expression()?;
+                                if self.peek() != "@" {
+                                    return Err(
+                                        self.error("expected an event control after repeat count")
+                                    );
+                                }
+                                Some(count)
+                            } else {
+                                None
+                            };
                             let control = if nonblocking && matches!(self.peek(), "#" | "@" | "@*")
                             {
                                 Some(self.typed_timing_control()?)
@@ -1446,6 +1457,7 @@ impl Parser<'_> {
                                 header,
                                 StatementKind::EventTrigger {
                                     nonblocking,
+                                    repeat_count,
                                     control,
                                     target,
                                 },

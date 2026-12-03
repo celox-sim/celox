@@ -909,6 +909,9 @@ pub enum ProcessOp {
     WaitOrder = 28,
     /// Read the verdict of this activation's most recent ordered wait.
     WaitOrderSucceeded = 29,
+    /// Trigger a target in the NBA region after a count of occurrences of
+    /// the listed events. Arguments are the repeat count, target and sources.
+    TriggerOnEvent = 30,
 }
 impl ProcessOp {
     /// Whether it is an operation on a mailbox.
@@ -958,6 +961,7 @@ impl ProcessOp {
             27 => Self::SelfHandleInternal,
             28 => Self::WaitOrder,
             29 => Self::WaitOrderSucceeded,
+            30 => Self::TriggerOnEvent,
             _ => return None,
         })
     }

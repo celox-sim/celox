@@ -129,6 +129,7 @@ pub(super) fn process_effect(op: ProcessOp) -> ProcessEffect {
         | ProcessOp::Suspend
         | ProcessOp::Resume
         | ProcessOp::Trigger
+        | ProcessOp::TriggerOnEvent
         | ProcessOp::TriggerNonblocking
         | ProcessOp::SemaphorePut
         | ProcessOp::MailboxTryPut
