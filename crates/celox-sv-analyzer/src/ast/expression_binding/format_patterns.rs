@@ -694,16 +694,17 @@ impl Text {
             if ty.container().is_some()
                 || !ty.unpacked_ranges.is_empty()
                 || ty.is_chandle()
-                || matches!(
-                    ty.kind,
-                    TypeKind::Real | TypeKind::Shortreal | TypeKind::Event | TypeKind::Process
-                )
+                || matches!(ty.kind, TypeKind::Event | TypeKind::Process)
             {
                 return Err(unsupported(
-                    "%p of a structure with an array, real, chandle, event or process member",
+                    "%p of a structure with an array, chandle, event or process member",
                 ));
             }
             match ty.kind {
+                TypeKind::Real | TypeKind::Shortreal => {
+                    self.template.extend_from_slice(b"%#g");
+                    self.args.push(leaf);
+                }
                 // A string prints in quotes.
                 TypeKind::String => {
                     self.template.extend_from_slice(b"\"%s\"");

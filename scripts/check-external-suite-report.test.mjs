@@ -575,6 +575,13 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unions::soft_overlay",
                 "unions::soft_signed_ports",
                 "unions::soft_wide_four_state",
+                "unpacked_structs::real_member_class_property",
+                "unpacked_structs::real_member_format",
+                "unpacked_structs::real_member_nonblocking_copy",
+                "unpacked_structs::real_member_port_patterns",
+                "unpacked_structs::real_member_property_references",
+                "unpacked_structs::real_member_subroutine",
+                "unpacked_structs::real_members_copy_and_patterns",
                 "virtual_interfaces::unit_import_package_variables",
               ]
             : [
@@ -704,6 +711,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "types::ranged_enum_reject_unknown_bound",
                 "types::ranged_enum_reject_zero_count",
                 "types::type_operator",
+                "unpacked_structs::real_members_copy_and_patterns",
                 "unpacked_structs::reference_formal_handles_survive_heap_collections",
                 "unpacked_structs::reference_formals",
               ],
