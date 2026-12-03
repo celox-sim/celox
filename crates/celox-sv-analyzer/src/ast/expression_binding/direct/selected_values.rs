@@ -915,6 +915,16 @@ pub(in crate::ast::expression_binding) fn select_suffix(
                 indices.push(selects::self_determined_index(tree, index, scope))
             }
             DimensionKind::Range { left, right } => {
+                for bound in [*left, *right] {
+                    validation::reject_object_method_calls(
+                        bound,
+                        "a bound of a part-select",
+                        native,
+                        tree,
+                        session,
+                        scope,
+                    )?;
+                }
                 range = Some((
                     index_value(*left, native, tree, session, scope)?,
                     index_value(*right, native, tree, session, scope)?,
@@ -926,6 +936,14 @@ pub(in crate::ast::expression_binding) fn select_suffix(
                 operator,
                 width,
             } => {
+                validation::reject_object_method_calls(
+                    *width,
+                    "the width of an indexed part-select",
+                    native,
+                    tree,
+                    session,
+                    scope,
+                )?;
                 let start = runtime_index_value(*base, native, tree, session, scope)?;
                 let width = index_value(*width, native, tree, session, scope)?;
                 let ((msb, lsb), dynamic) = if net {

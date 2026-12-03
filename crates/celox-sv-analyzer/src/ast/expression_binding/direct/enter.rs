@@ -439,7 +439,13 @@ fn enter_kind(
             });
             let mut children = vec![(*count, None)];
             children.extend(expressions.iter().map(|id| (*id, None)));
-            (Finish::Repeat { literals }, children)
+            (
+                Finish::Repeat {
+                    literals,
+                    count: *count,
+                },
+                children,
+            )
         }
         ExprKind::Cast { target, expression }
             if class_cast(tree, session, *target, *expression, native, dimensions)? =>
