@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796262680626,
+  "lastUpdate": 1796263044949,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -476059,6 +476059,32 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-celox-tiered/heliodor_suite_smp_linux_boot_2hart_end_to_end",
             "unit": "ms",
             "value": 336359.615346
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "3d29d7e3b2b0fde5947a4359ca3a1afc398151a8",
+          "message": "feat(sv): evaluate reductions in parameter expressions (#5063)",
+          "timestamp": "2026-12-03T00:37:48Z",
+          "url": "https://github.com/celox-sim/celox/commit/3d29d7e3b2b0fde5947a4359ca3a1afc398151a8"
+        },
+        "date": 1796263044949,
+        "cpu": "Intel Xeon 6975P-C",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-veryl-tiered-x86_64/heliodor_suite_smp_linux_boot_2hart_end_to_end",
+            "unit": "ms",
+            "value": 341894.641839
           }
         ]
       }
