@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Combinational",
+      "detail": "logic_gates::bidirectional_switch_array at 706:56: assert_eq b: expected 0xZ, got 0x9",
+      "expectation": "Simulation",
+      "name": "logic_gates::bidirectional_switch_array",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
       "detail": "Icarus rejects a primitive output connected to a bit member of a packed structure variable as a non-default-strength driver. IEEE 1800-2023 6.5 includes primitive outputs to independent structure elements and automatic assignment conversion; Verilator 5.052 accepts the standalone source in lint mode. The case retains its two-state conversion assertions.",
       "expectation": "Simulation",
       "known_issue": {
@@ -20,6 +31,39 @@
       "name": "logic_gates::scalar_two_state_member",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:12: sorry: UDPs with a range (gates [9:12]) are not supported.\n<case>/source_0.sv:13: sorry: UDPs with a range (common [2:1]) are not supported.\n2 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "logic_gates::udp_combinational_array",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Invalid module instantiation\n",
+      "expectation": "Simulation",
+      "name": "logic_gates::udp_drive_strength",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:17: sorry: UDPs with a range (ff [4:3]) are not supported.\n1 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "logic_gates::udp_sequential_array",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

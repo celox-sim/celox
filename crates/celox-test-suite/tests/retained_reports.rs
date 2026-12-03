@@ -619,6 +619,32 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "syntax error, unexpected negedge",
                         ),
+                        ("icarus", "logic_gates::bidirectional_switch_array") => {
+                            ("mismatch", "execute", "assert_eq b: expected 0xZ, got 0x9")
+                        }
+                        ("icarus", "logic_gates::udp_combinational_array") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:12: sorry: UDPs with a range (gates [9:12]) are not supported.",
+                        ),
+                        ("icarus", "logic_gates::udp_drive_strength") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:11: error: Invalid module instantiation",
+                        ),
+                        ("icarus", "logic_gates::udp_sequential_array") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:17: sorry: UDPs with a range (ff [4:3]) are not supported.",
+                        ),
+                        ("verilator", "logic_gates::bidirectional_switch_generated_bus") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: Verilog 1995 gate primitive: tran",
+                        ),
+                        ("verilator", "logic_gates::pull_sources_and_drive_strength") => {
+                            ("compile_error", "compile", "Unsupported: pulldown strength")
+                        }
                         ("icarus", "events::wait_order_actions") => {
                             ("compile_error", "compile", "source_0.sv:3: syntax error")
                         }

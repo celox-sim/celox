@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {
+      "category": "Combinational",
+      "detail": "net_strengths::implicit_pull_and_supply_drivers at 151:5: assert_eq y: expected 0xa, got 0xZ",
+      "expectation": "Simulation",
+      "name": "net_strengths::implicit_pull_and_supply_drivers",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}
