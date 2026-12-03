@@ -180,7 +180,22 @@ pub(super) fn finish_value(
             };
             strings::call(StringOp::Replicate, vec![string, count])
         }
-        Finish::Repeat { literals } => {
+        Finish::Repeat {
+            literals,
+            count: count_id,
+        } => {
+            // The count of a replication of integral values is a constant
+            // expression (11.4.12.1); one of strings need not be (11.4.12.2).
+            if !literals {
+                validation::reject_object_method_calls(
+                    count_id,
+                    "the count of a replication",
+                    native,
+                    tree,
+                    session,
+                    dimensions,
+                )?;
+            }
             let count = operands.remove(0);
             let constant = expr_to_const(session, count.clone())
                 .or_else(|| expr_to_index_const(tree, session, count.clone(), dimensions));

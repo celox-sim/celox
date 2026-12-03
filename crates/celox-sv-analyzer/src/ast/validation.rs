@@ -1184,6 +1184,14 @@ fn validate_scope(
                     // IEEE 1800-2023 11.5.1 permits a variable base. Its
                     // expression is bound after variable types are available;
                     // only the width requires constant validation here.
+                    // A method of an object gives no width (13.4.3); its class
+                    // is not bound yet, but its receiver is no value.
+                    if let Some(name) = value_less_method_call(width, native, syntax_tree, indexed_dimensions) {
+                        return Err(AnalyzerError::NonConstantMethodCall {
+                            construct: "the width of an indexed part-select".into(),
+                            name,
+                        });
+                    }
                     check_indexed_width(width, syntax_tree, session, indexed_dimensions)?;
                 }
             }
@@ -1477,6 +1485,258 @@ fn reject_constant_calls(
 /// has is not one, nor is a name in a call, such as of `$bits`, which may
 /// query a variable, in a member select, or the key of an assignment
 /// pattern item, which names a member.
+/// The calls in expression `id` of `native`, but those in the operand of a
+/// data query, which is not evaluated (IEEE 1800-2023 20.6).
+fn evaluated_calls(
+    id: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+    native: &celox_sv_syntax::Declarations,
+) -> Vec<celox_sv_syntax::ExprId> {
+    use celox_sv_syntax::ExprKind;
+    let mut calls = Vec::new();
+    let mut pending = vec![id];
+    while let Some(id) = pending.pop() {
+        let mut children = parameters::skipped::children(id, native);
+        if let ExprKind::Call {
+            expression: callee,
+            arguments,
+        } = &native.expression(id).kind
+        {
+            calls.push(id);
+            if expression_binding::native_name(tree, *callee, native).is_some_and(|name| {
+                SystemFunction::from_name(&name)
+                    .is_some_and(SystemFunction::has_unevaluated_operand)
+            }) && let Some(first) = arguments.first().and_then(|argument| argument.value)
+            {
+                children.retain(|child| *child != first);
+            }
+        }
+        pending.extend(children);
+    }
+    calls
+}
+
+/// Fail if constant operand `id`, `construct` of a select, a replication or
+/// a stream in code that runs at simulation time, calls a method of a class
+/// object (see [`object_method_call`]): the bounds of a part-select of a
+/// vector or an array and the width of an indexed one (IEEE 1800-2023
+/// 11.5.1), the count of a replication of integral values (11.4.12.1) and
+/// the slice size of a stream (11.4.14) are constant expressions.
+pub(super) fn reject_object_method_calls(
+    id: celox_sv_syntax::ExprId,
+    construct: &str,
+    native: &celox_sv_syntax::Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<()> {
+    if let Some(name) = object_method_call(id, native, tree, session, dimensions) {
+        return Err(AnalyzerError::NonConstantMethodCall {
+            construct: construct.into(),
+            name,
+        });
+    }
+    if let Some(name) = variable_method_call(id, native, tree, dimensions) {
+        return Err(AnalyzerError::NonConstantExpression {
+            construct: construct.into(),
+            name,
+        });
+    }
+    Ok(())
+}
+
+/// The variable whose built-in method expression `id` calls first, where
+/// the method's result depends on the variable's value, such as `len` of a
+/// string: the call reads the variable. `num`, `first` and `last` of an
+/// enum do not (6.19.5). A call in the operand of a data query is not
+/// evaluated (20.6).
+fn variable_method_call(
+    id: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+    tree: &AnalysisContext<'_>,
+    dimensions: &PackedDimensions,
+) -> Option<String> {
+    use celox_sv_syntax::ExprKind;
+    evaluated_calls(id, tree, native)
+        .into_iter()
+        .find_map(|id| {
+            let expression = native.expression(id);
+            let ExprKind::Call {
+                expression: callee, ..
+            } = &expression.kind
+            else {
+                return None;
+            };
+            let ExprKind::Member {
+                expression: receiver,
+                separator,
+                name,
+            } = &native
+                .expression(expression_binding::ungroup(*callee, native))
+                .kind
+            else {
+                return None;
+            };
+            let ExprKind::Name(receiver) = &native
+                .expression(expression_binding::ungroup(*receiver, native))
+                .kind
+            else {
+                return None;
+            };
+            let key = instances::normalize_identifier(&receiver.spelling);
+            (separator == "."
+                && dimensions.get(&key).is_some()
+                && !dimensions.const_env.contains_key(&key)
+                && !matches!(name.spelling.as_str(), "num" | "first" | "last"))
+            .then(|| receiver.spelling.clone())
+        })
+}
+
+/// Whether the sources of `tree` declare a variable `name` of the type of a
+/// class they declare: a class handle, before the classes of handles are
+/// bound.
+fn declares_class_handle(tree: &AnalysisContext<'_>, name: &str) -> bool {
+    use celox_sv_syntax::{DataDeclaration, DataTypeKind, LocalDeclaration, StatementKind};
+    let native = tree.declarations();
+    let classes: HashSet<String> = native
+        .classes
+        .iter()
+        .map(|class| instances::normalize_identifier(&class.name.spelling))
+        .collect();
+    let declarations = native
+        .data_declarations
+        .iter()
+        .filter_map(|declaration| match declaration {
+            DataDeclaration::Variables(declaration) | DataDeclaration::Constructed(declaration) => {
+                Some(declaration)
+            }
+            DataDeclaration::Unconverted(_) => None,
+        })
+        .chain(
+            native
+                .statements
+                .iter()
+                .filter_map(|statement| match &statement.kind {
+                    StatementKind::Declaration(
+                        LocalDeclaration::Variables(declaration)
+                        | LocalDeclaration::Constructed(declaration),
+                    ) => Some(declaration),
+                    _ => None,
+                }),
+        )
+        .chain(
+            native
+                .classes
+                .iter()
+                .flat_map(|class| &class.properties)
+                .map(|property| &property.declaration),
+        );
+    declarations.into_iter().any(|declaration| {
+        declaration
+            .variables
+            .iter()
+            .any(|variable| instances::normalize_identifier(&variable.name.spelling) == name)
+            && matches!(&native.data_type(declaration.data_type).kind,
+            DataTypeKind::Named(segments) if segments.last().is_some_and(|segment| {
+                classes.contains(&instances::normalize_identifier(&segment.name.spelling))
+            }))
+    })
+}
+
+/// The first call in expression `id` of a method whose receiver is a class
+/// handle (see [`declares_class_handle`]), as `receiver.method`: a method of
+/// an object (13.4.3). A built-in method of an enum, a string or an array
+/// variable, or of a parameter, is not one.
+fn value_less_method_call(
+    id: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+    tree: &AnalysisContext<'_>,
+    dimensions: &PackedDimensions,
+) -> Option<String> {
+    use celox_sv_syntax::ExprKind;
+    evaluated_calls(id, tree, native)
+        .into_iter()
+        .find_map(|id| {
+            let expression = native.expression(id);
+            let ExprKind::Call {
+                expression: callee, ..
+            } = &expression.kind
+            else {
+                return None;
+            };
+            let ExprKind::Member {
+                expression: receiver,
+                separator,
+                name,
+            } = &native
+                .expression(expression_binding::ungroup(*callee, native))
+                .kind
+            else {
+                return None;
+            };
+            let ExprKind::Name(receiver) = &native
+                .expression(expression_binding::ungroup(*receiver, native))
+                .kind
+            else {
+                return None;
+            };
+            let key = instances::normalize_identifier(&receiver.spelling);
+            (separator == "."
+                && dimensions.get(&key).is_none()
+                && !dimensions.const_env.contains_key(&key)
+                && declares_class_handle(tree, &key))
+            .then(|| format!("{}.{}", receiver.spelling, name.spelling))
+        })
+}
+
+/// The first call of a method of a class object in expression `id`, as
+/// `receiver.method`: a method of an object is no constant function (IEEE
+/// 1800-2023 13.4.3). A built-in method of a value of another type, such as
+/// `num` of an enum, may be, and so is not one. Neither is a call in the
+/// operand of a data query, which is not evaluated (20.6).
+fn object_method_call(
+    id: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Option<String> {
+    use celox_sv_syntax::ExprKind;
+    evaluated_calls(id, tree, native)
+        .into_iter()
+        .find_map(|id| {
+            let expression = native.expression(id);
+            let ExprKind::Call {
+                expression: callee, ..
+            } = &expression.kind
+            else {
+                return None;
+            };
+            let ExprKind::Member {
+                expression: receiver,
+                separator,
+                name,
+            } = &native
+                .expression(expression_binding::ungroup(*callee, native))
+                .kind
+            else {
+                return None;
+            };
+            if separator != "." {
+                return None;
+            }
+            expression_binding::object_native_class(tree, session, *receiver, native, dimensions)?;
+            let receiver = match &native
+                .expression(expression_binding::ungroup(*receiver, native))
+                .kind
+            {
+                ExprKind::Name(receiver) => receiver.spelling.clone(),
+                _ => "…".into(),
+            };
+            Some(format!("{receiver}.{}", name.spelling))
+        })
+}
+
 pub(super) fn variable_read(
     id: celox_sv_syntax::ExprId,
     native: &celox_sv_syntax::Declarations,

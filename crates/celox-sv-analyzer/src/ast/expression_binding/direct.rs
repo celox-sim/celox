@@ -665,10 +665,12 @@ enum Finish {
         system: Option<SystemFunction>,
     },
     Cast(casts::RuntimeCastTarget),
-    /// A replication; `literals` when every replicated operand is a string
-    /// literal, which a non-constant count makes a string replication.
+    /// A replication of count `count`; `literals` when every replicated
+    /// operand is a string literal, which a non-constant count makes a
+    /// string replication.
     Repeat {
         literals: bool,
+        count: ExprId,
     },
     /// A set membership test; each item is a range when its flag is set.
     /// When an operand is a string, each compares as a string (see

@@ -2533,3 +2533,62 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq r 3)
   (expect_output "show 1\nshow 2\nshow 3\nshow 4\nshow 5\nshow 6\nshow 7\nshow 7\nshow 0\nr=3\n"))
+
+; A method of an object is no constant function (IEEE 1800-2023 13.4.3): a
+; call of one is no bound of a part-select (11.5.1), even in code that runs
+; at simulation time.
+(case part_select_bounds_that_call_methods_of_objects_are_rejected
+  (source "top.sv" #"
+class K;
+    function int f(int a); return a; endfunction
+endclass
+module Top(output int r);
+    logic [7:0] v = 8'h5a;
+    K obj;
+    initial begin
+        obj = new;
+        r = v[obj.f(3):0];
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+; Nor is it the width of an indexed part-select (11.5.1).
+(case indexed_part_select_widths_that_call_methods_of_objects_are_rejected
+  (source "top.sv" #"
+class K;
+    function int f(int a); return a; endfunction
+endclass
+module Top(output int r);
+    logic [7:0] v = 8'h5a;
+    K obj;
+    initial begin
+        obj = new;
+        r = v[1 +: obj.f(2)];
+    end
+endmodule
+"#)
+  (top Top)
+  (expect reject))
+
+; A replication of strings may have a count that is not constant, such as
+; the result of a method of an object (IEEE 1800-2023 11.4.12.2).
+(case string_replications_take_counts_from_methods_of_objects
+  (source "top.sv" #"
+class K;
+    function int f(int a); return a; endfunction
+endclass
+module Top(output int d);
+    string s, t = "ab";
+    K obj;
+    initial begin
+        obj = new;
+        s = {obj.f(2){t}};
+        d = s.len();
+        $display("%0d %s", d, s);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq d 4)
+  (expect_output "4 abab\n"))
