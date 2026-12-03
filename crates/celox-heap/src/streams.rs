@@ -239,6 +239,10 @@ impl Heap {
     }
 
     pub(crate) fn stream_call(&mut self, op: u64, parameter: u64, a: u64, b: u64, c: u64) -> u64 {
+        // The containers a stream reads or fills, as they are stored.
+        if matches!(op, CONTAINER | WIDE_CONTAINER | TAKE_RANGE) {
+            self.materialize(b as Handle);
+        }
         match op {
             NEW => self.new_stream(Stream::default()),
             BITS => {

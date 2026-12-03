@@ -722,6 +722,50 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus 13.0 rejects an associative array with an int index, such as int mem[int] (\"Type names are not valid expressions here\", \"Dimensions must be constant\"). IEEE 1800-2023 7.8.4 defines associative arrays with integral indices; Verilator 5.054 passes the cases.",
+      "expectation": "Simulation",
+      "name": "containers::element_stores_keep_copies_as_they_were",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": [],
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "src/sv/cases/containers.vtest"
+        ],
+        "id": "sv_icarus_integral_associative_arrays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects an associative array with an int index, such as int mem[int] (\"Type names are not valid expressions here\", \"Dimensions must be constant\"). IEEE 1800-2023 7.8.4 defines associative arrays with integral indices; Verilator 5.054 passes the cases.",
+        "upstream": []
+      }
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus 13.0 rejects an associative array with an int index, such as int mem[int] (\"Type names are not valid expressions here\", \"Dimensions must be constant\"). IEEE 1800-2023 7.8.4 defines associative arrays with integral indices; Verilator 5.054 passes the cases.",
+      "expectation": "Simulation",
+      "name": "containers::nonblocking_array_stores_and_displays",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": [],
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "src/sv/cases/containers.vtest"
+        ],
+        "id": "sv_icarus_integral_associative_arrays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects an associative array with an int index, such as int mem[int] (\"Type names are not valid expressions here\", \"Dimensions must be constant\"). IEEE 1800-2023 7.8.4 defines associative arrays with integral indices; Verilator 5.054 passes the cases.",
+        "upstream": []
+      }
     }
   ]
 }

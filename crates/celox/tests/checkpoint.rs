@@ -415,25 +415,21 @@ endmodule
                 *corrupt.last_mut().unwrap() ^= 1;
                 assert!(unsafe { restored.checkpoint_from_bytes(&corrupt) }.is_err());
                 // The version is the first payload field, a one-byte varint.
-                // Recompute the checksum after substituting the prior format.
-                assert_eq!(bytes[24], 16);
+                // A file of version 16, whose heap kept the container lookup,
+                // is refused, with its checksum recomputed.
+                assert_eq!(bytes[24], 17);
                 let mut older = bytes.clone();
-                // Version 15 ends before the empty queue map of version 16.
-                assert_eq!(older.pop(), Some(0));
-                older[24] = 15;
-                let size = (older.len() - 24) as u64;
-                older[8..16].copy_from_slice(&size.to_le_bytes());
+                older[24] = 16;
                 let hash = older[24..]
                     .iter()
                     .fold(0xcbf29ce484222325u64, |hash, byte| {
                         (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
                     });
                 older[16..24].copy_from_slice(&hash.to_le_bytes());
-                // SAFETY: the preceding conversion reconstructs the same checkpoint in format 15.
-                let decoded = unsafe { restored.checkpoint_from_bytes(&older) }.unwrap();
-                restored.restore(&decoded).unwrap();
-                restored.run_until(6).unwrap();
-                assert_eq!(restored.capture_state().unwrap(), expected);
+                assert!(matches!(
+                    unsafe { restored.checkpoint_from_bytes(&older) },
+                    Err(celox::CheckpointFileError::InvalidContainer)
+                ));
             }
         };
     }
@@ -446,6 +442,76 @@ endmodule
     case!(cranelift, build_cranelift);
     #[cfg(feature = "wasm-runtime")]
     case!(wasm, build_wasm);
+}
+
+/// A checkpoint keeps the arrays that element stores change in place: a
+/// simulation restored from it, in memory or from its bytes, goes on as the
+/// one that took it, and a copy of an array taken before the stores reads as
+/// it was.
+mod containers_stored_in_place {
+    use std::path::Path;
+    const SOURCE: &str = r#"
+module Top(output int sum, output int old_sum);
+ timeunit 1ns; timeprecision 1ns;
+ byte mem[int], copy[int];
+ initial begin
+   for (int i = 0; i < 100; i++) mem[i] = byte'(i);
+   copy = mem;
+   repeat (10) begin
+     #1;
+     for (int i = 0; i < 100; i += 7) mem[i] = mem[i] + 1;
+     sum = 0;
+     foreach (mem[i]) sum += mem[i];
+     old_sum = 0;
+     foreach (copy[i]) old_sum += copy[i];
+   end
+ end
+endmodule
+"#;
+    macro_rules! case {
+        ($name:ident, $build:ident) => {
+            #[test]
+            fn $name() {
+                let build = || {
+                    celox::Simulation::from_sv_sources(
+                        vec![(SOURCE, Path::new("in_place.sv"))],
+                        "Top",
+                    )
+                    .$build()
+                    .unwrap()
+                };
+                // 4950, and one more for each of the 15 elements stored, ten
+                // times; the copy keeps 4950.
+                macro_rules! sums {
+                    ($sim:expr) => {{
+                        let (sum, old_sum) = ($sim.signal("sum"), $sim.signal("old_sum"));
+                        ($sim.get(sum), $sim.get(old_sum))
+                    }};
+                }
+                let expected = (super::BigUint::from(5100u32), super::BigUint::from(4950u32));
+                let mut source = build();
+                source.run_until(3).unwrap();
+                let checkpoint = source.checkpoint().unwrap();
+                let bytes = checkpoint.to_bytes().unwrap();
+                source.run_until(10).unwrap();
+                assert_eq!(sums!(source), expected);
+                source.restore(&checkpoint).unwrap();
+                source.run_until(10).unwrap();
+                assert_eq!(sums!(source), expected);
+                let mut restored = build();
+                // SAFETY: unchanged bytes from the same build's checkpoint encoder.
+                let checkpoint = unsafe { restored.checkpoint_from_bytes(&bytes) }.unwrap();
+                restored.restore(&checkpoint).unwrap();
+                restored.run_until(10).unwrap();
+                assert_eq!(sums!(restored), expected);
+            }
+        };
+    }
+    case!(interpreter, build_interpreter);
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    case!(native, build_native);
+    #[cfg(feature = "cranelift")]
+    case!(cranelift, build_cranelift);
 }
 
 /// The samplers of covergroup instances that a procedure constructs (IEEE

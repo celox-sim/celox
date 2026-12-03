@@ -237,6 +237,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator 5.054 reports \"Unsupported: Cannot detect changes on expression of complex type 'int$[$]'\" for an event control on a queue, @(q). IEEE 1800-2023 9.4.2 permits an event control on any expression whose value can change, and 7.10 defines the value of a queue; Icarus 13.0 passes the case.",
+      "expectation": "Simulation",
+      "name": "containers::element_stores_of_their_values_preserve_event_waits",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": [],
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "src/sv/cases/containers.vtest"
+        ],
+        "id": "sv_verilator_queue_event_controls",
+        "observed_version": "Verilator 5.054",
+        "phase": "compile",
+        "reason": "Verilator 5.054 reports \"Unsupported: Cannot detect changes on expression of complex type 'int$[$]'\" for an event control on a queue, @(q). IEEE 1800-2023 9.4.2 permits an event control on any expression whose value can change, and 7.10 defines the value of a queue; Icarus 13.0 passes the case.",
+        "upstream": []
+      }
     }
   ]
 }
