@@ -275,7 +275,30 @@ impl BodyBuilder<'_, '_, '_> {
         all: bool,
         stmts: &mut Vec<Stmt>,
     ) -> Converted<()> {
-        let (receivers, mut indices, lasts) = self.destination_operands(target, all);
+        self.save_destination_operands(target, all, true, stmts)
+    }
+
+    /// [`Self::save_destination`] of every operand of the address of a
+    /// select of a variable that is evaluated at run time, its indices and
+    /// the starts of its indexed selects, for an assignment operator
+    /// (11.4.1). The bounds of its range selects and the widths of its
+    /// indexed ones are constant expressions (11.5.1), which it keeps.
+    pub(super) fn save_runtime_destination(
+        &mut self,
+        target: celox_sv_syntax::ExprId,
+        stmts: &mut Vec<Stmt>,
+    ) -> Converted<()> {
+        self.save_destination_operands(target, true, false, stmts)
+    }
+
+    fn save_destination_operands(
+        &mut self,
+        target: celox_sv_syntax::ExprId,
+        all: bool,
+        ranges: bool,
+        stmts: &mut Vec<Stmt>,
+    ) -> Converted<()> {
+        let (receivers, mut indices, lasts) = self.destination_operands(target, all, ranges);
         indices.extend(receivers);
         self.save_operands(indices, stmts)?;
         // The index that `$` names, of the queue the saved operands select,

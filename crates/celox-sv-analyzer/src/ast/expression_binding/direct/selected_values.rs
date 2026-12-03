@@ -2,12 +2,40 @@
 //! class properties and container elements.
 use super::*;
 
+/// The value of select operand `id` that is a constant expression, such as
+/// a bound of a part-select or the width of an indexed one (IEEE 1800-2023
+/// 11.5.1): a call of a function that runs a system task is a constant
+/// function call, which ignores the task (13.4.3), and folds.
 pub(super) fn index_value(
     id: ExprId,
     native: &Declarations,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
+) -> Converted<ConstExpr> {
+    operand_value(id, native, tree, session, dimensions, false)
+}
+
+/// The value of select operand `id` that is evaluated at run time, an index
+/// or the start of an indexed select (11.5.1): a call of a function that
+/// runs a system task runs it, and is not folded to its value.
+pub(super) fn runtime_index_value(
+    id: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<ConstExpr> {
+    operand_value(id, native, tree, session, dimensions, true)
+}
+
+fn operand_value(
+    id: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    runs: bool,
 ) -> Converted<ConstExpr> {
     let value = bind_value(id, native, tree, session, dimensions, None)?;
     if real_value(&value, dimensions) {
@@ -20,6 +48,17 @@ pub(super) fn index_value(
         0,
         true,
     );
+    // An index that calls a function that runs a system task runs it, and
+    // is not folded to its value (13.4.3). Where the runtime index cannot
+    // represent its operand, such as a call with named arguments, the call
+    // is folded as any other, and its task does not run.
+    if runs
+        && tree.functions.calls_system_tasks(&value)
+        && let Some(index) =
+            constants::expr_to_runtime_index_const(tree, session, value.clone(), dimensions)
+    {
+        return Ok(index);
+    }
     if let Some(folded) =
         selects::indexed_expression_value(tree, session, value.clone(), dimensions)
         && (matches!(folded, ConstExpr::Literal(_))
@@ -47,6 +86,17 @@ pub(super) fn read_index_value(
     dimensions: &PackedDimensions,
 ) -> Converted<ConstExpr> {
     index_value(id, native, tree, session, dimensions)
+}
+
+/// [`runtime_index_value`] of a read.
+pub(super) fn read_runtime_index_value(
+    id: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<ConstExpr> {
+    runtime_index_value(id, native, tree, session, dimensions)
 }
 
 /// Whether native expression `id` is the element of a dynamic container
@@ -368,15 +418,15 @@ pub(super) fn selected_value(
                     read_index_value(*right, native, tree, session, dimensions)?,
                 ))
             }
-            DimensionKind::Index(id) => selects::AggregateSelection::Index(read_index_value(
-                *id, native, tree, session, dimensions,
-            )?),
+            DimensionKind::Index(id) => selects::AggregateSelection::Index(
+                read_runtime_index_value(*id, native, tree, session, dimensions)?,
+            ),
             DimensionKind::Indexed {
                 base,
                 operator,
                 width,
             } => selects::AggregateSelection::Range(selects::ParameterRange::Indexed {
-                base: read_index_value(*base, native, tree, session, dimensions)?,
+                base: read_runtime_index_value(*base, native, tree, session, dimensions)?,
                 width: read_index_value(*width, native, tree, session, dimensions)?,
                 plus: operator == "+:",
             }),
@@ -400,9 +450,9 @@ pub(super) fn selected_value(
             }
             ranged = !matches!(dimension, DimensionKind::Index(_));
             match dimension {
-                DimensionKind::Index(id) => {
-                    indices.push(read_index_value(*id, native, tree, session, dimensions)?)
-                }
+                DimensionKind::Index(id) => indices.push(read_runtime_index_value(
+                    *id, native, tree, session, dimensions,
+                )?),
                 DimensionKind::Range { left, right } => {
                     range = Some(selects::ParameterRange::Bounds(
                         read_index_value(*left, native, tree, session, dimensions)?,
@@ -415,7 +465,7 @@ pub(super) fn selected_value(
                     width,
                 } => {
                     range = Some(selects::ParameterRange::Indexed {
-                        base: read_index_value(*base, native, tree, session, dimensions)?,
+                        base: read_runtime_index_value(*base, native, tree, session, dimensions)?,
                         width: read_index_value(*width, native, tree, session, dimensions)?,
                         plus: operator == "+:",
                     })
@@ -436,7 +486,7 @@ pub(super) fn selected_value(
                 ExprKind::Conditional { .. }
             )
         {
-            read_index_value(*id, native, tree, session, dimensions)?;
+            read_runtime_index_value(*id, native, tree, session, dimensions)?;
         }
     }
     let lvalue = selected_lvalue(root, native, tree, session, dimensions, false)?;
@@ -759,7 +809,7 @@ pub(in crate::ast) fn selected_lvalue(
                 .map(|id| {
                     Ok(selects::self_determined_index(
                         tree,
-                        index_value(*id, native, tree, session, dimensions)?,
+                        runtime_index_value(*id, native, tree, session, dimensions)?,
                         dimensions,
                     ))
                 })
@@ -861,7 +911,7 @@ pub(in crate::ast::expression_binding) fn select_suffix(
         ranged = !matches!(dimension, DimensionKind::Index(_));
         match dimension {
             DimensionKind::Index(id) => {
-                let index = index_value(*id, native, tree, session, scope)?;
+                let index = runtime_index_value(*id, native, tree, session, scope)?;
                 indices.push(selects::self_determined_index(tree, index, scope))
             }
             DimensionKind::Range { left, right } => {
@@ -876,7 +926,7 @@ pub(in crate::ast::expression_binding) fn select_suffix(
                 operator,
                 width,
             } => {
-                let start = index_value(*base, native, tree, session, scope)?;
+                let start = runtime_index_value(*base, native, tree, session, scope)?;
                 let width = index_value(*width, native, tree, session, scope)?;
                 let ((msb, lsb), dynamic) = if net {
                     let width = eval_ast_const_expr(&tree.functions, &width, &context.const_env)

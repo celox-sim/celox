@@ -357,6 +357,74 @@ impl ConstantFunctions {
         }
     }
 
+    /// Whether expression `expression` calls a function that runs a system
+    /// task, itself or through a function it calls. A constant function call
+    /// ignores its system tasks (IEEE 1800-2023 13.4.3), but a call in code
+    /// that runs at simulation time runs them, so it is not folded to its
+    /// value there.
+    pub(super) fn calls_system_tasks(&self, expression: &Expr) -> bool {
+        let mut called = Vec::new();
+        visit_expr_calls(expression, &mut |callee, _| {
+            if let Callee::Subroutine(name) = callee {
+                called.push(name.clone());
+            }
+        });
+        self.run_system_tasks(called)
+    }
+
+    /// [`Self::calls_system_tasks`] of a constant expression.
+    pub(super) fn constant_calls_system_tasks(&self, expression: &ConstExpr) -> bool {
+        let mut called = Vec::new();
+        visit_const_calls(expression, &mut |callee, _| {
+            if let Callee::Subroutine(name) = callee {
+                called.push(name.clone());
+            }
+        });
+        self.run_system_tasks(called)
+    }
+
+    /// Whether one of the functions `pending` runs a system task, itself or
+    /// through a function it calls.
+    fn run_system_tasks(&self, mut pending: Vec<String>) -> bool {
+        let called = |callee: &Callee, pending: &mut Vec<String>| {
+            if let Callee::Subroutine(name) = callee {
+                pending.push(name.clone());
+            }
+        };
+        let mut seen = HashSet::default();
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let Some(function) = self.functions.get(&name) else {
+                continue;
+            };
+            let mut runs = false;
+            for default in function.argument_defaults.iter().flatten() {
+                visit_expr_calls(default, &mut |callee, _| called(callee, &mut pending));
+            }
+            for stmt in &function.body {
+                stmt.walk(&mut |stmt| match stmt {
+                    Stmt::SystemTask { .. } => runs = true,
+                    other => {
+                        if let Stmt::Call { name, .. } = other {
+                            pending.push(name.clone());
+                        }
+                        for expr in lifetimes::stmt_exprs(other) {
+                            visit_expr_calls(expr, &mut |callee, _| called(callee, &mut pending));
+                        }
+                    }
+                });
+            }
+            if runs {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+impl ConstantFunctions {
     /// Add the functions of `other` that are not known already.
     pub(super) fn extend_missing(&mut self, other: &ConstantFunctions) {
         if self.scanned.is_none() {
