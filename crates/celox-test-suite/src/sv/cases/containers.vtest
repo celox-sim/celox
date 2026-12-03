@@ -2705,3 +2705,64 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1))
+
+(case inner_fixed_dimension_queries
+  (source "inner_bounds.sv" #"
+    module Top(output int empty_size, left_bound, right_bound, steps,
+               output int extremes, associative_size, nested_size, call_bound, calls,
+               output int row_bounds, row_width);
+      typedef bit [1:3][-2:-4] word_t;
+      typedef word_t queue_t[$];
+      typedef bit [7:0] row_t[-2:1];
+      row_t rows[$];
+      word_t words[], queue[$], by_name[string];
+      queue_t nested[int];
+      function automatic queue_t values();
+        calls++;
+        return queue;
+      endfunction
+      initial begin
+        empty_size = $size(words, 2);
+        left_bound = $left(words, 2);
+        right_bound = $right(words, 2);
+        steps = 10 * $increment(queue, 3) + $increment(queue, 2);
+        extremes = $high(queue, 3) - $low(queue, 3);
+        associative_size = $size(by_name, 2);
+        nested_size = $size(nested, 4);
+        call_bound = $left(values(), 2);
+        row_bounds = $size(rows, 2) + $right(rows, 2) - $left(rows, 2);
+        row_width = $size(rows, 3);
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 1)
+  (assert_eq empty_size 3) (assert_eq left_bound 1) (assert_eq right_bound 3)
+  (assert_eq steps 9) (assert_eq extremes 2) (assert_eq associative_size 3)
+  (assert_eq nested_size 3) (assert_eq call_bound 1) (assert_eq calls 0)
+  (assert_eq row_bounds 7) (assert_eq row_width 8))
+
+(case inner_dimension_out_of_range
+  (source "missing_bounds.sv" #"
+    module Top(output bit beyond_packed, below_one, after_structure);
+      typedef struct { bit [7:0] data; } row_t;
+      logic [3:0] words[$];
+      row_t rows[];
+      initial begin
+        beyond_packed = $size(words, 3) === 32'bx;
+        below_one = $right(words, 0) === 32'bx;
+        after_structure = $left(rows, 2) === 32'bx;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 1)
+  (assert_eq beyond_packed 1) (assert_eq below_one 1) (assert_eq after_structure 1))
+
+(case inner_dimension_variable_size_is_illegal
+  (source "inner_variable.sv" #"
+    module Top;
+      typedef int queue_t[$];
+      queue_t nested[$];
+      initial $display("%0d", $size(nested, 2));
+    endmodule
+  "#)
+  (top Top) (expect reject))
