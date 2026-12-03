@@ -194,7 +194,8 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                     if tool == "verilator"
                         && matches!(
                             name,
-                            "types::ranged_enum_reject_negative_bound"
+                            "containers::inner_dimension_variable_size_is_illegal"
+                                | "types::ranged_enum_reject_negative_bound"
                                 | "types::ranged_enum_reject_zero_count"
                         ) =>
                 {
@@ -270,8 +271,39 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                     );
                     assert!(row.get("known_issue").is_none());
                 }
+                "compile_error"
+                    if tool == "icarus"
+                        && name == "containers::inner_dimension_variable_size_is_illegal" =>
+                {
+                    assert_eq!(
+                        case.expectation,
+                        celox_test_suite::Expectation::CompilationError
+                    );
+                    assert_eq!(row["phase"], "compile");
+                    assert!(
+                        row["detail"]
+                            .as_str()
+                            .unwrap()
+                            .contains("Queue of type `queue of")
+                    );
+                }
                 "compile_error" | "mismatch" | "runtime_error" => {
                     let (expected_status, phase, diagnostic) = match (tool, name) {
+                        ("icarus", "containers::inner_dimension_out_of_range") => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        ("icarus", "containers::inner_fixed_dimension_queries") => (
+                            "compile_error",
+                            "compile",
+                            "Type names are not valid expressions here.",
+                        ),
+                        ("verilator", "containers::inner_fixed_dimension_queries") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq empty_size: expected 0x3, got 0x0",
+                        ),
                         (
                             "verilator",
                             "fork_control::process_program_exit_wakes_sibling_observers",

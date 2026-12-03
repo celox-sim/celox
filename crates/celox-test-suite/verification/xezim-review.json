@@ -1286,6 +1286,10 @@
     "sv_stochastic_queue_four_state_entries": {
       "title": "Stochastic queue job and information values lose X and Z bits during insertion",
       "standard": "IEEE 1800-2023 6.11.1, 20.15.2, 20.15.3"
+    },
+    "sv_dynamic_array_inner_queries": {
+      "title": "Queries of inner dimensions of dynamic containers return incorrect sizes or accept an inner variable-sized dimension",
+      "standard": "IEEE 1800-2023 20.7, 20.7.1"
     }
   },
   "cases": [
@@ -6524,6 +6528,30 @@
       "classification": "xezim_bug",
       "bug": "sysfn-X1",
       "note": "Selecting both unpacked dimensions leaves grid[3][1] with type row_t. This unpacked structure has no array dimension, so $size returns a 32-bit unknown. xezim fails the case-equality check against that value."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::inner_fixed_dimension_queries",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_array_inner_queries",
+      "note": "The fourth dimension of nested is the packed range [-2:-4], with size 3 regardless of the outer array contents. xezim returns 9, the total packed width."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::inner_dimension_out_of_range",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_array_inner_queries",
+      "note": "The queue and its packed element have two dimensions. $size(words, 3) must be unknown. xezim fails the case-equality check against a 32-bit unknown."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::inner_dimension_variable_size_is_illegal",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_array_inner_queries",
+      "note": "The second dimension of the queue of queues has a variable size. Querying it without selecting the outer element is an error. xezim accepts the call."
     }
   ]
 }

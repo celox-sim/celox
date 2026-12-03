@@ -174,6 +174,19 @@ pub enum ArrayQuery {
     Increment,
 }
 
+impl ArrayQuery {
+    pub(crate) fn at_bounds(self, left: i128, right: i128) -> i128 {
+        match self {
+            Self::Left => left,
+            Self::Right => right,
+            Self::Low => left.min(right),
+            Self::High => left.max(right),
+            Self::Increment if left < right => -1,
+            Self::Increment => 1,
+        }
+    }
+}
+
 impl SystemFunction {
     /// IEEE 1800-2023 20.8.2: every real math call has real formals/result.
     pub fn real_math_unary(self) -> Option<celox_design::FloatUnaryOp> {

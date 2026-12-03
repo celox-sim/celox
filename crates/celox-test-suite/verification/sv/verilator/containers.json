@@ -204,6 +204,39 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "containers::inner_dimension_out_of_range",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "invalid design was accepted: containers::inner_dimension_variable_size_is_illegal",
+      "expectation": "CompilationError",
+      "name": "containers::inner_dimension_variable_size_is_illegal",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::inner_fixed_dimension_queries at 2739:3: assert_eq empty_size: expected 0x3, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::inner_fixed_dimension_queries",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

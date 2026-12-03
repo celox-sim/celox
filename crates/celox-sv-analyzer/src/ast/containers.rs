@@ -2217,20 +2217,10 @@ fn query(
     let ExprKind::Name(name) = &native.expression(*expression).kind else {
         return Ok(None);
     };
-    if !matches!(
-        name.spelling.as_str(),
-        "$bits"
-            | "$size"
-            | "$left"
-            | "$right"
-            | "$low"
-            | "$high"
-            | "$increment"
-            | "$dimensions"
-            | "$unpacked_dimensions"
-    ) {
+    let Some(function) = SystemFunction::from_name(&name.spelling).filter(|f| f.is_data_query())
+    else {
         return Ok(None);
-    }
+    };
     let Some(base) = arguments.first().and_then(|a| a.value) else {
         return Ok(None);
     };
@@ -2289,12 +2279,6 @@ fn query(
             .to_string(),
         )));
     }
-    if matches!(
-        target.layout.kind,
-        ContainerKind::Associative { string: true, .. }
-    ) {
-        return Err(unsupported("array query on a string associative dimension"));
-    }
     if name.spelling == "$bits" {
         return Err(unsupported("$bits of a dynamic container"));
     }
@@ -2308,9 +2292,40 @@ fn query(
             .ok_or_else(|| unsupported("nonconstant dynamic array query dimension"))?,
     };
     if dimension != 1 {
-        return Err(unsupported(
-            "query of a dynamic container element dimension",
-        ));
+        // An inner fixed dimension depends only on the element type, even
+        // when the outer array is empty or the operand is a function call.
+        // An inner variable-sized dimension is an error (20.7.1).
+        let element = target
+            .element_id(&session.types)
+            .ok_or_else(|| unsupported("query of a dynamic container element type"))?;
+        let inner = dimension
+            .checked_sub(2)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| session.types.array_dimension(element, index));
+        let bounds = match inner {
+            Some(semantic_types::ArrayKind::Fixed(bounds)) => bounds,
+            Some(_) => {
+                return Err(AnalyzerError::InvalidSystemTfCall {
+                    name: name.spelling.clone(),
+                    detail: "an inner variable-sized dimension cannot be queried".into(),
+                });
+            }
+            None => return Ok(Some(Expr::Literal("32'bx".into()))),
+        };
+        let value = match function {
+            SystemFunction::ArrayQuery(query) => query.at_bounds(bounds.left, bounds.right),
+            SystemFunction::Size => bounds.size() as i128,
+            _ => unreachable!(),
+        };
+        return Ok(Some(Expr::Literal(format_typed_parameter_literal(
+            value, 32, true,
+        ))));
+    }
+    if matches!(
+        target.layout.kind,
+        ContainerKind::Associative { string: true, .. }
+    ) {
+        return Err(unsupported("array query on a string associative dimension"));
     }
     if matches!(target.layout.kind, ContainerKind::Associative { .. }) && name.spelling != "$size" {
         return Err(unsupported("associative bound query"));
