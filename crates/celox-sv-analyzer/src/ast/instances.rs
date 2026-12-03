@@ -764,12 +764,6 @@ fn parameter_override(
         .ok_or_else(|| unsupported("type parameter packed bounds"))?;
         return Ok(ParameterOverride::type_override(name, ty));
     }
-    if matches!(
-        declarations.expression(root).kind,
-        ExprKind::MinTypMax { .. }
-    ) {
-        return Err(unsupported("parameter override expression"));
-    }
     let value = if matches!(&declarations.expression(root).kind, ExprKind::Name(name) if name.spelling == "$")
     {
         ConstExpr::Literal("$".into())
