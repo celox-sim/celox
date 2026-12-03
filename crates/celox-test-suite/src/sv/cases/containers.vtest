@@ -2766,3 +2766,86 @@ endmodule
     endmodule
   "#)
   (top Top) (expect reject))
+
+(case element_stores_keep_copies_as_they_were
+  (source "containers.sv" #"
+module Top(output bit [6:0] flags);
+    int mem[int], copy[int], older[int];
+    int q[$], q_copy[$];
+    function automatic int stored_in_formal(int m[int], int k);
+        m[k] = 99;
+        return m[k];
+    endfunction
+    initial begin
+        for (int i = 0; i < 200; i++) mem[i] = i;
+        copy = mem;
+        mem[5] = 55;
+        flags[0] = copy[5] == 5 && mem[5] == 55 && copy.num() == 200;
+        flags[1] = stored_in_formal(mem, 7) == 99 && mem[7] == 7;
+        older = mem;
+        for (int i = 0; i < 150; i++) mem[i] = 0;
+        mem[1000] = 1;
+        flags[2] = older[3] == 3 && older[5] == 55 && !older.exists(1000)
+            && mem[3] == 0 && mem.num() == 201 && older.num() == 200;
+        older[3] = 33;
+        flags[3] = older[3] == 33 && mem[3] == 0 && copy[3] == 3;
+        for (int i = 0; i < 100; i++) q.push_back(i);
+        q_copy = q;
+        for (int i = 0; i < 100; i++) q[i] = q[i] * 2;
+        flags[4] = q_copy[10] == 10 && q[10] == 20 && q_copy.sum() == 4950;
+        copy = mem;
+        mem[2] = 9;
+        mem[2] = 0;
+        flags[5] = mem == copy;
+        mem.delete(1000);
+        flags[6] = !mem.exists(1000) && copy.exists(1000);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq flags 127))
+
+(case element_stores_of_their_values_preserve_event_waits
+  (source "containers.sv" #"
+module Top(output bit done);
+    int q[$];
+    int count, before_count;
+    initial begin
+        for (int i = 0; i < 100; i++) q.push_back(i);
+        q[4] = 9;
+        q[4] = 4;
+        #1 before_count = count;
+        q[6] = 6;
+        q[4] = 4;
+        #1 done = count == before_count && q[4] == 4 && q.size() == 100;
+    end
+    always @(q) count = count + 1;
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq done 1))
+
+(case nonblocking_array_stores_and_displays
+  (source "containers.sv" #"
+module Top(output bit [7:0] seen, output bit [7:0] last);
+    bit clk;
+    int mem[int], staged[int];
+    initial begin
+        for (int i = 0; i < 64; i++) mem[i] = 0;
+        repeat (3) begin
+            #1 clk = 1;
+            #1 clk = 0;
+        end
+        #1 last = mem[0];
+    end
+    always @(posedge clk) begin
+        staged = mem;
+        staged[0] = staged[0] + 1;
+        mem <= staged;
+    end
+    always @(posedge clk) begin
+        seen <= mem[0];
+        $display("mem[0]=%0d", mem[0]);
+    end
+endmodule
+"#)
+  (top Top) (run_until 10) (assert_eq seen 2) (assert_eq last 3)
+  (expect_output "mem[0]=0\nmem[0]=1\nmem[0]=2\n"))

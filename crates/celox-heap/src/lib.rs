@@ -98,9 +98,27 @@ pub struct Heap {
     #[serde(default)]
     events: bool,
     containers: HashMap<Handle, Arc<containers::Container>>,
-    /// The containers by their contents, so that equal contents have one
-    /// handle, see [`containers::Interned`].
-    container_lookup: HashMap<containers::Interned, Handle>,
+    /// The containers that a store changed in place since, by handle (see
+    /// [`containers::Superseded`]).
+    #[serde(default)]
+    superseded: HashMap<Handle, containers::Superseded>,
+    /// The published containers by the hash of their layout, default and
+    /// contents, so that equal contents have one handle. The digests that
+    /// stores keep up to date make the hash without visiting every element;
+    /// equality still compares the contents. A deserialized heap fills it
+    /// again from the containers.
+    #[serde(skip)]
+    container_lookup: HashMap<u64, Vec<Handle>>,
+    /// Whether [`Self::container_lookup`] holds the containers.
+    #[serde(skip)]
+    container_lookup_built: bool,
+    /// The result of each store into a container since the last collection,
+    /// by the container, the layout of the result, the key or index and the
+    /// element stored (see SET_MASK). The layout tells apart the results of
+    /// the first stores of arrays of different elements, which have no
+    /// container to store into.
+    #[serde(skip)]
+    store_results: HashMap<(Handle, u64, containers::Key, containers::Element), Handle>,
     /// The [`containers::contents_digest`] of containers by handle, which
     /// stores keep up to date without visiting the other elements. A
     /// container without one has it computed when it is needed.
@@ -221,7 +239,10 @@ impl Heap {
             next_object: NULL + 1,
             events: false,
             containers: HashMap::default(),
+            superseded: HashMap::default(),
             container_lookup: HashMap::default(),
+            container_lookup_built: true,
+            store_results: HashMap::default(),
             container_digests: HashMap::default(),
             last_set: None,
             record_lookup: HashMap::default(),
@@ -300,7 +321,7 @@ impl Heap {
             && self.objects == other.objects
             && self.next_object == other.next_object
             && self.events == other.events
-            && self.containers == other.containers
+            && self.same_containers(other)
             && self.uvm == other.uvm
             && self.programs == other.programs
             && self.static_blocks == other.static_blocks
@@ -310,6 +331,26 @@ impl Heap {
             && self.edges == other.edges
             // Coverage is a value that code reads and branches on.
             && self.coverage == other.coverage
+    }
+
+    /// Whether `other` holds containers with the same contents under the
+    /// same handles, however stores changed them.
+    fn same_containers(&self, other: &Heap) -> bool {
+        let handles = |heap: &Heap| {
+            let mut handles: Vec<Handle> = heap
+                .containers
+                .keys()
+                .chain(heap.superseded.keys())
+                .copied()
+                .collect();
+            handles.sort_unstable();
+            handles
+        };
+        let mine = handles(self);
+        mine == handles(other)
+            && mine
+                .iter()
+                .all(|&handle| self.container(handle) == other.container(handle))
     }
 
     /// The number of live strings, including `""`.
@@ -368,6 +409,10 @@ impl Heap {
                 }
                 HandleKind::Object => {
                     if objects.insert(root.handle) {
+                        // A container that a store changed in place since
+                        // is kept as it is, and the stores after it that
+                        // only it needed are not.
+                        self.materialize(root.handle);
                         pending.extend(
                             self.handles_of(root.handle)
                                 .into_iter()
@@ -393,11 +438,17 @@ impl Heap {
         self.coverage.release(|handle| objects.contains(&handle));
         self.edges.retain(|handle, _| objects.contains(handle));
         self.containers.retain(|handle, _| objects.contains(handle));
+        self.superseded.retain(|handle, _| objects.contains(handle));
         self.container_digests
             .retain(|handle, _| objects.contains(handle));
         self.last_set = None;
-        self.container_lookup
-            .retain(|_, handle| objects.contains(handle));
+        self.store_results.retain(|(source, _, _, _), result| {
+            objects.contains(source) && objects.contains(result)
+        });
+        self.container_lookup.retain(|_, handles| {
+            handles.retain(|handle| objects.contains(handle));
+            !handles.is_empty()
+        });
         self.record_lookup
             .retain(|_, handle| objects.contains(handle));
         // No buffer outlives the kernel that built it.
@@ -407,7 +458,8 @@ impl Heap {
         self.free_streams.clear();
         self.created = 0;
         self.collections += 1;
-        self.live_after_collection = self.len() + self.objects.len() + self.containers.len();
+        self.live_after_collection =
+            self.len() + self.objects.len() + self.containers.len() + self.superseded.len();
     }
 
     pub(crate) fn new_buffer(&mut self, bytes: Vec<u8>) -> u64 {
