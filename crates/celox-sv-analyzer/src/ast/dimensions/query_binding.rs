@@ -365,12 +365,20 @@ pub(in crate::ast) fn query_value(
     {
         shape.chandle = true;
     }
-    // The 64 bits of a chandle are its storage, which `$bits` counts; they
-    // are no packed dimension the array queries see (IEEE 1800-2023 6.14,
-    // 20.7).
+    // A chandle's storage and an unpacked structure's flattened members
+    // contribute to `$bits` but add no packed dimension (6.14, 7.2, 20.7).
     let bits = shape.clone();
+    let structure_dims = if function == SystemFunction::Bits {
+        None
+    } else {
+        shape
+            .as_ref()
+            .and_then(|shape| shape.bound(&session.types))
+            .or_else(|| expression_types::type_of(tree, session, argument, native, &context).ok())
+            .and_then(|ty| session.types.unpacked_struct_dimensions(ty))
+    };
     if let Some(shape) = &mut shape
-        && shape.chandle
+        && (shape.chandle || structure_dims.is_some())
     {
         shape.packed.clear();
     }
@@ -412,6 +420,9 @@ pub(in crate::ast) fn query_value(
             width.map(|width| integer(width as i128))
         }
         SystemFunction::Dimensions | SystemFunction::UnpackedDimensions => {
+            if let Some(count) = structure_dims {
+                return Ok(Some(integer(count as i128)));
+            }
             let declared_return = if function == SystemFunction::Dimensions {
                 function_dimension_count(argument, tree, &context)
             } else {
@@ -457,6 +468,7 @@ pub(in crate::ast) fn query_value(
             let width = if let (Some(shape), Some(index)) = (&shape, index) {
                 let index = usize::try_from(index).ok().and_then(|i| i.checked_sub(1));
                 if index == Some(0)
+                    && structure_dims.is_none()
                     && let Some(width) = function_first_width(argument, tree, &context)
                 {
                     Some(width as i128)
@@ -475,10 +487,11 @@ pub(in crate::ast) fn query_value(
                         })
                 }
                 .or_else(|| {
-                    // A scalar has one element; a chandle has no dimension.
+                    // A scalar integral has one element.
                     (shape.unpacked.is_empty()
                         && shape.packed.is_empty()
                         && !shape.chandle
+                        && structure_dims.is_none()
                         && index == Some(0))
                     .then_some(1)
                 })

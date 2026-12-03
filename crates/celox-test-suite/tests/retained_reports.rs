@@ -607,6 +607,20 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Event name blast can't have member names (triggered)",
                         ),
+                        (
+                            "icarus",
+                            "unpacked_structs::structure_array_dimensions"
+                            | "unpacked_structs::structure_dimension_bounds",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        ("verilator", "unpacked_structs::structure_array_dimensions") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq fixed_rank: expected 0x2, got 0x3",
+                        ),
                         ("verilator", "references::ref_actual_of_an_equivalent_type") => (
                             "compile_error",
                             "compile",
