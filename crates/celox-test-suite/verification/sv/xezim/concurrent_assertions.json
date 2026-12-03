@@ -54,6 +54,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "concurrent_assertions::sampled_fixed_array_history at 703:2: assert_eq first: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::sampled_fixed_array_history",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
