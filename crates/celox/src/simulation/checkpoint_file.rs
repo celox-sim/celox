@@ -23,7 +23,10 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // its transitions under way and the values they still need.
 // Version 15 keeps the verdict of an ordered named-event wait in its activation.
 // Version 16 appends the state of the stochastic queue system tasks.
-const VERSION: u32 = 16;
+// Version 17 keeps the containers that a store changed in place as the element
+// it replaced, and no longer the heap's container lookup, which a restored heap
+// fills again; earlier heaps do not decode as one of version 17.
+const VERSION: u32 = 17;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {
@@ -99,15 +102,11 @@ impl<B: SimBackend> Simulation<B> {
             return Err(CheckpointFileError::InvalidContainer);
         }
         // Check the leading version before decoding the build-specific layout.
-        if !matches!(postcard::take_from_bytes::<u32>(payload)?.0, 15 | VERSION) {
+        if postcard::take_from_bytes::<u32>(payload)?.0 != VERSION {
             return Err(CheckpointFileError::InvalidContainer);
         }
         let (state, remainder): (CoreState, _) = postcard::take_from_bytes(payload)?;
-        let (queues, remainder) = if state.version == VERSION {
-            postcard::take_from_bytes(remainder)?
-        } else {
-            (Default::default(), remainder)
-        };
+        let (queues, remainder) = postcard::take_from_bytes(remainder)?;
         if !remainder.is_empty()
             || state.release != env!("CARGO_PKG_VERSION")
             || state.architecture != std::env::consts::ARCH
