@@ -1486,23 +1486,42 @@ fn reject_constant_calls(
 /// query a variable, in a member select, or the key of an assignment
 /// pattern item, which names a member.
 /// The calls in expression `id` of `native`, but those in the operand of a
-/// data query, which is not evaluated (IEEE 1800-2023 20.6).
+/// data query (IEEE 1800-2023 20.6) or of a type operator (6.23), which are
+/// not evaluated; the dimensions of a type operand are. With
+/// `value_independent`, also but those in the receiver of `num`, `first`
+/// or `last`, whose value the method does not depend on (6.19.5).
 fn evaluated_calls(
     id: celox_sv_syntax::ExprId,
     tree: &AnalysisContext<'_>,
     native: &celox_sv_syntax::Declarations,
+    value_independent: bool,
 ) -> Vec<celox_sv_syntax::ExprId> {
     use celox_sv_syntax::ExprKind;
     let mut calls = Vec::new();
     let mut pending = vec![id];
     while let Some(id) = pending.pop() {
         let mut children = parameters::skipped::children(id, native);
+        if let ExprKind::Type(ty) = &native.expression(id).kind {
+            let operands = parameters::skipped::type_operator_operands(*ty, native);
+            children.retain(|child| !operands.contains(child));
+        }
         if let ExprKind::Call {
             expression: callee,
             arguments,
         } = &native.expression(id).kind
         {
             calls.push(id);
+            if value_independent
+                && let ExprKind::Member {
+                    separator, name, ..
+                } = &native
+                    .expression(expression_binding::ungroup(*callee, native))
+                    .kind
+                && separator == "."
+                && matches!(name.spelling.as_str(), "num" | "first" | "last")
+            {
+                children.retain(|child| *child != *callee);
+            }
             if expression_binding::native_name(tree, *callee, native).is_some_and(|name| {
                 SystemFunction::from_name(&name)
                     .is_some_and(SystemFunction::has_unevaluated_operand)
@@ -1557,7 +1576,7 @@ fn variable_method_call(
     dimensions: &PackedDimensions,
 ) -> Option<String> {
     use celox_sv_syntax::ExprKind;
-    evaluated_calls(id, tree, native)
+    evaluated_calls(id, tree, native, true)
         .into_iter()
         .find_map(|id| {
             let expression = native.expression(id);
@@ -1654,7 +1673,7 @@ fn value_less_method_call(
     dimensions: &PackedDimensions,
 ) -> Option<String> {
     use celox_sv_syntax::ExprKind;
-    evaluated_calls(id, tree, native)
+    evaluated_calls(id, tree, native, false)
         .into_iter()
         .find_map(|id| {
             let expression = native.expression(id);
@@ -1702,7 +1721,7 @@ fn object_method_call(
     dimensions: &PackedDimensions,
 ) -> Option<String> {
     use celox_sv_syntax::ExprKind;
-    evaluated_calls(id, tree, native)
+    evaluated_calls(id, tree, native, false)
         .into_iter()
         .find_map(|id| {
             let expression = native.expression(id);
