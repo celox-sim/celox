@@ -35,7 +35,7 @@
     },
     {
       "category": "Operators",
-      "detail": "logical_shift_count::two_state_wide_count at 285:3: assert_eq shl8: expected 0x0, got 0xff (8-bit << 0x10000000000000000)",
+      "detail": "logical_shift_count::two_state_wide_count at 288:3: assert_eq shl8: expected 0x0, got 0xff (8-bit << 0x10000000000000000)",
       "expectation": "Simulation",
       "name": "logical_shift_count::two_state_wide_count",
       "phase": "execute",

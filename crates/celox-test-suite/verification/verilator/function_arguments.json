@@ -136,10 +136,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -164,10 +165,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -192,10 +194,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []

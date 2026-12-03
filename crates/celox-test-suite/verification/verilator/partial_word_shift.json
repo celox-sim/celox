@@ -2,11 +2,77 @@
   "cases": [
     {
       "category": "Operators",
-      "detail": "partial_word_shift::two_state_matrix at 168:11: assert_eq c63_64: expected 0x7fffffffffffffff, got 0x0 (constant SAR width=63, count=64)",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "partial_word_shift::four_state_matrix",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "partial_word_shift::four_state_wide_counts",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "partial_word_shift::sar_padding_does_not_escape",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "partial_word_shift::sign_x_65",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "partial_word_shift::sign_z_65",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
       "expectation": "Simulation",
       "name": "partial_word_shift::two_state_matrix",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "partial_word_shift::two_state_runtime_matrix",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

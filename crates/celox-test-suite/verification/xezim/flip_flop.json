@@ -1725,7 +1725,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "xezim testbench failed: exit status: 124, without $finish; see runtime.log and protocol.log\n[INIT-REG] initialized 1 register signals to 0\n",
+      "detail": "xezim testbench failed: exit status: 124; see runtime.log and protocol.log\n[INIT-REG] initialized 1 register signals to 0\n[xezim] interrupted at time 2 — finalizing waveform dumps\n",
       "expectation": "Simulation",
       "name": "flip_flop::test_ff_runtime_reverse_step_matches_emitted_sv_order",
       "phase": "execute",
