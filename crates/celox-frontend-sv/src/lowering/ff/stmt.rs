@@ -155,14 +155,18 @@ impl Ff<'_, '_> {
                         lhs,
                         rhs,
                         nonblocking: true,
-                    } => {
-                        self.nonblocking_delayed(std::slice::from_ref(lhs), rhs, delay, *re_nba)?
-                    }
+                    } => self.nonblocking_delayed(
+                        std::slice::from_ref(lhs),
+                        rhs,
+                        true,
+                        delay,
+                        *re_nba,
+                    )?,
                     sv::ir::Stmt::AssignConcat {
                         parts,
                         rhs,
                         nonblocking: true,
-                    } => self.nonblocking_delayed(parts, rhs, delay, *re_nba)?,
+                    } => self.nonblocking_delayed(parts, rhs, false, delay, *re_nba)?,
                     _ => return Err(unsupported("nonblocking delayed assignment target")),
                 }
                 Ok(true)
@@ -173,7 +177,7 @@ impl Ff<'_, '_> {
                 rhs,
                 nonblocking: true,
             } if self.kernel.is_some() || self.frame.is_some() => {
-                self.nonblocking(std::slice::from_ref(lhs), rhs)?;
+                self.nonblocking(std::slice::from_ref(lhs), rhs, true)?;
                 Ok(true)
             }
             sv::ir::Stmt::AssignConcat {
@@ -181,7 +185,7 @@ impl Ff<'_, '_> {
                 rhs,
                 nonblocking: true,
             } if self.kernel.is_some() || self.frame.is_some() => {
-                self.nonblocking(parts, rhs)?;
+                self.nonblocking(parts, rhs, false)?;
                 Ok(true)
             }
             sv::ir::Stmt::Assign { lhs, rhs, .. } => {
@@ -276,7 +280,7 @@ impl Ff<'_, '_> {
                 self.activation.forked = true;
                 let (entries, continuation) = self
                     .with_kernel(|kernel| {
-                        if *unseeded {
+                        if *unseeded && *join != celox_design::ForkJoin::Arm {
                             kernel.fork_unseeded(branches.len())
                         } else {
                             kernel.fork(branches.len(), *join)

@@ -81,7 +81,14 @@ impl Ff<'_, '_> {
         let status = self.b.alloc_bit(celox_design::PROCESS_STATUS_WIDTH, false);
         self.b.emit(SIRInstruction::Imm(
             status,
-            SIRValue::new(celox_design::ProcessStatus::Fork.code()),
+            SIRValue::new(
+                if join == celox_design::ForkJoin::Arm {
+                    celox_design::ProcessStatus::Arm
+                } else {
+                    celox_design::ProcessStatus::Fork
+                }
+                .code(),
+            ),
         ));
         self.suspend_unit(status, word, None)?;
         // The parent's continuation, empty until the branches are lowered.

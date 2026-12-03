@@ -1283,6 +1283,7 @@ fn lower_statements(
                 let index = lowering.process_wait_sites;
                 lowering.process_wait_sites += 1;
                 lowering.wait_sites.push(WaitSite {
+                    named: Vec::new(),
                     process: lowering.process,
                     terms: terms
                         .iter()
@@ -1315,6 +1316,7 @@ fn lower_statements(
                 signals.sort_unstable();
                 signals.dedup();
                 lowering.wait_sites.push(WaitSite {
+                    named: Vec::new(),
                     process: lowering.process,
                     terms: signals
                         .into_iter()

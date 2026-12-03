@@ -193,6 +193,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "timing::blocking_intra_assignment_concatenation at 4319:39: assert_eq low: expected 0x7, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_concatenation",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-SHORTREAL: <case>/source_0.sv:6:3: Unsupported: shortreal being promoted to real (suggest use real instead)\n    6 |   shortreal narrow;\n      |   ^~~~~~~~~\n                    ... For warning description see https://verilator.org/warn/SHORTREAL?v=5.052\n                    ... Use \"/* verilator lint_off SHORTREAL */\" and lint_on around source to disable this message.\n%Error-UNSUPPORTED: <case>/source_0.sv:12:25: Unsupported: repeat event control\n   12 |   initial begin saved = repeat(2) @(posedge clk) text; string_ok = saved == \"sampled\"; end\n      |                         ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_real_string",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::blocking_write_edges_read_values_before_nonblocking_updates",

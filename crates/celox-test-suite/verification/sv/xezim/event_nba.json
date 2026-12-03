@@ -1,0 +1,169 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "event_nba::event_nba_issue_order at 62:17: assert_eq q: expected 0x3, got 0x2",
+      "expectation": "Simulation",
+      "name": "event_nba::event_nba_issue_order",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::event_nba_named_and_edge at 17:27: assert_eq observed: expected 0x7, got 0x0",
+      "expectation": "Simulation",
+      "name": "event_nba::event_nba_named_and_edge",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::event_nba_signal_and_unknown at 80:27: assert_eq immediate: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "event_nba::event_nba_signal_and_unknown",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::mixed_concurrent_tasks at 218:17: assert_eq ones: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "event_nba::mixed_concurrent_tasks",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:9:9: error: expected expression, found KwRepeat 'repeat'\n    9 |     ->> repeat(count) @(e iff enable or posedge clk) dest;\n      |         ^~~~~~\n<case>/source_0.sv:9:23: error: expected Semicolon, found At '@'\n    9 |     ->> repeat(count) @(e iff enable or posedge clk) dest;\n      |                       ^\nParsed 3 file(s): 3 descriptions, 2 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "event_nba::mixed_event_updates",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::mixed_plain_sources at 197:43: assert_eq q: expected 0x0, got 0x7",
+      "expectation": "Simulation",
+      "name": "event_nba::mixed_plain_sources",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::mixed_wait_and_iff at 160:17: assert_eq wakes: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "event_nba::mixed_wait_and_iff",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:12:29: error: expected expression, found Hash '#'\n    12 |     #1; enable <= #2 0; ->> #2 c; enable <= #2 1; ->> #2 d;\n       |                             ^\n<case>/source_0.sv:12:30: error: expected Semicolon, found IntegerLiteral '2'\n    12 |     #1; enable <= #2 0; ->> #2 c; enable <= #2 1; ->> #2 d;\n       |                              ^\n<case>/source_0.sv:12:32: error: expected Semicolon, found Identifier 'c'\n    12 |     #1; enable <= #2 0; ->> #2 c; enable <= #2 1; ->> #2 d;\n       |                                ^\n<case>/source_0.sv:12:55: error: expected expression, found Hash '#'\n    12 |     #1; enable <= #2 0; ->> #2 c; enable <= #2 1; ->> #2 d;\n       |                                                       ^\n<case>/source_0.sv:12:56: error: expected Semicolon, found IntegerLiteral '2'\n    12 |     #1; enable <= #2 0; ->> #2 c; enable <= #2 1; ->> #2 d;\n       |                                                        ^\n<case>/source_0.sv:12:58: error: expected Semicolon, found Identifier 'd'\n    12 |     #1; enable <= #2 0; ->> #2 c; enable <= #2 1; ->> #2 d;\n       |                                                          ^\nParsed 3 file(s): 3 descriptions, 6 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "event_nba::nba_writes_interleave_with_named_event_gates",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::recursive_task_ref_signal_writes at 350:47: assert_eq counted: expected 0x7, got 0x0",
+      "expectation": "Simulation",
+      "name": "event_nba::recursive_task_ref_signal_writes",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::recursive_task_signal_writes at 333:23: assert_eq counted: expected 0x7, got 0x0",
+      "expectation": "Simulation",
+      "name": "event_nba::recursive_task_signal_writes",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::repeat_counts_each_nba_signal_write at 289:3: assert_eq direct: expected 0x7, got 0x0",
+      "expectation": "Simulation",
+      "name": "event_nba::repeat_counts_each_nba_signal_write",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::repeat_counts_each_signal_write at 271:3: assert_eq direct: expected 0x7, got 0x0",
+      "expectation": "Simulation",
+      "name": "event_nba::repeat_counts_each_signal_write",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::repeat_samples_qualified_and_derived_signals at 311:99: assert_eq rejected: expected 0x0, got 0x1",
+      "expectation": "Simulation",
+      "name": "event_nba::repeat_samples_qualified_and_derived_signals",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_nba::repeated_queued_triggers at 234:42: assert_eq mixed: expected 0x0, got 0xc",
+      "expectation": "Simulation",
+      "name": "event_nba::repeated_queued_triggers",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:9:46: error: expected Semicolon, found Identifier 'next_edge'\n    9 |   always @(posedge issue) ->> @(posedge clk) next_edge;\n      |                                              ^~~~~~~~~\n<case>/source_0.sv:9:55: error: expected identifier, found Semicolon ';'\n    9 |   always @(posedge issue) ->> @(posedge clk) next_edge;\n      |                                                       ^\n<case>/source_0.sv:12:9: error: expected expression, found KwRepeat 'repeat'\n    12 |     ->> repeat(count) @(posedge clk iff gate) target;\n       |         ^~~~~~\n<case>/source_0.sv:12:23: error: expected Semicolon, found At '@'\n    12 |     ->> repeat(count) @(posedge clk iff gate) target;\n       |                       ^\n<case>/source_0.sv:14:17: error: expected Semicolon, found Identifier 'target'\n    14 |     ->> @(gate) target;\n       |                 ^~~~~~\n<case>/source_0.sv:15:9: error: expected expression, found KwRepeat 'repeat'\n    15 |     ->> repeat(0) @(negedge clk) target;\n       |         ^~~~~~\n<case>/source_0.sv:15:19: error: expected Semicolon, found At '@'\n    15 |     ->> repeat(0) @(negedge clk) target;\n       |                   ^\nParsed 3 file(s): 3 descriptions, 7 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "event_nba::triggered_by_edge_and_signal",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

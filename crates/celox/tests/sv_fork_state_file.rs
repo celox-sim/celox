@@ -260,6 +260,7 @@ endmodule"#;
         let p = &mut file.schedule.as_mut().unwrap().processes;
         let update = celox_runtime::NbaRecord {
             target: path.clone(),
+            string_ids: false,
             lsb: 0,
             width: 32,
             value: vec![1],
@@ -455,6 +456,15 @@ fn exited_program_children_round_trip_while_another_program_runs() {
         sim.run_until(2).unwrap();
         assert!(!sim.is_finished());
         let file = bytes(&sim.save_state().unwrap());
+        assert_eq!(
+            file.schedule
+                .as_ref()
+                .unwrap()
+                .processes
+                .nba_observers
+                .len(),
+            1
+        );
         sim.run_until(12).unwrap();
         assert_eq!(
             sim.get(sim.signal("done")),
@@ -494,9 +504,11 @@ module Top(output int q, output int done);
  Other other(done);
 endmodule
 program Tb(output int q);
+ bit clk;
  initial begin
   automatic int value=7;
   q=0;
+  q <= @(posedge clk) 7;
   fork begin #5; q=value; end join_none
   {delay}
   $exit;
@@ -504,7 +516,8 @@ program Tb(output int q);
 endprogram
 program Other(output int done);
  // Leave a time step for output propagation before implicit program finish.
- initial begin done=0; #10; done=1; #1; end
+ bit clk;
+ initial begin done=0; done <= @(posedge clk) 1; #10; clk=1; #1; end
 endprogram"#
         );
         let build =
@@ -678,4 +691,126 @@ endmodule"#;
     interpreter.load_state(&file).unwrap();
     interpreter.run_until(6).unwrap();
     assert_eq!(interpreter.get(interpreter.signal("q")), 1u8.into());
+}
+
+#[test]
+fn armed_nonblocking_updates_restore_in_issue_order() {
+    let source = r#"`timescale 1ns/1ns
+    module Top(output int q);
+      bit a, b;
+      initial begin
+        q <= @(posedge a) 1;
+        q <= @(posedge b) 2;
+        #1 a=1;
+        #1 q <= @(posedge b) 3;
+        #3 b=1;
+      end
+    endmodule"#;
+    let build = || Simulation::from_sv_sources(vec![(source, Path::new("event_nba.sv"))], "Top");
+    let mut original = build().build_interpreter().unwrap();
+    original.run_until(3).unwrap();
+    let saved = bytes(&original.save_state().unwrap());
+    assert_eq!(
+        saved
+            .schedule
+            .as_ref()
+            .unwrap()
+            .processes
+            .nba_observers
+            .len(),
+        2
+    );
+    assert_eq!(original.get(original.signal("q")), 1u8.into());
+    let mut resumed = build().build_native().unwrap();
+    resumed.load_state(&saved).unwrap();
+    original.run_until(6).unwrap();
+    assert_eq!(original.get(original.signal("q")), 3u8.into());
+    resumed.run_until(6).unwrap();
+    assert_eq!(resumed.get(resumed.signal("q")), 3u8.into());
+}
+
+#[test]
+fn mixed_waits_restore_captured_named_event_handles() {
+    let source = r#"`timescale 1ns/1ns
+    module Top(output int q);
+      event a,b,source;
+      bit clk;
+      initial begin source=a; q <= @(source or posedge clk) 5; source=b;
+          #3 ->b; #1 ->a; end
+    endmodule"#;
+    let build = || Simulation::from_sv_sources(vec![(source, Path::new("mixed.sv"))], "Top");
+    let mut original = build().build_interpreter().unwrap();
+    original.run_until(1).unwrap();
+    let saved = bytes(&original.save_state().unwrap());
+    let mut resumed = build().build_native().unwrap();
+    resumed.load_state(&saved).unwrap();
+    resumed.run_until(3).unwrap();
+    assert_eq!(resumed.get(resumed.signal("q")), 0u8.into());
+    resumed.run_until(4).unwrap();
+    assert_eq!(resumed.get(resumed.signal("q")), 5u8.into());
+}
+
+#[test]
+fn delayed_string_nba_restores_contents_across_heaps() {
+    let source = r#"`timescale 1ns/1ns
+module Top(input string text, output string q);
+    initial begin #1; q <= #4 text; end
+    initial begin
+        string garbage;
+        #3; for (int i=0; i<1100; i++) garbage.itoa(i);
+    end
+endmodule"#;
+    let build = || Simulation::from_sv_sources(vec![(source, Path::new("string_nba.sv"))], "Top");
+    let mut original = build().build_interpreter().unwrap();
+    let text = original.signal("text");
+    original
+        .modify(|io| io.set_string(text, b"captured"))
+        .unwrap();
+    original.run_until(2).unwrap();
+    original
+        .modify(|io| io.set_string(text, b"changed"))
+        .unwrap();
+    let file = bytes(&original.save_state().unwrap());
+    let mut resumed = build().build_native().unwrap();
+    let text = resumed.signal("text");
+    resumed
+        .modify(|io| io.set_string(text, b"wrong-handle"))
+        .unwrap();
+    assert!(file.strings.iter().any(|s| s == b"captured"));
+    // Invalid IDs and legacy raw handles are rejected before destination state changes.
+    for old in [false, true] {
+        let mut invalid = file.clone();
+        let update = &mut invalid.schedule.as_mut().unwrap().processes.delayed_nba[0].2;
+        if old {
+            update.string_ids = false;
+        } else {
+            update.value = u32::MAX.to_le_bytes().to_vec();
+        }
+        assert!(resumed.load_state(&bytes(&invalid)).is_err());
+        assert_eq!(resumed.time(), 0);
+        resumed
+            .modify(|io| assert_eq!(io.get_string(text), b"wrong-handle"))
+            .unwrap();
+    }
+    resumed.load_state(&file).unwrap();
+    resumed.run_until(5).unwrap();
+    let q = resumed.signal("q");
+    resumed
+        .modify(|io| assert_eq!(io.get_string(q), b"captured"))
+        .unwrap();
+    for reactive in [false, true] {
+        let mut due = file.clone();
+        let processes = &mut due.schedule.as_mut().unwrap().processes;
+        let (_, _, update) = processes.delayed_nba.pop().unwrap();
+        if reactive {
+            processes.re_nba_queue.push(update);
+        } else {
+            processes.nba_queue.push(update);
+        }
+        resumed.load_state(&bytes(&due)).unwrap();
+        resumed.run_until(5).unwrap();
+        resumed
+            .modify(|io| assert_eq!(io.get_string(q), b"captured"))
+            .unwrap();
+    }
 }

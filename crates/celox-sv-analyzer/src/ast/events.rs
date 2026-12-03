@@ -142,6 +142,7 @@ pub(super) fn process_effect(op: ProcessOp) -> ProcessEffect {
         | ProcessOp::GetRandstate
         | ProcessOp::SetRandstate
         | ProcessOp::WaitOrderSucceeded
+        | ProcessOp::NamedWaitMatched
         | ProcessOp::Observe
         | ProcessOp::Triggered
         | ProcessOp::SemaphoreNew

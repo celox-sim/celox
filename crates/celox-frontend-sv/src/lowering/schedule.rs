@@ -943,6 +943,7 @@ fn schedule_sources_collecting(
     let mut properties = BTreeSet::new();
     // Every module shares the format of `%t` if any calls `$timeformat`.
     let mut time_format = false;
+    let mut armed_event_ports = false;
     for module_id in module_ids.values() {
         let key = keys[module_id];
         let ir = analyses
@@ -955,10 +956,15 @@ fn schedule_sources_collecting(
         {
             ff::watched_properties(module, &mut properties);
             time_format |= ff::calls_time_format(module);
+            armed_event_ports |= !procedural::ModuleTables::armed_inputs(module).is_empty();
         }
     }
     package_watched_properties(&analyzed[&top].packages, &design, &mut properties);
     time_format |= packages_call_time_format(&analyzed[&top].packages, &design);
+    armed_event_ports |= analyzed[&top]
+        .packages
+        .specialized_state_modules_unordered(&design)
+        .any(|module| !procedural::ModuleTables::armed_inputs(module).is_empty());
 
     // Level-sensitive always blocks in a static combinational loop may
     // converge as event processes. Demote the participating blocks and retry;
@@ -1076,6 +1082,7 @@ fn schedule_sources_collecting(
                                 .get(&module_id)
                                 .unwrap_or(&no_foreign_references),
                             no_covergroups,
+                            armed_event_ports,
                         },
                         same_instance_aliased: same_instance_aliased
                             .get(&module_id)

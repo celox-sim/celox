@@ -7,6 +7,126 @@ fn simulation(source: &str) -> celox::SimulatorBuilder<'_, celox::Simulation> {
 }
 
 sv_backends! {
+    fn program_event_observer_rearms_before_the_next_nba_trigger(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int q, sample, chained);
+    Observer p(q, sample, chained);
+endmodule
+program Observer(output int q, sample, chained);
+    event pulse, chain;
+    initial begin
+        chained=0; chained <= repeat(2) @chain 11;
+        ->> @chain chain; #2 ->>chain; #2;
+    end
+    initial begin
+        q=0; q <= repeat(2) @pulse 7;
+        #1 ->>pulse; ->>pulse; #3;
+    end
+    initial begin sample=99; @pulse; sample=q; #3; end
+endprogram"#;
+        }
+        @build simulation(source);
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(sim.signal("chained")), BigUint::from(11u8));
+        assert_eq!(sim.get(sim.signal("q")), BigUint::from(7u8));
+        assert_eq!(sim.get(sim.signal("sample")), BigUint::from(0u8));
+    }
+
+    fn independent_controls_count_signal_writes_across_instances_and_regions(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Driver(output bit clk);
+    initial begin #1; clk=1; clk=0; clk=1; end
+endmodule
+program Observer(input wire clk, output int value, output bit drive);
+    initial begin value <= repeat(2) @(posedge clk) 3; #5; end
+    initial begin #2; drive=1; drive=0; drive=1; end
+endprogram
+module Top(output bit triggered, output int program_value, design_value);
+    wire clk, program_drive;
+    event e;
+    Driver d(clk);
+    Observer p(clk, program_value, program_drive);
+    initial ->> repeat(2) @(posedge clk) e;
+    initial begin @e; triggered=1; end
+    initial design_value <= repeat(2) @(posedge program_drive) 6;
+endmodule"#;
+        }
+        @build simulation(source);
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(sim.signal("triggered")), BigUint::from(1u8));
+        assert_eq!(sim.get(sim.signal("program_value")), BigUint::from(3u8));
+        assert_eq!(sim.get(sim.signal("design_value")), BigUint::from(6u8));
+    }
+
+    fn independent_controls_count_each_edge_from_an_edge_sensitive_writer(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int q, edges);
+    bit kick, clk;
+    event hit;
+    initial q <= repeat(2) @(posedge clk) 7;
+    initial ->> repeat(2) @(negedge clk) hit;
+    initial begin @hit; edges++; end
+    initial #1 kick=1;
+    always @(posedge kick) begin clk=1; clk=0; clk=1; clk=0; end
+endmodule"#;
+        }
+        @build simulation(source);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("q")), BigUint::from(7u8));
+        assert_eq!(sim.get(sim.signal("edges")), BigUint::from(1u8));
+    }
+
+    fn independent_controls_observe_inputs_read_inside_functions(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int q);
+    bit clk;
+    function automatic bit sample(); return clk; endfunction
+    function automatic bit read_clk(); return sample(); endfunction
+    initial q <= repeat(2) @(posedge read_clk()) 7;
+    initial begin #1; clk=1; clk=0; clk=1; end
+endmodule"#;
+        }
+        @build simulation(source);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("q")), BigUint::from(7u8));
+    }
+
+    fn observers_rearm_during_nba_batches_in_both_regions(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+program Reactive(output int observed);
+    bit clk;
+    int enable;
+    initial begin
+        enable=2;
+        observed <= repeat(2) @(posedge clk iff (enable & 2)) 8;
+        clk <= 1; clk <= 0; clk <= 1;
+        #5;
+    end
+endprogram
+module Top(output int before_event, re_nba, triggered);
+    Reactive p(re_nba);
+    event marker, hit;
+    bit clk;
+    initial begin
+        before_event <= repeat(2) @(posedge clk) 7;
+        ->> repeat(2) @(posedge clk) hit;
+        clk <= 1; clk <= 0; clk <= 1; ->>marker;
+    end
+    initial begin @hit; triggered=1; end
+endmodule"#;
+        }
+        @build simulation(source);
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get(sim.signal("before_event")), BigUint::from(7u8));
+        assert_eq!(sim.get(sim.signal("re_nba")), BigUint::from(8u8));
+        assert_eq!(sim.get(sim.signal("triggered")), BigUint::from(1u8));
+    }
+
     /// 15.5.5: assignment merges events, a process blocked on a variable
     /// before the assignment stays blocked, and `null` breaks the link;
     /// triggering it has no effect. Events compare as handles, and
@@ -344,6 +464,32 @@ endmodule
     }
 }
 
+/// A stopped consumer can leave the next NBA trigger in the same batch.
+#[test]
+fn resuming_a_partial_event_batch_preserves_each_occurrence() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output bit twice, three);
+    event pulse;
+    initial begin
+        twice <= repeat(2) @pulse 1;
+        three <= repeat(3) @pulse 1;
+        #1 ->>pulse; ->>pulse;
+    end
+    initial begin @pulse; $stop; end
+endmodule"#;
+    let mut sim = simulation(source).build().unwrap();
+    sim.run_until(0).unwrap();
+    let before = sim.checkpoint().unwrap();
+    sim.run_until(2).unwrap();
+    assert!(sim.is_stopped());
+    sim.restore(&before).unwrap();
+    sim.run_until(2).unwrap();
+    assert!(sim.is_stopped());
+    sim.run_until(2).unwrap();
+    assert_eq!(sim.get(sim.signal("twice")), 1u8.into());
+    assert_eq!(sim.get(sim.signal("three")), 0u8.into());
+}
+
 /// Pending event triggers keep their remaining count and captured handle across checkpoints.
 #[test]
 fn controlled_event_triggers_survive_checkpoint() {
@@ -367,6 +513,61 @@ endmodule"#;
         sim.run_until(5).unwrap();
         assert_eq!(sim.get(sim.signal("seen")), 1u8.into());
         sim.save_state().unwrap();
+    }
+}
+
+/// A checkpoint taken between occurrences retains the captured target and
+/// remaining repeat count of a trigger waiting on mixed sources.
+#[test]
+fn mixed_event_trigger_replays_from_checkpoint_bytes() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output bit hit, wrong);
+  event pulse, first, second, dest;
+  bit clk;
+  initial begin
+    dest=first; ->> repeat(2) @(pulse or posedge clk) dest; dest=second;
+    #1 ->pulse; #3 clk=1;
+  end
+  initial begin @first; hit=1; end
+  initial begin @second; wrong=1; end
+endmodule"#;
+    let mut original = simulation(source).build().unwrap();
+    original.run_until(2).unwrap();
+    let bytes = original.checkpoint().unwrap().to_bytes().unwrap();
+    let mut restored = simulation(source).build().unwrap();
+    // SAFETY: the same build's checkpoint encoder produced these bytes.
+    let checkpoint = unsafe { restored.checkpoint_from_bytes(&bytes) }.unwrap();
+    restored.restore(&checkpoint).unwrap();
+    for sim in [&mut original, &mut restored] {
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(sim.signal("hit")), 0u8.into());
+        sim.run_until(4).unwrap();
+        assert_eq!(sim.get(sim.signal("hit")), 1u8.into());
+        assert_eq!(sim.get(sim.signal("wrong")), 0u8.into());
+    }
+}
+
+/// Interleaved future updates retain their place on both sides of the trigger.
+#[test]
+fn delayed_named_event_gate_restores_surrounding_assignments() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int observed, enable);
+    event e;
+    bit other;
+    initial begin @(e iff (enable == 3 && !other) or posedge other); observed = 1; end
+    initial begin #1; enable <= #3 3; ->> #3 e; enable <= #3 4; end
+endmodule"#;
+    let mut original = simulation(source).build().unwrap();
+    original.run_until(2).unwrap();
+    let bytes = original.checkpoint().unwrap().to_bytes().unwrap();
+    let mut resumed = simulation(source).build().unwrap();
+    // SAFETY: this test produced the bytes from the same design and backend.
+    let checkpoint = unsafe { resumed.checkpoint_from_bytes(&bytes) }.unwrap();
+    resumed.restore(&checkpoint).unwrap();
+    for sim in [&mut original, &mut resumed] {
+        sim.run_until(4).unwrap();
+        assert_eq!(sim.get(sim.signal("enable")), 4u8.into());
+        assert_eq!(sim.get(sim.signal("observed")), 1u8.into());
     }
 }
 
@@ -413,8 +614,8 @@ fn unsupported_named_event_forms_are_rejected() {
             "implicit nonblocking event trigger control",
         ),
         (
-            "event e; logic c; initial @(e or posedge c);",
-            "event control mixing named events with other events",
+            "event e; logic c; initial @(negedge e or posedge c);",
+            "edge qualifier on a named event",
         ),
         (
             "bit e; initial wait_order(e);",

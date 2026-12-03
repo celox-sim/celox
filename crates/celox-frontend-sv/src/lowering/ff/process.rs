@@ -35,6 +35,7 @@ impl Ff<'_, '_> {
                     | ProcessOp::SemaphoreTryGet
                     | ProcessOp::SemaphoreGet
                     | ProcessOp::Await
+                    | ProcessOp::NamedWaitMatched
                     | ProcessOp::Observe
                     | ProcessOp::WaitOrder
                     | ProcessOp::WaitOrderSucceeded

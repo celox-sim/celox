@@ -43,6 +43,7 @@ pub struct ResolvedSchedule<B: SimBackend> {
     /// Occurrence probes by the offset of their signal.
     pub(crate) probes_by_offset: FxHashMap<usize, Vec<ProbeRefs>>,
     /// Whether any process has a nonblocking site with a pending flag.
+    pub(crate) has_named_waits: bool,
     pub(crate) has_pending_nba_sites: bool,
     /// Per event ID, the event IDs of clocks computed combinationally from
     /// the event's signal. Empty when the design has none.
@@ -383,9 +384,14 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                             .map(|term| {
                                 let signal = resolve(&term.signal);
                                 TermRefs {
+                                    named: term.named,
                                     signal,
                                     kind: term.kind,
-                                    counter: counter_of(signal, term.kind),
+                                    counter: if term.named {
+                                        None
+                                    } else {
+                                        counter_of(signal, term.kind)
+                                    },
                                     driven: term.driven
                                         || process.frame.as_ref().is_some_and(|frame| {
                                             frame
@@ -505,6 +511,11 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             counted_by_offset,
             counted_triggers,
             probes_by_offset,
+            has_named_waits: model
+                .processes
+                .iter()
+                .flat_map(|process| process.waits.iter().flatten())
+                .any(|term| term.named),
             has_pending_nba_sites: model.has_pending_nba_sites,
             combinational_derived,
             timed: model.timed,

@@ -145,6 +145,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "timing::blocking_intra_assignment_wide_repeat at 4387:27: assert_eq negative_done: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_wide_repeat",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::blocking_write_edges_read_values_before_nonblocking_updates",
@@ -953,6 +964,17 @@
       "name": "timing::nonblocking_ff_stores_remain_pending_during_inactive_work",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::nonblocking_intra_assignment_real_string at 4364:27: assert_eq first_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_real_string",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
