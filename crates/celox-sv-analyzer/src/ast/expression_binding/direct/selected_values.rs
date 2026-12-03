@@ -508,7 +508,7 @@ pub(super) fn selected_value(
 /// crosses, which read the place's value as [`crate::ir::PLACE_VALUE`]: the
 /// write captures the place and applies them to the value at the place it
 /// captured (IEEE 1800-2023 7.3.2).
-pub(super) fn place_output(
+pub(in crate::ast) fn place_output(
     place: &LValue,
     tree: &AnalysisContext<'_>,
     dimensions: &PackedDimensions,
@@ -989,5 +989,23 @@ pub(in crate::ast::expression_binding) fn select_suffix(
         selects::lvalue_from_range(tree, name, indices, msb, lsb, dynamic, context)
     } else {
         selects::lvalue_from_indices(tree, name, indices, context)
+    }
+}
+
+/// A packed member may carry a type conversion around its underlying variable.
+pub(in crate::ast) fn writable_system_actual(
+    id: ExprId,
+    native: &Declarations,
+    value: &Expr,
+    dimensions: &PackedDimensions,
+) -> bool {
+    let mut id = ungroup(id, native);
+    while let ExprKind::Select { expression, .. } = native.expression(id).kind {
+        id = ungroup(expression, native);
+    }
+    if matches!(native.expression(id).kind, ExprKind::Member { .. }) {
+        expressions::member_actual_is_writable(value, dimensions)
+    } else {
+        expressions::query_actual_is_writable(value, dimensions)
     }
 }

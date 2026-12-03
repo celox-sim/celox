@@ -44,6 +44,7 @@ mod rewrite;
 mod sampled;
 mod scan;
 mod stmt;
+mod stochastic;
 mod streams;
 mod strings;
 mod strobe;
