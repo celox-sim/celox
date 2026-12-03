@@ -1330,6 +1330,22 @@
     "sv_packed_struct_localparam_member_read": {
       "title": "Reading a field of a packed structure localparam returns X",
       "standard": "IEEE 1800-2023 6.20.4, 7.2.1, 10.9.2"
+    },
+    "sv_path_replaced_leading_edge": {
+      "title": "A superseding module path event selects a delay from the still-visible output level",
+      "standard": "IEEE 1800-2023 30.6, 30.7"
+    },
+    "sv_path_typical_specparam": {
+      "title": "The rise value of a module path evaluates the minimum arm of a specparam",
+      "standard": "IEEE 1800-2023 6.20.5, 11.9, 30.6"
+    },
+    "sv_path_source_not_port": {
+      "title": "An internal net is accepted as a simple module path source",
+      "standard": "IEEE 1800-2023 30.4.1"
+    },
+    "sv_path_delay_count": {
+      "title": "A four-element delay list is accepted on a module path",
+      "standard": "IEEE 1800-2023 30.6"
     }
   },
   "cases": [
@@ -3697,6 +3713,22 @@
     },
     {
       "suite": "sv",
+      "name": "specparams::module_path_cancelled_leading_edge",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_path_replaced_leading_edge",
+      "note": "The pending 0-to-1 output edge is overtaken by Z at tick 22. The undelayed transition is 1-to-Z with delay 3, so Z is visible from tick 25. The standalone trace reports Z at tick 28, matching the 0-to-Z delay of 6."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::module_path_transition_tables",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_path_typical_specparam",
+      "note": "R=1:2:3 supplies a two-tick typical rise delay to two paths. A standalone trace shows both outputs already high one tick after the input rises. Replacing only that declaration by R=2 makes all twelve transition probes pass."
+    },
+    {
+      "suite": "sv",
       "name": "specparams::real_and_mintypmax",
       "status": "compile_error",
       "classification": "xezim_bug",
@@ -3749,6 +3781,22 @@
       "classification": "xezim_bug",
       "bug": "sv_specparam_forward",
       "note": "The continuous assignment reads D before its module-body specparam declaration."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_internal_module_path_source",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_path_source_not_port",
+      "note": "tmp is an internal net, and the accepted path uses it as its source even though the module input is a."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_module_path_delay_count",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_path_delay_count",
+      "note": "The simple parallel path has four delay expressions. Valid arities are 1, 2, 3, 6 and 12."
     },
     {
       "suite": "sv",

@@ -473,12 +473,17 @@ pub(super) fn const_expr_from_i128(value: i128) -> ConstExpr {
 
 /// Elaborate an IEEE 1800-2023 30.3 specify block in its private block
 /// name space (3.13). Only its timing items can consume the local values.
-pub(super) fn validate_specify_block(
-    block: &celox_sv_syntax::SpecifyBlock,
+pub(super) fn specify_block_paths<'a>(
+    block: &'a celox_sv_syntax::SpecifyBlock,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
-) -> Converted<()> {
+) -> Converted<
+    Vec<(
+        &'a celox_sv_syntax::ModulePath,
+        continuous_delays::PathDelay,
+    )>,
+> {
     let declarations = &block.declarations;
     let native = tree.declarations();
     let mut names = HashSet::default();
@@ -635,7 +640,83 @@ pub(super) fn validate_specify_block(
             unavailable.remove(name);
         }
     }
-    Ok(())
+    if block.paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    available.const_env = env.constants.into();
+    available.parameter_values.extend(env.literals);
+    let mut ticks = |delay| {
+        let tokens = native.expression(delay).tokens;
+        let invalid = |name| AnalyzerError::NonConstantExpression {
+            construct: "module path delay, which permits literals and specparams".into(),
+            name,
+        };
+        let facts = validation::Facts::of(tree);
+        let expressions = tree.spans().expressions.within(&[tokens]);
+        let type_operands: HashSet<_> = expressions
+            .iter()
+            .filter_map(|&id| match native.expression(id).kind {
+                celox_sv_syntax::ExprKind::Cast { target, .. }
+                | celox_sv_syntax::ExprKind::Pattern {
+                    target: Some(target),
+                    ..
+                } => Some(expression_binding::ungroup(target, native)),
+                _ => None,
+            })
+            .collect();
+        for id in expressions {
+            let expression = native.expression(id);
+            // A type name supplies the conversion, whereas a parameter used
+            // as a cast width contributes a value to the delay (6.24.1, 30.5).
+            if type_operands.contains(&id)
+                && expression_binding::native_name(tree, id, native)
+                    .is_some_and(|name| available.type_aliases.contains_key(&name))
+            {
+                continue;
+            }
+            if let celox_sv_syntax::ExprKind::Member {
+                separator, name, ..
+            } = &expression.kind
+                && separator == "::"
+                && !facts.namespace_qualifiers.contains(&id)
+            {
+                // Package and class constants can initialize specparams, but only
+                // literals and specparams can supply the path delay itself (30.5).
+                let qualified = expression_binding::native_name(tree, id, native)
+                    .unwrap_or_else(|| name.value().into());
+                return Err(invalid(qualified));
+            }
+            if let Some(name) = facts.bare_value_name(native, id)
+                && !names.contains(name)
+            {
+                match module_specparams.get(name) {
+                    Some(end) if expression.tokens.start >= *end => {}
+                    Some(_) => {
+                        return Err(AnalyzerError::InvalidSpecparamUse {
+                            name: name.into(),
+                            reason: "referenced before its declaration",
+                        });
+                    }
+                    None => return Err(invalid(name.into())),
+                }
+            }
+        }
+        validate_timing_value(delay, &scoped, session, &available, &HashSet::default())?;
+        timescales::module_path_delay(delay, &scoped, session, &available)
+    };
+    block
+        .paths
+        .iter()
+        .map(|path| {
+            let values = path
+                .delays
+                .iter()
+                .copied()
+                .map(&mut ticks)
+                .collect::<Converted<Vec<_>>>()?;
+            Ok((path, continuous_delays::PathDelay::new(&values)?))
+        })
+        .collect()
 }
 
 /// Validate all alternatives before selecting a timing constant's typical value.

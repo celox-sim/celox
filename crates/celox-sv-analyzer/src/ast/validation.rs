@@ -578,6 +578,7 @@ pub(crate) struct Facts {
     /// Initializers of specify parameters may contain min:typ:max timing values.
     specparam_defaults: Ranges,
     specify_blocks: Ranges,
+    path_delays: Ranges,
     /// Parameter actuals/defaults and declaration dimensions (6.20.5).
     specparam_forbidden: Ranges,
     specparam_writes: HashSet<ExprId>,
@@ -586,7 +587,7 @@ pub(crate) struct Facts {
     /// A bare assignment-pattern key's value namespace depends on its target (10.9).
     named_pattern_keys: HashSet<ExprId>,
     /// Left operands of package or class scope resolution are namespace qualifiers (26.3, 8.23).
-    namespace_qualifiers: HashSet<ExprId>,
+    pub(super) namespace_qualifiers: HashSet<ExprId>,
     /// Callee and first argument of every call with one.
     first_arguments: Vec<(ExprId, ExprId)>,
     first_argument_ranges: Ranges,
@@ -808,6 +809,18 @@ impl Facts {
                 .filter_map(parameters::ownership::default)
                 .map(|id| native.expression(id).tokens),
         );
+        let path_delays = Ranges::new(
+            native
+                .body_items
+                .iter()
+                .filter_map(|item| match &item.kind {
+                    BodyItemKind::Specify(block) => Some(&block.paths),
+                    _ => None,
+                })
+                .flatten()
+                .flat_map(|path| &path.delays)
+                .map(|id| native.expression(*id).tokens),
+        );
         let mut module_specparams = HashMap::default();
         let mut named_pattern_keys = HashSet::default();
         let mut namespace_qualifiers = HashSet::default();
@@ -826,6 +839,8 @@ impl Facts {
                         .insert(parameter.name.value().to_owned(), parameter.tokens.end);
                 }
             }
+        }
+        if !specparam_defaults.is_empty() || !path_delays.is_empty() {
             for (_, expression) in native.expression_nodes() {
                 match &expression.kind {
                     ExprKind::Pattern { items, .. } => named_pattern_keys.extend(
@@ -1010,6 +1025,7 @@ impl Facts {
             callees,
             callee_spans,
             expression_statements,
+            path_delays,
             specify_blocks: Ranges::new(native.body_items.iter().filter_map(|item| {
                 matches!(item.kind, BodyItemKind::Specify(_)).then_some(item.tokens)
             })),
@@ -1042,11 +1058,20 @@ impl Facts {
         Self::of(tree).named_pattern_keys.contains(&id)
     }
 
+    pub(super) fn has_specify_blocks(tree: &SyntaxTree) -> bool {
+        !Self::of(tree).specify_blocks.is_empty()
+    }
+
     pub(super) fn specparam_default(
         tree: &SyntaxTree,
         tokens: celox_sv_syntax::TokenRange,
     ) -> bool {
         Self::of(tree).specparam_defaults.contains(tokens)
+    }
+
+    pub(super) fn timing_value(tree: &SyntaxTree, tokens: celox_sv_syntax::TokenRange) -> bool {
+        let facts = Self::of(tree);
+        facts.specparam_defaults.contains(tokens) || facts.path_delays.contains(tokens)
     }
 
     pub(super) fn of(tree: &SyntaxTree) -> &Self {
@@ -1119,8 +1144,10 @@ fn validate_scope(
         &no_controls
     };
     for id in &items {
-        if let BodyItemKind::Specify(block) = &native.body_item(*id).kind {
-            parameters::validate_specify_block(block, syntax_tree, session, indexed_dimensions)?;
+        if let BodyItemKind::Specify(block) = &native.body_item(*id).kind
+            && block.paths.is_empty()
+        {
+            parameters::specify_block_paths(block, syntax_tree, session, indexed_dimensions)?;
         }
     }
     let selected = |tokens| {

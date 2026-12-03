@@ -2,6 +2,9 @@
 use super::*;
 use crate::procedural::{EventEdge, EventItemBase, LoopKind};
 
+mod module_path;
+pub(super) use module_path::PathDelay;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PropagationDelay {
     rise: u64,
@@ -86,6 +89,7 @@ pub(super) fn ticks(
 }
 
 pub(super) fn lower(
+    paths: &HashMap<usize, PathDelay>,
     tree: &AnalysisContext<'_>,
     table: &semantic_types::TyTable,
     dimensions: &PackedDimensions,
@@ -93,15 +97,22 @@ pub(super) fn lower(
     processes: &mut Vec<CombProcess>,
     initial: &mut Vec<InitialProcess>,
 ) -> Converted<()> {
-    if !processes.iter().any(|process| process.delay.is_some()) {
+    if paths.is_empty() && !processes.iter().any(|process| process.delay.is_some()) {
         return Ok(());
     }
     let mut names: HashSet<_> = signals.iter().map(|s| s.name().to_owned()).collect();
     let mut intermediates = Vec::new();
     let mut serial = 0;
-    for process in processes.iter_mut() {
-        let Some(ticks) = process.delay.take().filter(|delay| !delay.is_zero()) else {
-            continue;
+    for (index, process) in processes.iter_mut().enumerate() {
+        let ticks = match (paths.get(&index), process.delay.take()) {
+            (Some(path), None) if path.uniform() != Some(0) => DriverDelay::Path(path),
+            (None, Some(gate)) if !gate.is_zero() => DriverDelay::Gate(gate),
+            (Some(_), Some(_)) => {
+                return Err(unsupported(
+                    "module path combined with a distributed driver delay",
+                ));
+            }
+            _ => continue,
         };
         let mut part_types = Vec::new();
         let (value, ty, two_state) = match process.body.as_slice() {
@@ -171,7 +182,7 @@ pub(super) fn lower(
             serial: &mut serial,
         };
         let value = driver.convert_concat(value, ty.width, &part_types, &mut intermediates);
-        let delayed = if ticks.per_bit && ty.width > 1 {
+        let delayed = if matches!(ticks, DriverDelay::Gate(gate) if gate.per_bit) && ty.width > 1 {
             // Bind the vector once. Each scalar instance observes its bit
             // independently and can cancel only its own pending transition.
             let input = driver.bind_input(value, ty.width, &mut intermediates);
@@ -249,10 +260,16 @@ fn target_type(
     Ok((ty, two_state))
 }
 
+#[derive(Clone, Copy)]
+enum DriverDelay<'a> {
+    Gate(PropagationDelay),
+    Path(&'a PathDelay),
+}
+
 /// Each distinct driver has its own pending transition and cancellable wait.
 struct DelayedDriver<'a> {
     process: &'a mut CombProcess,
-    ticks: PropagationDelay,
+    ticks: DriverDelay<'a>,
     two_state: bool,
     dimensions: &'a PackedDimensions,
     signals: &'a mut Vec<Signal>,
@@ -347,7 +364,23 @@ impl DelayedDriver<'_> {
         let driven = self.signal("driven", width, signed);
         let sample = self.signal("sample", width, signed);
         let mut body = Vec::new();
-        let amount = self.ticks.amount(&sample, width);
+        let amount = match self.ticks {
+            DriverDelay::Gate(delay) => delay.amount(&sample, width),
+            DriverDelay::Path(path) => match path.uniform() {
+                Some(ticks) => Expr::Literal(format!("64'd{ticks}")),
+                None => {
+                    // Use consecutive undelayed output samples (30.7). The
+                    // leading edge may still be awaiting delivery or cancellation.
+                    let previous = self.signal("previous", width, signed);
+                    body.push(Stmt::Assign {
+                        lhs: LValue::Ident(previous.clone()),
+                        rhs: Expr::Ident(sample.clone()),
+                        nonblocking: false,
+                    });
+                    path.amount(&previous, &sample)
+                }
+            },
+        };
         let process = &self.process;
         // A value the target has before the first delay ends, such as the
         // initial value of a sequential UDP (29.3.3), starts both.

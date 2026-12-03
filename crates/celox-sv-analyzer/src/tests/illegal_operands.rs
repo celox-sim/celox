@@ -102,11 +102,13 @@ fn rejects_zero_replications_alone_in_a_concatenation() {
 #[test]
 fn specify_mintypmax_rejects_illegal_real_operands_in_each_arm() {
     for value in ["(1.0 ==? 1):2:3", "1:(1.0 !=? 2):3", "1:2:(~3.0)"] {
-        for declaration in [
-            format!("specparam D = {value};"),
-            format!("specify specparam D = {value}; endspecify"),
+        for module in [
+            format!("module Top; specparam D = {value}; endmodule"),
+            format!("module Top; specify specparam D = {value}; endspecify endmodule"),
+            format!(
+                "module Top(input wire a, output wire y); assign y=a; specify (a=>y)=({value}); endspecify endmodule"
+            ),
         ] {
-            let module = format!("module Top; {declaration} endmodule");
             let error = analyze_source(&module, Path::new("timing.sv")).unwrap_err();
             assert!(
                 matches!(
@@ -336,4 +338,44 @@ fn specify_array_pattern_keys_read_the_declaration_visible_in_the_block() {
             "{invalid}: {error}"
         );
     }
+}
+
+#[test]
+fn module_path_delay_checks_the_qualified_item_even_when_its_package_names_a_specparam() {
+    for timing in [
+        "specparam p=7; specify (a=>y)=(p::D); endspecify",
+        "specify specparam p=7; (a=>y)=(1:2:p::D); endspecify",
+        "specify (a=>y)=(p::D); endspecify",
+    ] {
+        let source = format!(
+            "package p; parameter D=2; endpackage module Top(input wire a, output wire y); assign y=a; {timing} endmodule"
+        );
+        let error = analyze_source(&source, Path::new("path.sv")).unwrap_err();
+        assert!(
+            matches!(error.source_error(), AnalyzerError::NonConstantExpression { construct, name } if construct.contains("module path delay") && name == "p::D"),
+            "{timing}: {error}"
+        );
+    }
+    let nested = "package p; class C; localparam D=2; endclass endpackage module Top(input wire a, output wire y); assign y=a; specify (a=>y)=p::C::D; endspecify endmodule";
+    let error = analyze_source(nested, Path::new("path.sv")).unwrap_err();
+    assert!(
+        matches!(error.source_error(), AnalyzerError::NonConstantExpression { name, .. } if name == "p::C::D"),
+        "{error}"
+    );
+    let source = "package p; typedef logic [3:0] T; endpackage module Top(input wire a, output wire y); assign y=a; specify (a=>y)=p::T'(17); endspecify endmodule";
+    analyze_source(source, Path::new("path.sv")).unwrap();
+    let type_as_value = source.replace("p::T'(17)", "p::T");
+    assert!(analyze_source(&type_as_value, Path::new("path.sv")).is_err());
+    let local_cast = "module Top(input wire a, output wire y); typedef logic [3:0] T; assign y=a; specify (a=>y)=T'(17); endspecify endmodule";
+    analyze_source(local_cast, Path::new("path.sv")).unwrap();
+    let type_as_value = local_cast.replace("T'(17)", "T");
+    assert!(analyze_source(&type_as_value, Path::new("path.sv")).is_err());
+    let parameter_width = local_cast.replace("typedef logic [3:0] T;", "localparam T=4;");
+    let error = analyze_source(&parameter_width, Path::new("path.sv")).unwrap_err();
+    assert!(
+        matches!(error.source_error(), AnalyzerError::NonConstantExpression { name, .. } if name=="T"),
+        "{error}"
+    );
+    let source = "package p; parameter D=2; endpackage module Top(input wire a, output wire y); assign y=a; specify specparam p=p::D; (a=>y)=p; endspecify endmodule";
+    analyze_source(source, Path::new("path.sv")).unwrap();
 }

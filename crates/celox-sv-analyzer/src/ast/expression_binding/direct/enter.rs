@@ -346,7 +346,7 @@ fn enter_kind(
     let method_call = objects::method_call(tree, session, id, native, dimensions)?;
     let (finish, children) = match &native.expression(id).kind {
         ExprKind::MinTypMax { typical, .. }
-            if validation::Facts::specparam_default(tree, native.expression(id).tokens) =>
+            if validation::Facts::timing_value(tree, native.expression(id).tokens) =>
         {
             jobs.push(Job::Enter(*typical, target, scope.clone()));
             return Ok(());
