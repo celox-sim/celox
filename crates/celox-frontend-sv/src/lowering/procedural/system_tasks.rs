@@ -107,7 +107,7 @@ pub(super) fn template_arguments(template: &str) -> usize {
             while chars.next_if(char::is_ascii_digit).is_some() {}
         }
         if let Some(spec) = chars.next()
-            && "bBoOhHxXdDiIcCsStTeEfFgGpP".contains(spec)
+            && "bBoOhHxXdDiIcCsStTeEfFgGpPuUzZ".contains(spec)
         {
             count += 1;
         }
@@ -146,7 +146,7 @@ pub(in crate::lowering) fn prepare_time_operands(
         let Some(spec) = chars.next() else {
             break;
         };
-        if !"bBoOhHxXdDiIcCsStTeEfFgGpP".contains(spec) {
+        if !"bBoOhHxXdDiIcCsStTeEfFgGpPuUzZ".contains(spec) {
             continue;
         }
         if matches!(spec, 't' | 'T')

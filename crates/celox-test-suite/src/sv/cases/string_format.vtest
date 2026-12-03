@@ -941,3 +941,37 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq packed_ok 1) (assert_eq fixed_ok 1)
   (assert_eq heap_ok 1) (assert_eq string_ok 1))
+
+; 21.2.1.1: unformatted packed values are native-endian 32-bit words,
+; least significant word first. Repeated bytes make these checks portable.
+(case packed_binary_output_words
+  (source "binary.sv" #"
+module Top(output bit literal_ok, runtime_ok);
+    bit [63:0] wide = 64'h42424242_41414141;
+    reg [95:0] bytes_out;
+    string fmt = "%Z%c";
+    initial begin
+        $swrite(bytes_out,"%u%c",wide,33);
+        literal_ok = bytes_out == 96'h000000_41414141_42424242_21;
+        $sformat(bytes_out,fmt,wide[31:0],33);
+        runtime_ok = bytes_out == 96'h000000_41414141_00000000_21;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq literal_ok 1) (assert_eq runtime_ok 1))
+
+; With each source nibble 1xz0, aval is 1100, bval is 0110, and the
+; two-state conversion yields 1000 (21.2.1.1 and Figure 38-8).
+(case packed_binary_output_xz
+  (source "binary_xz.sv" #"
+module Top(output bit ok);
+    logic [31:0] mixed = {8{4'b1xz0}};
+    reg [95:0] bytes_out;
+    initial begin
+        $sformat(bytes_out,"%U%z",mixed,mixed);
+        ok = bytes_out == 96'h88888888_cccccccc_66666666;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 0) (assert_eq ok 1))

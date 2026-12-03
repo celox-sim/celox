@@ -819,6 +819,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                                 "assert_eq property_ok: expected 0x1, got 0x0",
                             )
                         }
+                        ("icarus" | "xezim", "string_format::packed_binary_output_words") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq runtime_ok: expected 0x1, got 0x0",
+                        ),
+                        ("xezim", "string_format::packed_binary_output_xz") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
                         ("icarus", "string_format::formatted_output_keeps_nul_bytes") => (
                             "runtime_error",
                             "execute",

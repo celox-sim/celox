@@ -24,7 +24,7 @@ pub(in crate::ast) enum Pattern {
 }
 
 /// The conversions of a format that take an argument (21.2.1.2).
-const CONVERSIONS: &[u8] = b"bBoOhHxXdDiIcCsStTeEfFgGpP";
+const CONVERSIONS: &[u8] = b"bBoOhHxXdDiIcCsStTeEfFgGpPuUzZ";
 
 /// Whether `template` has a `%p` conversion.
 pub(in crate::ast) fn has_pattern(template: &[u8]) -> bool {

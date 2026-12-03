@@ -393,6 +393,14 @@ pub fn format_sv_display_arg(arg: &DisplayFormatArg<'_>, spec: char, field: Fiel
         is_string: arg.is_string && spec == 's',
         float_precision: arg.float_precision,
     };
+    if matches!(spec, 'u' | 'z') {
+        return celox_design::unformatted_integral_bytes(
+            arg.value,
+            arg.mask,
+            arg.width,
+            spec == 'z',
+        );
+    }
     if spec == 's' && !has_mask(arg) {
         // Integral %s is right-justified byte data; omit leading zero bytes
         // and include a partial most-significant byte (21.2.1.7).
