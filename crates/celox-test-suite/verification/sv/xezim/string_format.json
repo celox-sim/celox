@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "string_format::formatted_output_keeps_nul_bytes at 942:27: assert_eq fixed_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string_format::formatted_output_keeps_nul_bytes",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "string_format::byte_arrays_as_runtime_format_strings at 901:3: assert_eq fixed_ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "string_format::byte_arrays_as_runtime_format_strings",

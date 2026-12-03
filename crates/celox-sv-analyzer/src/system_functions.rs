@@ -899,6 +899,9 @@ impl fmt::Display for SystemTask {
 /// How [`StringOp::Format`] formats.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FormatOptions {
+    /// Capture the formatted bytes for assignment to an integral or unpacked
+    /// byte destination. A SystemVerilog string drops NULs (6.16).
+    pub byte_result: bool,
     /// The simulation time units of one time unit of the calling scope,
     /// which a `%t` converts values in.
     pub ticks_per_unit: u64,
@@ -914,6 +917,7 @@ impl StringOp {
     pub fn format(ticks_per_unit: u64, scope: Option<FormatScope>) -> Self {
         Self::Format {
             options: Box::new(FormatOptions {
+                byte_result: false,
                 ticks_per_unit,
                 scope,
                 home: None,
@@ -997,9 +1001,8 @@ impl StringOp {
                 | Self::ToLower
                 | Self::Itoa(_)
                 | Self::Realtoa
-                | Self::Format { .. }
                 | Self::Pattern(_)
-        )
+        ) || matches!(self, Self::Format { options } if !options.byte_result)
     }
 
     /// The width and signedness of the result; a string is a 32-bit handle.
@@ -1175,6 +1178,22 @@ pub struct ContainerLayout {
     /// takes the default of its type has as many default elements (Table
     /// 7-1).
     pub fixed_elements: Option<Box<FixedElements>>,
+}
+
+impl ContainerLayout {
+    /// The byte sequence used to transfer formatted I/O with embedded NULs.
+    pub fn byte_sequence() -> Self {
+        Self {
+            kind: ContainerKind::Dynamic,
+            width: 8,
+            signed: false,
+            two_state: true,
+            handle: None,
+            enum_values: None,
+            key_enum_values: None,
+            fixed_elements: None,
+        }
+    }
 }
 
 /// The fixed-size unpacked arrays that are the elements of a container

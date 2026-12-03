@@ -917,3 +917,27 @@ module Top(output bit property_ok);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq property_ok 1))
+
+(case formatted_output_keeps_nul_bytes
+  (source "nul.sv" #"
+module Top(output bit packed_ok, fixed_ok, heap_ok, string_ok);
+    bit [31:0] word_value;
+    byte fixed_bytes[3:0], queue_bytes[$], dynamic_bytes[];
+    string actual;
+    initial begin
+        $sformat(word_value,"%c%c%c",65,0,66);
+        packed_ok=word_value==32'h00410042;
+        $swrite(fixed_bytes,"%c%c%c",0,8'hff,0);
+        fixed_ok={fixed_bytes[3],fixed_bytes[2],fixed_bytes[1],fixed_bytes[0]}==32'h00ff0000;
+        $sformat(queue_bytes,"%c%c%c",0,65,0);
+        $sformat(dynamic_bytes,"%c%c%c",65,0,66);
+        heap_ok=queue_bytes.size()==3 && {queue_bytes[0],queue_bytes[1],queue_bytes[2]}==24'h004100
+             && dynamic_bytes.size()==3 && {dynamic_bytes[0],dynamic_bytes[1],dynamic_bytes[2]}==24'h410042;
+        actual=$sformatf("%c%c%c",65,0,66);
+        string_ok=actual=="AB" && actual.len()==2;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq packed_ok 1) (assert_eq fixed_ok 1)
+  (assert_eq heap_ok 1) (assert_eq string_ok 1))
