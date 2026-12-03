@@ -233,9 +233,8 @@ fn bind_in_context(
                     let ExprKind::Set(items) = &native.expression(*right).kind else {
                         return Ok(None);
                     };
-                    // An unpacked array operand is matched by its elements
-                    // (11.4.13), which no comparison here does: such a test
-                    // is not folded.
+                    // The left operand must be singular. On the right, each
+                    // published array parameter element is a member (11.4.13).
                     let unpacked = |id: ExprId| {
                         let ExprKind::Name(name) = &native
                             .expression(expression_binding::ungroup(id, native))
@@ -255,41 +254,62 @@ fn bind_in_context(
                     if unpacked(*left) {
                         return Ok(None);
                     }
+                    let operand = |id| match &native
+                        .expression(expression_binding::ungroup(id, native))
+                        .kind
+                    {
+                        // Preserve unbased fills until the comparison width is known.
+                        ExprKind::Literal(text)
+                            if casts::resize_unbased_fill_literal_for_cast(text, 1, false)
+                                .is_some() =>
+                        {
+                            Job::Value(ConstExpr::Literal(text.clone()))
+                        }
+                        _ => Job::Enter(id),
+                    };
                     let mut ranges = Vec::new();
-                    let mut operands = vec![*left];
+                    let mut operands = vec![operand(*left)];
                     for item in items {
                         match item.kind {
-                            celox_sv_syntax::DimensionKind::Index(id) => {
-                                if unpacked(id) {
+                            DimensionKind::Index(id) if unpacked(id) => {
+                                let ExprKind::Name(name) = &native
+                                    .expression(expression_binding::ungroup(id, native))
+                                    .kind
+                                else {
                                     return Ok(None);
+                                };
+                                let name = instances::normalize_identifier(&name.spelling);
+                                let env = &dimensions.const_env;
+                                let bound = |side| {
+                                    env.get(&dimensions::parameter_element_marker(&name, side))
+                                };
+                                let (Some(&left), Some(&right)) = (bound("left"), bound("right"))
+                                else {
+                                    return Ok(None);
+                                };
+                                for index in left.min(right)..=left.max(right) {
+                                    let Some(text) =
+                                        parameters::array_element_literal(&name, index, env)
+                                    else {
+                                        return Ok(None);
+                                    };
+                                    ranges.push(false);
+                                    operands.push(Job::Value(ConstExpr::Literal(text)));
                                 }
-                                ranges.push(false);
-                                operands.push(id);
                             }
-                            celox_sv_syntax::DimensionKind::Range { left, right } => {
+                            DimensionKind::Index(id) => {
+                                ranges.push(false);
+                                operands.push(operand(id));
+                            }
+                            DimensionKind::Range { left, right } => {
                                 ranges.push(true);
-                                operands.extend([left, right]);
+                                operands.extend([operand(left), operand(right)]);
                             }
                             _ => return Ok(None),
                         }
                     }
                     jobs.push(Job::Inside(ranges));
-                    // An unbased unsized literal item, `'0`, fills the width
-                    // of the comparison, which the fold below gives it.
-                    jobs.extend(operands.into_iter().rev().map(|id| {
-                        match &native
-                            .expression(expression_binding::ungroup(id, native))
-                            .kind
-                        {
-                            ExprKind::Literal(text)
-                                if casts::resize_unbased_fill_literal_for_cast(text, 1, false)
-                                    .is_some() =>
-                            {
-                                Job::Value(ConstExpr::Literal(text.clone()))
-                            }
-                            _ => Job::Enter(id),
-                        }
-                    }));
+                    jobs.extend(operands.into_iter().rev());
                 }
                 ExprKind::Binary {
                     left,
@@ -716,31 +736,37 @@ fn bind_in_context(
                     matches!(operand, ConstExpr::Literal(text)
                         if casts::resize_unbased_fill_literal_for_cast(text, 1, false).is_some())
                 };
-                // A fill takes the widest width only when every other
-                // operand's width is known, such as not that of a call.
-                let widths = operands
-                    .iter()
-                    .filter(|operand| {
-                        !is_fill(operand)
-                            && !parameters::is_unbounded(operand, &query_dimensions.const_env)
-                    })
-                    .map(|operand| {
-                        parameters::infer_const_expr_type_in(operand, &query_dimensions.const_env)
-                            .map(|r#type| r#type.width)
-                    })
-                    .collect::<Option<Vec<_>>>();
-                if widths.is_none() && operands.iter().any(is_fill) {
-                    return Ok(None);
-                }
-                let width = widths.and_then(|widths| widths.into_iter().max());
-                for operand in &mut operands {
-                    if is_fill(operand)
-                        && let ConstExpr::Literal(text) = operand
-                        && let Some(width) = width
-                        && let Some(filled) =
-                            casts::resize_unbased_fill_literal_for_cast(text, width, false)
-                    {
-                        *operand = ConstExpr::Literal(filled);
+                // A function's declared result width also sizes a fill, even
+                // when another member of the set matches first (11.4.13).
+                if operands.iter().any(is_fill) {
+                    let env = &query_dimensions.const_env;
+                    let mut width = 1;
+                    for operand in &operands {
+                        if is_fill(operand) || parameters::is_unbounded(operand, env) {
+                            continue;
+                        }
+                        let Some(bits) = parameters::infer_const_expr_type_in(operand, env)
+                            .map(|ty| ty.width)
+                            .or_else(|| {
+                                const_functions::eval_expression_literal(
+                                    &tree.functions,
+                                    &parameters::const_expr_to_expr(operand.clone()),
+                                    env,
+                                )
+                                .map(|literal| literal.width)
+                            })
+                        else {
+                            return Ok(None);
+                        };
+                        width = width.max(bits);
+                    }
+                    for operand in &mut operands {
+                        if let ConstExpr::Literal(text) = operand
+                            && let Some(filled) =
+                                casts::resize_unbased_fill_literal_for_cast(text, width, false)
+                        {
+                            *text = filled;
+                        }
                     }
                 }
                 let mut operands = operands.into_iter();
@@ -766,9 +792,20 @@ fn bind_in_context(
                         binary(left.clone(), BinaryOp::EqWildcard, first)
                     });
                 }
-                let mut tests = tests.into_iter();
-                let first = tests.next().ok_or_else(disagreement)?;
-                values.push(tests.fold(first, |any, test| binary(any, BinaryOp::LogicOr, test)));
+                // Parameter arrays can publish thousands of elements; keep
+                // the constant evaluator's recursion logarithmic in their count.
+                while tests.len() > 1 {
+                    let mut next = Vec::with_capacity(tests.len().div_ceil(2));
+                    let mut terms = tests.into_iter();
+                    while let Some(left) = terms.next() {
+                        next.push(match terms.next() {
+                            Some(right) => binary(left, BinaryOp::LogicOr, right),
+                            None => left,
+                        });
+                    }
+                    tests = next;
+                }
+                values.push(tests.pop().ok_or_else(disagreement)?);
             }
             Job::Mux => {
                 let else_expr = values.pop().ok_or_else(disagreement)?;

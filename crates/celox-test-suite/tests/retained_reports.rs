@@ -1010,6 +1010,38 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unsupported: Unbounded ('$') outside of queue or string operations",
                         ),
+                        (
+                            "icarus",
+                            "string::fixed_string_array_inside"
+                            | "string::fixed_string_subarray_inside"
+                            | "synthesizable::fixed_array_inside_membership"
+                            | "synthesizable::fixed_array_inside_wildcard"
+                            | "synthesizable::fixed_subarray_inside_membership",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "\"inside\" expressions not supported yet",
+                        ),
+                        ("icarus", "synthesizable::fixed_array_inside_constant") => (
+                            "compile_error",
+                            "compile",
+                            "unpacked array parameters are not supported yet",
+                        ),
+                        ("verilator", "synthesizable::fixed_array_inside_constant") => (
+                            "compile_error",
+                            "compile",
+                            "can't convert a CMETHODHARD 'inside' to constant",
+                        ),
+                        (
+                            "verilator",
+                            "synthesizable::fixed_array_inside_membership"
+                            | "synthesizable::fixed_subarray_inside_membership",
+                        ) => ("compile_error", "compile", "cannot convert"),
+                        (
+                            "verilator",
+                            "string::fixed_string_array_inside"
+                            | "string::fixed_string_subarray_inside",
+                        ) => ("compile_error", "compile", "no match for"),
                         ("icarus", "string::foreach_iterates_the_characters") => {
                             ("compile_error", "compile", "syntax error")
                         }

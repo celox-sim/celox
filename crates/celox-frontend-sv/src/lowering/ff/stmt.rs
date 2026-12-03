@@ -629,14 +629,7 @@ impl Ff<'_, '_> {
                     }
                 });
             }
-            let condition = terms
-                .into_iter()
-                .reduce(|left, right| sv::ir::Expr::Binary {
-                    left: Box::new(left),
-                    op: sv::ir::BinaryOp::LogicOr,
-                    right: Box::new(right),
-                })
-                .unwrap_or_else(|| sv::ir::Expr::Literal("1'b0".to_string()));
+            let condition = any_match(terms.into_iter());
             let (truth, constant) = self.eval_truth(&condition)?;
             match constant {
                 Some(false) => continue,

@@ -23,6 +23,18 @@
       "title": "Formatting into an unpacked byte array does not store the characters in declared order",
       "standard": "IEEE 1800-2023 21.3.3, 5.9"
     },
+    "sv_inside_fixed_array_declared_bounds": {
+      "title": "An unpacked inside set misses wildcard and string elements at nonzero indices",
+      "standard": "IEEE 1800-2023 11.4.13, 7.4.2"
+    },
+    "sv_inside_fixed_array_rows": {
+      "title": "An inside set omits members of multidimensional unpacked arrays and selected rows",
+      "standard": "IEEE 1800-2023 11.4.13, 7.4.2"
+    },
+    "sv_constant_inside_fixed_array_parameter": {
+      "title": "Constant evaluation of inside misses a fixed unpacked parameter array member",
+      "standard": "IEEE 1800-2023 11.4.13, 7.4.2"
+    },
     "sv_string_inside_lexicographic_ranges": {
       "title": "Membership ranges on string variables disagree with the inclusive lexicographic comparisons",
       "standard": "IEEE 1800-2023 6.16, 11.4.13, 12.5.4"
@@ -1368,6 +1380,54 @@
       "classification": "xezim_bug",
       "bug": "sv_format_to_unpacked_byte_array",
       "note": "The first two elements of a four-byte array must hold A and 1 after $sformat formats \"%s%0d\" with those values. xezim 0.11.3 reads zero from all four elements."
+    },
+    {
+      "suite": "sv",
+      "name": "synthesizable::fixed_array_inside_wildcard",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_inside_fixed_array_declared_bounds",
+      "note": "For words[9:10], xezim 0.11.3 misses a right-hand wildcard that matches in an explicit single-element comparison. Moving the same array to [0:1] restores the match."
+    },
+    {
+      "suite": "sv",
+      "name": "string::fixed_string_array_inside",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_inside_fixed_array_declared_bounds",
+      "note": "A string and an octet each match an explicit member of the array. Both matches fail for nonzero declared bounds, and both succeed for zero-based bounds in a reduced design."
+    },
+    {
+      "suite": "sv",
+      "name": "synthesizable::fixed_array_inside_membership",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_inside_fixed_array_rows",
+      "note": "For a multidimensional array of signed packed elements, xezim 0.11.3 returns false where comparing the signed member explicitly returns true. This persists with zero-based dimensions."
+    },
+    {
+      "suite": "sv",
+      "name": "synthesizable::fixed_subarray_inside_membership",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_inside_fixed_array_rows",
+      "note": "A selected row misses the signed element addressed by the same index in an explicit comparison, including when the unpacked dimensions are zero-based."
+    },
+    {
+      "suite": "sv",
+      "name": "string::fixed_string_subarray_inside",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_inside_fixed_array_rows",
+      "note": "A packed character matches an explicitly indexed string in the selected row, while membership in the whole row misses that entry even with zero-based bounds."
+    },
+    {
+      "suite": "sv",
+      "name": "synthesizable::fixed_array_inside_constant",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_constant_inside_fixed_array_parameter",
+      "note": "The parameter array holds -2, 4 and 7. A reduced zero-based case evaluates runtime membership and a typed direct comparison as true. The local parameter initialized by the same membership test is false in xezim 0.11.3."
     },
     {
       "suite": "sv",

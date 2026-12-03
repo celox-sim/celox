@@ -217,7 +217,18 @@ pub(super) fn finish_value(
                 None => Err(unsupported("replication count"))?,
             }
         }
-        Finish::Inside(members, integral) => {
+        Finish::Inside(members, comparison) => {
+            let integral = match comparison {
+                InsideComparison::String { integral } => Some(integral),
+                InsideComparison::Numeric { fill_width } => {
+                    if let Some(width) = fill_width {
+                        for operand in &mut operands {
+                            size_inside_fill(operand, width);
+                        }
+                    }
+                    None
+                }
+            };
             let mut operands = operands.into_iter().enumerate();
             let convert = |value, index: usize| {
                 if integral.as_ref().is_some_and(|flags| flags[index]) {
@@ -253,6 +264,14 @@ pub(super) fn finish_value(
                             low: bound(lower_open)?,
                             high: bound(upper_open)?,
                         });
+                    }
+                    InsideMember::Array(layout) => {
+                        let (idx, value) = operands.next().ok_or_else(disagreement)?;
+                        items.extend(
+                            layout
+                                .elements(value)?
+                                .map(|element| InsideItem::Value(convert(element, idx))),
+                        );
                     }
                 }
             }
