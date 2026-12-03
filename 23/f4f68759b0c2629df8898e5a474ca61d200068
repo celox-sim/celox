@@ -1,1 +1,1 @@
-Preserve class lookup of inherited constants and forward method calls when an enclosing module later declares a namesake specparam.
+Resolve bare array-pattern keys in their declaring specify block, preserving permitted and forbidden lookups separately from outer module restrictions.
