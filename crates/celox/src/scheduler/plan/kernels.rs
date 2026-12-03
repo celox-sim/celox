@@ -364,7 +364,9 @@ impl PlanBuilder<'_> {
                 {
                     return Err("an assertion action suspends or drives an event expression");
                 }
-                let delays = !statuses_only(unit, slots.status, &WAIT_STATUSES);
+                // A kernel whose waits end at a time waits for that time too.
+                let delays =
+                    !statuses_only(unit, slots.status, &WAIT_STATUSES) || slots.deadline.is_some();
                 if delays
                     && ((!slots.const_delays && !ordered_available)
                         || !statuses_only(unit, slots.status, &MIXED_STATUSES))
@@ -377,9 +379,10 @@ impl PlanBuilder<'_> {
                         }).collect::<Vec<_>>(), "unsupported native wait statuses");
                     return Err("the process suspends other than for an edge or a delay");
                 }
-                let delays = delays
-                    && !(slots.const_delays
-                        && only_zero_delay_exits(unit, slots.status, slots.delay));
+                let delays = slots.deadline.is_some()
+                    || (delays
+                        && !(slots.const_delays
+                            && only_zero_delay_exits(unit, slots.status, slots.delay)));
                 let writes = &kernel_stores[index];
                 if !written(unit).is_empty() && !ordered_available {
                     return Err("the process drives an event signal");

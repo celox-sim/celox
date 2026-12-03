@@ -1680,6 +1680,7 @@ fn lower_processes(
                 .hidden
                 .declare(name("delay"), PROCESS_DELAY_WIDTH, false),
             call_top: None,
+            deadline: None,
         };
         lowering.process = index;
         lowering.process_wait_sites = 0;

@@ -1077,6 +1077,7 @@ pub(super) fn lower(
             synthetic: true,
             repeats: false,
             assertion_actions: false,
+            deadline: None,
         });
     }
     // One process for each such procedure: it waits on what the procedure
@@ -1156,6 +1157,7 @@ pub(super) fn lower(
             synthetic: true,
             repeats: false,
             assertion_actions: false,
+            deadline: None,
         });
     }
     Ok(controls

@@ -334,6 +334,10 @@ impl<B: SimBackend> SimulationState<B> {
                 break;
             }
             self.process_wakeups.pop();
+            // Its deadline resumes a process waiting for a change too.
+            if self.model.processes[process].deadline.is_some() {
+                self.process_state.waiters.remove(process);
+            }
             if self.model.processes[process].program.is_some() {
                 self.process_state.reactive.insert(process);
             } else {

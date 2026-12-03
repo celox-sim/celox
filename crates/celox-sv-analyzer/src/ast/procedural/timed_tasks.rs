@@ -153,6 +153,7 @@ pub(in crate::ast) fn classify(
                     synthetic: false,
                     repeats: true,
                     assertion_actions: false,
+                    deadline: None,
                 });
                 continue;
             }
@@ -197,6 +198,7 @@ pub(in crate::ast) fn classify(
                     synthetic: false,
                     repeats: true,
                     assertion_actions: false,
+                    deadline: None,
                 });
                 continue;
             }
@@ -260,6 +262,7 @@ pub(in crate::ast) fn classify(
             synthetic: false,
             repeats: true,
             assertion_actions: false,
+            deadline: None,
         });
     }
     *comb = retained;
@@ -366,6 +369,7 @@ pub(in crate::ast) fn classify(
             synthetic: false,
             repeats: true,
             assertion_actions: false,
+            deadline: None,
         });
     }
     *ff = retained;

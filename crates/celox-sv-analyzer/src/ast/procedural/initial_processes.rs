@@ -118,6 +118,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
             synthetic: false,
             repeats: false,
             assertion_actions: false,
+            deadline: None,
         });
     }
     let active = generate::items(tree, session, const_env, &type_aliases)?;
@@ -278,6 +279,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                     synthetic: false,
                     repeats: false,
                     assertion_actions: false,
+                    deadline: None,
                 });
             }
             for site in &sites[first_site..] {
@@ -395,6 +397,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 synthetic: true,
                 repeats: false,
                 assertion_actions: false,
+                deadline: None,
             });
             for (construct, body) in bodies {
                 processes.push(InitialProcess {
@@ -407,6 +410,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                     synthetic: true,
                     repeats: true,
                     assertion_actions: false,
+                    deadline: None,
                 });
             }
             continue;
@@ -467,6 +471,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                         synthetic: false,
                         repeats: true,
                         assertion_actions: false,
+                        deadline: None,
                     });
                 }
             }
@@ -575,6 +580,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 synthetic: true,
                 repeats: false,
                 assertion_actions: false,
+                deadline: None,
             });
         }
         // The final procedures that fail the attempts of its strong until
@@ -594,6 +600,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 synthetic: true,
                 repeats: false,
                 assertion_actions: true,
+                deadline: None,
             });
         }
         processes.push(InitialProcess {
@@ -614,6 +621,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
             synthetic: false,
             repeats,
             assertion_actions: builder.concurrent_assertion,
+            deadline: None,
         });
     }
     // The covergroup types whose instances other `new`s construct, which

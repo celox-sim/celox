@@ -679,3 +679,46 @@ endmodule"#;
     interpreter.run_until(6).unwrap();
     assert_eq!(interpreter.get(interpreter.signal("q")), 1u8.into());
 }
+
+/// A delayed continuous assignment with a pending update waits for its
+/// value or the time it is due at once: its process has a waiter entry and
+/// a wakeup. A state file saved then loads, beside a fork's activations.
+#[test]
+fn pending_delayed_assignment_round_trips_beside_a_fork() {
+    const DELAYED: &str = r#"`timescale 1ns/1ns
+module Top(output int q, output wire [7:0] y);
+  logic [7:0] a = 0;
+  assign #5 y = a;
+  initial begin
+    q=0;
+    #1 a=7;
+    fork
+      begin #2; q=q+1; end
+      begin #4; q=q+2; end
+    join
+    q=q+4;
+  end
+endmodule"#;
+    fn check<B: SimBackend>(sim: &mut Simulation<B>) {
+        sim.run_until(5).unwrap();
+        assert_eq!(sim.get(sim.signal("q")), 7u8.into());
+        assert_eq!(sim.get(sim.signal("y")), 0u8.into());
+        sim.run_until(6).unwrap();
+        assert_eq!(sim.get(sim.signal("y")), 7u8.into());
+    }
+    let build = || Simulation::from_sv_sources(vec![(DELAYED, Path::new("delayed.sv"))], "Top");
+    let mut interpreter = build().build_interpreter().unwrap();
+    interpreter.run_until(2).unwrap();
+    let from_interpreter = bytes(&interpreter.save_state().unwrap());
+    let mut native = build().build_native().unwrap();
+    native.run_until(2).unwrap();
+    let from_native = bytes(&native.save_state().unwrap());
+    for file in [&from_interpreter, &from_native] {
+        let mut target = build().build_native().unwrap();
+        target.load_state(file).unwrap();
+        check(&mut target);
+        let mut target = build().build_interpreter().unwrap();
+        target.load_state(file).unwrap();
+        check(&mut target);
+    }
+}

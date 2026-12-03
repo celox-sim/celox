@@ -258,6 +258,7 @@ impl Module {
                 synthetic: false,
                 repeats: true,
                 assertion_actions: false,
+                deadline: None,
             });
         }
         self.ff_processes = retained;
@@ -356,6 +357,7 @@ impl Module {
                 synthetic: false,
                 repeats: true,
                 assertion_actions: false,
+                deadline: None,
             });
         }
         self.comb_processes = retained;
@@ -2119,9 +2121,18 @@ pub struct InitialProcess {
     repeats: bool,
     /// See [`InitialProcess::runs_assertion_actions`].
     assertion_actions: bool,
+    /// See [`InitialProcess::deadline`].
+    deadline: Option<String>,
 }
 
 impl InitialProcess {
+    /// The variable holding the absolute time, in ticks of the global
+    /// precision, until which the process's level waits wait at most
+    /// ([`celox_design::ProcessSlots::deadline`]).
+    pub fn deadline(&self) -> Option<&str> {
+        self.deadline.as_deref()
+    }
+
     /// This process represents an edge procedure requiring host services.
     pub fn is_scheduled_edge(&self) -> bool {
         self.scheduled_edge
@@ -2151,6 +2162,7 @@ impl InitialProcess {
             kind,
             synthetic: false,
             assertion_actions: false,
+            deadline: None,
             repeats: false,
         }
     }
@@ -3196,6 +3208,7 @@ impl From<ast::InitialProcess> for InitialProcess {
         result.synthetic = process.is_synthetic();
         result.repeats = process.repeats();
         result.assertion_actions = process.runs_assertion_actions();
+        result.deadline = process.deadline().map(str::to_string);
         result
     }
 }

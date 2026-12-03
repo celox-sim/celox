@@ -198,7 +198,20 @@ impl Generator<'_> {
         match status {
             None => waiting,
             Some(status) => {
-                let delayed = self.delayed_at(status);
+                let mut delayed = self.delayed_at(status);
+                // A kernel waiting for a change until a time waits for that
+                // time too.
+                if let Some(deadline) =
+                    self.program.runtime.runtime_schema.processes[index].deadline
+                {
+                    let code = self.load(status, celox_design::PROCESS_STATUS_WIDTH);
+                    let wait = self.equals(code, u64::from(ProcessStatus::Wait.code()));
+                    let pending = self.equals(code, u64::from(ProcessStatus::Pending.code()));
+                    let waits = self.binary(1, wait, BinaryOp::Or, pending);
+                    let timed = self.load_at(deadline, celox_design::PROCESS_DEADLINE_ARMED_BIT, 1);
+                    let until = self.binary(1, waits, BinaryOp::And, timed);
+                    delayed = self.binary(1, delayed, BinaryOp::Or, until);
+                }
                 self.binary(1, waiting, BinaryOp::And, delayed)
             }
         }

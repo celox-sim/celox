@@ -484,6 +484,7 @@ impl ScopeElaboration<'_> {
                     synthetic: false,
                     repeats: false,
                     assertion_actions: false,
+                    deadline: None,
                 },
             );
         }

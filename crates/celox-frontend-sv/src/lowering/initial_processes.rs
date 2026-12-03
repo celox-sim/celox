@@ -122,6 +122,7 @@ pub(super) fn delayed_publication_process(
             status,
             delay,
             call_top: None,
+            deadline: None,
         },
         call_resumes: Vec::new(),
         origin: celox_design::ProcessOrigin {
@@ -321,10 +322,25 @@ pub(super) fn lower_initial_processes(
             .max()
             .unwrap_or_default(),
     );
+    // The variable each process's waits end at the time of, if any.
+    let deadlines = runtime
+        .iter()
+        .map(|(process, _)| {
+            process
+                .deadline()
+                .map(|name| {
+                    name_to_id.get(name).copied().ok_or_else(|| {
+                        procedural::unsupported(format!("wait deadline variable `{name}`"))
+                    })
+                })
+                .transpose()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut slots: Vec<_> = runtime
         .iter()
+        .zip(&deadlines)
         .enumerate()
-        .map(|(index, (process, _))| {
+        .map(|(index, ((process, _), &deadline))| {
             let mut declare = |slot: &str, width: usize| {
                 let id = next_var_id(&mut next_id);
                 variables.insert(
@@ -365,6 +381,7 @@ pub(super) fn lower_initial_processes(
                 status: declare("status", PROCESS_STATUS_WIDTH),
                 delay: declare("delay", PROCESS_DELAY_WIDTH),
                 call_top: None,
+                deadline,
             }
         })
         .collect();
