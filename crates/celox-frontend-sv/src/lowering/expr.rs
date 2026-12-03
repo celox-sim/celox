@@ -771,6 +771,33 @@ pub(super) fn lower_bits_with_context(
             ))
         }
         sv::ir::Expr::Call {
+            callee:
+                sv::ir::Callee::ChandleConditional {
+                    width,
+                    element_width,
+                },
+            args,
+            ..
+        } => {
+            let [Some(value)] = args.as_slice() else {
+                return None;
+            };
+            let (value, sources) = lower_expr_with_context(
+                value,
+                variables,
+                name_to_id,
+                constants,
+                parameter_types,
+                arena,
+                Some(*width),
+                Some(false),
+            )?;
+            Some((
+                lower_chandle_conditional(arena, value, *width, *element_width)?,
+                sources,
+            ))
+        }
+        sv::ir::Expr::Call {
             callee: sv::ir::Callee::Lookup { width, signed },
             args,
             ..

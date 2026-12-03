@@ -869,7 +869,7 @@ pub(super) fn memory_load(
             "memory load into an associative array that is not a variable",
         ));
     }
-    let container = expression_binding::value(id, native, tree, session, dims)?;
+    let container = expression_binding::array_value(id, native, tree, session, dims)?;
     Ok(Some(call(
         ContainerOp::Set,
         target.layout.clone(),
@@ -936,6 +936,7 @@ pub(super) fn assignment(
         let DimensionKind::Index(size) = dimension.kind else {
             return Err(unsupported("dynamic array size"));
         };
+        expression_binding::check_chandle_array_operand(size, native, tree, session, dims)?;
         let size = expression_binding::value(size, native, tree, session, dims)?;
         let init = match initializer {
             // `'{default: v}` gives each of the `size` elements the value
@@ -964,7 +965,7 @@ pub(super) fn assignment(
             }
             Some(id) => {
                 check_compatible(id, native, tree, session, dims, target)?;
-                expression_binding::value(id, native, tree, session, dims)?
+                expression_binding::array_value(id, native, tree, session, dims)?
             }
             None => Expr::Literal("0".into()),
         };
@@ -1058,7 +1059,17 @@ pub(super) fn assignment(
                     }
                     check_compatible(id, native, tree, session, dims, target)?;
                     parts.push(Some(item.layout.clone()));
-                    values.push(expression_binding::value(id, native, tree, session, dims)?);
+                    values.push(expression_binding::array_value(
+                        id, native, tree, session, dims,
+                    )?);
+                }
+                None if concatenation
+                    && let Some(value) = expression_binding::fixed_chandle_item(
+                        id, tree, session, dims, target,
+                    )? =>
+                {
+                    parts.push(Some(target.layout.clone()));
+                    values.push(value);
                 }
                 _ => {
                     parts.push(None);
@@ -1082,7 +1093,7 @@ pub(super) fn assignment(
     }
     check_compatible(root, native, tree, session, dims, target)?;
     Ok(convert(
-        expression_binding::value(root, native, tree, session, dims)?,
+        expression_binding::array_value(root, native, tree, session, dims)?,
         target,
     ))
 }
@@ -1172,7 +1183,7 @@ pub(super) fn fixed_assignment(
                         "assignment between fixed-size array class properties of differently held elements",
                     ));
                 }
-                return expression_binding::value(root, native, tree, session, dims);
+                return expression_binding::array_value(root, native, tree, session, dims);
             }
             None => {
                 check_fixed_compatible(
@@ -1667,6 +1678,7 @@ fn index_value_in(
     target: &ContainerType,
 ) -> Converted<Expr> {
     let native = tree.declarations();
+    expression_binding::check_chandle_array_operand(id, native, tree, session, dims)?;
     // A class index takes handles of its class or a derived one.
     if let Some(class) = target.key_class(&session.types).filter(|_| {
         matches!(
@@ -1733,7 +1745,7 @@ fn index_value_in(
         {
             last_index(
                 target,
-                expression_binding::value(base, native, tree, session, dims)?,
+                expression_binding::array_value(base, native, tree, session, dims)?,
             )?
         }
         ExprKind::Binary {
@@ -1898,10 +1910,10 @@ pub(super) fn value(
             let records = element_records(&target, op)?;
             let right = match other {
                 Some(other) => other,
-                None => expression_binding::value(*right, native, tree, session, dims)?,
+                None => expression_binding::array_value(*right, native, tree, session, dims)?,
             };
             let mut args = vec![
-                expression_binding::value(*left, native, tree, session, dims)?,
+                expression_binding::array_value(*left, native, tree, session, dims)?,
                 right,
             ];
             if let Some(records) = records {
@@ -1932,7 +1944,8 @@ pub(super) fn value(
             if let DimensionKind::Range { left, right } = dimension.kind
                 && matches!(target.layout.kind, ContainerKind::Queue { .. })
             {
-                let receiver = expression_binding::value(*expression, native, tree, session, dims)?;
+                let receiver =
+                    expression_binding::array_value(*expression, native, tree, session, dims)?;
                 let mut args = vec![receiver];
                 for id in [left, right] {
                     let bound = index_value(id, *expression, tree, session, dims, &target)?;
@@ -1967,14 +1980,20 @@ pub(super) fn value(
                 ContainerOp::Get,
                 target.layout.clone(),
                 vec![
-                    expression_binding::value(*expression, native, tree, session, dims)?,
+                    expression_binding::array_value(*expression, native, tree, session, dims)?,
                     match index {
                         Some(index) => {
                             index_value(index, *expression, tree, session, dims, &target)?
                         }
                         None => last_index(
                             &target,
-                            expression_binding::value(*expression, native, tree, session, dims)?,
+                            expression_binding::array_value(
+                                *expression,
+                                native,
+                                tree,
+                                session,
+                                dims,
+                            )?,
                         )?,
                     },
                 ],
@@ -2128,7 +2147,7 @@ pub(super) fn value(
             {
                 return Err(unsupported("type queries on nonintegral queue pop results"));
             }
-            let mut args = vec![expression_binding::value(
+            let mut args = vec![expression_binding::array_value(
                 *base, native, tree, session, dims,
             )?];
             for (index, arg) in arguments.iter().enumerate() {
@@ -2313,7 +2332,7 @@ fn query(
         Ok(call(
             ContainerOp::Size,
             target.layout.clone(),
-            vec![expression_binding::value(
+            vec![expression_binding::array_value(
                 base, native, tree, session, dims,
             )?],
         ))
@@ -2423,7 +2442,7 @@ fn element_address(
     dims: &PackedDimensions,
 ) -> Converted<Option<(Expr, Expr)>> {
     let native = tree.declarations();
-    let container_value = expression_binding::value(container, native, tree, session, dims)?;
+    let container_value = expression_binding::array_value(container, native, tree, session, dims)?;
     let index = match dimension {
         DimensionKind::Index(index) => index_value(*index, container, tree, session, dims, target)?,
         // `q[$]`, the last element of a queue: its index, which an
@@ -2545,7 +2564,7 @@ pub(super) fn set(
     if nonblocking {
         return Err(unsupported("nonblocking dynamic element assignment"));
     }
-    let container = expression_binding::value(*expression, native, tree, session, dims)?;
+    let container = expression_binding::array_value(*expression, native, tree, session, dims)?;
     let index = match dimension.kind {
         DimensionKind::Index(index) => {
             index_value(index, *expression, tree, session, dims, &target)?
@@ -2555,7 +2574,7 @@ pub(super) fn set(
                 left: Box::new(call(
                     ContainerOp::Size,
                     target.layout.clone(),
-                    vec![expression_binding::value(
+                    vec![expression_binding::array_value(
                         *expression,
                         native,
                         tree,

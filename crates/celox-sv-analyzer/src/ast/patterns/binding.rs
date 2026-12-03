@@ -552,6 +552,20 @@ pub(in crate::ast) fn bind_native(
                     }));
                     continue;
                 }
+                // A value assigned to a subarray of opaque handles keeps
+                // that array's type throughout binding, including in both
+                // branches of a conditional (6.14, 10.9.1).
+                if !pattern && shape.chandle && !shape.unpacked.is_empty() {
+                    values.push(expression_binding::bind_value(
+                        id,
+                        native,
+                        tree,
+                        session,
+                        dims,
+                        Some(&shape),
+                    )?);
+                    continue;
+                }
                 // A default that is not broadcast to the elements is an
                 // array of the selected one's type, checked as an item is
                 // (IEEE 1800-2023 10.9.1, 7.6).

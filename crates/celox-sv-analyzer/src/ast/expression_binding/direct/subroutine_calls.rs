@@ -59,30 +59,29 @@ pub(super) fn enter_method_call(
         )?;
         check_written_container(&name, first + position, value, tree, session, dimensions)?;
         let shape = shapes.and_then(|shapes| shapes.get(first + position));
-        let copied_in = copied_in(dimensions, &name, first + position);
         // The formal of an output or inout argument is copied out to the
         // actual; a method whose directions are not known copies none out.
-        let written = dimensions
+        let direction = dimensions
             .subroutine_directions
             .get(&name)
             .and_then(|directions| directions.get(first + position))
-            .is_some_and(|direction| direction.is_written());
-        if let Some(shape) = shape.filter(|_| written) {
+            .copied();
+        if let Some(shape) = shape.filter(|_| direction.is_some_and(ParamDirection::is_written)) {
             check_copy_out(&name, shape, value, native, tree, session, dimensions)?;
         }
         let shape = shape
             .filter(|shape| {
-                unpacked_structs::holds_struct(shape, tree, session, dimensions)
-                    || chandles::receives_chandle(shape)
-                    || (containers::holds_container(shape, tree, session, dimensions)
-                        || virtual_interfaces::holds_virtual_interface(
-                            shape, tree, session, dimensions,
-                        ))
-                        && copied_in
+                (shape.chandle && !shape.unpacked.is_empty())
+                    || unpacked_structs::holds_struct(shape, tree, session, dimensions)
             })
+            .or_else(|| copied_in_target(tree, session, dimensions, &name, first + position))
             .cloned()
             .map(Arc::new)
-            .map(Destination::receiving);
+            .map(if direction == Some(ParamDirection::Output) {
+                Destination::copied_out
+            } else {
+                Destination::receiving
+            });
         children.push((value, shape));
     }
     Ok((
@@ -135,6 +134,7 @@ pub(super) fn enter_call(
     expression: &ExprId,
     args: &[celox_sv_syntax::Argument],
     scope: &Option<Arc<PackedDimensions>>,
+    permits: &mut chandles::Permits,
     jobs: &mut Vec<Job>,
     values: &mut Vec<Expr>,
     native: &Declarations,
@@ -246,7 +246,7 @@ pub(super) fn enter_call(
         )
     } else if name.starts_with('$') && !name.contains("::") {
         return enter_system_call(
-            id, name, args, scope, jobs, values, native, tree, session, dimensions,
+            id, name, args, scope, permits, jobs, values, native, tree, session, dimensions,
         );
     } else {
         enter_subroutine_call(name, args, native, tree, session, dimensions)?
@@ -260,6 +260,7 @@ fn enter_system_call(
     name: String,
     args: &[celox_sv_syntax::Argument],
     scope: &Option<Arc<PackedDimensions>>,
+    permits: &mut chandles::Permits,
     jobs: &mut Vec<Job>,
     values: &mut Vec<Expr>,
     native: &Declarations,
@@ -503,9 +504,25 @@ fn enter_system_call(
 }
     let actuals = args.iter().map(|arg| arg.value).collect::<Vec<_>>();
     for (position, id) in actuals.iter().enumerate() {
-        if function.writes_argument(position)
-            && let Some(id) = id
+        let Some(id) = id else { continue };
+        // Type and array queries have already consumed their operands. The
+        // sampled-value functions can inspect an entire value (16.9.3).
+        if position == 0
+            && matches!(
+                function,
+                SystemFunction::Sampled
+                    | SystemFunction::Past
+                    | SystemFunction::Stable
+                    | SystemFunction::Changed
+            )
         {
+            if session.types.has_chandle() {
+                permits.grant_array(*id, native);
+            }
+        } else if position != 0 || function != SystemFunction::Fread {
+            chandles::check_scalar(*id, native, tree, session, dimensions)?;
+        }
+        if function.writes_argument(position) {
             // Such as `$fread` into a memory.
             chandles::check_memory(*id, tree, dimensions, session)?;
             check_tagged_copyout(*id, None, tree, session, dimensions)?;

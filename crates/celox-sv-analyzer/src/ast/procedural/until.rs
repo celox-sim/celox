@@ -48,7 +48,7 @@ impl BodyBuilder<'_, '_, '_> {
         }
         // Each operand over sampled values; X and Z are false (16.12.7).
         let truth = |this: &mut Self, id| -> Converted<Expr> {
-            let value = this.native_value(id)?;
+            let value = this.native_scalar_value(id)?;
             this.concurrent_operand(&value)?;
             Ok(procedural_truth_condition(assertions::sampled(value)))
         };
@@ -58,7 +58,7 @@ impl BodyBuilder<'_, '_, '_> {
         // The disable condition over current values, true at this tick or
         // at any time since the previous one (16.12).
         let disable = disable
-            .map(|id| self.native_value(id).map(procedural_truth_condition))
+            .map(|id| self.native_scalar_value(id).map(procedural_truth_condition))
             .transpose()?;
         let seen = match &disable {
             Some(disable) => {

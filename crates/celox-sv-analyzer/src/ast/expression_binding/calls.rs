@@ -86,7 +86,7 @@ pub(in crate::ast) fn statement(
         std::borrow::Cow::Owned(context)
     };
     // The result, which may be a chandle, is discarded (13.4.1).
-    super::bind_chandle_value(root, native, tree, session, &context, None).map(Some)
+    super::bind_discarded_value(root, native, tree, session, &context).map(Some)
 }
 
 #[cfg(test)]
