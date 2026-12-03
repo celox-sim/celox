@@ -1,1 +1,6 @@
-Preserve large positive real repeat counts after reproducing an immediate update at 2^63 with no event.
+Revision history for #5196:
+
+rev 2 (content) 2026-12-03 00:07 UTC — Preserve large positive real repeat counts after reproducing an immediate update at 2^63 with no event.
+rev 1 (initial) 2026-12-03 00:07 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5196,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"bf487e00e4aa64da23a866c4ce68a31911241b1d","timestamp_iso":"2026-12-03T00:07:42Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"bf487e00e4aa64da23a866c4ce68a31911241b1d","new_sha":"537ec498f6f3513bcd22f85caade874bce5ac333","timestamp_iso":"2026-12-03T00:07:42Z","reason":"Preserve large positive real repeat counts after reproducing an immediate update at 2^63 with no event.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/bf487e00e4aa64da23a866c4ce68a31911241b1d...537ec498f6f3513bcd22f85caade874bce5ac333"}]} -->
