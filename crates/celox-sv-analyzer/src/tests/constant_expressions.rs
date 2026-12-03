@@ -31,6 +31,103 @@ fn rejects_part_selects_with_variable_bounds() {
     }
 }
 
+/// A method of an object is no constant function (IEEE 1800-2023 13.4.3):
+/// it is no operand of a constant expression of code that runs at
+/// simulation time, such as a bound of a part-select (11.5.1).
+#[test]
+fn rejects_constant_operands_that_call_methods_of_objects() {
+    for (statement, construct) in [
+        ("r = v[obj.f(3):0];", "a bound of a part-select"),
+        ("r = v[7:obj.f(4)];", "a bound of a part-select"),
+        (
+            "r = v[1 +: obj.f(2)];",
+            "the width of an indexed part-select",
+        ),
+        ("r = {obj.f(2){2'b01}};", "the count of a replication"),
+        (
+            "r = {<<obj.f(4){8'h12}};",
+            "the slice size of a streaming concatenation",
+        ),
+    ] {
+        let source = format!(
+            "class K; function int f(int a); return a; endfunction endclass
+            module Top(output int r);
+                logic [7:0] v = 8'h5a;
+                K obj;
+                initial begin obj = new; {statement} end
+            endmodule"
+        );
+        let error = analyze_source(&source, Path::new("methods.sv")).unwrap_err();
+        assert!(
+            matches!(
+                error.source_error(),
+                AnalyzerError::NonConstantMethodCall { construct: c, name }
+                    if c == construct && name == "obj.f"
+            ),
+            "{statement}: {error}"
+        );
+    }
+    // A built-in method whose result depends on its variable's value reads
+    // the variable (11.5.1).
+    for statement in ["r = v[t.len():0];", "r = v[7:t.len()];"] {
+        let source = format!(
+            "module Top(output int r);
+                logic [7:0] v = 8'h5a;
+                string t = \"abc\";
+                initial r = {statement}
+            endmodule"
+        );
+        let source = source.replace("r = r = ", "r = ");
+        let error = analyze_source(&source, Path::new("methods.sv")).unwrap_err();
+        assert!(
+            matches!(
+                error.source_error(),
+                AnalyzerError::NonConstantExpression { name, .. } if name == "t"
+            ),
+            "{statement}: {error}"
+        );
+    }
+    // A slice of a queue has variable bounds (7.10.1), and the start of an
+    // indexed part-select a variable position, which a method gives too. A
+    // built-in method of an enum is constant (6.19.5), also `next` and
+    // `prev` of a constant, a data query does not evaluate its operand
+    // (20.6), and a replication of strings may have a variable count
+    // (11.4.12.2), also of a conditional of strings.
+    for statement in [
+        "q2 = q[obj.f(0):obj.f(1)];",
+        "r = v[obj.f(1) +: 2];",
+        "r = v[e.num():0];",
+        "r = v[e.last():e.first()];",
+        "r = v[1 +: $bits(obj.g())];",
+        "r = v[p.next():0];",
+        "r = v[p.next().prev():0];",
+        "s = {obj.f(2){t}};",
+        "s = {obj.f(2){flag ? s : t}};",
+    ] {
+        let source = format!(
+            "class K;
+                function int f(int a); return a; endfunction
+                function bit [1:0] g(); return 0; endfunction
+            endclass
+            module Top(output int r);
+                typedef enum {{A, B, C}} e_t;
+                localparam string S = \"abc\";
+                logic [7:0] v = 8'h5a;
+                int q[$] = '{{1, 2, 3}};
+                int q2[$];
+                e_t e;
+                localparam e_t p = B;
+                bit flag = 1;
+                string s, t = \"ab\";
+                K obj;
+                initial begin obj = new; {statement} end
+            endmodule"
+        );
+        analyze_source(&source, Path::new("methods.sv"))
+            .unwrap_or_else(|error| panic!("{statement}: {error}"));
+    }
+}
+
 #[test]
 fn accepts_part_selects_with_constant_bounds() {
     for body in [

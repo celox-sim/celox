@@ -272,6 +272,11 @@ pub enum AnalyzerError {
     /// value of a parameter (6.20.2).
     #[error("{construct} reads `{name}`, which is not a constant")]
     NonConstantExpression { construct: String, name: String },
+    /// A method of an object called where a constant expression is
+    /// required, such as a bound of a part-select (IEEE 1800-2023 11.5.1):
+    /// a method of an object is no constant function (13.4.3).
+    #[error("{construct} calls `{name}`, a method of an object, which is not a constant function")]
+    NonConstantMethodCall { construct: String, name: String },
     /// A member of an interface instance array named without an element
     /// selection, or with a selection that is not a constant expression:
     /// a hierarchical name selects an instance with a constant expression,

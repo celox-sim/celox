@@ -60,6 +60,14 @@ fn slice_size(
     session: &mut Session,
     dims: &PackedDimensions,
 ) -> Converted<usize> {
+    validation::reject_object_method_calls(
+        slice,
+        "the slice size of a streaming concatenation",
+        native,
+        tree,
+        session,
+        dims,
+    )?;
     let ty = match native.expression(slice).kind {
         ExprKind::Type(ty) => type_binding::bind(ty, tree, session, dims)?,
         _ => type_binding::argument_alias(slice, native)
