@@ -5141,5 +5141,21 @@
         "string_format::scope_name_of_module_class_overrides"
       ]
     }
+  },
+  {
+    "id": "sv_icarus_sampled_fixed_array_history",
+    "category": "simulator_unsupported",
+    "phase": "compile",
+    "observed_version": "Icarus 13.0",
+    "reason": "Icarus 13.0 rejects the whole-array copies and comparisons used to observe the history. It reports that row does not match the context type and that initial_row needs an array index. IEEE 1800-2023 7.6 and 16.9.3 permit copying a fixed array and comparing it with its sampled value.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/concurrent_assertions.vtest"
+    ],
+    "cases": {
+      "icarus": [
+        "concurrent_assertions::sampled_fixed_array_history"
+      ]
+    }
   }
 ]
