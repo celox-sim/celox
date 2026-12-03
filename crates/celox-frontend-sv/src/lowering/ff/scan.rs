@@ -82,12 +82,27 @@ impl Ff<'_, '_> {
             let argument = argument
                 .as_ref()
                 .ok_or_else(|| unsupported("omitted scan destination"))?;
+            let (argument, array_width) = match argument {
+                Expr::Call {
+                    callee: sv::ir::Callee::Object(op),
+                    args,
+                    ..
+                } if let sv::ir::ObjectOp::ScanByteArray { width } = op.as_ref() => {
+                    let [Some(place)] = args.as_slice() else {
+                        return Err(unsupported("scan byte array destination"));
+                    };
+                    (place, Some(*width))
+                }
+                argument => (argument, None),
+            };
             let (lvalues, _, guards) = self.capture_system_actual(argument)?;
             let precision = match lvalues.parts.as_slice() {
                 [one] => self.m.id(one.name()).and_then(|id| self.m.var(id).float),
                 _ => None,
             };
-            let width = if let Some(precision) = precision {
+            let width = if let Some(width) = array_width {
+                width
+            } else if let Some(precision) = precision {
                 precision.width()
             } else {
                 self.m.comparison_width(argument, argument).ok_or_else(|| {
@@ -120,7 +135,8 @@ impl Ff<'_, '_> {
                 id,
                 width,
                 signed: false,
-                is_string: false,
+                // A bits result marked as text receives characters in unpacked element order.
+                is_string: array_width.is_some(),
             });
             destinations.push((lvalues, Expr::Ident(name), guards));
         }

@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:7: error: Array rows[pick()] needs 2 indices, but got only 1.\n1 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_fixed_byte_array_words",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "scan::sscanf_unformatted_four_state_vectors at 302:27: assert_eq ok: expected 0x1, got 0xX",
       "expectation": "Simulation",
       "name": "scan::sscanf_unformatted_four_state_vectors",

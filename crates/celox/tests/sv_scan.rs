@@ -135,6 +135,31 @@ fn fscanf_word_widths_delimiters_and_string_outputs() {
 }
 
 #[test]
+fn fscanf_reads_word_bytes_in_declaration_order_including_file_nuls() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("words.bin");
+    std::fs::write(&path, b"\0A\xff! ABCDE ?").unwrap();
+    let rtl = format!(
+        r#"module Top(output bit ok);
+        int fd, n, ch; byte data[2:-1];
+        initial begin
+            fd=$fopen("{}", "rb");
+            n=$fscanf(fd,"%s",data);
+            ok=n==1 && {{data[2],data[1],data[0],data[-1]}}==32'h0041ff21;
+            n=$fscanf(fd,"%s %c",data,ch);
+            ok &= n==2 && {{data[2],data[1],data[0],data[-1]}}=="ABCD" && ch==63;
+            $fclose(fd);
+        end endmodule"#,
+        path.display()
+    );
+    let mut sim = Simulation::from_sv_sources(vec![(&rtl, Path::new("file_words.sv"))], "Top")
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("ok")), 1u8.into());
+}
+
+#[test]
 fn fscanf_reads_native_binary_words_and_interleaved_vpi_masks() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("records.bin");
