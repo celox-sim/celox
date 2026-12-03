@@ -55,6 +55,8 @@ pub enum StateError {
     /// coverage of the abandoned run beside the loaded state.
     #[error("state files do not record covergroup coverage; use a checkpoint instead")]
     Coverage,
+    #[error("state files do not record stochastic queues; use a checkpoint instead")]
+    StochasticQueues,
 }
 
 /// Differences between a state file and the design it is loaded into.
@@ -405,6 +407,9 @@ impl<B: SimBackend> Simulator<B> {
         if self.backend.heap().has_coverage() {
             return Err(StateError::Coverage);
         }
+        if !self.stochastic_queues.is_empty() {
+            return Err(StateError::StochasticQueues);
+        }
         if self.dirty {
             self.eval_comb_checked().map_err(StateError::Runtime)?;
             self.dirty = false;
@@ -444,6 +449,9 @@ impl<B: SimBackend> Simulator<B> {
         // state.
         if self.backend.heap().has_coverage() {
             return Err(StateError::Coverage);
+        }
+        if !self.stochastic_queues.is_empty() {
+            return Err(StateError::StochasticQueues);
         }
         self.check_host_restore_support()?;
         // Evaluating the loaded state can still fail (an oscillating

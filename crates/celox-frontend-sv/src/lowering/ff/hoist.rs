@@ -606,6 +606,13 @@ impl Ff<'_, '_> {
                 ..
             } => self.distribution(*function, args)?,
             Expr::Call {
+                callee: sv::ir::Callee::System(sv::ir::SystemFunction::QFull),
+                args,
+                ..
+            } => self
+                .stochastic_queue(celox_design::StochasticQueueOp::Full, args)?
+                .expect("$q_full returns a value"),
+            Expr::Call {
                 callee: sv::ir::Callee::System(sv::ir::SystemFunction::DistUniform),
                 args,
                 ..
