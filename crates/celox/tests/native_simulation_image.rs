@@ -726,6 +726,26 @@ endmodule
 }
 
 #[test]
+fn delayed_named_event_bounds_compiled_slots() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int ticks, sampled);
+    event pulse;
+    always #2 ticks++;
+    initial ->> #5 pulse;
+    initial begin @pulse; sampled=ticks; end
+endmodule"#;
+    for mode in [SchedulerMode::Reference, SchedulerMode::Compiled] {
+        let mut simulation = builder(source).scheduler_mode(mode).build_native().unwrap();
+        simulation.run_until(12).unwrap();
+        assert_eq!(simulation.get(simulation.signal("sampled")), 2u8.into());
+        assert_eq!(simulation.get(simulation.signal("ticks")), 6u8.into());
+        if mode == SchedulerMode::Compiled {
+            assert!(simulation.scheduler_stats().compiled_slots > 0);
+        }
+    }
+}
+
+#[test]
 fn native_queued_nbas_preserve_issue_order_and_waiter_occurrences() {
     let source = r#"`timescale 1ns/1ns
 module Top;

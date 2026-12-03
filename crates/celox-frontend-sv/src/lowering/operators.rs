@@ -415,6 +415,7 @@ pub(super) fn lower_bit_vector_function_slt<A: std::hash::Hash + Eq + Clone>(
         | SystemFunction::Feof
         | SystemFunction::Sscanf
         | SystemFunction::Fscanf
+        | SystemFunction::DelayTicks { .. }
         | SystemFunction::Timeunit
         | SystemFunction::Timeprecision
         | SystemFunction::Isunbounded

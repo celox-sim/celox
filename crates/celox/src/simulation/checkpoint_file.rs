@@ -21,8 +21,8 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // automatic cross bins that were sampled. Version 14 keeps the transition bins
 // of a covergroup with their sequences, and with each instance the threads of
 // its transitions under way and the values they still need.
-// Version 15 keeps the verdict of an ordered named-event wait in its activation.
-const VERSION: u32 = 15;
+// Version 16 keeps pending controlled named-event triggers in scheduler state.
+const VERSION: u32 = 16;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {

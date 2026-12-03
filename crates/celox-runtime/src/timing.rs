@@ -529,6 +529,15 @@ pub struct ProcessState {
     /// current time (15.5.1), in issue order.
     #[serde(default)]
     pub nba_events: Vec<u32>,
+    /// Named events due in a future NBA region, in issue order at each time.
+    #[serde(default)]
+    pub delayed_events: std::collections::BTreeMap<u64, Vec<u32>>,
+    /// Issue order for one-shot triggers waiting on named events.
+    #[serde(default)]
+    pub next_trigger_id: u64,
+    /// Updates counting occurrences of named events, by issue order (9.4.5).
+    #[serde(default)]
+    pub armed_triggers: std::collections::BTreeMap<u64, ArmedEventTrigger>,
     /// The time [`Self::events`] was last cleared of expired events.
     #[serde(default)]
     pub event_time: u64,
@@ -625,6 +634,13 @@ pub struct Semaphore {
     pub queue: std::collections::VecDeque<(usize, u32)>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ArmedEventTrigger {
+    pub target: u32,
+    pub sources: Vec<u32>,
+    pub remaining: BigUint,
+}
+
 /// The synchronization object of a named event (IEEE 1800-2023 15.5).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NamedEvent {
@@ -634,6 +650,9 @@ pub struct NamedEvent {
     /// The processes blocked on it. An entry is stale once the process no
     /// longer lists the event in [`crate::simulation::ProcessControl::events`].
     pub waiters: Vec<usize>,
+    /// One-shot NBA triggers armed by `->> @this_event target` (15.5.1).
+    #[serde(default)]
+    pub nba_triggers: std::collections::BTreeSet<u64>,
 }
 
 pub(crate) fn kind_index(kind: CounterKind) -> usize {
