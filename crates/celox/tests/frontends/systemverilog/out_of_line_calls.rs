@@ -5432,6 +5432,34 @@ endmodule
 }
 
 #[test]
+fn resumed_call_uses_the_callees_array_storage() {
+    let source = r#"
+      module Top(output int first, second);
+        timeunit 1ns / 1ns;
+        typedef int row_t[2];
+        function automatic row_t flip(input row_t row);
+          return '{row[1], row[0]};
+        endfunction
+        task automatic hold(input row_t saved);
+          row_t changed;
+          #2;
+          changed = flip(saved);
+          first = changed[0]; second = changed[1];
+        endtask
+        initial begin
+          row_t original = '{17, 29};
+          hold(original);
+        end
+      endmodule
+    "#;
+    same_as_inlined(source, 2, 3, &["first", "second"]);
+    assert_eq!(
+        simulate(source, false, true, "interpreter", 3, &["first", "second"]),
+        Ok(vec![value(29), value(17)])
+    );
+}
+
+#[test]
 fn frames_hold_unpacked_arrays_of_handles() {
     // Each activation of the recursive `keep` holds objects and strings in
     // unpacked arrays of its frame across delays, while another process

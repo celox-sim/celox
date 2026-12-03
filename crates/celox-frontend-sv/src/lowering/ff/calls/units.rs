@@ -544,8 +544,13 @@ impl Ff<'_, '_> {
         let functions = self.m.out_of_line().expect("lowering out of line");
         let mut slots = functions.functions[index].slots.clone();
         let mut accessed = Vec::new();
+        let mut callee_state = HashSet::default();
         for block in unit.blocks.values() {
             for instruction in &block.instructions {
+                if let SIRInstruction::Call { function, .. } = instruction {
+                    let callee = &functions.functions[function.0 as usize];
+                    callee_state.extend(callee.reads.iter().chain(&callee.writes).copied());
+                }
                 accessed.extend(instruction.memory_read().map(|access| access.addr.var_id));
                 accessed.extend(instruction.memory_write().map(|access| access.addr.var_id));
             }
@@ -575,9 +580,11 @@ impl Ff<'_, '_> {
                     "module state created in a function".to_string(),
                 ));
             }
-            // The automatic arrays of the bodies the unit inlines too: they
-            // are live only within an activation of the unit.
-            if !variable.array_dims.is_empty() && single && !created {
+            // A nonrecursive callee that cannot yield uses module storage for
+            // its automatic arrays. Its caller must copy arguments and results
+            // through those same arrays, even when the caller can suspend.
+            if !variable.array_dims.is_empty() && !created && (single || callee_state.contains(&id))
+            {
                 in_place.insert(id);
                 continue;
             }
