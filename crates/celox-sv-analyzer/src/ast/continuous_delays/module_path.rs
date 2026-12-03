@@ -38,14 +38,45 @@ impl PathDelay {
             [tx0, tx1, txz, tx0],
         ]))
     }
+}
 
+/// Active delays compete for each transition. The ifnone delay applies only
+/// if every condition is false, even if it would be the shorter delay.
+#[derive(Default)]
+pub(in crate::ast) struct PathChoices {
+    pub(in crate::ast) unconditional: Option<PathDelay>,
+    pub(in crate::ast) ifnone: Option<PathDelay>,
+    pub(in crate::ast) conditions: Vec<(Expr, PathDelay)>,
+}
+
+impl PathChoices {
     pub(super) fn uniform(&self) -> Option<u64> {
-        let first = self.0[0][0];
-        self.0
+        if !self.conditions.is_empty() {
+            return None;
+        }
+        let table = &self.unconditional.as_ref().or(self.ifnone.as_ref())?.0;
+        let first = table[0][0];
+        table.iter().flatten().all(|d| *d == first).then_some(first)
+    }
+
+    fn transition(&self, old: usize, new: usize) -> Expr {
+        let ticks = |n| Expr::Literal(format!("64'd{n}"));
+        let unconditional = self.unconditional.as_ref().map(|d| d.0[old][new]);
+        let fallback = unconditional.or_else(|| self.ifnone.as_ref().map(|d| d.0[old][new]));
+        let mut choices = self
+            .conditions
             .iter()
-            .flatten()
-            .all(|d| *d == first)
-            .then_some(first)
+            .map(|(guard, d)| (d.0[old][new], guard))
+            .filter(|(n, _)| unconditional.is_none_or(|base| *n < base))
+            .collect::<Vec<_>>();
+        choices.sort_unstable_by_key(|(n, _)| std::cmp::Reverse(*n));
+        choices
+            .into_iter()
+            .fold(ticks(fallback.unwrap_or(0)), |rest, (n, guard)| Expr::Mux {
+                condition: Box::new(guard.clone()),
+                then_expr: Box::new(ticks(n)),
+                else_expr: Box::new(rest),
+            })
     }
 
     pub(super) fn amount(&self, previous: &str, sample: &str) -> Expr {
@@ -69,11 +100,8 @@ impl PathDelay {
         };
         select(
             previous,
-            self.0.map(|row| {
-                select(
-                    sample,
-                    row.map(|ticks| Expr::Literal(format!("64'd{ticks}"))),
-                )
+            std::array::from_fn(|old| {
+                select(sample, std::array::from_fn(|new| self.transition(old, new)))
             }),
         )
     }

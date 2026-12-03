@@ -3,7 +3,7 @@ use super::*;
 use crate::procedural::{EventEdge, EventItemBase, LoopKind};
 
 mod module_path;
-pub(super) use module_path::PathDelay;
+pub(super) use module_path::{PathChoices, PathDelay};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PropagationDelay {
@@ -89,7 +89,7 @@ pub(super) fn ticks(
 }
 
 pub(super) fn lower(
-    paths: &HashMap<usize, PathDelay>,
+    paths: &HashMap<usize, PathChoices>,
     tree: &AnalysisContext<'_>,
     table: &semantic_types::TyTable,
     dimensions: &PackedDimensions,
@@ -263,7 +263,7 @@ fn target_type(
 #[derive(Clone, Copy)]
 enum DriverDelay<'a> {
     Gate(PropagationDelay),
-    Path(&'a PathDelay),
+    Path(&'a PathChoices),
 }
 
 /// Each distinct driver has its own pending transition and cancellable wait.
@@ -381,6 +381,24 @@ impl DelayedDriver<'_> {
                 }
             },
         };
+        body.push(Stmt::Assign {
+            lhs: LValue::Ident(sample.clone()),
+            rhs: value.clone(),
+            nonblocking: false,
+        });
+        // A guard change alone does not schedule, cancel or retime a transition.
+        let amount = if matches!(self.ticks, DriverDelay::Path(path) if !path.conditions.is_empty())
+        {
+            let captured = self.signal("path_delay", 64, false);
+            body.push(Stmt::Assign {
+                lhs: LValue::Ident(captured.clone()),
+                rhs: amount,
+                nonblocking: false,
+            });
+            Expr::Ident(captured)
+        } else {
+            amount
+        };
         let process = &self.process;
         // A value the target has before the first delay ends, such as the
         // initial value of a sequential UDP (29.3.3), starts both.
@@ -412,44 +430,37 @@ impl DelayedDriver<'_> {
         // Wait only for a change of the evaluated, sized RHS. Changes to inputs
         // that leave it unchanged must not move an already scheduled update.
         let changed = different(value.clone(), Expr::Ident(sample.clone()));
-        body.extend([
-            Stmt::Assign {
-                lhs: LValue::Ident(sample.clone()),
-                rhs: value.clone(),
-                nonblocking: false,
-            },
-            Stmt::If {
-                condition: different(Expr::Ident(sample.clone()), Expr::Ident(driven.clone())),
-                then_body: vec![
-                    Stmt::Fork {
-                        join: celox_design::ForkJoin::Any,
-                        unseeded: false,
-                        branches: vec![
-                            vec![
-                                Stmt::Delay {
-                                    amount,
-                                    ticks_per_unit: 1,
-                                    ticks_per_precision: 1,
-                                    precision_steps_per_tick: 1,
-                                },
-                                Stmt::Assign {
-                                    lhs: LValue::Ident(driven.clone()),
-                                    rhs: Expr::Ident(sample.clone()),
-                                    nonblocking: false,
-                                },
-                            ],
-                            vec![Stmt::Wait(changed)],
+        body.push(Stmt::If {
+            condition: different(Expr::Ident(sample.clone()), Expr::Ident(driven.clone())),
+            then_body: vec![
+                Stmt::Fork {
+                    join: celox_design::ForkJoin::Any,
+                    unseeded: false,
+                    branches: vec![
+                        vec![
+                            Stmt::Delay {
+                                amount,
+                                ticks_per_unit: 1,
+                                ticks_per_precision: 1,
+                                precision_steps_per_tick: 1,
+                            },
+                            Stmt::Assign {
+                                lhs: LValue::Ident(driven.clone()),
+                                rhs: Expr::Ident(sample.clone()),
+                                nonblocking: false,
+                            },
                         ],
-                    },
-                    Stmt::DisableFork,
-                ],
-                else_body: vec![Stmt::WaitEvent(vec![EventItemBase {
-                    edge: EventEdge::Any,
-                    expr: value,
-                    iff: None,
-                }])],
-            },
-        ]);
+                        vec![Stmt::Wait(changed)],
+                    ],
+                },
+                Stmt::DisableFork,
+            ],
+            else_body: vec![Stmt::WaitEvent(vec![EventItemBase {
+                edge: EventEdge::Any,
+                expr: value,
+                iff: None,
+            }])],
+        });
         self.initial.push(InitialProcess {
             creation_order: process.creation_order,
             site: process.process_site.clone().map(|mut site| {

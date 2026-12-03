@@ -7134,19 +7134,20 @@ fn rejects_elaboration_system_tasks() {
 }
 
 #[test]
-fn rejects_state_dependent_module_paths() {
+fn rejects_ifnone_combined_with_unconditional_module_path() {
     let error = cranelift_build_error(
         r#"
         module Top(input logic a, output logic y);
             assign y = a;
             specify
-                if (a) (a => y) = 5;
+                ifnone (a => y) = 5;
+                (a => y) = 3;
             endspecify
         endmodule
         "#,
     );
     assert!(
-        error.contains("conditional module path"),
+        error.contains("both ifnone and unconditional paths"),
         "unexpected error: {error}"
     );
 }
