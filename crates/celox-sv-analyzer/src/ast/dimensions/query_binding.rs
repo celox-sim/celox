@@ -343,6 +343,40 @@ pub(in crate::ast) fn query_value(
         operand_context(argument, dimension, tree, session, context)?
     };
     reject_unbounded(argument, function, tree, &context)?;
+    if function != SystemFunction::Bits {
+        // Array variables supply bounds at run time. A dynamically sized
+        // array type identifier cannot be queried directly (20.7).
+        let operand = expression_binding::ungroup(argument, native);
+        let dynamic_array = |ty: &Type| {
+            ty.container()
+                .is_some_and(|container| container.fixed.is_none())
+        };
+        let is_dynamic_type = match &native.expression(operand).kind {
+            ExprKind::Name(id) => {
+                let name = instances::normalize_identifier(&id.spelling);
+                context.type_aliases.get(&name).is_some_and(dynamic_array)
+                    && context.get(&name).is_none()
+                    && !context.const_env.contains_key(&name)
+                    && !context.parameter_values.contains_key(&name)
+                    && !scope::imported(tree).interface_members.contains_key(&name)
+            }
+            ExprKind::Member { separator, .. } if separator == "::" => {
+                classes::specializations::scoped_type(tree, session, operand, &context)?
+                    .as_ref()
+                    .is_some_and(dynamic_array)
+            }
+            _ => false,
+        };
+        if is_dynamic_type {
+            let identifier = native.token_text(native.expression(operand).tokens);
+            return Err(AnalyzerError::InvalidSystemTfCall {
+                name: function.name().into(),
+                detail: format!(
+                    "dynamically sized array type identifier `{identifier}` is not valid in an array query"
+                ),
+            });
+        }
+    }
     if function == SystemFunction::Size
         && let Some(value) = interface_array_size(
             root,
