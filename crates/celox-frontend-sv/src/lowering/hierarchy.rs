@@ -95,10 +95,7 @@ impl ElaboratedModule {
                 .parameters()
                 .iter()
                 .map(|parameter| {
-                    let literal = match parameter.value() {
-                        Some(sv::ir::ConstExpr::Literal(text)) => Some(text.clone()),
-                        _ => None,
-                    };
+                    let literal = parameter.resolved_literal().map(str::to_owned);
                     (parameter.name().to_string(), literal)
                 })
                 .collect(),
@@ -1433,22 +1430,6 @@ fn parameter(
     let Some(&(width, signed)) = module.parameter_types.get(name) else {
         return Ok(None);
     };
-    // A value read from its literal, not evaluated, keeps unknown or
-    // high-impedance bits that the two-state conversion of a `bit`
-    // parameter would clear.
-    let evaluated = width <= 128 && module.constants.contains_key(name);
-    if !evaluated
-        && literal.as_deref().is_some_and(|literal| {
-            literal
-                .split_once('\'')
-                .is_some_and(|(_, digits)| digits.contains(['x', 'X', 'z', 'Z', '?']))
-        })
-    {
-        return Err(sv::AnalyzerError::Unsupported(format!(
-            "hierarchical reference to parameter `{name}`, whose value has unknown or \
-             high-impedance bits"
-        )));
-    }
     Ok(typed_literal(
         module,
         name,
@@ -1467,23 +1448,18 @@ fn typed_literal(
     width: usize,
     signed: bool,
 ) -> Option<(String, sv::ast::Type)> {
-    let signing = if signed { "s" } else { "" };
-    let literal = match module.constants.get(name) {
-        Some(&value) if width > 0 && width <= 128 => {
-            let mask = if width == 128 {
-                u128::MAX
-            } else {
-                (1u128 << width) - 1
-            };
-            format!("{width}'{signing}d{}", value as u128 & mask)
-        }
-        // A wider value keeps the digits of the literal the analysis gives
-        // it, of the parameter's width, with the parameter's signedness.
-        _ => {
-            let digits = literal?.strip_prefix(&format!("{width}'"))?;
+    let literal = match literal {
+        Some(text) => {
+            let digits = text.strip_prefix(&format!("{width}'"))?;
             let digits = digits.strip_prefix(['s', 'S']).unwrap_or(digits);
+            let signing = if signed { "s" } else { "" };
             format!("{width}'{signing}{digits}")
         }
+        None => sv::typecheck::format_typed_parameter_literal(
+            *module.constants.get(name)?,
+            width,
+            signed,
+        ),
     };
     let width = i128::try_from(width).ok()?;
     let r#type = sv::ast::Type::resolved(
