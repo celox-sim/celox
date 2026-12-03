@@ -1,0 +1,46 @@
+(group mintypmax (category operators))
+
+; IEEE 1800-2023 11.11. The selected timing value also applies to ordinary
+; parameter expressions, instance overrides, generate tests and signal values.
+(case typical_values_in_parameters_and_expressions
+  (source "triplets.sv" #"
+module Leaf #(parameter int P=(1:2:3))(output int y);
+  assign y=P;
+endmodule
+module Top(input logic [7:0] sample,
+           output int defaults, configured, combined, extended);
+  wire signed [7:0] signed_sample = sample;
+  localparam int Bias = (10:20:30);
+  Leaf one(defaults);
+  Leaf #(.P((1:(Bias + 5):99))) two(configured);
+  if ((0:1:0)) begin : enabled
+    assign combined = (7:signed_sample:13) + (1:Bias:3);
+  end else assign combined = -1;
+  assign extended = (1'b1:signed_sample:64'h1234);
+endmodule
+"#)
+  (top Top)
+  (modify (set sample 3))
+  (assert_eq defaults 2) (assert_eq configured 25)
+  (assert_eq combined 23) (assert_eq extended 3)
+  (modify (set sample 0xfe))
+  (assert_eq combined 18) (assert_eq extended 0xfffffffe))
+
+(case only_the_typical_operand_runs
+  (source "effects.sv" #"
+module Top(output int calls, observed);
+  function automatic int mark(input int digit);
+    calls = 10*calls + digit;
+    return digit;
+  endfunction
+  initial begin
+    int i;
+    i = 7;
+    observed = (mark(1):mark(2):mark(3));
+    observed += (i++:i:i++);
+    observed += (0:i++:0);
+    observed += i;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq calls 2) (assert_eq observed 24))
