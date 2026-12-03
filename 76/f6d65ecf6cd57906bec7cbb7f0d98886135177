@@ -1,0 +1,6 @@
+Revision history for #5097:
+
+rev 2 (content) 2026-12-02 20:10 UTC — Preserve both primitive simulation evidence and new master entries in the retained report checks.
+rev 1 (initial) 2026-12-02 20:10 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5097,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"dd3baf142c8977ac711653f56cf11e37b4d8af09","timestamp_iso":"2026-12-02T20:10:48Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"dd3baf142c8977ac711653f56cf11e37b4d8af09","new_sha":"e4a5432f9ca8acbfe8071f7bb8bfbf9214556591","timestamp_iso":"2026-12-02T20:10:48Z","reason":"Preserve both primitive simulation evidence and new master entries in the retained report checks.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/dd3baf142c8977ac711653f56cf11e37b4d8af09...e4a5432f9ca8acbfe8071f7bb8bfbf9214556591"}]} -->
