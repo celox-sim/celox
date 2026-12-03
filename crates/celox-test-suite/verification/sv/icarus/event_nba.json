@@ -79,6 +79,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:14: sorry: ->> with repeat event control is not currently supported.\n<case>/source_0.sv:14: vvp.tgt sorry: ->> is not currently supported.\nivl: eval_vec4.c:1359: draw_eval_vec4: Assertion `ivl_expr_value(expr) == IVL_VT_BOOL || ivl_expr_value(expr) == IVL_VT_VECTOR' failed.\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::real_counts_in_repeated_event_controls",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:4: sorry: Reference ports not supported yet.\n<case>/source_0.sv:8: sorry: Reference ports not supported yet.\n2 error(s) during elaboration.\n",
       "expectation": "Simulation",
       "name": "event_nba::recursive_task_ref_signal_writes",
@@ -126,6 +137,17 @@
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:9: sorry: ->> with event control is not currently supported.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: error: Malformed event control expression.\n<case>/source_0.sv:12: sorry: ->> with repeat event control is not currently supported.\n<case>/source_0.sv:14: sorry: ->> with event control is not currently supported.\n<case>/source_0.sv:15: sorry: ->> with repeat event control is not currently supported.\n",
       "expectation": "Simulation",
       "name": "event_nba::triggered_by_edge_and_signal",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:15: sorry: ->> with repeat event control is not currently supported.\n<case>/source_0.sv:15: vvp.tgt sorry: ->> is not currently supported.\nerror: Code generation had 1 error(s).\n",
+      "expectation": "Simulation",
+      "name": "event_nba::wide_real_counts_in_repeated_event_controls",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
