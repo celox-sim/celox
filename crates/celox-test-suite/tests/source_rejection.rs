@@ -82,6 +82,17 @@ mod icarus {
     }
 
     #[test]
+    fn real_reduction_operands_are_language_rejections() {
+        let sources = ["design.sv".into()];
+        for op in ["&", "|", "^", "~&", "~|", "~^"] {
+            let log = format!(
+                "design.sv:4: error: {op} operator may not have a REAL operand.\n1 error(s) during elaboration."
+            );
+            assert!(is_source_rejection(Some(1), &log, &sources));
+        }
+    }
+
+    #[test]
     fn incomplete_or_unattributed_diagnostics_do_not_prove_rejection() {
         let sources = [PathBuf::from("design.sv")];
         for log in [
