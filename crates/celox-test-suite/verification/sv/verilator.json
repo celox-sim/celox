@@ -35,6 +35,7 @@
     "verilator/review_regressions.json",
     "verilator/scan.json",
     "verilator/semaphores.json",
+    "verilator/stochastic_queues.json",
     "verilator/streaming.json",
     "verilator/string.json",
     "verilator/string_format.json",

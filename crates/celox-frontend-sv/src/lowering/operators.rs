@@ -397,6 +397,7 @@ pub(super) fn lower_bit_vector_function_slt<A: std::hash::Hash + Eq + Clone>(
         | SystemFunction::DistT
         | SystemFunction::DistErlang
         | SystemFunction::TestPlusargs
+        | SystemFunction::QFull
         | SystemFunction::ValuePlusargs
         | SystemFunction::Urandom
         | SystemFunction::UrandomRange

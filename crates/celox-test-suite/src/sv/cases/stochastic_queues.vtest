@@ -1,0 +1,75 @@
+(group stochastic_queues (category sequential))
+
+; IEEE 1800-2023 20.15.1–20.15.4 and Table 20-11.
+(case fifo_lifo_and_status
+  (source "queue_order.sv" #"
+    module Top(output bit ok);
+      integer status, job, info, full;
+      initial begin
+        ok = 1;
+        $q_initialize(10, 3, 2, status); ok &= status == 4;
+        $q_initialize(10, 1, 0, status); ok &= status == 5;
+        $q_add(10, 1, 2, status); ok &= status == 2;
+        for (int kind = 1; kind <= 2; kind++) begin
+          $q_initialize(kind, kind, 2, status); ok &= status == 0;
+          $q_initialize(kind, kind, 2, status); ok &= status == 6;
+          full = $q_full(kind, status); ok &= status == 0 && full == 0;
+          $q_add(kind, -11, 71, status); ok &= status == 0;
+          $q_add(kind, 22, -83, status); ok &= status == 0;
+        end
+        for (int kind = 1; kind <= 2; kind++) begin
+          full = $q_full(kind, status); ok &= full == 1 && status == 0;
+          $q_add(kind, 33, 99, status); ok &= status == 1;
+          $q_remove(kind, job, info, status); ok &= status == 0;
+          ok &= kind == 1 ? (job == -11 && info == 71) : (job == 22 && info == -83);
+          $q_remove(kind, job, info, status); ok &= status == 0;
+          ok &= kind == 1 ? (job == 22 && info == -83) : (job == -11 && info == 71);
+          $q_remove(kind, job, info, status); ok &= status == 3;
+        end
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 0)
+  (assert_eq ok 1))
+
+; IEEE 1800-2023 20.15.5, Table 20-10. Elapsed times are in the caller's time unit.
+(case statistics_follow_simulation_time
+  (source "queue_statistics.sv" #"
+    module Top(output bit ok);
+      integer status, job, info, value;
+      bit passed;
+      initial begin
+        $q_initialize(42, 1, 4, status); passed = status == 0;
+        #3; $q_add(42, 5, 7, status);
+        #4; $q_add(42, 9, 4, status);
+        #1; $q_remove(42, job, info, status);
+        $q_exam(42, 1, value, status); passed &= status == 0 && value == 1;
+        $q_exam(42, 2, value, status); passed &= status == 0 && value == 4;
+        $q_exam(42, 3, value, status); passed &= status == 0 && value == 2;
+        $q_exam(42, 4, value, status); passed &= status == 0 && value == 5;
+        $q_exam(42, 5, value, status); passed &= status == 0 && value == 1;
+        #4; $q_remove(42, job, info, status);
+        $q_exam(42, 6, value, status); passed &= status == 0 && value == 5;
+        ok = passed;
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 12)
+  (assert_eq ok 1))
+
+(case four_state_entries
+  (four_state)
+  (source "queue_four_state.sv" #"
+    module Top(output bit ok);
+      integer status, job, info;
+      initial begin
+        $q_initialize(-3, 2, 1, status);
+        $q_add(-3, 32'hff12_x34z, 32'hz56x_7890, status);
+        $q_remove(-3, job, info, status);
+        ok = status == 0 && job === 32'hff12_x34z && info === 32'hz56x_7890;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0) (assert_eq ok 1))

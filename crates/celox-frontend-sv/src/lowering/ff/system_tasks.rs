@@ -308,6 +308,17 @@ impl Ff<'_, '_> {
         ) {
             return self.strobe(task, args, site);
         }
+        if let sv::ir::SystemTask::Queue(operation) = task {
+            let exprs = args
+                .iter()
+                .map(|arg| match arg {
+                    sv::ir::SystemTaskArg::Expr(expr) => Ok(Some(expr.clone())),
+                    _ => Err(unsupported(format!("integral argument of `{task}`"))),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            self.stochastic_queue(operation, &exprs)?;
+            return Ok(true);
+        }
         if let sv::ir::SystemTask::Vcd(operation) = task {
             self.vcd_task(operation, args)?;
             return Ok(true);
