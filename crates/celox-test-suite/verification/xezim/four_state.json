@@ -288,7 +288,7 @@
     },
     {
       "category": "FourState",
-      "detail": "four_state::test_four_state_internal_async_reset_edges_follow_table_9_2 at 2588:5: assert_eq hits_l: expected 0x1, got 0x0",
+      "detail": "four_state::test_four_state_internal_async_reset_edges_follow_table_9_2 at 2637:5: assert_eq hits_l: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "four_state::test_four_state_internal_async_reset_edges_follow_table_9_2",
       "phase": "execute",
@@ -530,7 +530,7 @@
     },
     {
       "category": "FourState",
-      "detail": "four_state::test_four_state_sar_x_shift_amount at 1010:3: 0x80 >>> 2 = 0xE0 (sign extend): 0x20 != 0xe0",
+      "detail": "four_state::test_four_state_sar_x_shift_amount at 1031:3: 0x80 >>> 2 = 0xE0 (sign extend): 0x20 != 0xe0",
       "expectation": "Simulation",
       "name": "four_state::test_four_state_sar_x_shift_amount",
       "phase": "execute",
@@ -585,7 +585,7 @@
     },
     {
       "category": "FourState",
-      "detail": "four_state::test_four_state_signed_comparison_with_x at 863:3: signed: -1 < 1 should be true: 0x0 != 0x1",
+      "detail": "four_state::test_four_state_signed_comparison_with_x at 879:3: signed: -1 < 1 should be true: 0x0 != 0x1",
       "expectation": "Simulation",
       "name": "four_state::test_four_state_signed_comparison_with_x",
       "phase": "execute",
@@ -794,7 +794,7 @@
     },
     {
       "category": "FourState",
-      "detail": "four_state::test_four_state_wide_signed at 619:3: SAR sign extension should propagate X: 0xffffffffffffffff != 0xffffffffffffffffffffffffffffffff",
+      "detail": "four_state::test_four_state_wide_signed at 631:3: SAR sign extension should propagate X: 0xffffffffffffffff != 0xffffffffffffffffffffffffffffffff",
       "expectation": "Simulation",
       "name": "four_state::test_four_state_wide_signed",
       "phase": "execute",
@@ -805,7 +805,7 @@
     },
     {
       "category": "FourState",
-      "detail": "four_state::test_four_state_wide_signed_comparison_with_x at 2089:3: Wide signed: -1 < 1 should be true: 0x0 != 0x1",
+      "detail": "four_state::test_four_state_wide_signed_comparison_with_x at 2133:3: Wide signed: -1 < 1 should be true: 0x0 != 0x1",
       "expectation": "Simulation",
       "name": "four_state::test_four_state_wide_signed_comparison_with_x",
       "phase": "execute",

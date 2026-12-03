@@ -137,6 +137,17 @@
       "category": "Arrays",
       "detail": "",
       "expectation": "Simulation",
+      "name": "nba_dynamic_array::test_sparse_commit_reaches_every_summary_word",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Arrays",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "nba_dynamic_array::test_static_ff_writes_are_applied_after_all_rhs_evaluation",
       "phase": "execute",
       "status": "passed",
