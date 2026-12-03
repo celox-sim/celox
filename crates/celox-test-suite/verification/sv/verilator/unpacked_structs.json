@@ -456,6 +456,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::structure_array_dimensions at 1537:3: assert_eq fixed_rank: expected 0x2, got 0x3",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::structure_array_dimensions",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::structure_dimension_bounds",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

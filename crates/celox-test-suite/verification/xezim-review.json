@@ -6508,6 +6508,22 @@
       "classification": "xezim_bug",
       "bug": "sv_stochastic_queue_four_state_entries",
       "note": "The job and information arguments are integers. Removing an entry must recover the two integer values passed at insertion, including their four-state bits. With xezim 0.11.3 at 058f2bba, inserting 32'h1x and 32'h3z and removing immediately yields 32'h10 and 32'h30 with status 0. Icarus 13.0 and Celox preserve both values."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::structure_array_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sysfn-X4",
+      "note": "Inside the instantiated Top, grid has typedef grid_t with two unpacked dimensions and an unpacked structure element. $dimensions(grid) must be 2. xezim returns 1."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::structure_dimension_bounds",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sysfn-X1",
+      "note": "Selecting both unpacked dimensions leaves grid[3][1] with type row_t. This unpacked structure has no array dimension, so $size returns a 32-bit unknown. xezim fails the case-equality check against that value."
     }
   ]
 }

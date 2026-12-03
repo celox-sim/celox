@@ -576,6 +576,8 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unions::soft_overlay",
                 "unions::soft_signed_ports",
                 "unions::soft_wide_four_state",
+                "unpacked_structs::structure_array_dimensions",
+                "unpacked_structs::structure_dimension_bounds",
                 "virtual_interfaces::unit_import_package_variables",
               ]
             : [
@@ -711,6 +713,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "types::type_operator",
                 "unpacked_structs::reference_formal_handles_survive_heap_collections",
                 "unpacked_structs::reference_formals",
+                "unpacked_structs::structure_array_dimensions",
               ],
         );
       } else {
