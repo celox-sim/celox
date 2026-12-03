@@ -1,0 +1,48 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 18; see <case>/build.log\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Invalid module item.\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Invalid module item.\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Invalid module item.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:13: error: Invalid module item.\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:16: error: Invalid module item.\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:16: error: Invalid module instantiation\n<case>/source_0.sv:16: error: Invalid module instantiation\n<case>/source_0.sv:16: error: Invalid module instantiation\n<case>/source_0.sv:17: error: Invalid module item.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Invalid module instantiation\n<case>/source_0.sv:17: error: Invalid module instantiation\n",
+      "expectation": "Simulation",
+      "name": "clocking::drives_before_an_event_mature_in_their_order",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:3: syntax error\n<case>/source_0.sv:3: error: Invalid module item.\n<case>/source_0.sv:4: error: 'v' has already been declared in this scope.\n<case>/source_0.sv:2:      : It was declared here as a variable.\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:6: error: Invalid module item.\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Invalid module instantiation\n<case>/source_0.sv:10: error: Invalid module item.\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Invalid module item.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: error: I give up on this function definition.\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:21: error: Invalid module item.\n<case>/source_0.sv:22: error: 'clk' has already been declared in this scope.\n<case>/source_0.sv:2:      : It was declared here as a net.\n<case>/source_0.sv:25: error: Module instantiations are not allowed in interfaces.\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Malformed statement\n<case>/source_0.sv:28: syntax error\n<case>/source_0.sv:28: error: Invalid module instantiation\n<case>/source_0.sv:31: error: Invalid module item.\n<case>/source_0.sv:32: syntax error\n<case>/source_0.sv:32: error: Invalid module item.\n<case>/source_0.sv:33: syntax error\n<case>/testbench.sv:11: error: Invalid module item.\n<case>/testbench.sv:14: error: Module instantiations are not allowed in interfaces.\n<case>/testbench.sv:24: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/testbench.sv:135: error: interface not closed by endinterface.\n<case>/source_0.sv:2: assert: pform.cc:1478: failed assertion lexical_scope == cur_module\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "clocking::drives_through_virtual_interfaces_mature_at_the_event",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:3: syntax error\n<case>/source_0.sv:3: error: Invalid module item.\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: error: Invalid module item.\n<case>/source_0.sv:5: error: 'q' has already been declared in this scope.\n<case>/source_0.sv:2:      : It was declared here as a variable.\n<case>/source_0.sv:6: error: 'd' has already been declared in this scope.\n<case>/source_0.sv:2:      : It was declared here as a net.\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:8: error: Invalid module item.\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Invalid module item.\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Invalid module instantiation\n<case>/source_0.sv:11: error: Invalid module instantiation\n<case>/source_0.sv:13: error: Invalid module item.\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Invalid module instantiation\n<case>/source_0.sv:17: error: Invalid module item.\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Invalid module item.\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: I give up on this function definition.\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:28: error: Invalid module item.\n<case>/source_0.sv:29: error: 'clk' has already been declared in this scope.\n<case>/source_0.sv:2:      : It was declared here as a net.\n<case>/source_0.sv:32: error: Module instantiations are not allowed in interfaces.\n<case>/source_0.sv:33: error: Module instantiations are not allowed in interfaces.\n<case>/source_0.sv:37: syntax error\n<case>/source_0.sv:37: error: Malformed statement\n<case>/source_0.sv:38: syntax error\n<case>/source_0.sv:38: error: Invalid module item.\n<case>/source_0.sv:39: syntax error\n<case>/source_0.sv:40: error: Invalid module item.\n<case>/source_0.sv:41: syntax error\n<case>/source_0.sv:41: error: Invalid module item.\n<case>/source_0.sv:41: syntax error\n<case>/testbench.sv:11: error: Invalid module item.\n<case>/testbench.sv:14: error: Module instantiations are not allowed in interfaces.\n<case>/testbench.sv:24: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/testbench.sv:146: error: interface not closed by endinterface.\n<case>/source_0.sv:2: assert: pform.cc:1478: failed assertion lexical_scope == cur_module\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "clocking::interface_clocking_blocks_through_virtual_interfaces",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Invalid module item.\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:10: error: Invalid module item.\n",
+      "expectation": "Simulation",
+      "name": "clocking::synchronous_drives_of_recursive_functions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

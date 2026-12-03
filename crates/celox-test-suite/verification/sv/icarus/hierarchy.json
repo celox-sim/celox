@@ -2,6 +2,171 @@
   "cases": [
     {
       "category": "Hierarchy",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:8: sorry: unpacked array parameters are not supported yet.\n<case>/source_0.sv:9: sorry: unpacked array parameters are not supported yet.\n<case>/source_0.sv:17: sorry: unpacked array parameters are not supported yet.\n<case>/source_0.sv:18: sorry: unpacked array parameters are not supported yet.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::array_parameter_elements_forward_generated_values",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:11: sorry: unpacked array parameters are not supported yet.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::array_parameter_elements_keep_signed_element_types",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:9: sorry: unpacked array parameters are not supported yet.\n<case>/source_0.sv:10: sorry: unpacked array parameters are not supported yet.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::array_parameter_elements_preserve_four_state_and_conversion",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:8: sorry: unpacked array parameters are not supported yet.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::array_parameter_elements_preserve_wide_specializations",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:5: sorry: unpacked array parameters are not supported yet.\n<case>/source_0.sv:11: sorry: unpacked array parameters are not supported yet.\n<case>/source_0.sv:12: sorry: unpacked array parameters are not supported yet.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::array_parameter_elements_select_conditional_whole_arrays",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:3: sorry: packed array parameters are not supported yet.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::array_parameter_elements_select_package_multidimensional_values",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::bits_query_parameter_overrides",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::bits_query_parameter_overrides_follow_caller_specialization",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::child_ports_keep_the_bit_ranges_of_selected_connections",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::child_ports_keep_the_bit_ranges_they_read",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::coalesces_repeated_literal_net_drivers",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::coalesces_repeated_net_aliases",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::concatenated_parameter_actuals_use_each_parent_specialization",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::conditional_parameter_actuals_follow_parent_specialization",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::constant_expression_child_ports",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::drives_omitted_and_open_child_inputs_with_z",
@@ -13,22 +178,66 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:2: syntax error\n<case>/source_0.sv:1: Errors in port declarations.\n<case>/source_0.sv:2: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::explicitly_named_ports_connect_their_expressions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:1: Errors in port declarations.\n<case>/source_0.sv:5: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::explicitly_named_ports_of_imported_variables",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:2: syntax error\n<case>/source_0.sv:1: Errors in port declarations.\n<case>/source_0.sv:2: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::explicitly_named_ports_take_element_types",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::generated_parameter_part_select_actuals",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 returns 2 for both generated[1].u.files[2].len() after assigning \"binary\" and the empty neighboring files[3].len(), instead of 6 and 0. The standalone source reproduces the failure without an adapter. IEEE 1800-2023 23.6 permits the hierarchical names, and 6.16.1 defines len() as the number of characters. Verilator passes the case; other hierarchical string reads and assignments remain executable.",
       "expectation": "Simulation",
       "known_issue": {
-        "category": "simulator_compile_limitation",
+        "category": "simulator_disagreement",
         "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "verification/sv/limitations/pattern-bindings-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
+          "verification/repros/generated_string_array_element_methods.json",
+          "verification/repros/generated_string_array_element_methods.sv",
+          "LIMITATIONS.md#hierarchical-string-method-receivers"
         ],
-        "id": "sv_icarus_unpacked_array_parameters",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "phase": "compile",
-        "reason": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+        "id": "sv_icarus_generated_string_array_element_methods",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "execute",
+        "reason": "Icarus 13.0 returns 2 for both generated[1].u.files[2].len() after assigning \"binary\" and the empty neighboring files[3].len(), instead of 6 and 0. The standalone source reproduces the failure without an adapter. IEEE 1800-2023 23.6 permits the hierarchical names, and 6.16.1 defines len() as the number of characters. Verilator passes the case; other hierarchical string reads and assignments remain executable.",
         "upstream": []
       },
-      "name": "hierarchy::parameter_patterns_bind_caller_types",
+      "name": "hierarchy::generated_string_array_element_methods",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
@@ -37,70 +246,33 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::hierarchical_parameters_preserve_four_state_values",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Verilator 5.052 raises an internal VARXREF type error on a.filename.putc; Icarus 13.0 reports it as an unknown task. The standalone source reproduces both compilation failures. IEEE 1800-2023 23.6 permits the hierarchical variable name, and 6.16.2 defines putc as a character update of that string. Only this mutating-method case is excluded; hierarchical string reads and assignments remain executable.",
       "expectation": "Simulation",
       "known_issue": {
-        "category": "simulator_compile_limitation",
+        "category": "simulator_unsupported",
         "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "verification/sv/limitations/pattern-bindings-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
+          "verification/repros/hierarchical_string_mutating_methods.json",
+          "verification/repros/hierarchical_string_mutating_methods.sv",
+          "LIMITATIONS.md#hierarchical-string-method-receivers"
         ],
-        "id": "sv_icarus_unpacked_array_parameters",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "id": "sv_hierarchical_string_mutating_methods",
+        "observed_version": "Verilator 5.052 / Icarus 13.0",
         "phase": "compile",
-        "reason": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+        "reason": "Verilator 5.052 raises an internal VARXREF type error on a.filename.putc; Icarus 13.0 reports it as an unknown task. The standalone source reproduces both compilation failures. IEEE 1800-2023 23.6 permits the hierarchical variable name, and 6.16.2 defines putc as a character update of that string. Only this mutating-method case is excluded; hierarchical string reads and assignments remain executable.",
         "upstream": []
       },
-      "name": "hierarchy::parameter_patterns_bind_nested_caller_types",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Hierarchy",
-      "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
-      "expectation": "Simulation",
-      "known_issue": {
-        "category": "simulator_compile_limitation",
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "verification/sv/limitations/pattern-bindings-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ],
-        "id": "sv_icarus_unpacked_array_parameters",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "phase": "compile",
-        "reason": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
-        "upstream": []
-      },
-      "name": "hierarchy::parameter_patterns_keep_fill_and_arithmetic_context",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Hierarchy",
-      "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
-      "expectation": "Simulation",
-      "known_issue": {
-        "category": "simulator_compile_limitation",
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "verification/sv/limitations/pattern-bindings-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ],
-        "id": "sv_icarus_unpacked_array_parameters",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "phase": "compile",
-        "reason": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
-        "upstream": []
-      },
-      "name": "hierarchy::parameter_patterns_keep_unknown_fill",
+      "name": "hierarchy::hierarchical_string_mutating_methods",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
@@ -111,7 +283,7 @@
       "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
-      "name": "hierarchy::settles_feedback_beside_dynamic_child_reader",
+      "name": "hierarchy::hierarchical_string_variables",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -122,7 +294,7 @@
       "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
-      "name": "hierarchy::settles_feedback_through_disjoint_bits_of_child_input",
+      "name": "hierarchy::inout_tristate_driver_in_child_reaches_parent",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -133,7 +305,7 @@
       "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
-      "name": "hierarchy::simulates_parameter_specialized_systemverilog_hierarchy",
+      "name": "hierarchy::inout_tristate_driver_in_parent_reaches_child",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -144,7 +316,7 @@
       "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
-      "name": "hierarchy::simulates_systemverilog_hierarchical_always_ff",
+      "name": "hierarchy::inout_tristate_drivers_reach_implicit_nets",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -155,7 +327,7 @@
       "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
-      "name": "hierarchy::simulates_systemverilog_hierarchical_always_ff_with_constant_clear",
+      "name": "hierarchy::inout_tristate_nets_read_zero_in_two_state",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -166,7 +338,7 @@
       "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
-      "name": "hierarchy::simulates_systemverilog_hierarchy_through_internal_signal",
+      "name": "hierarchy::input_port_defaults_use_child_scope_and_only_omitted_connections",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -177,7 +349,7 @@
       "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
-      "name": "hierarchy::simulates_systemverilog_named_port_hierarchy",
+      "name": "hierarchy::many_sibling_parameter_specializations",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -188,191 +360,12 @@
       "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
-      "name": "hierarchy::simulates_veryl_generated_style_gray_encoder_hierarchy",
+      "name": "hierarchy::module_qualified_signals_with_shadowing",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
-    },
-    {
-      "category": "Hierarchy",
-      "detail": "",
-      "expectation": "Simulation",
-      "name": "hierarchy::treats_child_outputs_as_explicit_net_drivers",
-      "phase": "execute",
-      "status": "passed",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Hierarchy",
-      "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
-      "expectation": "Simulation",
-      "known_issue": {
-        "id": "sv_icarus_unpacked_array_parameters",
-        "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "reason": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "verification/sv/limitations/pattern-bindings-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      },
-      "name": "hierarchy::parameter_patterns_evaluate_caller_constant_functions",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Hierarchy",
-      "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
-      "expectation": "Simulation",
-      "known_issue": {
-        "id": "sv_icarus_unpacked_array_parameters",
-        "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "reason": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "verification/sv/limitations/pattern-bindings-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      },
-      "name": "hierarchy::parameter_patterns_override_body_declarations",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Hierarchy",
-      "detail": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
-      "expectation": "Simulation",
-      "name": "hierarchy::parameter_patterns_transfer_packed_values",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_syntax",
-        "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "reason": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "verification/sv/limitations/pattern-bindings-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Hierarchy",
-      "detail": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
-      "expectation": "Simulation",
-      "name": "hierarchy::parameter_patterns_override_scalar_defaults",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_syntax",
-        "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "reason": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "verification/sv/limitations/pattern-bindings-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Hierarchy",
-      "detail": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
-      "expectation": "Simulation",
-      "name": "hierarchy::parameter_patterns_preserve_packed_member_states",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_syntax",
-        "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "reason": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "verification/sv/limitations/pattern-bindings-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "name": "hierarchy::parameter_patterns_preserve_enclosing_expressions",
-      "category": "Hierarchy",
-      "expectation": "Simulation",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "detail": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
-      "known_issue": {
-        "id": "sv_icarus_syntax",
-        "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "reason": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "verification/sv/limitations/pattern-bindings-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      },
-      "phase": "skip",
-      "status": "ignored"
-    },
-    {
-      "name": "hierarchy::parameter_patterns_keep_original_declarations_and_isolated_bindings",
-      "category": "Hierarchy",
-      "expectation": "Simulation",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
-      "known_issue": {
-        "id": "sv_icarus_unpacked_array_parameters",
-        "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "reason": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "verification/sv/limitations/pattern-bindings-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      },
-      "phase": "skip",
-      "status": "ignored"
     },
     {
       "category": "Hierarchy",
@@ -472,6 +465,61 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::non_ansi_port_expressions_connect_their_objects",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::non_ansi_port_ranges_compare_bounds",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::non_ansi_ports_take_body_declarations",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:4: error: Vectored port ``b'' [0:0] has a scalar net declaration at <case>/source_0.sv:7.\n<case>/source_0.sv:3: error: Vectored port ``n'' [31:0] has a scalar net declaration at <case>/source_0.sv:6.\n<case>/source_0.sv:5: error: Vectored port ``w'' [3:0] has a scalar net declaration at <case>/source_0.sv:8.\n<case>/source_0.sv:16: warning: Port 3 (w) of module Child expects 1 bit(s), given 4.\n<case>/source_0.sv:16:        : Padding 3 high bits of the expression.\n3 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::non_ansi_ports_take_types_of_their_range_width",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::non_ansi_simple_ports_beside_their_selects",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:6: sorry: packed array parameters are not supported yet.\n<case>/source_0.sv:7: sorry: packed array parameters are not supported yet.\n<case>/source_0.sv:8: sorry: packed array parameters are not supported yet.\n",
       "expectation": "Simulation",
       "name": "hierarchy::packed_pattern_parameter_arguments_keep_types_and_unknown_bits",
@@ -505,22 +553,22 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "Verilator 5.052 raises an internal VARXREF type error on a.filename.putc; Icarus 13.0 reports it as an unknown task. The standalone source reproduces both compilation failures. IEEE 1800-2023 23.6 permits the hierarchical variable name, and 6.16.2 defines putc as a character update of that string. Only this mutating-method case is excluded; hierarchical string reads and assignments remain executable.",
+      "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_hierarchical_string_mutating_methods",
-        "category": "simulator_unsupported",
-        "phase": "compile",
-        "observed_version": "Verilator 5.052 / Icarus 13.0",
-        "reason": "Verilator 5.052 raises an internal VARXREF type error on a.filename.putc; Icarus 13.0 reports it as an unknown task. The standalone source reproduces both compilation failures. IEEE 1800-2023 23.6 permits the hierarchical variable name, and 6.16.2 defines putc as a character update of that string. Only this mutating-method case is excluded; hierarchical string reads and assignments remain executable.",
-        "upstream": [],
+        "category": "simulator_compile_limitation",
         "evidence": [
-          "verification/repros/hierarchical_string_mutating_methods.json",
-          "verification/repros/hierarchical_string_mutating_methods.sv",
-          "LIMITATIONS.md#hierarchical-string-method-receivers"
-        ]
+          "verification/sv/limitations/icarus.json",
+          "verification/sv/limitations/pattern-bindings-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_unpacked_array_parameters",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+        "upstream": []
       },
-      "name": "hierarchy::hierarchical_string_mutating_methods",
+      "name": "hierarchy::parameter_patterns_bind_caller_types",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
@@ -529,24 +577,636 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "Icarus 13.0 returns 2 for both generated[1].u.files[2].len() after assigning \"binary\" and the empty neighboring files[3].len(), instead of 6 and 0. The standalone source reproduces the failure without an adapter. IEEE 1800-2023 23.6 permits the hierarchical names, and 6.16.1 defines len() as the number of characters. Verilator passes the case; other hierarchical string reads and assignments remain executable.",
+      "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_generated_string_array_element_methods",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 returns 2 for both generated[1].u.files[2].len() after assigning \"binary\" and the empty neighboring files[3].len(), instead of 6 and 0. The standalone source reproduces the failure without an adapter. IEEE 1800-2023 23.6 permits the hierarchical names, and 6.16.1 defines len() as the number of characters. Verilator passes the case; other hierarchical string reads and assignments remain executable.",
-        "upstream": [],
+        "category": "simulator_compile_limitation",
         "evidence": [
-          "verification/repros/generated_string_array_element_methods.json",
-          "verification/repros/generated_string_array_element_methods.sv",
-          "LIMITATIONS.md#hierarchical-string-method-receivers"
-        ]
+          "verification/sv/limitations/icarus.json",
+          "verification/sv/limitations/pattern-bindings-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_unpacked_array_parameters",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+        "upstream": []
       },
-      "name": "hierarchy::generated_string_array_element_methods",
+      "name": "hierarchy::parameter_patterns_bind_nested_caller_types",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "verification/sv/limitations/pattern-bindings-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_unpacked_array_parameters",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+        "upstream": []
+      },
+      "name": "hierarchy::parameter_patterns_evaluate_caller_constant_functions",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "verification/sv/limitations/pattern-bindings-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_unpacked_array_parameters",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+        "upstream": []
+      },
+      "name": "hierarchy::parameter_patterns_keep_fill_and_arithmetic_context",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "verification/sv/limitations/pattern-bindings-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_unpacked_array_parameters",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+        "upstream": []
+      },
+      "name": "hierarchy::parameter_patterns_keep_original_declarations_and_isolated_bindings",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "verification/sv/limitations/pattern-bindings-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_unpacked_array_parameters",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+        "upstream": []
+      },
+      "name": "hierarchy::parameter_patterns_keep_unknown_fill",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "verification/sv/limitations/pattern-bindings-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_unpacked_array_parameters",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
+        "upstream": []
+      },
+      "name": "hierarchy::parameter_patterns_override_body_declarations",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "verification/sv/limitations/pattern-bindings-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_syntax",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
+        "upstream": []
+      },
+      "name": "hierarchy::parameter_patterns_override_scalar_defaults",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "verification/sv/limitations/pattern-bindings-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_syntax",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
+        "upstream": []
+      },
+      "name": "hierarchy::parameter_patterns_preserve_enclosing_expressions",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "verification/sv/limitations/pattern-bindings-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_syntax",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
+        "upstream": []
+      },
+      "name": "hierarchy::parameter_patterns_preserve_packed_member_states",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "verification/sv/limitations/pattern-bindings-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_syntax",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
+        "upstream": []
+      },
+      "name": "hierarchy::parameter_patterns_transfer_packed_values",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:6: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_pattern_constant_aggregate_defaults",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:5: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_pattern_constant_literal_defaults",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:5: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_pattern_constant_mixed_state_defaults",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:2: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_pattern_constant_unpacked_defaults",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 does not parse a default or replication assignment pattern as a port connection expression, .cfg('{default:row}) or .cfg('{2{'0}}) (\"syntax error\", \"Invalid port connection expression.\"), so it does not reach the type or element-count check these cases expect it to report. IEEE 1800-2023 10.9 permits assignment patterns where the target type is known, as for a port connection (23.3.2).",
+      "expectation": "CompilationError",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "src/sv/cases/hierarchy.vtest"
+        ],
+        "id": "sv_icarus_port_connection_default_patterns",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 does not parse a default or replication assignment pattern as a port connection expression, .cfg('{default:row}) or .cfg('{2{'0}}) (\"syntax error\", \"Invalid port connection expression.\"), so it does not reach the type or element-count check these cases expect it to report. IEEE 1800-2023 10.9 permits assignment patterns where the target type is known, as for a port connection (23.3.2).",
+        "upstream": []
+      },
+      "name": "hierarchy::port_pattern_default_bounds_require_matching_types",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 12; see <case>/build.log\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Invalid port connection expression.\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Invalid port connection expression.\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Invalid port connection expression.\n<case>/source_0.sv:21: error: Syntax error in instance port expression(s).\n<case>/source_0.sv:21: error: Invalid module instantiation\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Invalid port connection expression.\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:23: error: Invalid port connection expression.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_pattern_review_aggregate_defaults",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 16; see <case>/build.log\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Invalid port connection expression.\n<case>/source_0.sv:14: error: Syntax error in instance port expression(s).\n<case>/source_0.sv:14: error: Invalid module instantiation\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: error: Invalid port connection expression.\n<case>/source_0.sv:15: error: Syntax error in instance port expression(s).\n<case>/source_0.sv:15: error: Invalid module instantiation\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:16: error: Invalid port connection expression.\n<case>/source_0.sv:16: error: Syntax error in instance port expression(s).\n<case>/source_0.sv:16: error: Invalid module instantiation\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Invalid port connection expression.\n<case>/source_0.sv:17: error: Syntax error in instance port expression(s).\n<case>/source_0.sv:17: error: Invalid module instantiation\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_pattern_review_conditional_structs",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Invalid port connection expression.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: error: Invalid port connection expression.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_pattern_review_interface_inputs",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Invalid port connection expression.\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Invalid port connection expression.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_pattern_review_member_key_collisions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 10; see <case>/build.log\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Invalid port connection expression.\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Invalid port connection expression.\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Invalid port connection expression.\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Invalid port connection expression.\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Invalid port connection expression.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_pattern_review_mixed_state_structs",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Invalid port connection expression.\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Invalid port connection expression.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: error: Invalid port connection expression.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_pattern_review_packed_struct_arrays",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 32; see <case>/build.log\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Invalid port connection expression.\n<case>/source_0.sv:21: error: Syntax error in instance port expression(s).\n<case>/source_0.sv:21: error: Invalid module instantiation\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Invalid port connection expression.\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:23: error: Invalid port connection expression.\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:26: error: Invalid port connection expression.\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Invalid port connection expression.\n<case>/source_0.sv:28: syntax error\n<case>/source_0.sv:28: error: Invalid port connection expression.\n<case>/source_0.sv:28: error: Syntax error in instance port expression(s).\n<case>/source_0.sv:28: error: Invalid module instantiation\n<case>/source_0.sv:29: syntax error\n<case>/source_0.sv:29: error: Invalid port connection expression.\n<case>/source_0.sv:29: error: Syntax error in instance port expression(s).\n<case>/source_0.sv:29: error: Invalid module instantiation\n<case>/source_0.sv:30: syntax error\n<case>/source_0.sv:30: error: Invalid port connection expression.\n<case>/source_0.sv:30: error: Syntax error in instance port expression(s).\n<case>/source_0.sv:30: error: Invalid module instantiation\n<case>/source_0.sv:31: syntax error\n<case>/source_0.sv:31: error: Invalid port connection expression.\n<case>/source_0.sv:31: error: Syntax error in instance port expression(s).\n<case>/source_0.sv:31: error: Invalid module instantiation\n<case>/source_0.sv:32: syntax error\n<case>/source_0.sv:32: error: Invalid port connection expression.\n<case>/source_0.sv:33: syntax error\n<case>/source_0.sv:33: error: Invalid port connection expression.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_pattern_review_packed_value_types",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: error: Invalid port connection expression.\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Invalid port connection expression.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_pattern_review_subarray_items",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Invalid port connection expression.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_patterns_bind_nested_structure_elements",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Invalid port connection expression.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_patterns_keep_caller_values_and_generated_names",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_patterns_preserve_four_state_elements",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 does not parse a default or replication assignment pattern as a port connection expression, .cfg('{default:row}) or .cfg('{2{'0}}) (\"syntax error\", \"Invalid port connection expression.\"), so it does not reach the type or element-count check these cases expect it to report. IEEE 1800-2023 10.9 permits assignment patterns where the target type is known, as for a port connection (23.3.2).",
+      "expectation": "CompilationError",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "src/sv/cases/hierarchy.vtest"
+        ],
+        "id": "sv_icarus_port_connection_default_patterns",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 does not parse a default or replication assignment pattern as a port connection expression, .cfg('{default:row}) or .cfg('{2{'0}}) (\"syntax error\", \"Invalid port connection expression.\"), so it does not reach the type or element-count check these cases expect it to report. IEEE 1800-2023 10.9 permits assignment patterns where the target type is known, as for a port connection (23.3.2).",
+        "upstream": []
+      },
+      "name": "hierarchy::port_patterns_reject_incorrect_element_counts",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Invalid port connection expression.\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Syntax error in instance port expression(s).\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Invalid module instantiation\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::port_patterns_use_specialized_formal_shapes",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::repeated_literal_net_drivers_preserve_four_state_equality",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::repeated_net_aliases_preserve_unknown_and_high_impedance_bits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::settles_feedback_beside_dynamic_child_reader",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::settles_feedback_through_disjoint_bits_of_child_input",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::simulates_parameter_specialized_systemverilog_hierarchy",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::simulates_systemverilog_hierarchical_always_ff",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::simulates_systemverilog_hierarchical_always_ff_with_constant_clear",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::simulates_systemverilog_hierarchy_through_internal_signal",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::simulates_systemverilog_named_port_hierarchy",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::simulates_veryl_generated_style_gray_encoder_hierarchy",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::sized_parameter_actuals_follow_parent_specialization",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::treats_child_outputs_as_explicit_net_drivers",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::variable_output_ports_take_initializers",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::widens_small_parameters_into_child_int_outputs",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::widens_small_parameters_preserving_four_state_bits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "hierarchy::wildcard_ports",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

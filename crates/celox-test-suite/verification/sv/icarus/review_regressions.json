@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Regression",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "review_regressions::blocking_write_preserves_extracted_snapshot",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "review_regressions::blocking_write_preserves_extracted_snapshot_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/parameters.sv:3: error: Cannot override parameter `P` in `celox_suite_parameters.dut`. Parameter cannot be overridden in the scope it has been declared in.\n2 error(s) during elaboration.\n",
       "expectation": "CompilationError",
       "name": "review_regressions::body_parameters_are_local_with_a_parameter_port_list",
@@ -27,21 +49,43 @@
       "detail": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_syntax",
         "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "reason": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
-        "upstream": [],
         "evidence": [
           "verification/sv/limitations/icarus.json",
           "verification/sv/limitations/pattern-bindings-icarus.json",
           "LIMITATIONS.md#systemverilog-suite"
-        ]
+        ],
+        "id": "sv_icarus_syntax",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
+        "upstream": []
       },
       "name": "review_regressions::default_pattern_fills_each_element_of_unpacked_subarrays",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "review_regressions::exhaustive_case_preserves_fixed_selector_bits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "review_regressions::fixed_case_bits_preserve_unknown_input_fallback",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -173,17 +217,17 @@
       "detail": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_syntax",
         "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "reason": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
-        "upstream": [],
         "evidence": [
           "verification/sv/limitations/icarus.json",
           "verification/sv/limitations/pattern-bindings-icarus.json",
           "LIMITATIONS.md#systemverilog-suite"
-        ]
+        ],
+        "id": "sv_icarus_syntax",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
+        "upstream": []
       },
       "name": "review_regressions::preserves_four_state_shift_and_bit_select_constants",
       "phase": "skip",

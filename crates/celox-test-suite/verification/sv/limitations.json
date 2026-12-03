@@ -303,6 +303,22 @@
     }
   },
   {
+    "id": "sv_icarus_unresolved_functor_reference",
+    "category": "simulator_internal_error",
+    "phase": "execute",
+    "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+    "reason": "Icarus 13.0 compiles this case, but vvp stops with \"unresolved functor reference\" naming the address of an internal net, which changes from run to run, so the result is kept as a reviewed exclusion rather than an executed failure. IEEE 1800-2023 21.3.4.3 defines $sscanf with class property and container element outputs; Verilator passes the case.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/scan.vtest"
+    ],
+    "cases": {
+      "icarus": [
+        "scan::sscanf_inputs_before_property_outputs"
+      ]
+    }
+  },
+  {
     "id": "sv_icarus_generate_function_scope",
     "category": "simulator_disagreement",
     "phase": "execute",
@@ -765,7 +781,8 @@
         "interfaces::reads_undriven_interface_members_as_unknown",
         "interfaces::rewrites_nested_references_and_keeps_declaration_functions",
         "interfaces::runs_interface_processes_once_per_array_element",
-        "string_format::scope_name_of_port_imported_functions"
+        "string_format::scope_name_of_port_imported_functions",
+        "procedural::constant_functions_called_from_multidimensional_interface_array_indices"
       ]
     }
   },
@@ -3873,6 +3890,7 @@
         "virtual_interfaces::queue_pops_and_output_arguments",
         "virtual_interfaces::rejects_another_interface",
         "virtual_interfaces::rejects_call_results_of_other_types",
+        "virtual_interfaces::rejects_instances_of_other_specializations",
         "virtual_interfaces::rejects_integers_as_class_call_arguments",
         "virtual_interfaces::rejects_integers_as_constructor_arguments",
         "virtual_interfaces::rejects_integers_in_arrays_of_virtual_interfaces",
@@ -5220,6 +5238,23 @@
     "cases": {
       "xezim": [
         "program::simulation_ends_when_program_procedures_end"
+      ]
+    }
+  },
+  {
+    "id": "sv_icarus_port_connection_default_patterns",
+    "category": "simulator_compile_limitation",
+    "phase": "compile",
+    "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+    "reason": "Icarus 13.0 does not parse a default or replication assignment pattern as a port connection expression, .cfg('{default:row}) or .cfg('{2{'0}}) (\"syntax error\", \"Invalid port connection expression.\"), so it does not reach the type or element-count check these cases expect it to report. IEEE 1800-2023 10.9 permits assignment patterns where the target type is known, as for a port connection (23.3.2).",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/hierarchy.vtest"
+    ],
+    "cases": {
+      "icarus": [
+        "hierarchy::port_pattern_default_bounds_require_matching_types",
+        "hierarchy::port_patterns_reject_incorrect_element_counts"
       ]
     }
   }

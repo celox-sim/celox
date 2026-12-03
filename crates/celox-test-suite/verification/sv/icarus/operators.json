@@ -16,17 +16,17 @@
       "detail": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_assignment_expressions",
         "category": "language_limitation",
-        "phase": "compile",
-        "observed_version": "Icarus 13.0",
-        "reason": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_assignment_expressions.sv",
           "src/sv/cases/operators.vtest",
           "LIMITATIONS.md#assignment-expressions"
-        ]
+        ],
+        "id": "sv_icarus_assignment_expressions",
+        "observed_version": "Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
+        "upstream": []
       },
       "name": "operators::assignment_expression_compound_operators",
       "phase": "skip",
@@ -40,17 +40,17 @@
       "detail": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_assignment_expressions",
         "category": "language_limitation",
-        "phase": "compile",
-        "observed_version": "Icarus 13.0",
-        "reason": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_assignment_expressions.sv",
           "src/sv/cases/operators.vtest",
           "LIMITATIONS.md#assignment-expressions"
-        ]
+        ],
+        "id": "sv_icarus_assignment_expressions",
+        "observed_version": "Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
+        "upstream": []
       },
       "name": "operators::assignment_expression_concat_value",
       "phase": "skip",
@@ -64,17 +64,17 @@
       "detail": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_assignment_expressions",
         "category": "language_limitation",
-        "phase": "compile",
-        "observed_version": "Icarus 13.0",
-        "reason": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_assignment_expressions.sv",
           "src/sv/cases/operators.vtest",
           "LIMITATIONS.md#assignment-expressions"
-        ]
+        ],
+        "id": "sv_icarus_assignment_expressions",
+        "observed_version": "Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
+        "upstream": []
       },
       "name": "operators::assignment_expression_four_state",
       "phase": "skip",
@@ -88,17 +88,17 @@
       "detail": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_assignment_expressions",
         "category": "language_limitation",
-        "phase": "compile",
-        "observed_version": "Icarus 13.0",
-        "reason": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_assignment_expressions.sv",
           "src/sv/cases/operators.vtest",
           "LIMITATIONS.md#assignment-expressions"
-        ]
+        ],
+        "id": "sv_icarus_assignment_expressions",
+        "observed_version": "Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
+        "upstream": []
       },
       "name": "operators::assignment_expression_guards_and_loops",
       "phase": "skip",
@@ -112,17 +112,17 @@
       "detail": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_assignment_expressions",
         "category": "language_limitation",
-        "phase": "compile",
-        "observed_version": "Icarus 13.0",
-        "reason": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_assignment_expressions.sv",
           "src/sv/cases/operators.vtest",
           "LIMITATIONS.md#assignment-expressions"
-        ]
+        ],
+        "id": "sv_icarus_assignment_expressions",
+        "observed_version": "Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
+        "upstream": []
       },
       "name": "operators::assignment_expression_selected_index_once",
       "phase": "skip",
@@ -136,17 +136,17 @@
       "detail": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_assignment_expressions",
         "category": "language_limitation",
-        "phase": "compile",
-        "observed_version": "Icarus 13.0",
-        "reason": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_assignment_expressions.sv",
           "src/sv/cases/operators.vtest",
           "LIMITATIONS.md#assignment-expressions"
-        ]
+        ],
+        "id": "sv_icarus_assignment_expressions",
+        "observed_version": "Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
+        "upstream": []
       },
       "name": "operators::assignment_expression_stacked_results",
       "phase": "skip",
@@ -160,17 +160,17 @@
       "detail": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_assignment_expressions",
         "category": "language_limitation",
-        "phase": "compile",
-        "observed_version": "Icarus 13.0",
-        "reason": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_assignment_expressions.sv",
           "src/sv/cases/operators.vtest",
           "LIMITATIONS.md#assignment-expressions"
-        ]
+        ],
+        "id": "sv_icarus_assignment_expressions",
+        "observed_version": "Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects parenthesized simple and compound assignment expressions with syntax errors. The standalone default reproduction rejects b=(a+=1) and b=(a=5)+(a=7). IEEE 1800-2023 11.3.6 permits blocking assignments inside a procedural expression.",
+        "upstream": []
       },
       "name": "operators::assignment_expression_values",
       "phase": "skip",
@@ -183,7 +183,84 @@
       "category": "Operators",
       "detail": "",
       "expectation": "Simulation",
+      "name": "operators::casts_preserve_guarded_division_signedness",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::casts_preserve_guarded_division_unknowns",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::constant_function_case_context",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::constant_function_case_unknowns",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::constant_function_conditional_types",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::constant_function_conditional_unknown_types",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "operators::converts_function_arguments_using_actual_signedness",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::forwards_replicated_parameter_values",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -214,9 +291,141 @@
     },
     {
       "category": "Operators",
+      "detail": "Icarus build exit status: 8; see <case>/build.log\n<case>/source_0.sv:4: sorry: let declarations (op) are not currently supported.\n<case>/source_0.sv:5: sorry: let declarations (sum) are not currently supported.\n<case>/source_0.sv:6: sorry: let declarations (narrow) are not currently supported.\n<case>/source_0.sv:7: sorry: let declarations (all_ones) are not currently supported.\n<case>/source_0.sv:8: sorry: let declarations (twice) are not currently supported.\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Invalid module item.\n<case>/source_0.sv:12: sorry: let declarations (three) are not currently supported.\n",
+      "expectation": "Simulation",
+      "name": "operators::let_declarations",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::logical_equivalence",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::logical_equivalence_evaluates_operands_once",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::logical_equivalence_unknown",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::logical_implication",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::logical_implication_short_circuit",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::logical_implication_unknown",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::masked_shift_fields_keep_expression_width",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::multidimensional_packed_declared_range_writes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::multidimensional_packed_declared_ranges",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::multidimensional_packed_declared_ranges_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "",
       "expectation": "Simulation",
       "name": "operators::negates_wide_systemverilog_values",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::nested_operands_extend_before_context_operations",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -230,6 +439,72 @@
       "name": "operators::one_bit_casts",
       "phase": "compile",
       "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:4: error: & operator may not have a REAL operand.\n1 error(s) during elaboration.\n",
+      "expectation": "CompilationError",
+      "name": "operators::parameter_reduction_rejects_real",
+      "phase": "compile",
+      "status": "rejected",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::parameter_reduction_unknown_bits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::parameter_reduction_width",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::parameter_size_casts_in_generate_conditions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::partial_word_shift_sign_x_65",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::partial_word_shift_sign_z_65",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -272,6 +547,28 @@
       "detail": "",
       "expectation": "Simulation",
       "name": "operators::preserves_multidimensional_packed_prefix_in_part_selects",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::preserves_power_signedness_in_arithmetic",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::preserves_power_signedness_in_four_state_arithmetic",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -547,7 +844,73 @@
       "category": "Operators",
       "detail": "",
       "expectation": "Simulation",
+      "name": "operators::size_casts_resolve_generated_locals_and_parameter_expressions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "operators::tracks_nested_function_slice_dependencies",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::two_state_case_equality_compares_literal_structure",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::two_state_case_equality_keeps_call_effects_and_loaded_bytes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::two_state_case_equality_keeps_unknown_expression_bits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::two_state_case_equality_preserves_conditional_unknowns",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::two_state_case_equality_preserves_unknown_literals",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -581,6 +944,61 @@
       "detail": "",
       "expectation": "Simulation",
       "name": "operators::wide_arithmetic_shift_preserves_unknown_sign",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::wide_reduction_and_respects_partial_storage_words",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::wide_wildcard_comparisons_normalize_unknown_to_x",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::wildcard_comparisons_normalize_unknown_to_x",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::zero_count_replications_preserve_concat_bits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "operators::zero_count_replications_preserve_unknown_bits",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,

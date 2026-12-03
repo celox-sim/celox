@@ -1409,9 +1409,6 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "scan::sscanf_class_property_outputs") => {
                             ("compile_error", "compile", "is not an input port")
                         }
-                        ("icarus", "scan::sscanf_inputs_before_property_outputs") => {
-                            ("runtime_error", "execute", "unresolved functor reference")
-                        }
                         ("icarus", "class::specializations_of_procedural_constants") => {
                             ("compile_error", "compile", "syntax error")
                         }
@@ -2238,6 +2235,1043 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Under node VARREF 'a' has no expected width",
                         ),
+                        ("icarus", "binds::interface_into_interface") => {
+                            ("compile_error", "compile", "source_0.sv:14: syntax error")
+                        }
+                        ("icarus", "binds::module_into_every_instance") => {
+                            ("compile_error", "compile", "source_0.sv:14: syntax error")
+                        }
+                        ("icarus", "binds::parameters_from_the_target_scope") => {
+                            ("compile_error", "compile", "source_0.sv:12: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "class::base_handles_randomize_objects_of_classes_other_packages_derive",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5: sorry: Constraint declarations not supported.",
+                        ),
+                        (
+                            "icarus",
+                            "class::casts_of_specializations_reached_from_other_packages",
+                        ) => ("compile_error", "compile", "source_0.sv:7: syntax error"),
+                        ("icarus", "class::constrained_randomize_constant_elements") => {
+                            ("compile_error", "compile", "source_0.sv:10: syntax error")
+                        }
+                        ("icarus", "class::constrained_randomize_selects") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:14: sorry: Constraint declarations not supported.",
+                        ),
+                        ("icarus", "class::constrained_randomize_solve_before") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:7: sorry: \"inside\" expressions not supported yet.",
+                        ),
+                        ("icarus", "class::constraint_bit_vector_functions") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:9: sorry: Constraint declarations not supported.",
+                        ),
+                        ("icarus", "class::constraint_function_phases") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:6: sorry: Constraint declarations not supported.",
+                        ),
+                        ("icarus", "class::constraint_function_pick_sequence") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:11: sorry: Constraint declarations not supported.",
+                        ),
+                        ("icarus", "class::constraint_function_random_guard") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:12: sorry: Constraint declarations not supported.",
+                        ),
+                        ("icarus", "class::constraint_functions") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:12: sorry: Constraint declarations not supported.",
+                        ),
+                        ("icarus", "class::constraint_handle_guards") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:9: sorry: Constraint declarations not supported.",
+                        ),
+                        ("icarus", "class::constraint_inside_array_sets") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:15: sorry: \"inside\" expressions not supported yet.",
+                        ),
+                        ("icarus", "class::constraint_member_path_selects") => {
+                            ("compile_error", "compile", "source_0.sv:28: syntax error")
+                        }
+                        ("icarus", "class::constraint_powers_and_element_positions") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:16: sorry: Constraint declarations not supported.",
+                        ),
+                        ("icarus", "class::constraint_solve_before_state_positions") => {
+                            ("compile_error", "compile", "source_0.sv:8: syntax error")
+                        }
+                        ("icarus", "class::external_constraints") => {
+                            ("compile_error", "compile", "source_0.sv:4: syntax error")
+                        }
+                        ("icarus", "class::external_constraints_in_packages") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5: sorry: Constraint prototypes not supported.",
+                        ),
+                        (
+                            "icarus",
+                            "class::foreign_specializations_call_package_constant_functions",
+                        ) => ("compile_error", "compile", "source_0.sv:6: syntax error"),
+                        (
+                            "icarus",
+                            "class::foreign_specializations_extend_specializations_of_later_packages",
+                        ) => ("compile_error", "compile", "source_0.sv:6: syntax error"),
+                        (
+                            "icarus",
+                            "class::foreign_specializations_use_package_parameters_and_typedefs",
+                        ) => ("compile_error", "compile", "source_0.sv:5: syntax error"),
+                        (
+                            "icarus",
+                            "class::foreign_specializations_use_what_their_package_imports",
+                        ) => ("compile_error", "compile", "source_0.sv:11: syntax error"),
+                        ("icarus", "class::inline_constraint_caller_elements") => {
+                            ("compile_error", "compile", "source_0.sv:17: syntax error")
+                        }
+                        ("icarus", "class::inline_constraint_caller_expressions") => {
+                            ("compile_error", "compile", "source_0.sv:20: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "class::inline_constraint_caller_expressions_after_pre_randomize",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:24: warning: Static variable initialization requires explicit lifetime in this",
+                        ),
+                        ("icarus", "class::inline_constraint_caller_inputs_follow_guards") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:12: warning: Static variable initialization requires explicit lifetime in this",
+                        ),
+                        ("icarus", "class::inline_constraint_caller_names") => {
+                            ("compile_error", "compile", "source_0.sv:17: syntax error")
+                        }
+                        ("icarus", "class::inline_constraint_four_state_inputs") => {
+                            ("compile_error", "compile", "source_0.sv:9: syntax error")
+                        }
+                        ("icarus", "class::inline_constraint_guards_count_caller_bits") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:12: warning: Static variable initialization requires explicit lifetime in this",
+                        ),
+                        ("icarus", "class::object_random_state") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:9: warning: Static variable initialization requires explicit lifetime in this ",
+                        ),
+                        ("icarus", "class::out_of_block_methods_declare_no_package_items") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: sorry: External constructors are not yet supported.",
+                        ),
+                        ("icarus", "class::package_class_specializations_across_packages") => {
+                            ("compile_error", "compile", "source_0.sv:4: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "class::package_classes_name_the_specializations_they_wait_for",
+                        ) => ("compile_error", "compile", "source_0.sv:3: syntax error"),
+                        (
+                            "icarus",
+                            "class::package_classes_named_like_randomization_methods_randomize_derived_classes",
+                        ) => ("compile_error", "compile", "source_0.sv:3: syntax error"),
+                        (
+                            "icarus",
+                            "class::package_code_randomizes_objects_of_classes_other_packages_derive",
+                        ) => ("compile_error", "compile", "source_0.sv:6: syntax error"),
+                        (
+                            "icarus",
+                            "class::package_random_handles_call_the_hooks_of_classes_later_packages_derive",
+                        ) => ("compile_error", "compile", "source_0.sv:3: syntax error"),
+                        (
+                            "icarus",
+                            "class::package_specializations_extending_a_class_of_their_scope",
+                        ) => ("compile_error", "compile", "source_0.sv:7: syntax error"),
+                        (
+                            "icarus",
+                            "class::package_specializations_extending_a_class_that_hides_a_qualified_name",
+                        ) => ("compile_error", "compile", "source_0.sv:7: syntax error"),
+                        (
+                            "icarus",
+                            "class::package_specializations_extending_their_type_parameter_inherit_its_parameters",
+                        ) => ("compile_error", "compile", "source_0.sv:3: syntax error"),
+                        (
+                            "icarus",
+                            "class::package_states_reach_specializations_for_other_packages",
+                        ) => ("compile_error", "compile", "source_0.sv:4: syntax error"),
+                        (
+                            "icarus",
+                            "class::package_typedefs_specialize_classes_with_package_constants",
+                        ) => ("compile_error", "compile", "source_0.sv:8: syntax error"),
+                        ("icarus", "class::randomize_four_state_properties") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:8: sorry: \"inside\" expressions not supported yet.",
+                        ),
+                        ("icarus", "class::randomize_four_state_properties_two_state") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:7: sorry: Constraint declarations not supported.",
+                        ),
+                        ("icarus", "class::scope_randomize_caller_names") => {
+                            ("compile_error", "compile", "source_0.sv:14: syntax error")
+                        }
+                        ("icarus", "class::scope_randomize_check_only_and_result") => {
+                            ("compile_error", "compile", "source_0.sv:6: syntax error")
+                        }
+                        ("icarus", "class::scope_randomize_class_properties") => {
+                            ("compile_error", "compile", "source_0.sv:10: syntax error")
+                        }
+                        ("icarus", "class::scope_randomize_process_rng") => {
+                            ("compile_error", "compile", "source_0.sv:4: syntax error")
+                        }
+                        ("icarus", "class::scope_randomize_with") => {
+                            ("compile_error", "compile", "source_0.sv:6: syntax error")
+                        }
+                        ("icarus", "class::soft_constraint_classes_and_guarded_disables") => {
+                            ("compile_error", "compile", "source_0.sv:5: syntax error")
+                        }
+                        ("icarus", "class::soft_constraints") => {
+                            ("compile_error", "compile", "source_0.sv:5: syntax error")
+                        }
+                        ("icarus", "class::soft_constraints_disabled_through_rand_handles") => {
+                            ("compile_error", "compile", "source_0.sv:5: syntax error")
+                        }
+                        ("icarus", "class::soft_distributions") => {
+                            ("compile_error", "compile", "source_0.sv:6: syntax error")
+                        }
+                        ("icarus", "class::static_constraint_blocks") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5: sorry: Constraint declarations not supported.",
+                        ),
+                        ("icarus", "clocking::drives_before_an_event_mature_in_their_order") => {
+                            ("compile_error", "compile", "source_0.sv:8: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "clocking::drives_through_virtual_interfaces_mature_at_the_event",
+                        ) => ("compile_error", "compile", "source_0.sv:3: syntax error"),
+                        (
+                            "icarus",
+                            "clocking::interface_clocking_blocks_through_virtual_interfaces",
+                        ) => ("compile_error", "compile", "source_0.sv:3: syntax error"),
+                        ("icarus", "clocking::synchronous_drives_of_recursive_functions") => {
+                            ("compile_error", "compile", "source_0.sv:7: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "concurrent_assertions::assertion_actions_call_functions_that_may_fork",
+                        ) => ("compile_error", "compile", "source_0.sv:14: syntax error"),
+                        (
+                            "icarus",
+                            "concurrent_assertions::assertions_of_nested_interface_instances",
+                        ) => ("compile_error", "compile", "source_0.sv:4: syntax error"),
+                        (
+                            "icarus",
+                            "concurrent_assertions::labeled_assertion_actions_name_the_label",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:9: sorry: concurrent_assertion_item not supported. Try -gno-assertions or -gsu",
+                        ),
+                        ("icarus", "concurrent_assertions::named_until_property") => {
+                            ("compile_error", "compile", "source_0.sv:3: syntax error")
+                        }
+                        ("icarus", "concurrent_assertions::strong_until_pending_at_finish") => {
+                            ("compile_error", "compile", "source_0.sv:9: syntax error")
+                        }
+                        ("icarus", "concurrent_assertions::until_properties") => {
+                            ("compile_error", "compile", "source_0.sv:11: syntax error")
+                        }
+                        ("icarus", "containers::array_reduction_associative") => {
+                            ("compile_error", "compile", "source_0.sv:7: syntax error")
+                        }
+                        ("icarus", "containers::array_reduction_dynamic_queue") => {
+                            ("compile_error", "compile", "source_0.sv:8: syntax error")
+                        }
+                        ("icarus", "containers::array_reduction_empty_identities") => {
+                            ("compile_error", "compile", "source_0.sv:8: syntax error")
+                        }
+                        ("icarus", "containers::array_reduction_fixed") => {
+                            ("compile_error", "compile", "source_0.sv:10: syntax error")
+                        }
+                        ("icarus", "containers::array_reduction_four_state") => {
+                            ("compile_error", "compile", "source_0.sv:8: syntax error")
+                        }
+                        ("icarus", "containers::array_reduction_type_queries") => {
+                            ("compile_error", "compile", "source_0.sv:8: syntax error")
+                        }
+                        ("icarus", "containers::associative_integer_keys") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: error: Type names are not valid expressions here.",
+                        ),
+                        ("icarus", "containers::associative_string_keys") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: error: Type names are not valid expressions here.",
+                        ),
+                        ("icarus", "containers::bounded_queue_and_equality") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5: Warning: Array pattern assignment has more elements (4) than bounded queue ",
+                        ),
+                        ("icarus", "containers::class_container_copy_and_gc") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:4: sorry: Queues inside classes are not yet supported.",
+                        ),
+                        ("icarus", "containers::class_container_four_state") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: error: Type names are not valid expressions here.",
+                        ),
+                        ("icarus", "containers::class_container_inheritance_static") => {
+                            ("compile_error", "compile", "source_0.sv:25: syntax error")
+                        }
+                        ("icarus", "containers::class_container_properties") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5: error: Type names are not valid expressions here.",
+                        ),
+                        ("icarus", "containers::class_container_queue_pool") => {
+                            ("compile_error", "compile", "source_0.sv:3: syntax error")
+                        }
+                        ("icarus", "containers::class_container_receiver_evaluation") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:4: Sorry: Queue of type `class Store{}` is not yet supported.",
+                        ),
+                        ("icarus", "containers::class_container_strings_handles") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:6: error: Type names are not valid expressions here.",
+                        ),
+                        ("icarus", "containers::declaration_initializers_and_locals") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:7: sorry: Overriding the default variable lifetime is not yet supported.",
+                        ),
+                        ("icarus", "containers::equal_updates_preserve_event_waits") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq done: expected 0x1, got 0x0",
+                        ),
+                        ("icarus", "containers::foreach_and_control_flow") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: error: Type names are not valid expressions here.",
+                        ),
+                        ("icarus", "containers::four_state_elements_and_indices") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:4: error: Type names are not valid expressions here.",
+                        ),
+                        ("icarus", "containers::object_elements_keep_handle_semantics") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:6: Sorry: Dynamic array of type `class Cell{}` is not yet supported.",
+                        ),
+                        ("icarus", "containers::optional_parentheses") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: error: Type names are not valid expressions here.",
+                        ),
+                        ("icarus", "containers::optional_parentheses_packed_result") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq flags: expected 0x1f, got 0x11",
+                        ),
+                        ("icarus", "containers::optional_parentheses_queries") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:4: error: Type names are not valid expressions here.",
+                        ),
+                        ("icarus", "containers::ordering_events") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:6: sorry: 'sort()' array sorting method is not currently supported.",
+                        ),
+                        ("icarus", "containers::ordering_fixed_four_state") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:7: error: Enable of unknown task ``l.reverse''.",
+                        ),
+                        ("icarus", "containers::ordering_fixed_variables") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:13: error: Can't find task shuffle in class C",
+                        ),
+                        ("icarus", "containers::ordering_four_state") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:8: sorry: 'reverse()' array sorting method is not currently supported.",
+                        ),
+                        ("icarus", "containers::ordering_handles") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:4: Sorry: Dynamic array of type `class Cell{}` is not yet supported.",
+                        ),
+                        ("icarus", "containers::ordering_integral") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:35: sorry: Overriding the default variable lifetime is not yet supported.",
+                        ),
+                        ("icarus", "containers::ordering_strings") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:6: sorry: 'sort()' array sorting method is not currently supported.",
+                        ),
+                        ("icarus", "containers::pattern_type_keys") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: sorry: Unpacked structs not supported.",
+                        ),
+                        ("icarus", "containers::queue_methods") => {
+                            ("compile_error", "compile", "source_0.sv:17: syntax error")
+                        }
+                        ("icarus", "containers::runtime_queries_and_traversal_conversion") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:4: error: Type names are not valid expressions here.",
+                        ),
+                        ("icarus", "containers::string_associative_foreach") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: error: Type names are not valid expressions here.",
+                        ),
+                        ("icarus", "containers::string_elements_and_gc") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: error: Type names are not valid expressions here.",
+                        ),
+                        ("icarus", "containers::wildcard_index") => {
+                            ("compile_error", "compile", "source_0.sv:3: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "covergroup::shared_sampler_processes_sample_pre_edge_values",
+                        ) => ("compile_error", "compile", "source_0.sv:4: syntax error"),
+                        ("icarus", "floating_point::shortreal_storage_precision") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq narrow: expected 0x1000000, got 0x1000001",
+                        ),
+                        ("icarus", "fork::automatic_task_inputs_outlive_the_call") => (
+                            "runtime_error",
+                            "execute",
+                            "vvp: vthread.cc:3793: bool of_JOIN_DETACH(vthread_t, vvp_code_t): Assertion `child->wt_con",
+                        ),
+                        ("icarus", "fork::children_share_a_live_automatic_local") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: sorry: Overriding the default variable lifetime is not yet supported.",
+                        ),
+                        (
+                            "icarus",
+                            "fork::event_on_shared_automatic_local_wakes_after_child_write",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: sorry: Overriding the default variable lifetime is not yet supported.",
+                        ),
+                        ("icarus", "fork::fork_nonblocking_updates_keep_each_child_value") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:6: sorry: Overriding the default variable lifetime is not yet supported.",
+                        ),
+                        ("icarus", "fork::four_state_automatic_values_survive_fork_suspension") => {
+                            (
+                                "runtime_error",
+                                "execute",
+                                "vvp: vthread.cc:3793: bool of_JOIN_DETACH(vthread_t, vvp_code_t): Assertion `child->wt_con",
+                            )
+                        }
+                        ("icarus", "fork::repeated_forks_capture_each_automatic_local") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:6: sorry: Overriding the default variable lifetime is not yet supported.",
+                        ),
+                        ("icarus", "fork::suspended_child_keeps_automatic_string_alive") => (
+                            "runtime_error",
+                            "execute",
+                            "vvp: vthread.cc:3793: bool of_JOIN_DETACH(vthread_t, vvp_code_t): Assertion `child->wt_con",
+                        ),
+                        (
+                            "icarus",
+                            "fork::wait_on_shared_automatic_local_wakes_after_child_write",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: sorry: Overriding the default variable lifetime is not yet supported.",
+                        ),
+                        (
+                            "icarus",
+                            "fork_control::disable_after_outer_block_killed_names_nothing",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:12: error: Cannot find scope inner in celox_suite_tb.dut",
+                        ),
+                        ("icarus", "fork_control::disable_reaches_through_completed_parents") => {
+                            ("mismatch", "execute", "assert_eq q: expected 0x2, got 0x3")
+                        }
+                        ("icarus", "fork_control::function_disable_uses_calling_process") => {
+                            ("mismatch", "execute", "assert_eq q: expected 0x1, got 0x63")
+                        }
+                        ("icarus", "fork_control::wait_predicate_preserves_cancellation") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:9: internal error: Empty NexusSet from wait expression.",
+                        ),
+                        (
+                            "icarus",
+                            "fork_control::wait_predicate_repeats_effects_on_each_wakeup",
+                        ) => ("mismatch", "execute", "assert_eq q: expected 0x1, got 0x63"),
+                        ("icarus", "fork_deferred::program_exit_flushes_killed_processes_only") => {
+                            (
+                                "compile_error",
+                                "compile",
+                                "source_0.sv:3: sorry: Deferred assertions are not supported. Try -gno-assertions or -gsupp",
+                            )
+                        }
+                        (
+                            "icarus",
+                            "hierarchical_references::interface_bodies_in_escaped_generate_blocks_search_their_own_blocks",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "the frontend gives no port information for a generated testbench",
+                        ),
+                        (
+                            "icarus",
+                            "hierarchical_references::interface_bodies_name_objects_from_the_scope_that_instantiates_them",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "the frontend gives no port information for a generated testbench",
+                        ),
+                        (
+                            "icarus",
+                            "hierarchical_references::interface_members_and_upward_names_of_one_spelling_are_apart",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "the frontend gives no port information for a generated testbench",
+                        ),
+                        (
+                            "icarus",
+                            "hierarchical_references::spellings_of_one_object_are_one_writer",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "the frontend gives no port information for a generated testbench",
+                        ),
+                        (
+                            "icarus",
+                            "hierarchical_references::upward_interface_members_do_not_alias_formal_interface_ports",
+                        ) => ("compile_error", "compile", "source_0.sv:3: syntax error"),
+                        (
+                            "icarus",
+                            "hierarchy::array_parameter_elements_forward_generated_values",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:8: sorry: unpacked array parameters are not supported yet.",
+                        ),
+                        (
+                            "icarus",
+                            "hierarchy::array_parameter_elements_keep_signed_element_types",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:11: sorry: unpacked array parameters are not supported yet.",
+                        ),
+                        (
+                            "icarus",
+                            "hierarchy::array_parameter_elements_preserve_four_state_and_conversion",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:9: sorry: unpacked array parameters are not supported yet.",
+                        ),
+                        (
+                            "icarus",
+                            "hierarchy::array_parameter_elements_preserve_wide_specializations",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:8: sorry: unpacked array parameters are not supported yet.",
+                        ),
+                        (
+                            "icarus",
+                            "hierarchy::array_parameter_elements_select_conditional_whole_arrays",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5: sorry: unpacked array parameters are not supported yet.",
+                        ),
+                        (
+                            "icarus",
+                            "hierarchy::array_parameter_elements_select_package_multidimensional_values",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: sorry: packed array parameters are not supported yet.",
+                        ),
+                        (
+                            "icarus",
+                            "hierarchy::explicitly_named_ports_connect_their_expressions",
+                        ) => ("compile_error", "compile", "source_0.sv:2: syntax error"),
+                        ("icarus", "hierarchy::explicitly_named_ports_of_imported_variables") => {
+                            ("compile_error", "compile", "source_0.sv:5: syntax error")
+                        }
+                        ("icarus", "hierarchy::explicitly_named_ports_take_element_types") => {
+                            ("compile_error", "compile", "source_0.sv:2: syntax error")
+                        }
+                        ("icarus", "hierarchy::non_ansi_ports_take_types_of_their_range_width") => {
+                            (
+                                "compile_error",
+                                "compile",
+                                "source_0.sv:4: error: Vectored port ``b'' [0:0] has a scalar net declaration at <case>/sou",
+                            )
+                        }
+                        ("icarus", "hierarchy::port_pattern_constant_aggregate_defaults") => {
+                            ("compile_error", "compile", "source_0.sv:6: syntax error")
+                        }
+                        ("icarus", "hierarchy::port_pattern_constant_literal_defaults") => {
+                            ("compile_error", "compile", "source_0.sv:5: syntax error")
+                        }
+                        ("icarus", "hierarchy::port_pattern_constant_mixed_state_defaults") => {
+                            ("compile_error", "compile", "source_0.sv:5: syntax error")
+                        }
+                        ("icarus", "hierarchy::port_pattern_constant_unpacked_defaults") => {
+                            ("compile_error", "compile", "source_0.sv:2: syntax error")
+                        }
+                        ("icarus", "hierarchy::port_pattern_review_aggregate_defaults") => {
+                            ("compile_error", "compile", "source_0.sv:19: syntax error")
+                        }
+                        ("icarus", "hierarchy::port_pattern_review_conditional_structs") => {
+                            ("compile_error", "compile", "source_0.sv:14: syntax error")
+                        }
+                        ("icarus", "hierarchy::port_pattern_review_interface_inputs") => {
+                            ("compile_error", "compile", "source_0.sv:10: syntax error")
+                        }
+                        ("icarus", "hierarchy::port_pattern_review_member_key_collisions") => {
+                            ("compile_error", "compile", "source_0.sv:13: syntax error")
+                        }
+                        ("icarus", "hierarchy::port_pattern_review_mixed_state_structs") => {
+                            ("compile_error", "compile", "source_0.sv:17: syntax error")
+                        }
+                        ("icarus", "hierarchy::port_pattern_review_packed_struct_arrays") => {
+                            ("compile_error", "compile", "source_0.sv:10: syntax error")
+                        }
+                        ("icarus", "hierarchy::port_pattern_review_packed_value_types") => {
+                            ("compile_error", "compile", "source_0.sv:21: syntax error")
+                        }
+                        ("icarus", "hierarchy::port_pattern_review_subarray_items") => {
+                            ("compile_error", "compile", "source_0.sv:12: syntax error")
+                        }
+                        ("icarus", "hierarchy::port_patterns_bind_nested_structure_elements") => {
+                            ("compile_error", "compile", "source_0.sv:10: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "hierarchy::port_patterns_keep_caller_values_and_generated_names",
+                        ) => ("compile_error", "compile", "source_0.sv:11: syntax error"),
+                        ("icarus", "hierarchy::port_patterns_use_specialized_formal_shapes") => {
+                            ("compile_error", "compile", "source_0.sv:10: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "interfaces::binds_generic_interface_ports_beside_typed_ports",
+                        ) => ("compile_error", "compile", "source_0.sv:9: syntax error"),
+                        (
+                            "icarus",
+                            "interfaces::binds_generic_interface_ports_by_implicit_connections",
+                        ) => ("compile_error", "compile", "source_0.sv:10: syntax error"),
+                        (
+                            "icarus",
+                            "interfaces::binds_generic_interface_ports_per_generate_scope",
+                        ) => ("compile_error", "compile", "source_0.sv:10: syntax error"),
+                        (
+                            "icarus",
+                            "interfaces::binds_generic_interface_ports_to_interfaces_with_ports",
+                        ) => ("compile_error", "compile", "source_0.sv:6: syntax error"),
+                        (
+                            "icarus",
+                            "interfaces::connects_interface_array_slices_in_declaration_order",
+                        ) => ("compile_error", "compile", "source_0.sv:6: syntax error"),
+                        (
+                            "icarus",
+                            "interfaces::connects_multidimensional_interface_array_slices",
+                        ) => ("compile_error", "compile", "source_0.sv:6: syntax error"),
+                        (
+                            "icarus",
+                            "interfaces::defers_interface_dependent_declarations_before_binding_array_ports",
+                        ) => ("compile_error", "compile", "source_0.sv:7: syntax error"),
+                        (
+                            "icarus",
+                            "interfaces::drives_interface_array_slices_through_generated_relays",
+                        ) => ("compile_error", "compile", "source_0.sv:6: syntax error"),
+                        (
+                            "icarus",
+                            "interfaces::shadows_interface_functions_only_inside_their_blocks",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:14: sorry: modport task/function ports are not yet supported.",
+                        ),
+                        (
+                            "icarus",
+                            "interfaces::shadows_interface_items_from_each_declarator_on",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:11: sorry: modport task/function ports are not yet supported.",
+                        ),
+                        ("icarus", "interfaces::shadows_interface_items_from_the_formal_on") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:11: sorry: modport task/function ports are not yet supported.",
+                        ),
+                        ("icarus", "interfaces::shadows_interface_items_in_nested_scopes") => {
+                            ("compile_error", "compile", "source_0.sv:16: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "interfaces::shadows_interface_items_in_tasks_called_through_virtual_interfaces",
+                        ) => ("compile_error", "compile", "source_0.sv:13: syntax error"),
+                        (
+                            "icarus",
+                            "interfaces::shadows_interface_items_only_inside_their_blocks",
+                        ) => ("compile_error", "compile", "source_0.sv:12: syntax error"),
+                        ("icarus", "interfaces::state_of_nested_interface_instances") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:12: error: Module instantiations are not allowed in interfaces.",
+                        ),
+                        (
+                            "icarus",
+                            "keyword_versions::words_unreserved_by_begin_keywords_are_identifiers",
+                        ) => ("mismatch", "execute", "assert_eq y: expected 0x2, got 0x0"),
+                        ("icarus", "logic_gates::sequential_primitive_inputs_take_z_as_x") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:2: assert: pform.cc:2092: failed assertion pa",
+                        ),
+                        ("icarus", "logic_gates::sequential_primitive_tables") => {
+                            ("compile_error", "compile", "source_0.sv:15: syntax error")
+                        }
+                        ("icarus", "logic_gates::sequential_primitive_unspecified_edges") => {
+                            ("compile_error", "compile", "source_0.sv:3: syntax error")
+                        }
+                        ("icarus", "logic_gates::udp_delayed_array") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:13: sorry: UDPs with a range (drivers [1:0]) are not supported.",
+                        ),
+                        ("icarus", "operators::let_declarations") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:4: sorry: let declarations (op) are not currently supported.",
+                        ),
+                        (
+                            "icarus",
+                            "procedural::constant_functions_called_from_array_query_dimensions",
+                        ) => (
+                            "runtime_error",
+                            "execute",
+                            "native testbench exited without reaching $finish",
+                        ),
+                        (
+                            "icarus",
+                            "procedural::constant_functions_called_from_assignment_pattern_keys",
+                        ) => ("compile_error", "compile", "source_0.sv:5: syntax error"),
+                        (
+                            "icarus",
+                            "procedural::constant_functions_called_from_clocking_drive_selects",
+                        ) => ("compile_error", "compile", "source_0.sv:6: syntax error"),
+                        (
+                            "icarus",
+                            "procedural::constant_functions_called_from_covergroup_formal_dimensions",
+                        ) => ("compile_error", "compile", "source_0.sv:6: syntax error"),
+                        (
+                            "icarus",
+                            "procedural::constant_functions_called_from_formal_dimensions",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:4: sorry: Subroutine ports with unpacked dimensions are not yet supported.",
+                        ),
+                        (
+                            "icarus",
+                            "procedural::constant_functions_called_from_generate_block_indices",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:7: error: Scope index expression is not constant: pick()",
+                        ),
+                        (
+                            "icarus",
+                            "procedural::constant_functions_called_from_implicit_generate_block_indices",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:7: error: Scope index expression is not constant: pick()",
+                        ),
+                        (
+                            "icarus",
+                            "procedural::constant_functions_called_from_indexed_select_starts",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5: assert: elab_lval.cc:1032: failed assertion prefix_indices.size()+1 == reg-",
+                        ),
+                        (
+                            "icarus",
+                            "procedural::constant_functions_called_from_instance_array_indices",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:6: error: Scope index expression is not constant: f()",
+                        ),
+                        (
+                            "icarus",
+                            "procedural::constant_functions_called_from_other_scopes_and_declarations",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "<case>/testbench.sv:50: syntax error",
+                        ),
+                        (
+                            "icarus",
+                            "procedural::constant_functions_called_from_past_ticks_and_properties",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:10: sorry: concurrent_assertion_item not supported. Try -gno-assertions or -gs",
+                        ),
+                        (
+                            "icarus",
+                            "procedural::constant_functions_called_from_past_ticks_in_immediate_assertions",
+                        ) => (
+                            "runtime_error",
+                            "execute",
+                            "<case>/source_0.sv:9: Error: System task/function $past() is not defined by any module.",
+                        ),
+                        (
+                            "icarus",
+                            "procedural::constant_functions_called_from_query_dimensions_without_parentheses",
+                        ) => ("compile_error", "compile", "source_0.sv:5: syntax error"),
+                        ("icarus", "procedural::constant_functions_called_from_stream_slices") => {
+                            ("compile_error", "compile", "source_0.sv:4: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "procedural::constant_functions_called_from_types_and_hierarchy",
+                        ) => ("compile_error", "compile", "source_1.sv:30: syntax error"),
+                        (
+                            "icarus",
+                            "procedural::string_replications_take_counts_from_methods_of_objects",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:10: error: Concatenation repeat expression is not constant.",
+                        ),
+                        (
+                            "icarus",
+                            "program::exited_mailbox_getters_leave_nothing_to_their_reused_activation",
+                        ) => ("compile_error", "compile", "source_0.sv:3: syntax error"),
+                        ("icarus", "property_selects::property_element_selects") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5: sorry: Queues inside classes are not yet supported.",
+                        ),
+                        ("icarus", "ref_ports::always_ff_with_const_ref_clock_and_initializer") => {
+                            ("compile_error", "compile", "source_0.sv:1: syntax error")
+                        }
+                        ("icarus", "ref_ports::ansi_and_non_ansi_ref_and_const_ref_aliasing") => {
+                            ("compile_error", "compile", "source_0.sv:5: syntax error")
+                        }
+                        ("icarus", "ref_ports::chained_ref_and_const_ref_ports") => {
+                            ("compile_error", "compile", "source_0.sv:4: syntax error")
+                        }
+                        ("icarus", "ref_ports::package_variable_through_ref_port") => (
+                            "compile_error",
+                            "compile",
+                            "<case>/testbench.sv:50: syntax error",
+                        ),
+                        ("icarus", "ref_ports::packed_and_unpacked_array_ref_ports") => (
+                            "compile_error",
+                            "compile",
+                            "<case>/testbench.sv:50: syntax error",
+                        ),
+                        ("icarus", "ref_ports::separate_instances_and_const_ref_fanout") => {
+                            ("compile_error", "compile", "source_0.sv:4: syntax error")
+                        }
+                        ("icarus", "ref_ports::string_queue_and_event_via_ref_ports") => {
+                            ("compile_error", "compile", "source_0.sv:1: syntax error")
+                        }
+                        ("icarus", "ref_ports::unpacked_struct_ref_ports") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:2: sorry: Unpacked structs not supported.",
+                        ),
+                        ("icarus", "string::string_case_statements") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:9: warning: Static variable initialization requires explicit lifetime in this ",
+                        ),
+                        ("icarus", "string::string_inside_sets") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:8: warning: Static variable initialization requires explicit lifetime in this ",
+                        ),
+                        (
+                            "icarus",
+                            "system_functions::time_format_sets_the_format_of_later_conversions",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "expect_output: expected [91, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 3",
+                        ),
+                        (
+                            "icarus",
+                            "timing::delayed_nonblocking_assignments_of_recursive_functions",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:12: error: Functions cannot enable/call tasks.",
+                        ),
+                        (
+                            "icarus",
+                            "timing::finite_feedback_through_one_interconnect_instance_converges",
+                        ) => ("compile_error", "compile", "source_0.sv:7: syntax error"),
+                        ("icarus", "timing::port_waits_wake_in_the_slot_of_the_write") => {
+                            ("compile_error", "compile", "source_0.sv:23: syntax error")
+                        }
+                        ("icarus", "unpacked_structs::clock_and_reset_events") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:2: sorry: Unpacked structs not supported.",
+                        ),
+                        ("icarus", "unpacked_structs::clock_four_state_edges") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5: sorry: Unpacked structs not supported.",
+                        ),
+                        (
+                            "icarus",
+                            "virtual_interfaces::calls_find_hierarchical_names_from_each_instance",
+                        ) => ("compile_error", "compile", "source_0.sv:12: syntax error"),
+                        (
+                            "icarus",
+                            "virtual_interfaces::calls_find_names_of_ancestors_and_generate_blocks",
+                        ) => ("compile_error", "compile", "source_0.sv:20: syntax error"),
+                        ("icarus", "virtual_interfaces::calls_of_interfaces_without_instances") => {
+                            ("compile_error", "compile", "source_0.sv:8: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "virtual_interfaces::class_property_member_pulse_within_one_step_is_an_occurrence",
+                        ) => ("compile_error", "compile", "source_0.sv:9: syntax error"),
+                        (
+                            "icarus",
+                            "virtual_interfaces::class_property_mixed_event_control_with_a_compound_item",
+                        ) => ("compile_error", "compile", "source_0.sv:9: syntax error"),
+                        ("icarus", "virtual_interfaces::members_sized_by_imported_constants") => {
+                            ("compile_error", "compile", "source_0.sv:24: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "virtual_interfaces::named_event_triggers_reach_the_instance",
+                        ) => ("compile_error", "compile", "source_0.sv:11: syntax error"),
+                        (
+                            "icarus",
+                            "virtual_interfaces::package_types_of_interfaces_with_class_formals",
+                        ) => ("compile_error", "compile", "source_0.sv:15: syntax error"),
+                        (
+                            "icarus",
+                            "virtual_interfaces::package_types_of_parameterized_interfaces",
+                        ) => ("compile_error", "compile", "source_0.sv:14: syntax error"),
+                        (
+                            "icarus",
+                            "virtual_interfaces::retargeted_class_property_covergroup_sampler_follows_new_interface",
+                        ) => ("compile_error", "compile", "source_0.sv:11: syntax error"),
+                        (
+                            "icarus",
+                            "virtual_interfaces::retargeted_class_property_wait_follows_new_interface",
+                        ) => ("compile_error", "compile", "source_0.sv:11: syntax error"),
+                        (
+                            "icarus",
+                            "virtual_interfaces::specializations_of_interfaces_with_class_formals",
+                        ) => ("compile_error", "compile", "source_0.sv:16: syntax error"),
+                        (
+                            "icarus",
+                            "virtual_interfaces::specializations_of_parameterized_interfaces",
+                        ) => ("compile_error", "compile", "source_0.sv:9: syntax error"),
+                        ("icarus", "virtual_interfaces::string_members") => {
+                            ("compile_error", "compile", "source_0.sv:7: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "virtual_interfaces::subroutine_select_bounds_read_instance_members",
+                        ) => ("compile_error", "compile", "source_0.sv:13: syntax error"),
+                        (
+                            "icarus",
+                            "virtual_interfaces::subroutines_read_imported_package_items",
+                        ) => ("compile_error", "compile", "source_0.sv:12: syntax error"),
+                        ("icarus", "virtual_interfaces::unpacked_array_members") => {
+                            ("compile_error", "compile", "source_0.sv:9: syntax error")
+                        }
+                        (
+                            "icarus",
+                            "virtual_interfaces::waits_on_member_levels_through_class_properties",
+                        ) => ("compile_error", "compile", "source_0.sv:6: syntax error"),
+                        (
+                            "icarus",
+                            "virtual_interfaces::waits_on_named_events_through_virtual_interfaces",
+                        ) => ("compile_error", "compile", "source_0.sv:8: syntax error"),
+                        (
+                            "icarus",
+                            "virtual_interfaces::waits_on_unknown_member_levels_through_class_properties",
+                        ) => ("compile_error", "compile", "source_0.sv:6: syntax error"),
+                        (
+                            "icarus",
+                            "wide_container_elements::assignment_operators_on_wide_container_elements",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:14: error: the number of indices (2) is greater than the number of dimensions ",
+                        ),
+                        (
+                            "icarus",
+                            "wide_container_elements::selects_write_wide_container_elements",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:33: sorry: Streaming concatenation not supported.",
+                        ),
+                        ("icarus", "timing::continuous_delay_last_pending_change") => {
+                            ("mismatch", "execute", "assert_eq y: expected 0x0, got 0xxx")
+                        }
                         _ => panic!("unreviewed failure: {tool} {name}: {status}"),
                     };
                     assert_eq!(status, expected_status, "{name}");

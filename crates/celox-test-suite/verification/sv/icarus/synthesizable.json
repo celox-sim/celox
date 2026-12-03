@@ -26,6 +26,17 @@
       "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
+      "name": "synthesizable::block_local_names_shadow_other_signals",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "synthesizable::block_locals_and_dependent_assignments_accumulate",
       "phase": "execute",
       "status": "passed",
@@ -48,7 +59,29 @@
       "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
+      "name": "synthesizable::casex_ignores_unknown_selector_bits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "synthesizable::casez_and_casex_treat_wildcard_bits_as_dont_care",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "synthesizable::continuous_assignment_targets_declare_implicit_nets",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -284,6 +317,74 @@
     },
     {
       "category": "Combinational",
+      "detail": "Icarus 13.0 returns 0 for $dimensions of package functions returning multidimensional packed values and named/defaulted integral function calls. IEEE 1800-2023 20.7 requires the declared return rank. Verilator passes these cases.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_function_return_dimensions",
+        "observed_version": "Icarus 13.0",
+        "phase": "execute",
+        "reason": "Icarus 13.0 returns 0 for $dimensions of package functions returning multidimensional packed values and named/defaulted integral function calls. IEEE 1800-2023 20.7 requires the declared return rank. Verilator passes these cases.",
+        "upstream": []
+      },
+      "name": "synthesizable::named_calls_in_constant_contexts",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "Icarus 13.0 requires function port defaults to be constant expressions and rejects a reference to a net or variable. IEEE 1800-2023 13.5.3 evaluates a used default in the enclosing declaration scope on each call; the shared case retains its dynamic module-signal default.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_dynamic_argument_defaults",
+        "observed_version": "Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 requires function port defaults to be constant expressions and rejects a reference to a net or variable. IEEE 1800-2023 13.5.3 evaluates a used default in the enclosing declaration scope on each call; the shared case retains its dynamic module-signal default.",
+        "upstream": []
+      },
+      "name": "synthesizable::named_calls_preserve_defaults_and_declaration_scope",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "synthesizable::named_calls_respect_generate_signatures",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "synthesizable::nested_block_locals_shadow_ports",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::net_declaration_assignment_drives_the_net",
@@ -320,17 +421,17 @@
       "detail": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_syntax",
         "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "reason": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
-        "upstream": [],
         "evidence": [
           "verification/sv/limitations/icarus.json",
           "verification/sv/limitations/pattern-bindings-icarus.json",
           "LIMITATIONS.md#systemverilog-suite"
-        ]
+        ],
+        "id": "sv_icarus_syntax",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects syntax used by these designs: selects of concatenations and replications (IEEE 1800-2023 A.8.4, primary), keyed and typed assignment patterns, packed-structure parameter declarations, and parameter type declarations in generate blocks.",
+        "upstream": []
       },
       "name": "synthesizable::struct_assignment_patterns_follow_the_target_layout",
       "phase": "skip",
@@ -344,6 +445,39 @@
       "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::tasks_without_timing_write_their_outputs",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "synthesizable::type_parameter_bindings_preserve_alias_dimensions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "synthesizable::type_parameter_bindings_preserve_packed_members",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "synthesizable::type_parameter_bindings_use_caller_scope",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -371,52 +505,6 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
-    },
-    {
-      "category": "Combinational",
-      "detail": "Icarus 13.0 requires function port defaults to be constant expressions and rejects a reference to a net or variable. IEEE 1800-2023 13.5.3 evaluates a used default in the enclosing declaration scope on each call; the shared case retains its dynamic module-signal default.",
-      "expectation": "Simulation",
-      "known_issue": {
-        "id": "sv_icarus_dynamic_argument_defaults",
-        "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Icarus 13.0",
-        "reason": "Icarus 13.0 requires function port defaults to be constant expressions and rejects a reference to a net or variable. IEEE 1800-2023 13.5.3 evaluates a used default in the enclosing declaration scope on each call; the shared case retains its dynamic module-signal default.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      },
-      "name": "synthesizable::named_calls_preserve_defaults_and_declaration_scope",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Combinational",
-      "detail": "Icarus 13.0 returns 0 for $dimensions of package functions returning multidimensional packed values and named/defaulted integral function calls. IEEE 1800-2023 20.7 requires the declared return rank. Verilator passes these cases.",
-      "expectation": "Simulation",
-      "name": "synthesizable::named_calls_in_constant_contexts",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_function_return_dimensions",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "Icarus 13.0",
-        "reason": "Icarus 13.0 returns 0 for $dimensions of package functions returning multidimensional packed values and named/defaulted integral function calls. IEEE 1800-2023 20.7 requires the declared return rank. Verilator passes these cases.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
     }
   ]
 }

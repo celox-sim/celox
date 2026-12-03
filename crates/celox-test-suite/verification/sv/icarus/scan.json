@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:7: error: Function celox_suite_tb.dut.Setting.parse port extra is not an input port.\n<case>/source_0.sv:7:      : Function arguments must be input ports.\n1 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_class_property_outputs",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:7: error: Array rows[pick()] needs 2 indices, but got only 1.\n1 error(s) during elaboration.\n",
       "expectation": "Simulation",
       "name": "scan::sscanf_fixed_byte_array_words",
@@ -13,22 +24,66 @@
     },
     {
       "category": "Sequential",
-      "detail": "scan::sscanf_unformatted_four_state_vectors at 302:27: assert_eq ok: expected 0x1, got 0xX",
+      "detail": "Icarus 13.0 compiles this case, but vvp stops with \"unresolved functor reference\" naming the address of an internal net, which changes from run to run, so the result is kept as a reviewed exclusion rather than an executed failure. IEEE 1800-2023 21.3.4.3 defines $sscanf with class property and container element outputs; Verilator passes the case.",
       "expectation": "Simulation",
-      "name": "scan::sscanf_unformatted_four_state_vectors",
-      "phase": "execute",
-      "status": "mismatch",
+      "known_issue": {
+        "category": "simulator_internal_error",
+        "evidence": [
+          "src/sv/cases/scan.vtest"
+        ],
+        "id": "sv_icarus_unresolved_functor_reference",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "execute",
+        "reason": "Icarus 13.0 compiles this case, but vvp stops with \"unresolved functor reference\" naming the address of an internal net, which changes from run to run, so the result is kept as a reviewed exclusion rather than an executed failure. IEEE 1800-2023 21.3.4.3 defines $sscanf with class property and container element outputs; Verilator passes the case.",
+        "upstream": []
+      },
+      "name": "scan::sscanf_inputs_before_property_outputs",
+      "phase": "skip",
+      "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Sequential",
-      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
+      "detail": "",
       "expectation": "Simulation",
-      "name": "scan::sscanf_string_and_packed_fields",
+      "name": "scan::sscanf_integral_fields_and_failure_counts",
       "phase": "execute",
-      "status": "runtime_error",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_multiple_outputs_and_packed_input",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_radix_unknowns_and_unknown_input",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_real_fields_width_and_suppression",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -46,31 +101,9 @@
     },
     {
       "category": "Sequential",
-      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:13: error: Array rows[pick()] needs 2 indices, but got only 1.\n1 error(s) during elaboration.\n",
+      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
       "expectation": "Simulation",
-      "name": "scan::sscanf_unpacked_byte_sequences",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Sequential",
-      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:7: error: Function celox_suite_tb.dut.Setting.parse port extra is not an input port.\n<case>/source_0.sv:7:      : Function arguments must be input ports.\n1 error(s) during elaboration.\n",
-      "expectation": "Simulation",
-      "name": "scan::sscanf_class_property_outputs",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Sequential",
-      "detail": "native testbench failed: exit status: 10; see runtime.log and protocol.log\nunresolved functor reference: v0x555555953990_0\nunresolved functor reference: v0x555555953990_0\nunresolved functor reference: v0x555555953990_0\nunresolved functor reference: v0x555555953990_0\nunresolved functor reference: v0x555555953990_0\nunresolved functor reference: v0x555555953990_0\nunresolved functor reference: v0x555555953990_0\nunresolved functor reference: v0x555555953990_0\nunresolved functor reference: v0x555555953990_0\nunresolved functor reference: v0x555555953990_0\ncompile_cleanup: 10 unresolved items\n",
-      "expectation": "Simulation",
-      "name": "scan::sscanf_inputs_before_property_outputs",
+      "name": "scan::sscanf_string_and_packed_fields",
       "phase": "execute",
       "status": "runtime_error",
       "stronger_than_sv": false,
@@ -96,6 +129,50 @@
       "name": "scan::sscanf_string_format_expression",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_string_inputs_and_discarded_return",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "scan::sscanf_unformatted_four_state_vectors at 302:27: assert_eq ok: expected 0x1, got 0xX",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_unformatted_four_state_vectors",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_unformatted_two_state_words",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:13: error: Array rows[pick()] needs 2 indices, but got only 1.\n1 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_unpacked_byte_sequences",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

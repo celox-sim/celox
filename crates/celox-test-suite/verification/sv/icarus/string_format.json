@@ -2,22 +2,11 @@
   "cases": [
     {
       "category": "Types",
-      "detail": "string_format::packed_binary_output_words at 962:28: assert_eq runtime_ok: expected 0x1, got 0x0",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:10: error: Got 0 indices, expecting 1 to index the property fmt.\n1 error(s) during elaboration.\n",
       "expectation": "Simulation",
-      "name": "string_format::packed_binary_output_words",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
-      "expectation": "Simulation",
-      "name": "string_format::formatted_output_keeps_nul_bytes",
-      "phase": "execute",
-      "status": "runtime_error",
+      "name": "string_format::byte_array_class_property_as_runtime_format",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -35,9 +24,31 @@
     },
     {
       "category": "Types",
-      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:10: error: Got 0 indices, expecting 1 to index the property fmt.\n1 error(s) during elaboration.\n",
+      "detail": "",
       "expectation": "Simulation",
-      "name": "string_format::byte_array_class_property_as_runtime_format",
+      "name": "string_format::display_empty_arguments_and_later_formats",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string_format::display_later_formats",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:5: sorry: Queues inside classes are not yet supported.\n<case>/source_0.sv:13: error: Got 0 indices, expecting 1 to index the property fixed_bytes.\n<case>/source_0.sv:15: error: Got 0 indices, expecting 1 to index the property fixed_bytes.\n3 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "string_format::format_to_byte_array_class_properties",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
@@ -57,17 +68,6 @@
     },
     {
       "category": "Types",
-      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:5: sorry: Queues inside classes are not yet supported.\n<case>/source_0.sv:13: error: Got 0 indices, expecting 1 to index the property fixed_bytes.\n<case>/source_0.sv:15: error: Got 0 indices, expecting 1 to index the property fixed_bytes.\n3 error(s) during elaboration.\n",
-      "expectation": "Simulation",
-      "name": "string_format::format_to_byte_array_class_properties",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
       "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:18: error: Array rows['sd1] needs 2 indices, but got only 1.\n1 error(s) during elaboration.\n",
       "expectation": "Simulation",
       "name": "string_format::format_to_fixed_byte_arrays",
@@ -81,9 +81,42 @@
       "category": "Types",
       "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
       "expectation": "Simulation",
+      "name": "string_format::formatted_output_keeps_nul_bytes",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
+      "expectation": "Simulation",
       "name": "string_format::formatted_strings_into_integral_outputs",
       "phase": "execute",
       "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string_format::packed_binary_output_words at 962:28: assert_eq runtime_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string_format::packed_binary_output_words",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string_format::packed_binary_output_xz",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -169,6 +202,56 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus 13.0 rejects pure virtual method declarations and interface classes with syntax errors (\"Invalid class item\", \"Invalid module item\") and fails code generation without a diagnostic (\"Code generation had 2 error(s)\") for a method called on an element of an array of class handles. IEEE 1800-2023 8.21 and 8.26 define pure virtual methods and interface classes, and 7.4 and 8.4 permit arrays of class handles. Verilator passes all but two cases; see sv_verilator_interface_class_casts and sv_verilator_extended_interface_class_methods.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_abstract_and_interface_classes",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects pure virtual method declarations and interface classes with syntax errors (\"Invalid class item\", \"Invalid module item\") and fails code generation without a diagnostic (\"Code generation had 2 error(s)\") for a method called on an element of an array of class handles. IEEE 1800-2023 8.21 and 8.26 define pure virtual methods and interface classes, and 7.4 and 8.4 permit arrays of class handles. Verilator passes all but two cases; see sv_verilator_interface_class_casts and sv_verilator_extended_interface_class_methods.",
+        "upstream": []
+      },
+      "name": "string_format::scope_name_of_module_class_overrides",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus 13.0 rejects interface port declarations (syntax error in port declarations), modport function imports (\"sorry: modport task/function ports are not yet supported\") and multidimensional interface instance arrays (\"sorry: Multi-dimensional arrays of instances are not yet supported\"). Verilator passes these cases.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "verification/sv/limitations/interface-array-ports-icarus.json",
+          "verification/sv/limitations/implicit-interface-ports-icarus.json",
+          "verification/repros/sv_mixed_interface_connections_icarus.json",
+          "verification/repros/sv_header_modport_icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_interfaces",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects interface port declarations (syntax error in port declarations), modport function imports (\"sorry: modport task/function ports are not yet supported\") and multidimensional interface instance arrays (\"sorry: Multi-dimensional arrays of instances are not yet supported\"). Verilator passes these cases.",
+        "upstream": []
+      },
+      "name": "string_format::scope_name_of_port_imported_functions",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus 13.0 compiles $sformat with a string class property as its output, but vvp stops with \"$sformat's first argument must be a register or SV string.\" IEEE 1800-2023 21.3.3 permits a string variable as the output, and a class property is one (8.5). Verilator 5.052 and xezim pass the case.",
       "expectation": "Simulation",
       "known_issue": {
@@ -186,6 +269,28 @@
       "name": "string_format::sformat_property_output",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string_format::sformatf_after_wider_input",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string_format::sformatf_four_state_values",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -239,6 +344,39 @@
     },
     {
       "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string_format::sformatf_in_expressions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string_format::sformatf_in_omitted_default",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string_format::sformatf_matches_display",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus 13.0 compiles $sformatf with a bit-vector variable as the format, but vvp stops with \"$sformatf's first argument must be a string or a register.\" IEEE 1800-2023 21.3.3 permits an expression of integral type whose content is the format. Verilator 5.052 passes the case.",
       "expectation": "Simulation",
       "known_issue": {
@@ -256,6 +394,39 @@
       "name": "string_format::sformatf_packed_runtime_format",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string_format::sformatf_runtime_format_bytes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string_format::sformatf_runtime_formats",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string_format::sformatf_time_values",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -309,53 +480,25 @@
     },
     {
       "category": "Types",
-      "detail": "Icarus 13.0 rejects interface port declarations (syntax error in port declarations), modport function imports (\"sorry: modport task/function ports are not yet supported\") and multidimensional interface instance arrays (\"sorry: Multi-dimensional arrays of instances are not yet supported\"). Verilator passes these cases.",
+      "detail": "",
       "expectation": "Simulation",
-      "name": "string_format::scope_name_of_port_imported_functions",
-      "phase": "skip",
-      "status": "ignored",
+      "name": "string_format::swrite_literal_backslashes_are_text",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "category": "simulator_compile_limitation",
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "verification/sv/limitations/interface-array-ports-icarus.json",
-          "verification/sv/limitations/implicit-interface-ports-icarus.json",
-          "verification/repros/sv_mixed_interface_connections_icarus.json",
-          "verification/repros/sv_header_modport_icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ],
-        "id": "sv_icarus_interfaces",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "phase": "compile",
-        "reason": "Icarus 13.0 rejects interface port declarations (syntax error in port declarations), modport function imports (\"sorry: modport task/function ports are not yet supported\") and multidimensional interface instance arrays (\"sorry: Multi-dimensional arrays of instances are not yet supported\"). Verilator passes these cases.",
-        "upstream": []
-      }
+      "tags": []
     },
     {
       "category": "Types",
-      "detail": "Icarus 13.0 rejects pure virtual method declarations and interface classes with syntax errors (\"Invalid class item\", \"Invalid module item\") and fails code generation without a diagnostic (\"Code generation had 2 error(s)\") for a method called on an element of an array of class handles. IEEE 1800-2023 8.21 and 8.26 define pure virtual methods and interface classes, and 7.4 and 8.4 permit arrays of class handles. Verilator passes all but two cases; see sv_verilator_interface_class_casts and sv_verilator_extended_interface_class_methods.",
+      "detail": "",
       "expectation": "Simulation",
-      "name": "string_format::scope_name_of_module_class_overrides",
-      "phase": "skip",
-      "status": "ignored",
+      "name": "string_format::swrite_matches_write",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "category": "simulator_compile_limitation",
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ],
-        "id": "sv_icarus_abstract_and_interface_classes",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "phase": "compile",
-        "reason": "Icarus 13.0 rejects pure virtual method declarations and interface classes with syntax errors (\"Invalid class item\", \"Invalid module item\") and fails code generation without a diagnostic (\"Code generation had 2 error(s)\") for a method called on an element of an array of class handles. IEEE 1800-2023 8.21 and 8.26 define pure virtual methods and interface classes, and 7.4 and 8.4 permit arrays of class handles. Verilator passes all but two cases; see sv_verilator_interface_class_casts and sv_verilator_extended_interface_class_methods.",
-        "upstream": []
-      }
+      "tags": []
     }
   ]
 }

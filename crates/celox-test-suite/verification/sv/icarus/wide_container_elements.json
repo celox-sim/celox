@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:14: error: the number of indices (2) is greater than the number of dimensions (1).\n<case>/source_0.sv:14: assert: elab_lval.cc:757: failed assertion rc\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "wide_container_elements::assignment_operators_on_wide_container_elements",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:33: sorry: Streaming concatenation not supported.\n<case>/source_0.sv:33: sorry: Streaming concatenation not supported in l-values.\n<case>/source_0.sv:34: sorry: Streaming concatenation not supported.\n<case>/source_0.sv:34: sorry: Streaming concatenation not supported in l-values.\n",
+      "expectation": "Simulation",
+      "name": "wide_container_elements::selects_write_wide_container_elements",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus 13.0 rejects associative arrays declared with int and string indices (\"Type names are not valid expressions here\") and queues of class handles (\"Queue of type class ... is not yet supported\", \"Class/null r-value not allowed in this context\"), which IEEE 1800-2023 7.8 and 7.10 define.",
       "expectation": "Simulation",
       "known_issue": {
