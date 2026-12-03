@@ -18,6 +18,13 @@ pub(super) struct Assertions {
 }
 
 impl Ff<'_, '_> {
+    fn record_sample_width(&mut self, id: SourceVarId) {
+        if let Some(width) = unpacked_element_width(self.m.var(id)) {
+            self.element_widths.insert(stable(id), width);
+            self.element_widths.insert(working(id), width);
+        }
+    }
+
     /// The operand of `$sampled` (IEEE 1800-2023 16.9.3) with each static
     /// variable read through its sampled copy. Automatic variables and the
     /// lowering's own temporaries keep their current value (16.5.1). A
@@ -47,7 +54,9 @@ impl Ff<'_, '_> {
             if self.m.var(id).value_kind.is_handle() {
                 return Err(unsupported("$sampled of a string or class handle"));
             }
-            renames.insert(name, self.m.sampled_copy(id));
+            let copy = self.m.sampled_copy(id);
+            self.record_sample_width(self.m.id(&copy).expect("a sampled copy"));
+            renames.insert(name, copy);
         }
         Ok(rename_idents_with_sampling(&operand, &renames, true))
     }
@@ -165,10 +174,10 @@ impl Ff<'_, '_> {
                         "`{function}` of a string or class handle"
                     )));
                 }
-                // A history moves one tick back with one nonblocking copy
-                // of the variable, which an unpacked array has no form of.
-                if !self.m.var(id).array_dims.is_empty() {
-                    return Err(unsupported(format!("`{function}` of an unpacked array")));
+                if !self.m.var(id).array_dims.is_empty() && self.m.var(id).float.is_some() {
+                    return Err(unsupported(format!(
+                        "`{function}` history of an unpacked real array"
+                    )));
                 }
                 let index = match self
                     .assertions
@@ -193,6 +202,7 @@ impl Ff<'_, '_> {
                     // history is state the process commits at each tick.
                     self.record_target(&sv::ir::LValue::Ident(register.clone()), false);
                     let copy = self.m.id(&register).expect("a new history register");
+                    self.record_sample_width(copy);
                     let width = self.m.var(copy).width;
                     self.writes
                         .targets

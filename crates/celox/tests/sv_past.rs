@@ -463,19 +463,20 @@ fn operands_histories_cannot_hold_are_rejected() {
     }
 }
 
-/// A history moves with a copy of the whole variable, which an unpacked
-/// array has no form of.
+/// Real-valued arrays need elementwise floating-point operations.
 #[test]
-fn past_values_of_unpacked_arrays_are_rejected() {
+fn histories_of_unpacked_real_arrays_are_rejected() {
     let source = "module Top(input bit clk, output bit [2:0] r);\n  \
-                  bit [2:0] mem [0:3];\n  \
-                  always_ff @(posedge clk) r <= $past(mem[3]);\n\
+                  real mem [0:3];\n  \
+                  always_ff @(posedge clk) r <= $stable(mem);\n\
                   endmodule";
     let error = celox::Simulator::from_sv_sources(vec![(source, Path::new("past.sv"))], "Top")
         .build()
         .unwrap_err();
     assert!(
-        error.to_string().contains("of an unpacked array"),
+        error
+            .to_string()
+            .contains("history of an unpacked real array"),
         "{error}"
     );
 }

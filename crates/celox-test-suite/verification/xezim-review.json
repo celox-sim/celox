@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_sampled_fixed_array_changes": {
+      "title": "Fixed unpacked array changes are invisible to sampled-value functions",
+      "standard": "IEEE 1800-2023 16.9.3, 16.5.1"
+    },
     "sv_scan_unformatted_binary": {
       "title": "Unformatted binary scan conversions do not consume matching records",
       "standard": "IEEE 1800-2023 21.3.4.3, Table 21-7"
@@ -1281,6 +1285,14 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "concurrent_assertions::sampled_fixed_array_history",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_sampled_fixed_array_changes",
+      "note": "xezim 0.11.3 reports $changed(row)=0 and $stable(row)=1 on all four sampled edges, including the two edges after distinct elements were overwritten. The same result occurs when the X-valued element is replaced with known bits."
+    },
     {
       "suite": "sv",
       "name": "scan::sscanf_unformatted_two_state_words",
