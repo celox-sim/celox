@@ -1,1 +1,6 @@
-Sync with merged parameter reductions and cover their retained Verilator result in the shared report check.
+Revision history for #5169:
+
+rev 2 (content) 2026-12-03 01:00 UTC — Sync with merged parameter reductions and cover their retained Verilator result in the shared report check.
+rev 1 (initial) 2026-12-03 01:00 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5169,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f552e7d219045159d5b3078603c59299f2a44ae8","timestamp_iso":"2026-12-03T01:00:15Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"f552e7d219045159d5b3078603c59299f2a44ae8","new_sha":"4e41da801d2762171646ffb129892bbe541b9d47","timestamp_iso":"2026-12-03T01:00:15Z","reason":"Sync with merged parameter reductions and cover their retained Verilator result in the shared report check.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f552e7d219045159d5b3078603c59299f2a44ae8...4e41da801d2762171646ffb129892bbe541b9d47"}]} -->
