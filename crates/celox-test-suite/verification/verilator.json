@@ -20,6 +20,7 @@
     "verilator/ff_narrow_arrays.json",
     "verilator/fifo_issue5.json",
     "verilator/flip_flop.json",
+    "verilator/floating_point.json",
     "verilator/for_loop_unroll.json",
     "verilator/four_state.json",
     "verilator/four_state_expression_semantics.json",
@@ -30,7 +31,9 @@
     "verilator/hierarchy.json",
     "verilator/interface.json",
     "verilator/issue3_repro.json",
+    "verilator/latch.json",
     "verilator/linear_sorter_pull.json",
+    "verilator/logical_shift_count.json",
     "verilator/loop_idiom.json",
     "verilator/multi_clock.json",
     "verilator/nba_cross_block.json",
@@ -61,6 +64,7 @@
     "verilator/synth_dynamic_loop.json",
     "verilator/system_function.json",
     "verilator/tb_queue.json",
+    "verilator/tb_string.json",
     "verilator/test_unimplemented_paths.json",
     "verilator/veryl_context_regressions.json",
     "verilator/veryl_language.json",
@@ -73,7 +77,8 @@
   "exclude_stronger_than_sv": false,
   "include_ignored": false,
   "schema_version": 4,
-  "suite_version": "0.10.1",
+  "suite": "veryl",
+  "suite_version": "0.15.0",
   "tool": "verilator",
-  "version": "Verilator 5.052 2026-09-05 rev v5.052"
+  "version": "Verilator 5.054 2026-11-01 rev v5.054"
 }

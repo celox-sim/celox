@@ -733,7 +733,7 @@ test("every retained baseline accepts only its existing failures", () => {
               ],
         );
       } else {
-        assert.equal(result.accepted_failures.length, tool === "icarus" ? 11 : 2);
+        assert.equal(result.accepted_failures.length, tool === "icarus" ? 12 : 3);
       }
     }
   }

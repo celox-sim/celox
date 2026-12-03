@@ -71,10 +71,6 @@
       "title": "Nonconstant selects in output-port connections are accepted",
       "standard": "IEEE 1800-2023 10.2, 23.3.3.2"
     },
-    "G": {
-      "title": "`` `M() `` is rejected for a one-argument macro; an empty actual is allowed",
-      "standard": "IEEE 1800-2023 22.5.1"
-    },
     "H": {
       "title": "Assignment patterns `'{...}` in parameter overrides, port connections and some initializers fail to parse",
       "standard": "IEEE 1800-2023 10.9, 23.3.2, 23.10"
@@ -546,14 +542,6 @@
     "sysfn-X42": {
       "title": "A procedural-block localparam initialized from a $-valued localparam of the same block is not unbounded",
       "standard": "IEEE 1800-2023 6.20.7, 20.6.3, A.2.8"
-    },
-    "veryl-X1": {
-      "title": "typed assignment pattern with a package-scoped type (`pkg::S'{...}`) fails to parse",
-      "standard": "IEEE 1800-2023 10.9.1 Syntax 10-5, A.6.8 (assignment_pattern_expression_type ::= ps_type_identifier ...), A.9.3 (ps_type_identifier ::= [package_scope] type_identifier)"
-    },
-    "veryl-X2": {
-      "title": "unpacked-array localparam initialized with `'{default: v}` reads back wrong",
-      "standard": "IEEE 1800-2023 10.9.1 (`default:` applies to every unmatched element), 6.20.2 (parameters may be unpacked arrays)"
     },
     "veryl-X3": {
       "title": "short-circuited / unselected `&&`, `||`, `?:` operands (function calls) still execute in always processes",
@@ -1512,7 +1500,7 @@
       "name": "comb_observer::test_comb_function_direct_array_argument_converts_each_element",
       "status": "compile_error",
       "classification": "suite_issue",
-      "note": "The emitted SV passes `narrow` (logic signed [3:0] narrow[2]) to formal `logic signed [7:0] x[2]` of `pick`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"16:26: cannot assign logic signed [3:0] $[2] to argument 'x' of 'pick' of type logic signed [7:0] $[2]: element types logic signed [7:0] and logic signed [3:0] are not equivalent (IEEE 1800-2017 \u00a76.22.2, \u00a77.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
+      "note": "The emitted SV passes `narrow` (logic signed [3:0] narrow[2]) to formal `logic signed [7:0] x[2]` of `pick`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"16:26: cannot assign logic signed [3:0] $[2] to argument 'x' of 'pick' of type logic signed [7:0] $[2]: element types logic signed [7:0] and logic signed [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
     },
     {
       "suite": "veryl",
@@ -1550,7 +1538,7 @@
       "name": "comb_observer::test_comb_statement_function_direct_array_argument_converts_each_element",
       "status": "compile_error",
       "classification": "suite_issue",
-      "note": "The emitted SV passes `narrow` (logic signed [3:0] narrow[2]) to formal `logic signed [7:0] x[2]` of task-like function `capture`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"15:17: cannot assign logic signed [3:0] $[2] to argument 'x' of 'capture' of type logic signed [7:0] $[2]: element types logic signed [7:0] and logic signed [3:0] are not equivalent (IEEE 1800-2017 \u00a76.22.2, \u00a77.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
+      "note": "The emitted SV passes `narrow` (logic signed [3:0] narrow[2]) to formal `logic signed [7:0] x[2]` of task-like function `capture`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"15:17: cannot assign logic signed [3:0] $[2] to argument 'x' of 'capture' of type logic signed [7:0] $[2]: element types logic signed [7:0] and logic signed [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
     },
     {
       "suite": "veryl",
@@ -1573,7 +1561,7 @@
       "name": "enum_type::test_enum_assign_and_compare",
       "status": "compile_error",
       "classification": "suite_issue",
-      "note": "The emitted SV `always_comb c = i;` assigns a `logic [1:0]` input directly to a variable of enum type `Color`. Enumerated types are strongly typed and such an assignment requires an explicit cast (6.19.3, example `c = 1; // Invalid assignment`), so xezim correctly rejects it: \"cannot assign logic [1:0] to 'c' of type enum Color: an enum takes only its own members, values of its own type, or an explicit cast (IEEE 1800-2017 \u00a76.19.3)\". The Veryl emitter should emit `c = Color'(i);`."
+      "note": "The emitted SV `always_comb c = i;` assigns a `logic [1:0]` input directly to a variable of enum type `Color`. Enumerated types are strongly typed and such an assignment requires an explicit cast (6.19.3, example `c = 1; // Invalid assignment`), so xezim correctly rejects it: \"cannot assign logic [1:0] to 'c' of type enum Color: an enum takes only its own members, values of its own type, or an explicit cast (IEEE 1800-2017 §6.19.3)\". The Veryl emitter should emit `c = Color'(i);`."
     },
     {
       "suite": "veryl",
@@ -1659,14 +1647,14 @@
       "name": "flip_flop::test_ff_function_call_converts_array_literal_view_for_wider_nested_formal",
       "status": "compile_error",
       "classification": "suite_issue",
-      "note": "The emitted SV passes `outer`'s formal `logic [3:0] x[2]` on to `inner(x, index)` whose formal is `logic [7:0] x[2]`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"16:22: cannot assign logic [3:0] $[2] to argument 'x' of 'inner' of type logic [7:0] $[2]: element types logic [7:0] and logic [3:0] are not equivalent (IEEE 1800-2017 \u00a76.22.2, \u00a77.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
+      "note": "The emitted SV passes `outer`'s formal `logic [3:0] x[2]` on to `inner(x, index)` whose formal is `logic [7:0] x[2]`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"16:22: cannot assign logic [3:0] $[2] to argument 'x' of 'inner' of type logic [7:0] $[2]: element types logic [7:0] and logic [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
     },
     {
       "suite": "veryl",
       "name": "flip_flop::test_ff_function_call_converts_forwarded_static_array_element",
       "status": "compile_error",
       "classification": "suite_issue",
-      "note": "The emitted SV passes `outer`'s formal `logic [3:0] x[2]` on to `inner(x)` whose formal is `logic [7:0] x[2]`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"13:22: cannot assign logic [3:0] $[2] to argument 'x' of 'inner' of type logic [7:0] $[2]: element types logic [7:0] and logic [3:0] are not equivalent (IEEE 1800-2017 \u00a76.22.2, \u00a77.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
+      "note": "The emitted SV passes `outer`'s formal `logic [3:0] x[2]` on to `inner(x)` whose formal is `logic [7:0] x[2]`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"13:22: cannot assign logic [3:0] $[2] to argument 'x' of 'inner' of type logic [7:0] $[2]: element types logic [7:0] and logic [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
     },
     {
       "suite": "veryl",
@@ -1873,22 +1861,6 @@
       "classification": "xezim_bug",
       "bug": "veryl-X18",
       "note": "only_zero(5) takes no return, so the automatic function's implicit return variable (initialized to x on each entry) must come back as 8'hxx; in always_comb/always_ff xezim returns the previous call's value 1 (xmask 0 instead of 0xff). The same call from an initial block gives x. Adding `else return 'x;` passes (assigning `only_zero = 'x;` first does NOT help in xezim)."
-    },
-    {
-      "suite": "veryl",
-      "name": "hierarchical_assignment::disjoint_loop",
-      "status": "compile_error",
-      "classification": "xezim_bug",
-      "bug": "G",
-      "note": "Native Veryl testbench; xezim's preprocessor rejects the one-argument macro call with an empty actual: `CELOX_SUITE_FINISH();` -> \"error: macro `CELOX_SUITE_FINISH` missing required argument `unused` (IEEE 1800-2017 \u00a722.5.1)\". IEEE 1800-2023 22.5.1 allows an empty actual argument, so the build fails before simulation."
-    },
-    {
-      "suite": "veryl",
-      "name": "hierarchical_assignment::selections",
-      "status": "compile_error",
-      "classification": "xezim_bug",
-      "bug": "G",
-      "note": "Native Veryl testbench; xezim's preprocessor rejects the one-argument macro call with an empty actual: `CELOX_SUITE_FINISH();` -> \"error: macro `CELOX_SUITE_FINISH` missing required argument `unused` (IEEE 1800-2017 \u00a722.5.1)\". IEEE 1800-2023 22.5.1 allows an empty actual argument, so the build fails before simulation."
     },
     {
       "suite": "veryl",
@@ -2216,46 +2188,6 @@
     },
     {
       "suite": "veryl",
-      "name": "tb_string::array_elements",
-      "status": "compile_error",
-      "classification": "xezim_bug",
-      "bug": "G",
-      "note": "Native Veryl testbench; xezim's preprocessor rejects the one-argument macro call with an empty actual: `CELOX_SUITE_FINISH();` -> \"error: macro `CELOX_SUITE_FINISH` missing required argument `unused` (IEEE 1800-2017 \u00a722.5.1)\". IEEE 1800-2023 22.5.1 allows an empty actual argument, so the build fails before simulation."
-    },
-    {
-      "suite": "veryl",
-      "name": "tb_string::assignment",
-      "status": "compile_error",
-      "classification": "xezim_bug",
-      "bug": "G",
-      "note": "Native Veryl testbench; xezim's preprocessor rejects the one-argument macro call with an empty actual: `CELOX_SUITE_FINISH();` -> \"error: macro `CELOX_SUITE_FINISH` missing required argument `unused` (IEEE 1800-2017 \u00a722.5.1)\". IEEE 1800-2023 22.5.1 allows an empty actual argument, so the build fails before simulation."
-    },
-    {
-      "suite": "veryl",
-      "name": "tb_string::comparison",
-      "status": "compile_error",
-      "classification": "xezim_bug",
-      "bug": "G",
-      "note": "Native Veryl testbench; xezim's preprocessor rejects the one-argument macro call with an empty actual: `CELOX_SUITE_FINISH();` -> \"error: macro `CELOX_SUITE_FINISH` missing required argument `unused` (IEEE 1800-2017 \u00a722.5.1)\". IEEE 1800-2023 22.5.1 allows an empty actual argument, so the build fails before simulation."
-    },
-    {
-      "suite": "veryl",
-      "name": "tb_string::control_flow",
-      "status": "compile_error",
-      "classification": "xezim_bug",
-      "bug": "G",
-      "note": "Native Veryl testbench; xezim's preprocessor rejects the one-argument macro call with an empty actual: `CELOX_SUITE_FINISH();` -> \"error: macro `CELOX_SUITE_FINISH` missing required argument `unused` (IEEE 1800-2017 \u00a722.5.1)\". IEEE 1800-2023 22.5.1 allows an empty actual argument, so the build fails before simulation."
-    },
-    {
-      "suite": "veryl",
-      "name": "tb_string::function_argument",
-      "status": "compile_error",
-      "classification": "xezim_bug",
-      "bug": "G",
-      "note": "Native Veryl testbench; xezim's preprocessor rejects the one-argument macro call with an empty actual: `CELOX_SUITE_FINISH();` -> \"error: macro `CELOX_SUITE_FINISH` missing required argument `unused` (IEEE 1800-2017 \u00a722.5.1)\". IEEE 1800-2023 22.5.1 allows an empty actual argument, so the build fails before simulation."
-    },
-    {
-      "suite": "veryl",
       "name": "veryl_context_regressions::case_compares_each_label_as_an_if_does",
       "status": "mismatch",
       "classification": "xezim_bug",
@@ -2281,10 +2213,10 @@
     {
       "suite": "veryl",
       "name": "veryl_context_regressions::folded_const_select_keeps_its_sign",
-      "status": "compile_error",
+      "status": "mismatch",
       "classification": "xezim_bug",
-      "bug": "veryl-X1",
-      "note": "The emitted `localparam pkg::S LS = pkg::S'{m: -3, k: 5};` fails to parse (\"expected Semicolon, found ApostropheLBrace\"). A typed assignment pattern may name a package-scoped type (assignment_pattern_expression_type ::= ps_type_identifier, ps_type_identifier ::= [package_scope] type_identifier); xezim parses the unscoped `T'{...}` form but not `pkg::S'{...}`."
+      "bug": "veryl-X26",
+      "note": "xezim 0.11.4 now parses the package-scoped typed pattern, but reads pkg::CS.m, the signed logic [3:0] member of the packed-struct constant pkg::CS, as unsigned inside always_comb: pkg::CS.m + 16'sd0 gives 16'h000d instead of 16'hfffd. The member keeps its declared signedness (7.2.1), so both operands of the sum are signed and the member is sign-extended (11.8.1, 11.8.2)."
     },
     {
       "suite": "veryl",
@@ -2296,27 +2228,11 @@
     },
     {
       "suite": "veryl",
-      "name": "veryl_context_regressions::unfolded_constant_struct_member_reads_its_value",
-      "status": "compile_error",
-      "classification": "xezim_bug",
-      "bug": "veryl-X1",
-      "note": "The emitted `localparam pkg::S LS = pkg::S'{m: -3, k: 5};` fails to parse (\"expected Semicolon, found ApostropheLBrace\"). A typed assignment pattern may name a package-scoped type (assignment_pattern_expression_type ::= ps_type_identifier, ps_type_identifier ::= [package_scope] type_identifier); xezim parses the unscoped `T'{...}` form but not `pkg::S'{...}`."
-    },
-    {
-      "suite": "veryl",
       "name": "veryl_language::parameter_expression_type_cast_widths",
       "status": "mismatch",
       "classification": "xezim_bug",
       "bug": "veryl-X27",
       "note": "`expr_b = (Q + 1)'((i_x - 2))` with Q = 16, i_x = 0 must give 0x1fffe, but xezim gives 0xfffffffe: a size cast whose size is a parenthesized expression ((Q+1)' or even (9)') is a no-op, while 17'(...) and the typedef cast B'(...) work."
-    },
-    {
-      "suite": "veryl",
-      "name": "veryl_regressions::constant_arrays_initialize_comb_and_ff_reads",
-      "status": "mismatch",
-      "classification": "xezim_bug",
-      "bug": "veryl-X2",
-      "note": "`localparam logic [2:0] REPEATED [4] = '{default: 3'b101};` reads back wrong under xezim: `repeated = REPEATED[index]` gives 3'bxxx (expected 5). `default:` sets every unmatched element (10.9.1) and parameters may be unpacked arrays (6.20.2). Replacing only that pattern with the positional `'{3'b101, 3'b101, 3'b101, 3'b101}` in a copy makes the case pass; the standalone repro shows default-pattern localparam elements read as 1/0 instead of 101/7."
     },
     {
       "suite": "veryl",
@@ -3185,7 +3101,7 @@
       "status": "mismatch",
       "classification": "xezim_bug",
       "bug": "sv_hier-X20",
-      "note": "packed_down/packed_up/outer_down/outer_up/selected_bit are 0/1 instead of 0xb/0xb/0xa/0xa/1: selects of OFFSET [2:1][7:4] and UP [1:2][4:7] ignore the declared ranges (X20). invalid_is_x=0 and overhang_checks=0 are the out-of-range\u2192x defect (X21). signed_value=1 / unsigned_part=0 (expected -1/15) come from SIGNED[0][0] of nibble_t [1:0][1:0] selecting one bit instead of a signed nibble element (X26, also wrong procedurally)."
+      "note": "packed_down/packed_up/outer_down/outer_up/selected_bit are 0/1 instead of 0xb/0xb/0xa/0xa/1: selects of OFFSET [2:1][7:4] and UP [1:2][4:7] ignore the declared ranges (X20). invalid_is_x=0 and overhang_checks=0 are the out-of-range→x defect (X21). signed_value=1 / unsigned_part=0 (expected -1/15) come from SIGNED[0][0] of nibble_t [1:0][1:0] selecting one bit instead of a signed nibble element (X26, also wrong procedurally)."
     },
     {
       "suite": "sv",
@@ -4128,7 +4044,7 @@
       "status": "compile_error",
       "classification": "xezim_bug",
       "bug": "sysfn-X13",
-      "note": "xezim rejects the `resetall on line 13 with \"`resetall is illegal inside a design element (IEEE 1800-2017 \u00a722.3)\", but that line follows endmodule and is outside every design element. The false detection comes from the earlier one-line modules (`module A(); timeunit 10ns; endmodule`). After splitting them onto two lines in a copy (cases/<name>/split.sv) the case compiles but still gets ok=0 from the argument and current-scope query bugs."
+      "note": "xezim rejects the `resetall on line 13 with \"`resetall is illegal inside a design element (IEEE 1800-2017 §22.3)\", but that line follows endmodule and is outside every design element. The false detection comes from the earlier one-line modules (`module A(); timeunit 10ns; endmodule`). After splitting them onto two lines in a copy (cases/<name>/split.sv) the case compiles but still gets ok=0 from the argument and current-scope query bugs."
     },
     {
       "suite": "sv",
@@ -6728,6 +6644,14 @@
       "classification": "xezim_bug",
       "bug": "sv_scan_fixed_byte_array_output",
       "note": "The first scan reports three assignments but all observed bytes are zero. It also calls the row index function three times."
+    },
+    {
+      "suite": "veryl",
+      "name": "function_bodies::test_conditional_function_static_partial_not_four_state",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "veryl-X19",
+      "note": "The third input has bit 10 z and bit 0 clear, so flip returns its argument unchanged and q must keep the z (expected 0x3Z00 in that nibble). Called from always_ff, xezim returns the z bit as x (0x3X00): a function argument is passed by copying (13.5.1) and a z bit is a value (6.3.1), so the call must not change it."
     }
   ]
 }

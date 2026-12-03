@@ -11,10 +11,11 @@
           "verification/repros/concurrent_initial_icarus.json",
           "verification/repros/concurrent_initial_gated_drive_verilator.json",
           "verification/repros/concurrent_initial_gated_drive_icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-native-clock-components"
         ],
         "id": "veryl_native_clock_components",
-        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "These native testbench fixtures use $tb::clock_gen (and reset_gen). The shared adapter does not translate native clock components; Veryl 0.22.0 SV emission panics with internal error: entered unreachable code before either external simulator runs.",
         "upstream": []
@@ -37,10 +38,11 @@
           "verification/repros/concurrent_initial_icarus.json",
           "verification/repros/concurrent_initial_gated_drive_verilator.json",
           "verification/repros/concurrent_initial_gated_drive_icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-native-clock-components"
         ],
         "id": "veryl_native_clock_components",
-        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "These native testbench fixtures use $tb::clock_gen (and reset_gen). The shared adapter does not translate native clock components; Veryl 0.22.0 SV emission panics with internal error: entered unreachable code before either external simulator runs.",
         "upstream": []
@@ -63,10 +65,11 @@
           "verification/repros/concurrent_initial_icarus.json",
           "verification/repros/concurrent_initial_gated_drive_verilator.json",
           "verification/repros/concurrent_initial_gated_drive_icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-native-clock-components"
         ],
         "id": "veryl_native_clock_components",
-        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "These native testbench fixtures use $tb::clock_gen (and reset_gen). The shared adapter does not translate native clock components; Veryl 0.22.0 SV emission panics with internal error: entered unreachable code before either external simulator runs.",
         "upstream": []
@@ -93,10 +96,11 @@
           "verification/repros/concurrent_initial_icarus.json",
           "verification/repros/concurrent_initial_gated_drive_verilator.json",
           "verification/repros/concurrent_initial_gated_drive_icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-native-clock-components"
         ],
         "id": "veryl_native_clock_components",
-        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "These native testbench fixtures use $tb::clock_gen (and reset_gen). The shared adapter does not translate native clock components; Veryl 0.22.0 SV emission panics with internal error: entered unreachable code before either external simulator runs.",
         "upstream": []
@@ -119,10 +123,11 @@
           "verification/repros/concurrent_initial_icarus.json",
           "verification/repros/concurrent_initial_gated_drive_verilator.json",
           "verification/repros/concurrent_initial_gated_drive_icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-native-clock-components"
         ],
         "id": "veryl_native_clock_components",
-        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "These native testbench fixtures use $tb::clock_gen (and reset_gen). The shared adapter does not translate native clock components; Veryl 0.22.0 SV emission panics with internal error: entered unreachable code before either external simulator runs.",
         "upstream": []
@@ -149,10 +154,11 @@
           "verification/repros/concurrent_initial_icarus.json",
           "verification/repros/concurrent_initial_gated_drive_verilator.json",
           "verification/repros/concurrent_initial_gated_drive_icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-native-clock-components"
         ],
         "id": "veryl_native_clock_components",
-        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "These native testbench fixtures use $tb::clock_gen (and reset_gen). The shared adapter does not translate native clock components; Veryl 0.22.0 SV emission panics with internal error: entered unreachable code before either external simulator runs.",
         "upstream": []
@@ -175,10 +181,11 @@
           "verification/repros/concurrent_initial_icarus.json",
           "verification/repros/concurrent_initial_gated_drive_verilator.json",
           "verification/repros/concurrent_initial_gated_drive_icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-native-clock-components"
         ],
         "id": "veryl_native_clock_components",
-        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "These native testbench fixtures use $tb::clock_gen (and reset_gen). The shared adapter does not translate native clock components; Veryl 0.22.0 SV emission panics with internal error: entered unreachable code before either external simulator runs.",
         "upstream": []
@@ -201,10 +208,11 @@
           "verification/repros/concurrent_initial_icarus.json",
           "verification/repros/concurrent_initial_gated_drive_verilator.json",
           "verification/repros/concurrent_initial_gated_drive_icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-native-clock-components"
         ],
         "id": "veryl_native_clock_components",
-        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "These native testbench fixtures use $tb::clock_gen (and reset_gen). The shared adapter does not translate native clock components; Veryl 0.22.0 SV emission panics with internal error: entered unreachable code before either external simulator runs.",
         "upstream": []
@@ -227,10 +235,11 @@
           "verification/repros/concurrent_initial_icarus.json",
           "verification/repros/concurrent_initial_gated_drive_verilator.json",
           "verification/repros/concurrent_initial_gated_drive_icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-native-clock-components"
         ],
         "id": "veryl_native_clock_components",
-        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "These native testbench fixtures use $tb::clock_gen (and reset_gen). The shared adapter does not translate native clock components; Veryl 0.22.0 SV emission panics with internal error: entered unreachable code before either external simulator runs.",
         "upstream": []
@@ -253,10 +262,11 @@
           "verification/repros/concurrent_initial_icarus.json",
           "verification/repros/concurrent_initial_gated_drive_verilator.json",
           "verification/repros/concurrent_initial_gated_drive_icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-native-clock-components"
         ],
         "id": "veryl_native_clock_components",
-        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.22.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "These native testbench fixtures use $tb::clock_gen (and reset_gen). The shared adapter does not translate native clock components; Veryl 0.22.0 SV emission panics with internal error: entered unreachable code before either external simulator runs.",
         "upstream": []

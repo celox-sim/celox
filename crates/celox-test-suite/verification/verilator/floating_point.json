@@ -1,0 +1,81 @@
+{
+  "cases": [
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "floating_point::arithmetic_and_rounding",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "floating_point::f32_precision_and_conversion at 45:3: assert_eq narrow: expected 0x1000000, got 0x1000001",
+      "expectation": "Simulation",
+      "name": "floating_point::f32_precision_and_conversion",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "floating_point::formatted_display_and_write",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "floating_point::integral_constants_from_float",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:19:10: Unsupported: Output port connection 'q' connects real to non-real\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   19 |         .q (q)\n      |          ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "floating_point::scalar_port_and_function_conversions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "floating_point::sequential_float",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "floating_point::unknown_integer_conversion",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

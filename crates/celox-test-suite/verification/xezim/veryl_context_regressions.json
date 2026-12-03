@@ -2,7 +2,7 @@
   "cases": [
     {
       "category": "Regression",
-      "detail": "veryl_context_regressions::case_compares_each_label_as_an_if_does at 516:3: assert_eq y2: expected 0x1, got 0x0 (output y2)",
+      "detail": "veryl_context_regressions::case_compares_each_label_as_an_if_does at 517:3: assert_eq y2: expected 0x1, got 0x0 (output y2)",
       "expectation": "Simulation",
       "name": "veryl_context_regressions::case_compares_each_label_as_an_if_does",
       "phase": "execute",
@@ -35,7 +35,7 @@
     },
     {
       "category": "Regression",
-      "detail": "veryl_context_regressions::constant_case_target_uses_comparison_context at 696:3: assert_eq y3: expected 0x2, got 0x0 (output y3)",
+      "detail": "veryl_context_regressions::constant_case_target_uses_comparison_context at 697:3: assert_eq y3: expected 0x2, got 0x0 (output y3)",
       "expectation": "Simulation",
       "name": "veryl_context_regressions::constant_case_target_uses_comparison_context",
       "phase": "execute",
@@ -79,11 +79,11 @@
     },
     {
       "category": "Regression",
-      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:28:34: error: expected Semicolon, found ApostropheLBrace ''{'\n    28 |     localparam pkg::S LS = pkg::S'{m: -3, k: 5};\n       |                                  ^~\n<case>/source_0.sv:28:34: error: unexpected: \"'{\"\n    28 |     localparam pkg::S LS = pkg::S'{m: -3, k: 5};\n       |                                  ^~\n<case>/source_0.sv:28:39: error: unexpected: \"-\"\n    28 |     localparam pkg::S LS = pkg::S'{m: -3, k: 5};\n       |                                       ^\n<case>/source_0.sv:28:40: error: unexpected: \"3\"\n    28 |     localparam pkg::S LS = pkg::S'{m: -3, k: 5};\n       |                                        ^\n<case>/source_0.sv:28:41: error: unexpected: \",\"\n    28 |     localparam pkg::S LS = pkg::S'{m: -3, k: 5};\n       |                                         ^\n<case>/source_0.sv:28:46: error: unexpected: \"5\"\n    28 |     localparam pkg::S LS = pkg::S'{m: -3, k: 5};\n       |                                              ^\n<case>/source_0.sv:28:47: error: unexpected: \"}\"\n    28 |     localparam pkg::S LS = pkg::S'{m: -3, k: 5};\n       |                                               ^\nParsed 2 file(s): 3 descriptions, 7 errors, 0 warnings\n",
+      "detail": "veryl_context_regressions::folded_const_select_keeps_its_sign at 375:3: assert_eq y7: expected 0xfffd, got 0xd (output y7)",
       "expectation": "Simulation",
       "name": "veryl_context_regressions::folded_const_select_keeps_its_sign",
-      "phase": "compile",
-      "status": "compile_error",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -189,11 +189,11 @@
     },
     {
       "category": "Regression",
-      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:14:34: error: expected Semicolon, found ApostropheLBrace ''{'\n    14 |     localparam pkg::S LS = pkg::S'{m: -3, k: 5};\n       |                                  ^~\n<case>/source_0.sv:14:34: error: unexpected: \"'{\"\n    14 |     localparam pkg::S LS = pkg::S'{m: -3, k: 5};\n       |                                  ^~\n<case>/source_0.sv:14:39: error: unexpected: \"-\"\n    14 |     localparam pkg::S LS = pkg::S'{m: -3, k: 5};\n       |                                       ^\n<case>/source_0.sv:14:40: error: unexpected: \"3\"\n    14 |     localparam pkg::S LS = pkg::S'{m: -3, k: 5};\n       |                                        ^\n<case>/source_0.sv:14:41: error: unexpected: \",\"\n    14 |     localparam pkg::S LS = pkg::S'{m: -3, k: 5};\n       |                                         ^\n<case>/source_0.sv:14:46: error: unexpected: \"5\"\n    14 |     localparam pkg::S LS = pkg::S'{m: -3, k: 5};\n       |                                              ^\n<case>/source_0.sv:14:47: error: unexpected: \"}\"\n    14 |     localparam pkg::S LS = pkg::S'{m: -3, k: 5};\n       |                                               ^\nParsed 2 file(s): 3 descriptions, 7 errors, 0 warnings\n",
+      "detail": "",
       "expectation": "Simulation",
       "name": "veryl_context_regressions::unfolded_constant_struct_member_reads_its_value",
-      "phase": "compile",
-      "status": "compile_error",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

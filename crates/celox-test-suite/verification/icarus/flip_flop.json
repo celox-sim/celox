@@ -89,10 +89,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -102,7 +103,7 @@
       "status": "ignored",
       "stronger_than_sv": true,
       "tag_reasons": {
-        "eager_assertion_messages": "Requires message argument effects even on a successful assertion; SV executes the fail action only on failure (IEEE 1800-2023 16.3)."
+        "eager_assertion_messages": "Requires eager message argument effects for Veryl's `$assert`/`$assert_continue` extension, including successful checks; standard SystemVerilog does not define these calls."
       },
       "tags": [
         "eager_assertion_messages"
@@ -117,10 +118,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -141,10 +143,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -165,10 +168,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-negative-for-bounds"
         ],
         "id": "veryl_negative_for_bounds",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects negative bounds in elaborated for loops (InvalidForRange::NegativeBound). This is a frontend restriction, not an external simulator mismatch.",
         "upstream": []
@@ -182,6 +186,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "flip_flop::test_ff_divider_of_a_divider",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
       "expectation": "Simulation",
       "known_issue": {
@@ -189,10 +204,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -213,10 +229,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -248,10 +265,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -295,10 +313,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -319,10 +338,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -389,10 +409,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -413,10 +434,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -490,10 +512,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -518,10 +541,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -546,10 +570,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -570,10 +595,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -674,10 +700,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -720,10 +747,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -805,10 +833,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -829,10 +858,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -857,10 +887,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -881,10 +912,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -905,10 +937,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -986,10 +1019,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1010,10 +1044,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1192,10 +1227,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1222,10 +1258,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1250,10 +1287,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1289,10 +1327,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1313,10 +1352,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1337,10 +1377,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1361,10 +1402,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1385,10 +1427,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1396,6 +1439,28 @@
       "name": "flip_flop::test_ff_function_output_index_uses_final_nonlocal_state",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "flip_flop::test_ff_gated_clock_follows_its_enable",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "flip_flop::test_ff_gated_clock_samples_pre_edge_state",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1448,6 +1513,17 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "flip_flop::test_ff_inverted_clock_samples_after_the_rising_edge",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "flip_flop::test_ff_nested_function_call_expression",
       "phase": "execute",
       "status": "passed",
@@ -1475,10 +1551,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1499,10 +1576,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1523,10 +1601,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1547,10 +1626,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1571,10 +1651,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1595,10 +1676,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1619,10 +1701,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1643,10 +1726,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1663,6 +1747,50 @@
         "evaluation_order",
         "deferred_function_effects"
       ]
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "flip_flop::test_ff_register_bit_clock_follows_the_selected_bit",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "flip_flop::test_ff_register_bit_clock_ignores_other_bits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "flip_flop::test_ff_register_gated_clock_rises_after_the_commit",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "flip_flop::test_ff_register_gated_clock_uses_the_pre_edge_enable",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     },
     {
       "category": "Sequential",
@@ -1761,10 +1889,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1785,10 +1914,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1842,10 +1972,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1881,10 +2012,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []
@@ -1916,10 +2048,11 @@
         "evidence": [
           "verification/limitations/verilator.json",
           "verification/limitations/icarus.json",
+          "verification/limitations/xezim.json",
           "LIMITATIONS.md#veryl-ff-effects"
         ],
         "id": "veryl_ff_effects",
-        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0",
+        "observed_version": "Veryl 0.21.0; Verilator 5.052 / Icarus 13.0 / xezim 0.11.3",
         "phase": "emission",
         "reason": "Veryl 0.21.0 rejects function output or non-local effects in always_ff. These fixtures use the Celox extension; strict SV emission stops before either simulator runs.",
         "upstream": []

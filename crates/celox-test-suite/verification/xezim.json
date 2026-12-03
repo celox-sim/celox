@@ -63,6 +63,7 @@
     "xezim/struct_constructor.json",
     "xezim/synth_dynamic_loop.json",
     "xezim/system_function.json",
+    "xezim/tb_queue.json",
     "xezim/tb_string.json",
     "xezim/test_unimplemented_paths.json",
     "xezim/veryl_context_regressions.json",
@@ -77,7 +78,7 @@
   "include_ignored": false,
   "schema_version": 4,
   "suite": "veryl",
-  "suite_version": "0.11.0",
+  "suite_version": "0.15.0",
   "tool": "xezim",
-  "version": "xezim version 0.11.3"
+  "version": "xezim version 0.11.4"
 }

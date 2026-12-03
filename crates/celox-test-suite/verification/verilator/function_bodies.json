@@ -15,6 +15,28 @@
       "category": "Functions",
       "detail": "",
       "expectation": "Simulation",
+      "name": "function_bodies::test_conditional_function_static_partial_not",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "function_bodies::test_conditional_function_static_partial_not_four_state",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "function_bodies::test_dynamic_index_write_to_function_local",
       "phase": "execute",
       "status": "passed",

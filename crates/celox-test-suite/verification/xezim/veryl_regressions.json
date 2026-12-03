@@ -2,11 +2,11 @@
   "cases": [
     {
       "category": "Regression",
-      "detail": "veryl_regressions::constant_arrays_initialize_comb_and_ff_reads at 275:5: assert_eq repeated: expected 0x5, got 0xX",
+      "detail": "",
       "expectation": "Simulation",
       "name": "veryl_regressions::constant_arrays_initialize_comb_and_ff_reads",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

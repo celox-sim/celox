@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "param_override::test_four_state_integral_instance_override",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "param_override::test_param_const_fold_if",
@@ -82,6 +93,17 @@
       "detail": "",
       "expectation": "Simulation",
       "name": "param_override::test_param_override_multiple",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "param_override::test_wide_integral_instance_override",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,

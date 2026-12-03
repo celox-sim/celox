@@ -2225,22 +2225,29 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
     }
 }
 
+/// Verilator 5.052 shifted a 63-bit operand arithmetically by 64 to 0
+/// (`verification/repros/partial_word_arithmetic_shift.json`); 5.054 gives
+/// the sign fill, so the case passes, with no reviewed exclusion.
 #[test]
-fn partial_word_sar_discrepancy_remains_an_executed_failure() {
+fn partial_word_sar_matrix_passes_on_verilator() {
     let report: serde_json::Value = celox_test_suite::verification::read_report(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("verification/verilator.json"),
     )
     .unwrap();
+    assert!(
+        report["version"]
+            .as_str()
+            .unwrap()
+            .starts_with("Verilator 5.054")
+    );
     let name = "partial_word_shift::two_state_matrix";
     let row = report["cases"]
         .as_array()
         .unwrap()
         .iter()
         .find(|row| row["name"] == name)
-        .expect("retain the reviewed SAR failure");
-    assert_eq!(row["status"], "mismatch");
-    assert_eq!(row["phase"], "execute");
-    assert!(row["detail"].as_str().unwrap().contains("assert_eq c63_64"));
+        .expect("a result of the SAR matrix");
+    assert_eq!(row["status"], "passed");
     assert!(celox_test_suite::veryl::verification::known_issue("verilator", name).is_none());
 }
 

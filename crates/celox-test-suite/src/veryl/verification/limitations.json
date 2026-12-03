@@ -859,7 +859,7 @@
     "id": "veryl_native_queue_components",
     "category": "emitter_panic",
     "phase": "emission",
-    "observed_version": "Veryl 0.22.1; Verilator 5.054 / Icarus 13.0",
+    "observed_version": "Veryl 0.22.1; Verilator 5.054 / Icarus 13.0 / xezim 0.11.4",
     "reason": "The Veryl emitter cannot emit native $tb::queue handles for SystemVerilog simulators. Celox executes the queue cases directly.",
     "upstream": [
       "https://github.com/veryl-lang/veryl/pull/3558"
