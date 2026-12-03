@@ -207,6 +207,32 @@ pub enum DisplaySizing {
     Ieee,
 }
 
+/// Encode a packed integral as unformatted 32-bit words, least significant
+/// word first, in native byte order (IEEE 1800-2023 21.2.1.1). Four-state
+/// records interleave VPI aval and bval. Two-state records clear X and Z.
+pub fn unformatted_integral_bytes(
+    value: &BigUint,
+    mask: Option<&BigUint>,
+    width: usize,
+    four_state: bool,
+) -> Vec<u8> {
+    let mut values = value.iter_u32_digits();
+    let mut masks = mask.into_iter().flat_map(BigUint::iter_u32_digits);
+    let mut bytes = Vec::new();
+    for offset in (0..width).step_by(32) {
+        let valid = u32::MAX >> (32 - (width - offset).min(32));
+        let aval = values.next().unwrap_or(0) & valid;
+        let bval = masks.next().unwrap_or(0) & valid;
+        if four_state {
+            bytes.extend(aval.to_ne_bytes());
+            bytes.extend(bval.to_ne_bytes());
+        } else {
+            bytes.extend((aval & !bval).to_ne_bytes());
+        }
+    }
+    bytes
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RuntimeEventSite {
     pub kind: RuntimeEventKind,
