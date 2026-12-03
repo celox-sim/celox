@@ -2081,3 +2081,32 @@ endmodule";
         ["4 abab", "6 xyzxyz"].map(String::from)
     );
 }
+
+#[test]
+fn constant_operands_take_enum_methods_of_method_results_and_type_operators_of_method_calls() {
+    // `num` and `last` of an enum value do not depend on the value (IEEE
+    // 1800-2023 6.19.5), and a type operator does not evaluate its operand
+    // (6.23). xezim 0.11.4 rejects enum methods in bounds, so this is no
+    // shared case.
+    let source = "class K;
+    function int f(int a); return a; endfunction
+    function bit [1:0] g(); return 0; endfunction
+endclass
+module Top(output int a, output int b, output int c);
+    typedef enum {A, B, C} e_t;
+    logic [7:0] v = 8'h5a;
+    e_t e = B;
+    K obj;
+    initial begin
+        obj = new;
+        a = v[e.next().num():0];
+        b = v[e.next().prev().last():e.first()];
+        c = {<<type(obj.g()){v}};
+        $display(\"%0d %0d %0d\", a, b, c);
+    end
+endmodule";
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["10 2 -1526726656"].map(String::from)
+    );
+}

@@ -90,9 +90,10 @@ fn rejects_constant_operands_that_call_methods_of_objects() {
     // A slice of a queue has variable bounds (7.10.1), and the start of an
     // indexed part-select a variable position, which a method gives too. A
     // built-in method of an enum is constant (6.19.5), also `next` and
-    // `prev` of a constant, a data query does not evaluate its operand
-    // (20.6), and a replication of strings may have a variable count
-    // (11.4.12.2), also of a conditional of strings.
+    // `prev` of a constant, and `num`, `first` and `last` of any enum
+    // value; a data query does not evaluate its operand (20.6), nor does a
+    // type operator (6.23); and a replication of strings may have a
+    // variable count (11.4.12.2), also of a conditional of strings.
     for statement in [
         "q2 = q[obj.f(0):obj.f(1)];",
         "r = v[obj.f(1) +: 2];",
@@ -100,6 +101,9 @@ fn rejects_constant_operands_that_call_methods_of_objects() {
         "r = v[e.last():e.first()];",
         "r = v[1 +: $bits(obj.g())];",
         "r = v[p.next():0];",
+        "r = v[e.next().num():0];",
+        "r = v[e.next().prev().last():e.first()];",
+        "r = {<<type(obj.g()){v}};",
         "r = v[p.next().prev():0];",
         "s = {obj.f(2){t}};",
         "s = {obj.f(2){flag ? s : t}};",
@@ -243,4 +247,20 @@ fn constant_calls_in_later_indices_of_interface_arrays_are_scanned() {
             initial #1 y = grid[0][pick()].value;
         endmodule";
     analyze_source(source, Path::new("grid.sv")).unwrap();
+}
+
+#[test]
+fn rejects_type_operands_whose_dimensions_call_methods_of_objects() {
+    // A type operator does not evaluate its operand (IEEE 1800-2023 6.23),
+    // but the dimensions of a type are constant expressions.
+    let source = "class K;
+            function int f(int a); return a; endfunction
+        endclass
+        module Top(output int r);
+            logic [7:0] v = 8'h5a;
+            K obj;
+            initial begin obj = new; r = {<<type(logic [obj.f(1):0]){v}}; end
+        endmodule";
+    let error = analyze_source(source, Path::new("methods.sv")).unwrap_err();
+    assert!(error.to_string().contains("obj.f"), "{error}");
 }

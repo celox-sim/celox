@@ -1661,6 +1661,28 @@ pub(in crate::ast) fn children(
     children
 }
 
+/// The operands of the type operators (`type(expression)`, 6.23) in type
+/// `root` and the types it is made of.
+pub(in crate::ast) fn type_operator_operands(
+    root: celox_sv_syntax::TypeId,
+    native: &celox_sv_syntax::Declarations,
+) -> Vec<ExprId> {
+    use celox_sv_syntax::DataTypeKind;
+    let mut types = vec![root];
+    let mut operands = Vec::new();
+    while let Some(id) = types.pop() {
+        match &native.data_type(id).kind {
+            DataTypeKind::TypeOf(operand) => operands.push(*operand),
+            DataTypeKind::Struct { fields, .. } => {
+                types.extend(fields.iter().map(|field| field.data_type))
+            }
+            DataTypeKind::Enum { base, .. } => types.extend(base),
+            _ => {}
+        }
+    }
+    operands
+}
+
 fn type_expressions(
     root: celox_sv_syntax::TypeId,
     native: &celox_sv_syntax::Declarations,
