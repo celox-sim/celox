@@ -1330,7 +1330,11 @@ impl Scope<'_> {
                     .flatten();
                 let message =
                     super::format::format_message(&site, &values, scope, timestamp, self.heap()?);
-                let handle = self.heap_mut()?.intern(&message);
+                let handle = super::format::format_result(
+                    self.heap_mut()?,
+                    site.results[0].value_kind,
+                    &message,
+                );
                 self.store_value(site.results[0].id, &(BigUint::from(handle), zero))
             }
             _ => Err(Self::fault("native host request is not served")),

@@ -194,7 +194,7 @@ impl BodyBuilder<'_, '_, '_> {
     pub(super) fn format_assignment(
         &mut self,
         output: celox_sv_syntax::ExprId,
-        value: Expr,
+        mut value: Expr,
     ) -> Result<Vec<Stmt>, AnalyzerError> {
         let native = self.syntax().declarations();
         let property = expression_binding::object_property(
@@ -228,6 +228,16 @@ impl BodyBuilder<'_, '_, '_> {
                 &self.dims,
             ),
         };
+        if !string {
+            let Expr::Call {
+                callee: Callee::String(StringOp::Format { options }),
+                ..
+            } = &mut value
+            else {
+                return Err(unsupported("expected formatted output"));
+            };
+            options.byte_result = true;
+        }
         // An integral output takes the string as a string literal assigned
         // to it (IEEE 1800-2023 21.3.3, 5.9): its characters right-justified,
         // the leftmost ones dropped when they do not fit, zeros on the left.
@@ -354,17 +364,23 @@ impl BodyBuilder<'_, '_, '_> {
                 ConstExpr::Literal("0".into()),
             )];
         }
-        let (_, text) =
-            self.hidden(type_binding::builtin_type("string", None).expect("a builtin type"));
+        let mut handle = Type::new(TypeKind::Object);
+        handle.packed_ranges.push(PackedRange::new(
+            ConstExpr::Literal("31".into()),
+            ConstExpr::Literal("0".into()),
+        ));
+        let (_, text) = self.hidden(handle);
         let (bits_source, bits) = self.hidden(bits);
         let (_, index) =
             self.hidden(type_binding::builtin_type("int", None).expect("a builtin type"));
         let mut value = value;
         self.rename_expr(&mut value);
-        let string = |op, args: Vec<Expr>| expression_binding::string_call(op, args);
+        let bytes = |op, args| {
+            containers::call(op, system_functions::ContainerLayout::byte_sequence(), args)
+        };
         // The leftmost unpacked element occupies the low byte of the
         // flattened array. Read the required prefix backwards, including
-        // zero bytes from getc past the end of the formatted string.
+        // zero bytes from indices past the end of the byte sequence.
         let (length, character_index) = match byte_count {
             Some(count) => (
                 Expr::Literal(count.to_string()),
@@ -375,13 +391,16 @@ impl BodyBuilder<'_, '_, '_> {
                 },
             ),
             None => (
-                string(StringOp::Len, vec![Expr::Ident(text.clone())]),
+                bytes(
+                    system_functions::ContainerOp::Size,
+                    vec![Expr::Ident(text.clone())],
+                ),
                 Expr::Ident(index.clone()),
             ),
         };
         let character = Expr::Binary {
-            left: Box::new(string(
-                StringOp::Getc,
+            left: Box::new(bytes(
+                system_functions::ContainerOp::Get,
                 vec![Expr::Ident(text.clone()), character_index],
             )),
             op: BinaryOp::BitAnd,

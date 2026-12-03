@@ -9,20 +9,33 @@ use super::*;
 use celox_design::{HostRequestKind, HostRequestSite, HostRequestValue, ValueKind};
 
 impl Ff<'_, '_> {
-    /// The string `$sformatf(args[0], args[1..])` returns, as a temporary.
+    /// Capture the formatted result as a string or a sequence of raw bytes.
     pub(super) fn format_string(
         &mut self,
-        ticks_per_unit: u64,
-        scope: Option<&sv::system_functions::FormatScope>,
-        home: Option<&celox_design::SiteHome>,
+        options: &sv::system_functions::FormatOptions,
         args: &[sv::ir::Expr],
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
+        let ticks_per_unit = options.ticks_per_unit;
         let (format, values) = args
             .split_first()
             .ok_or_else(|| unsupported("`$sformatf` without a format"))?;
         let template = literal_text(format);
         // Text without conversions is its own result.
-        if values.is_empty() && template.as_deref().is_some_and(|text| !text.contains('%')) {
+        if values.is_empty()
+            && let Some(text) = &template
+            && !text.contains('%')
+        {
+            if options.byte_result {
+                let bytes = text
+                    .bytes()
+                    .map(|byte| Some(sv::ir::Expr::Literal(byte.to_string())))
+                    .collect::<Vec<_>>();
+                return self.container_call(
+                    sv::ir::ContainerOp::Literal,
+                    sv::ir::ContainerLayout::byte_sequence(),
+                    &bytes,
+                );
+            }
             return self.hoist(&sv::ir::Expr::Call {
                 callee: sv::ir::Callee::String(sv::ir::StringOp::FromBits),
                 args: vec![Some(format.clone())],
@@ -65,11 +78,16 @@ impl Ff<'_, '_> {
         let (result, name) = self
             .m
             .temp("format", celox_design::HANDLE_WIDTH, false, false);
+        let value_kind = if options.byte_result {
+            ValueKind::ObjRef
+        } else {
+            ValueKind::StrRef
+        };
         self.m
             .variables
             .get_mut(&result)
             .expect("format result")
-            .value_kind = ValueKind::StrRef;
+            .value_kind = value_kind;
         let site = self
             .sites
             .host_request
@@ -88,7 +106,7 @@ impl Ff<'_, '_> {
             operation,
             args: inputs,
             results: vec![HostRequestValue {
-                value_kind: ValueKind::StrRef,
+                value_kind,
                 float_precision: None,
                 id: result,
                 width: celox_design::HANDLE_WIDTH,
@@ -103,7 +121,7 @@ impl Ff<'_, '_> {
                 )
                 .collect(),
             // The scope a run-time format's `%m` names.
-            scope: scope.map(|scope| match scope {
+            scope: options.scope.as_ref().map(|scope| match scope {
                 sv::system_functions::FormatScope::Absolute(name) => {
                     celox_design::FormatScope::Absolute(name.clone())
                 }
@@ -112,7 +130,7 @@ impl Ff<'_, '_> {
                 }
             }),
             // The call's home, or that of the statement holding it.
-            home: home.cloned().or_else(|| self.m.site_home.clone()),
+            home: options.home.clone().or_else(|| self.m.site_home.clone()),
         });
         self.request_host(HostRequestKind::Format, site)?;
         Ok(sv::ir::Expr::Ident(name))

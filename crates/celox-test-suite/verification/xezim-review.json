@@ -6552,6 +6552,14 @@
       "classification": "xezim_bug",
       "bug": "sv_dynamic_array_inner_queries",
       "note": "The second dimension of the queue of queues has a variable size. Querying it without selecting the outer element is an error. xezim accepts the call."
+    },
+    {
+      "suite": "sv",
+      "name": "string_format::formatted_output_keeps_nul_bytes",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_format_to_unpacked_byte_array",
+      "note": "xezim 0.11.3 passes the packed integral check but does not write the bytes 00 ff 00 into the fixed unpacked byte array in declaration order."
     }
   ]
 }
