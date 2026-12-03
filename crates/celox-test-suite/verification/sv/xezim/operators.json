@@ -156,6 +156,17 @@
     },
     {
       "category": "Operators",
+      "detail": "invalid design was accepted: operators::parameter_reduction_rejects_real",
+      "expectation": "CompilationError",
+      "name": "operators::parameter_reduction_rejects_real",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "operators::parameter_size_casts_in_generate_conditions at 993:3: assert_eq signed_test: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "operators::parameter_size_casts_in_generate_conditions",

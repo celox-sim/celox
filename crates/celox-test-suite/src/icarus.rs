@@ -169,7 +169,9 @@ pub fn is_source_rejection(code: Option<i32>, log: &str, sources: &[PathBuf]) ->
                     // IEEE 1800-2023 24.3: what a program shall not contain.
                     | "Always statements are not allowed in program blocks."
                     | "Module instantiations are not allowed in program blocks."
-            ) || (error.starts_with("A reference to a net or variable (`")
+            ) || error.strip_suffix(" operator may not have a REAL operand.")
+                .is_some_and(|op| matches!(op, "&" | "|" | "^" | "~&" | "~|" | "~^"))
+                || (error.starts_with("A reference to a net or variable (`")
                 && error.ends_with("') is not allowed in a constant expression."))
                 || (error.starts_with("Duplicate enumeration name '") && error.ends_with("'."))
                 || (error.starts_with("Array ") && error.ends_with(" needs an array index here."))
