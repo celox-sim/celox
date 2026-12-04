@@ -21,3 +21,23 @@
   (run_until 0)
   (assert_eq ok 1)
   (expect_output "before\nafter"))
+
+(case string_memory_loads_follow_address_order
+  (tags optional_annex_d_task)
+  (source "string_memory_loads.sv" #"
+module Top(output bit ok);
+  logic [7:0] mem[5:1];
+  logic [3:0] bits_mem[0:2];
+  int first, last;
+  initial begin
+    foreach (mem[i]) mem[i] = 8'hee;
+    first = 5; last = 2;
+    $sreadmemh(mem, first, last, "a1", "b2 @2 d4");
+    $sreadmemb(bits_mem, 0, 2, "0011 01_00", "1110");
+    ok = mem[5] == 'ha1 && mem[4] == 'hb2 && mem[3] == 'hee
+      && mem[2] == 'hd4 && mem[1] == 'hee
+      && bits_mem[0] == 3 && bits_mem[1] == 4 && bits_mem[2] == 14;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))

@@ -378,6 +378,7 @@ fn category(name: &str, pos: Pos) -> Result<Category, ScriptError> {
 
 fn tag(name: &str, pos: Pos) -> Result<TestTag, ScriptError> {
     Ok(match name {
+        "optional_annex_d_task" => TestTag::OptionalAnnexDTask,
         "evaluation_order" => TestTag::EvaluationOrder,
         "assignment_pattern_evaluation" => TestTag::AssignmentPatternEvaluation,
         "deferred_function_effects" => TestTag::DeferredFunctionEffects,

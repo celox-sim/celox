@@ -3,6 +3,40 @@
 
 use super::*;
 
+/// Inline data and the destination/range operands in the memory loader's order.
+pub(in crate::lowering) struct StringMemoryLoad {
+    pub args: [sv::ir::SystemTaskArg<sv::ir::Expr>; 4],
+    pub text: String,
+}
+
+impl StringMemoryLoad {
+    pub fn from_args(
+        task: sv::ir::SystemTask,
+        args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
+    ) -> Result<Self, sv::AnalyzerError> {
+        let [destination, start, finish, data @ ..] = args else {
+            return Err(unsupported(format!("invalid arguments to `{task}`")));
+        };
+        let mut text = String::new();
+        for arg in data {
+            let sv::ir::SystemTaskArg::Str(line) = arg else {
+                return Err(unsupported(format!(
+                    "`{task}` data must be string literals"
+                )));
+            };
+            text.push_str(line);
+            text.push('\n');
+        }
+        let args = [
+            sv::ir::SystemTaskArg::Empty,
+            destination.clone(),
+            start.clone(),
+            finish.clone(),
+        ];
+        Ok(Self { args, text })
+    }
+}
+
 impl ProcModule<'_> {
     /// The load `$readmemh`/`$readmemb` (IEEE 1800-2023 21.4) makes, with
     /// the values of its optional start and finish addresses, and the
@@ -241,10 +275,7 @@ pub(in crate::lowering) fn readmem_destination(
     task: sv::ir::SystemTask,
     args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
 ) -> Option<&str> {
-    if !matches!(task, sv::ir::SystemTask::Readmem(_)) {
-        return None;
-    }
-    match args.get(1)? {
+    match args.get(task.memory_destination()?)? {
         sv::ir::SystemTaskArg::Expr(sv::ir::Expr::Ident(destination)) => Some(destination),
         sv::ir::SystemTaskArg::Expr(sv::ir::Expr::Select { expr, .. }) => match &**expr {
             sv::ir::Expr::Ident(destination) => Some(destination),

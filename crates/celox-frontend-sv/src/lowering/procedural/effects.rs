@@ -100,7 +100,7 @@ impl ProcModule<'_> {
                     loads |= matches!(
                         stmt,
                         sv::ir::Stmt::SystemTask {
-                            task: sv::ir::SystemTask::Readmem(_),
+                            task: sv::ir::SystemTask::Readmem(_) | sv::ir::SystemTask::Sreadmem(_),
                             ..
                         }
                     );

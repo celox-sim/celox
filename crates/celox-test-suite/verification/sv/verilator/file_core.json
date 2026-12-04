@@ -1,0 +1,19 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:9:5: Unsupported or unknown PLI call: '$sreadmemh'\n                              : ... Suggested alternative: '$readmemh'\n    9 |     $sreadmemh(mem, first, last, \"a1\", \"b2 @2 d4\");\n      |     ^~~~~~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:10:5: Unsupported or unknown PLI call: '$sreadmemb'\n                               : ... Suggested alternative: '$readmemb'\n   10 |     $sreadmemb(bits_mem, 0, 2, \"0011 01_00\", \"1110\");\n      |     ^~~~~~~~~~\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "file_core::string_memory_loads_follow_address_order",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": true,
+      "tag_reasons": {
+        "optional_annex_d_task": "Requires an optional system task described in informative Annex D of IEEE 1800-2023."
+      },
+      "tags": [
+        "optional_annex_d_task"
+      ]
+    }
+  ]
+}

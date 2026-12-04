@@ -2,7 +2,9 @@
 //! task executes (IEEE 1800-2023 21.4).
 
 use super::*;
-use celox_frontend_core::memory_file::lowering::{lower_memory_file_load, message_present};
+use celox_frontend_core::memory_file::lowering::{
+    MemoryInput, lower_memory_file_load, message_present,
+};
 
 impl Ff<'_, '_> {
     /// `$readmemh`/`$readmemb`: the heap's memory-file reader reads the file
@@ -14,22 +16,25 @@ impl Ff<'_, '_> {
         &mut self,
         format: sv::ir::MemoryFormat,
         args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
+        text: Option<&str>,
         site: Option<&sv::ir::SourceSpan>,
     ) -> Result<(), sv::AnalyzerError> {
         let task = sv::ir::SystemTask::Readmem(format);
         // The file name is evaluated first, then the addresses (IEEE
         // 1800-2023 21.4).
-        let file = if constant_file_name(args.first()) {
-            None
+        let input = if let Some(text) = text {
+            MemoryInput::Text(text)
+        } else if constant_file_name(args.first()) {
+            MemoryInput::File(None)
         } else {
             let Some(sv::ir::SystemTaskArg::Expr(name)) = args.first() else {
                 return Err(unsupported(format!("`{task}` without a file name")));
             };
             let name = self.string_argument(name)?;
-            Some(self.handle(&name)?)
+            MemoryInput::File(Some(self.handle(&name)?))
         };
         if let Some((container, layout)) = super::super::procedural::associative_load(args) {
-            return self.readmem_associative(format, args, file, container, layout, site);
+            return self.readmem_associative(format, args, input, container, layout, site);
         }
         let (id, load) = self.m.readmem_load(format, args, None, None, site)?;
         let (_, _, default_start, default_finish) = range_addresses(&load);
@@ -80,7 +85,7 @@ impl Ff<'_, '_> {
             self,
             |this| &mut this.b,
             &load,
-            file,
+            input,
             range,
             four_state,
             |this, position, word| {
@@ -110,7 +115,7 @@ impl Ff<'_, '_> {
         &mut self,
         format: sv::ir::MemoryFormat,
         args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
-        file: Option<RegisterId>,
+        input: MemoryInput<'_>,
         container: &sv::ir::Expr,
         layout: sv::ir::ContainerLayout,
         site: Option<&sv::ir::SourceSpan>,
@@ -174,7 +179,7 @@ impl Ff<'_, '_> {
             self,
             |this| &mut this.b,
             &load,
-            file,
+            input,
             range,
             four_state,
             |this, position, word| {
