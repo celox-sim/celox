@@ -347,3 +347,36 @@ module Top(output bit ok, output int calls);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1) (assert_eq calls 1))
+
+; 21.3.4.3 Table 21-7 and 21.2.1.4 Tables 21-3 to 21-5. Reading %v
+; assigns a scalar logic value and consumes a three-character strength.
+(case sscanf_strength_fields
+  (source "strength.sv" #"
+module Top(output bit ok);
+    bit [35:0] one, zero; int n, ch;
+    initial begin
+        n=$sscanf("  St1!520Pu0", "%v%c%*v%v", one, ch, zero);
+        ok=n==3 && one==1 && ch==33 && zero==0;
+        n=$sscanf("La0Sm1?", "%3v%5v%c", zero, one, ch);
+        ok &= n==3 && zero==0 && one==1 && ch==63;
+        one=7; n=$sscanf("zz!", "%v", one);
+        ok &= n==0 && one==7;
+        n=$sscanf("", "%v", one); ok &= n==-1 && one==7;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
+(case sscanf_four_state_strength_fields
+  (four_state)
+  (source "strength_xz.sv" #"
+module Top(output bit ok);
+    logic x, z, h, l, numeric; bit known; int n;
+    initial begin
+        n=$sscanf("StXHiZPuHWeL65XHiZ","%v%v%v%v%v%v",x,z,h,l,numeric,known);
+        ok=n==6 && x===1'bx && z===1'bz && h===1'bx && l===1'bx
+           && numeric===1'bx && known==0;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
