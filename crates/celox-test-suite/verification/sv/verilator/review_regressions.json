@@ -2,7 +2,29 @@
   "cases": [
     {
       "category": "Regression",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/parameters.sv:3:10: Instance attempts to override 'P' as a parameter, but it is a local parameter\n    3 |   Top #(.P(205)) dut ();\n      |          ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "review_regressions::blocking_write_preserves_extracted_snapshot",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "review_regressions::blocking_write_preserves_extracted_snapshot_four_state",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/parameters.sv:3:10: Instance attempts to override 'P' as a parameter, but it is a local parameter\n    3 |   Top #(.P(205)) dut ();\n      |          ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
       "expectation": "CompilationError",
       "name": "review_regressions::body_parameters_are_local_with_a_parameter_port_list",
       "phase": "compile",
@@ -29,6 +51,28 @@
       "name": "review_regressions::default_pattern_fills_each_element_of_unpacked_subarrays",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "review_regressions::exhaustive_case_preserves_fixed_selector_bits",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "review_regressions::fixed_case_bits_preserve_unknown_input_fallback",
+      "phase": "compile",
+      "status": "unsupported",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

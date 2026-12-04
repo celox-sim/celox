@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "wide_container_elements::assignment_operators_on_wide_container_elements",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "wide_container_elements::selects_write_wide_container_elements",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "four-state expectations",
       "expectation": "Simulation",
       "name": "wide_container_elements::wide_elements_default_to_x",

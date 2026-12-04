@@ -5257,5 +5257,67 @@
         "hierarchy::port_patterns_reject_incorrect_element_counts"
       ]
     }
+  },
+  {
+    "id": "sv_verilator_countbits_in_constraints",
+    "category": "simulator_internal_error",
+    "phase": "compile",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator 5.054 stops with an internal error (V3Randomize.cpp: \"Constraint function missing for math node\") on $countbits in a constraint, and its message names the addresses of its own nodes, which change from run to run. IEEE 1800-2023 18.5.11 lets a constraint call a function, and 20.9 defines $countbits.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/class.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "class::constraint_bit_vector_functions"
+      ]
+    }
+  },
+  {
+    "id": "sv_verilator_port_default_pattern_codegen",
+    "category": "simulator_internal_error",
+    "phase": "compile",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator 5.054 accepts a default pattern of the wrong element type as an unpacked array port connection, .cfg('{default:row}), and then fails to compile the C++ it generates (\"cannot convert 'VlUnpacked<...>'\"), so it neither rejects the source nor runs it. IEEE 1800-2023 10.9.1 makes the pattern's items assignment compatible with the element type, which the case expects a tool to diagnose.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/hierarchy.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "hierarchy::port_pattern_default_bounds_require_matching_types"
+      ]
+    }
+  },
+  {
+    "id": "sv_verilator_generated_cpp_errors",
+    "category": "simulator_internal_error",
+    "phase": "compile",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator 5.054 accepts these designs and generates C++ that does not compile (for example \"cannot convert 'VlUnpacked<unsigned char, 3>' to 'IData'\" for a byte array as a format string, or no operator== for two VlQueue values), so it runs none of them. The compiler's positions in the generated C++ depend on the output directory, so the failures are kept as reviewed exclusions rather than executed results. The constructs are defined by IEEE 1800-2023 (byte arrays as format strings and $sformat destinations, 21.3.3 and 21.2.1; queue equality, 7.10 and 11.4.5; covergroups, 19; constraints, 18).",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/string_format.vtest",
+      "src/sv/cases/containers.vtest",
+      "src/sv/cases/covergroup.vtest",
+      "src/sv/cases/scan.vtest",
+      "src/sv/cases/class.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "class::inline_constraint_caller_inputs_follow_guards",
+        "containers::bounded_queue_and_equality",
+        "covergroup::embedded_covergroups_sample_at_events_of_their_class",
+        "covergroup::interface_covergroups_sample_their_instance",
+        "scan::sscanf_unpacked_byte_sequences",
+        "string_format::byte_array_class_property_as_runtime_format",
+        "string_format::byte_arrays_as_runtime_format_strings",
+        "string_format::format_to_byte_array_class_properties",
+        "string_format::format_to_dynamic_byte_arrays_and_queues",
+        "string_format::format_to_fixed_byte_arrays",
+        "string_format::formatted_output_keeps_nul_bytes"
+      ]
+    }
   }
 ]

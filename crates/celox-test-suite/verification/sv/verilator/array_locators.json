@@ -25,6 +25,28 @@
     },
     {
       "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "array_locators::array_locator_class_predicates",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "array_locators::array_locator_find",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Verilator 5.052 gives locator methods of a fixed-size array the positions of its elements from the right bound instead of their indices: find_first_index of int down[3:0] finds the element at index 1 before the one at 2, find_index of byte bytes[2:5] returns 1 and 3 for indices 3 and 5, and item.index never equals 4, and arrays at the bounds of int report index 0 or 1; min of {1, -2, 3, -4} also returns 1. IEEE 1800-2023 7.12.1 returns indices and takes the first element closest to the leftmost index, 7.12.4 makes item.index the index value, and 6.11 makes byte signed; xezim 0.11.3 shares the index errors.",
       "expectation": "Simulation",
       "known_issue": {
@@ -42,6 +64,17 @@
       "name": "array_locators::array_locator_fixed",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "array_locators::array_locator_fixed_struct_enum",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -76,6 +109,61 @@
       "name": "array_locators::array_locator_index_argument",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "array_locators::array_locator_iterator_names",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "array_locators::array_locator_min_max_unique",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "array_locators::array_locator_struct_elements",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "array_locators::array_locator_unique_class_handles",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "array_locators::ordering_methods_with_expressions",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

@@ -209,15 +209,26 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         celox_test_suite::Expectation::CompilationError
                     );
                 }
+                // Verilator 5.054 stops on these with an internal error and
+                // with a range of a wrong width, not with the rule they test.
                 "compile_error"
-                    if tool == "verilator" && name == "types::ranged_enum_reject_unknown_bound" =>
+                    if tool == "verilator"
+                        && matches!(
+                            name,
+                            "types::ranged_enum_reject_unknown_bound"
+                                | "types::ranged_enum_reject_zero_count"
+                        ) =>
                 {
                     assert_eq!(row["phase"], "compile", "{name}");
                     assert!(
-                        row["detail"]
-                            .as_str()
-                            .unwrap()
-                            .contains("toUInt with 4-state 2'b1x")
+                        row["detail"].as_str().unwrap().contains(
+                            if name == "types::ranged_enum_reject_zero_count" {
+                                "Width of bit range is huge"
+                            } else {
+                                "with 4-state 2'b1x"
+                            }
+                        ),
+                        "{name}"
                     );
                     assert_eq!(
                         case.expectation,
@@ -330,7 +341,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ) => (
                             "mismatch",
                             "execute",
-                            "assert_eq checks: expected 0x1f, got 0xb",
+                            "assert_eq checks: expected 0x1f, got 0xf",
                         ),
                         (
                             "verilator",
@@ -387,19 +398,6 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "fork_control::process_final_kill_preserves_cleanup"
                             | "fork_control::process_program_exit_wakes_sibling_observers",
                         ) => ("compile_error", "compile", "source_0.sv:2: syntax error"),
-                        (
-                            "verilator",
-                            "fork_control::process_mutual_status_waits_advance_to_cancellation",
-                        ) => (
-                            "mismatch",
-                            "execute",
-                            "assert_eq checks: expected 0x2, got 0x0",
-                        ),
-                        ("verilator", "fork_control::process_status_wait_and_disable") => (
-                            "mismatch",
-                            "execute",
-                            "assert_eq checks: expected 0x3, got 0x0",
-                        ),
                         (
                             "verilator",
                             "fork_control::process_self_suspend_and_await"
@@ -463,7 +461,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             (
                                 "compile_error",
                                 "compile",
-                                "AstNode is not of expected type",
+                                "%Error: Verilator internal fault, sorry. Suggest trying --debug --gdbbt",
                             )
                         }
                         (
@@ -758,11 +756,6 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq checks: expected 0x1f, got 0x0",
                         ),
-                        ("verilator", "class::foreign_generic_nominal_and_nested_types") => (
-                            "compile_error",
-                            "compile",
-                            "Unsupported: Multiple '::' package/class reference",
-                        ),
                         ("icarus", "class::container_type_aliases_of_classes") => (
                             "compile_error",
                             "compile",
@@ -796,19 +789,6 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Queues inside classes are not yet supported",
                         ),
-                        (
-                            "verilator",
-                            "string_format::format_to_dynamic_byte_arrays_and_queues",
-                        ) => (
-                            "compile_error",
-                            "compile",
-                            "no matching function for call to ‘VL_SFORMAT_NX",
-                        ),
-                        ("verilator", "string_format::format_to_byte_array_class_properties") => (
-                            "compile_error",
-                            "compile",
-                            "no matching function for call to ‘VL_SFORMAT_NX",
-                        ),
                         ("xezim", "string_format::format_to_dynamic_byte_arrays_and_queues") => (
                             "mismatch",
                             "execute",
@@ -831,19 +811,6 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile_error",
                             "compile",
                             "expecting 1 to index the property fmt",
-                        ),
-                        ("verilator", "string_format::byte_arrays_as_runtime_format_strings") => (
-                            "compile_error",
-                            "compile",
-                            "cannot convert ‘VlUnpacked<unsigned char, 3>’",
-                        ),
-                        (
-                            "verilator",
-                            "string_format::byte_array_class_property_as_runtime_format",
-                        ) => (
-                            "compile_error",
-                            "compile",
-                            "cannot convert ‘VlUnpacked<unsigned char, 3>’",
                         ),
                         ("xezim", "string_format::byte_arrays_as_runtime_format_strings") => (
                             "mismatch",
@@ -870,11 +837,6 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "native testbench exited without reaching $finish",
                         ),
-                        ("verilator", "string_format::formatted_output_keeps_nul_bytes") => (
-                            "compile_error",
-                            "compile",
-                            "no matching function for call to ‘VL_SFORMAT_NX",
-                        ),
                         ("xezim", "string_format::formatted_output_keeps_nul_bytes") => (
                             "mismatch",
                             "execute",
@@ -884,11 +846,6 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile_error",
                             "compile",
                             "Array rows['sd1] needs 2 indices",
-                        ),
-                        ("verilator", "string_format::format_to_fixed_byte_arrays") => (
-                            "compile_error",
-                            "compile",
-                            "no matching function for call to ‘VL_SFORMAT_NX",
                         ),
                         ("xezim", "string_format::format_to_fixed_byte_arrays") => (
                             "mismatch",
@@ -1075,11 +1032,6 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "timing::nonblocking_variable_delay_unknown") => {
                             ("mismatch", "execute", "assert_eq q: expected 0x1, got 0x0")
                         }
-                        ("verilator", "timing::nonblocking_variable_delay") => (
-                            "mismatch",
-                            "execute",
-                            "assert_eq q: expected 0x22, got 0x33",
-                        ),
                         ("icarus", "timing::static_formals_of_package_tasks") => {
                             ("compile_error", "compile", "syntax error")
                         }
@@ -1121,9 +1073,9 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             ("compile_error", "compile", "source_0.sv:2: syntax error")
                         }
                         ("verilator", "operators::unbounded_inside_ranges") => (
-                            "mismatch",
-                            "execute",
-                            "assert_eq result: expected 0x5, got 0x1",
+                            "compile_error",
+                            "compile",
+                            "Unknown node type reached emitter: UNBOUNDED",
                         ),
                         ("icarus", "containers::foreach_enumeration_index_methods") => (
                             "compile_error",
@@ -1146,7 +1098,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("verilator", "system_functions::casts_to_enumerated_types") => (
                             "compile_error",
                             "compile",
-                            "Implicit conversion to enum 'enum{}Top.Colors'",
+                            "source_0.sv:20:20: Implicit conversion to enum 'enum Top.Colors' from 'int' (IEEE 1800-202",
                         ),
                         ("xezim", "system_functions::casts_to_enumerated_types") => (
                             "mismatch",
@@ -1171,7 +1123,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ) => (
                             "compile_error",
                             "compile",
-                            "Unsupported: $cast to 'enum{}Top.Bit' from 'class{}Item'",
+                            "source_0.sv:26:28: Unsupported: $cast to 'enum Top.Bit' from 'class Item'",
                         ),
                         (
                             "xezim",
@@ -1203,7 +1155,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ) => (
                             "compile_error",
                             "compile",
-                            "Implicit conversion to enum 'enum{}Top.Wide'",
+                            "source_0.sv:8:37: Implicit conversion to enum 'enum Top.Wide' from 'logic[7:0]' (IEEE 1800",
                         ),
                         (
                             "icarus",
@@ -1292,7 +1244,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("verilator", "system_functions::wide_enumerated_types") => (
                             "compile_error",
                             "compile",
-                            "Unsupported: enum next/prev/name method on enum with > 64 bits",
+                            "source_0.sv:6:16: Value too wide for 64-bits expected in this context 128'h800000000000000",
                         ),
                         ("icarus", "system_functions::wide_enumerated_types") => {
                             ("compile_error", "compile", "source_0.sv:26: syntax error")
@@ -1378,11 +1330,6 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "reserved word not implemented: '$q_initialize'",
                         ),
-                        ("verilator", "scan::sscanf_string_and_packed_fields") => (
-                            "mismatch",
-                            "execute",
-                            "assert_eq words_ok: expected 0x1, got 0x0",
-                        ),
                         ("xezim", "scan::sscanf_string_and_packed_fields") => (
                             "mismatch",
                             "execute",
@@ -1395,11 +1342,6 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile_error",
                             "compile",
                             "Array rows[pick()] needs 2 indices",
-                        ),
-                        ("verilator", "scan::sscanf_unpacked_byte_sequences") => (
-                            "compile_error",
-                            "compile",
-                            "cannot convert ‘VlUnpacked<unsigned char, 3>’",
                         ),
                         ("xezim", "scan::sscanf_unpacked_byte_sequences") => (
                             "mismatch",
@@ -1565,11 +1507,6 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Too many digits for 1 bit number",
                         ),
-                        ("verilator", "types::type_operator") => (
-                            "mismatch",
-                            "execute",
-                            "assert_eq hits: expected 0xff, got 0xef",
-                        ),
                         ("icarus", "types::type_operator") => {
                             ("compile_error", "compile", "syntax error")
                         }
@@ -1629,7 +1566,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ) => (
                             "compile_error",
                             "compile",
-                            "is not an unpacked array, but is in an unpacked array context",
+                            "source_0.sv:41:15: Neither 'int$[$]' or 'int$[]' is castable to the other one",
                         ),
                         (
                             "verilator",
@@ -1638,11 +1575,6 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile_error",
                             "compile",
                             "Assignment between 2-state and 4-state types requires equivalent element types",
-                        ),
-                        ("verilator", "class::waits_on_instance_properties") => (
-                            "mismatch",
-                            "execute",
-                            "assert_eq t_func: expected 0x6, got 0x0",
                         ),
                         ("icarus", "class::waits_on_instance_properties") => (
                             "compile_error",
@@ -1668,7 +1600,7 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ) => (
                             "compile_error",
                             "compile",
-                            "is not an unpacked array, but is in an unpacked array context",
+                            "%Error: Verilator internal fault, sorry. Suggest trying --debug --gdbbt",
                         ),
                         (
                             "xezim",
@@ -1840,11 +1772,9 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "covergroup::read_strobe_type_option") => {
                             ("compile_error", "compile", "syntax error")
                         }
-                        ("verilator", "covergroup::read_strobe_type_option") => (
-                            "compile_error",
-                            "compile",
-                            "invalid use of non-static data member",
-                        ),
+                        ("verilator", "covergroup::read_strobe_type_option") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
                         ("xezim", "covergroup::read_strobe_type_option") => {
                             ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
                         }
@@ -2113,14 +2043,6 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ),
                         (
                             "verilator",
-                            "covergroup::interface_covergroups_sample_their_instance",
-                        ) => (
-                            "compile_error",
-                            "compile",
-                            "source_0.sv:18:53: Member 'X' not found in covergroup 'cg_t'",
-                        ),
-                        (
-                            "verilator",
                             "covergroup::interface_covergroups_sample_at_their_clocking_events",
                         ) => (
                             "runtime_error",
@@ -2166,14 +2088,6 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "runtime_error",
                             "execute",
                             "native testbench failed: exit status: 1",
-                        ),
-                        (
-                            "verilator",
-                            "covergroup::embedded_covergroups_sample_at_events_of_their_class",
-                        ) => (
-                            "compile_error",
-                            "compile",
-                            "cannot convert ‘Vdut___024root*’ to ‘Vdut_Top__03a__03aC*’",
                         ),
                         (
                             "verilator",
@@ -3269,6 +3183,531 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "source_0.sv:33: sorry: Streaming concatenation not supported.",
                         ),
+                        (
+                            "verilator",
+                            "always_comb::two_state_other_sensitivity_lists_run_at_time_zero",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "expect_output: expected [49, 32, 55, 10], got [49, 32, 48, 10]",
+                        ),
+                        (
+                            "verilator",
+                            "always_comb::wildcard_ignores_variables_read_inside_called_functions",
+                        ) => ("mismatch", "execute", "assert_eq y: expected 0x3, got 0xb"),
+                        ("verilator", "class::constrained_randomize_constant_elements") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq bad: expected 0x0, got 0x8",
+                        ),
+                        ("verilator", "class::constrained_randomize_inside_widths") => (
+                            "runtime_error",
+                            "execute",
+                            "native testbench failed: exit status: 1; see runtime.log and protocol.log",
+                        ),
+                        ("verilator", "class::constrained_randomize_solve_before") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:14:43: syntax error, unexpected before",
+                        ),
+                        ("verilator", "class::constraint_function_phases") => (
+                            "runtime_error",
+                            "execute",
+                            "native testbench failed: exit status: 124; see runtime.log and protocol.log",
+                        ),
+                        ("verilator", "class::constraint_function_random_guard") => (
+                            "runtime_error",
+                            "execute",
+                            "native testbench failed: exit status: 1; see runtime.log and protocol.log",
+                        ),
+                        ("verilator", "class::constraint_functions") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq checks: expected 0x1f, got 0x11",
+                        ),
+                        ("verilator", "class::constraint_member_path_selects") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:32:33: syntax error, unexpected before",
+                        ),
+                        ("verilator", "class::constraint_powers_and_element_positions") => (
+                            "runtime_error",
+                            "execute",
+                            "native testbench failed: exit status: 1; see runtime.log and protocol.log",
+                        ),
+                        ("verilator", "class::external_constraints_in_packages") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:14:19: Unsupported: extern constraint definition with class-in-class",
+                        ),
+                        ("verilator", "class::inline_constraint_guards_count_caller_bits") => (
+                            "runtime_error",
+                            "execute",
+                            "native testbench failed: exit status: 1; see runtime.log and protocol.log",
+                        ),
+                        (
+                            "verilator",
+                            "class::package_classes_named_like_randomization_methods_randomize_derived_classes",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "expect_output: expected [111, 107, 61, 49, 32, 104, 111, 111, 107, 115, 61, 49, 32, 112, 1",
+                        ),
+                        (
+                            "verilator",
+                            "class::package_random_handles_call_the_hooks_of_classes_later_packages_derive",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "expect_output: expected [111, 107, 61, 49, 32, 112, 111, 115, 116, 61, 49, 48, 10, 111, 10",
+                        ),
+                        (
+                            "verilator",
+                            "class::package_specializations_extending_a_class_that_hides_a_qualified_name",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq checks: expected 0xf, got 0xd",
+                        ),
+                        ("verilator", "class::scope_randomize_caller_names") => (
+                            "compile_error",
+                            "compile",
+                            "%Error: Verilator internal fault, sorry. Suggest trying --debug --gdbbt",
+                        ),
+                        ("verilator", "class::scope_randomize_class_properties") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq checks: expected 0x1f, got 0x7",
+                        ),
+                        ("verilator", "class::scope_randomize_process_rng") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq checks: expected 0x3, got 0x1",
+                        ),
+                        ("verilator", "class::scope_randomize_with") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq checks: expected 0x3f, got 0x3b",
+                        ),
+                        ("verilator", "class::soft_distributions") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq checks: expected 0x1f, got 0x15",
+                        ),
+                        ("verilator", "class::static_constraint_blocks") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq checks: expected 0x3ff, got 0x7f",
+                        ),
+                        ("verilator", "concurrent_assertions::strong_until_pending_at_finish") => {
+                            ("mismatch", "execute", "assert_eq f2: expected 0x8, got 0x2")
+                        }
+                        ("verilator", "concurrent_assertions::until_properties") => {
+                            ("mismatch", "execute", "assert_eq dp: expected 0x6, got 0x7")
+                        }
+                        ("verilator", "containers::array_reduction_dynamic_queue") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq flags: expected 0xff, got 0xbf",
+                        ),
+                        ("verilator", "containers::array_reduction_fixed") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq flags: expected 0xff, got 0x77",
+                        ),
+                        ("verilator", "containers::array_reduction_type_queries") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:8:31: syntax error, unexpected ')'",
+                        ),
+                        ("verilator", "containers::associative_integer_keys") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq flags: expected 0xff, got 0xc3",
+                        ),
+                        ("verilator", "containers::equal_updates_preserve_event_waits") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:11:19: Unsupported: Cannot detect changes on expression of complex type 'int$[",
+                        ),
+                        ("verilator", "containers::foreach_and_control_flow") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq flags: expected 0xf, got 0xb",
+                        ),
+                        ("verilator", "containers::ordering_integral") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq flags: expected 0x7ff, got 0x342",
+                        ),
+                        ("verilator", "containers::pattern_type_keys") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:18:13: Unsupported: Data-type key in array assignment pattern",
+                        ),
+                        ("verilator", "containers::queue_methods") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:17:11: Unsupported: Unbounded ('$') outside of queue or string operations",
+                        ),
+                        ("verilator", "containers::runtime_queries_and_traversal_conversion") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:13:21: Unsupported: Non-variable on LHS of built-in method 'first'",
+                        ),
+                        ("verilator", "containers::wildcard_index") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:12:20: Array method 'first' not legal on wildcard associative arrays",
+                        ),
+                        ("verilator", "floating_point::real_conversion_functions") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq integer_real_bits: expected 0xbff0000000000000, got 0x41efffffffe00000",
+                        ),
+                        ("verilator", "floating_point::real_display_formats") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:10:9: Unknown $display-like format code: '%+'",
+                        ),
+                        ("verilator", "floating_point::real_display_negative_zero") => (
+                            "mismatch",
+                            "execute",
+                            "expect_output: expected [122, 101, 114, 111, 61, 91, 45, 48, 46, 48, 48, 93, 32, 115, 99, ",
+                        ),
+                        (
+                            "verilator",
+                            "floating_point::real_parameter_overrides_keep_declared_conversion_contexts",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq narrowed_bits: expected 0x4b800000, got 0x10000000",
+                        ),
+                        ("verilator", "floating_point::real_ports_and_subroutines") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:10:25: Unsupported: Output port connection 'b' connects real to non-real",
+                        ),
+                        ("verilator", "floating_point::shortreal_storage_precision") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq narrow: expected 0x1000000, got 0x1000001",
+                        ),
+                        ("verilator", "fork::fork_nonblocking_updates_keep_each_child_value") => {
+                            ("mismatch", "execute", "assert_eq q: expected 0x7, got 0x4")
+                        }
+                        (
+                            "verilator",
+                            "fork::join_none_children_start_when_their_parent_blocks",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq log: expected 0x2543d, got 0x2624d",
+                        ),
+                        (
+                            "verilator",
+                            "fork_control::disable_after_outer_block_killed_names_nothing",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:12:22: Can't find definition of block/task: 'inner'",
+                        ),
+                        (
+                            "verilator",
+                            "fork_control::disable_in_unselected_generate_branch_changes_nothing",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq seen: expected 0x1, got 0x0",
+                        ),
+                        (
+                            "verilator",
+                            "fork_control::process_package_constants_keep_their_scope",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq checks: expected 0x3f, got 0x0",
+                        ),
+                        (
+                            "verilator",
+                            "fork_control::process_package_qualified_types_keep_their_scope",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_1.sv:4:11: Can't find typedef/interface: 'payload'",
+                        ),
+                        ("verilator", "fork_control::wait_predicate_preserves_cancellation") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3:3: Internal: Unknown node type reached emitter: DISABLEFORK",
+                        ),
+                        (
+                            "verilator",
+                            "fork_control::wait_predicate_repeats_effects_on_each_wakeup",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5:3: Internal: Unknown node type reached emitter: DISABLEFORK",
+                        ),
+                        (
+                            "verilator",
+                            "fork_deferred::program_exit_flushes_killed_processes_only",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "expect_output: expected [102, 105, 110, 105, 115, 104, 101, 100, 32, 111, 98, 115, 101, 11",
+                        ),
+                        (
+                            "verilator",
+                            "generate::preserves_generate_localparam_types_in_child_overrides",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq y: expected 0x45054404, got 0x5050404",
+                        ),
+                        (
+                            "verilator",
+                            "hierarchical_references::interface_bodies_in_escaped_generate_blocks_search_their_own_blocks",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "the frontend gives no port information for a generated testbench",
+                        ),
+                        (
+                            "verilator",
+                            "hierarchical_references::interface_bodies_name_objects_from_the_scope_that_instantiates_them",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "the frontend gives no port information for a generated testbench",
+                        ),
+                        (
+                            "verilator",
+                            "hierarchical_references::interface_members_and_upward_names_of_one_spelling_are_apart",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "the frontend gives no port information for a generated testbench",
+                        ),
+                        (
+                            "verilator",
+                            "hierarchical_references::nonblocking_element_writes_keep_hierarchical_writes_of_the_same_step",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "expect_output: expected [48, 61, 98, 48, 10, 49, 61, 98, 49, 10, 50, 61, 53, 97, 10, 51, 6",
+                        ),
+                        (
+                            "verilator",
+                            "hierarchical_references::spellings_of_one_object_are_one_writer",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "the frontend gives no port information for a generated testbench",
+                        ),
+                        (
+                            "verilator",
+                            "hierarchy::explicitly_named_ports_connect_their_expressions",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:2:20: Unsupported: complex ports (IEEE 1800-2023 23.2.2.1/2)",
+                        ),
+                        (
+                            "verilator",
+                            "hierarchy::explicitly_named_ports_of_imported_variables",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:5:36: Unsupported: complex ports (IEEE 1800-2023 23.2.2.1/2)",
+                        ),
+                        ("verilator", "hierarchy::explicitly_named_ports_take_element_types") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:2:24: Unsupported: complex ports (IEEE 1800-2023 23.2.2.1/2)",
+                        ),
+                        (
+                            "verilator",
+                            "hierarchy::non_ansi_port_expressions_connect_their_objects",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:2:40: Unsupported: complex ports (IEEE 1800-2023 23.2.2.1/2)",
+                        ),
+                        (
+                            "verilator",
+                            "hierarchy::non_ansi_ports_take_types_of_their_range_width",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3:10: Non-ANSI I/O declaration of signal conflicts with type declaration: 'n'",
+                        ),
+                        ("verilator", "hierarchy::non_ansi_simple_ports_beside_their_selects") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:2:20: Duplicate declaration of port: 'y'",
+                        ),
+                        (
+                            "verilator",
+                            "hierarchy::parameter_patterns_keep_fill_and_arithmetic_context",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq expressions: expected 0xffff0100, got 0xffff0000",
+                        ),
+                        ("verilator", "hierarchy::port_pattern_review_aggregate_defaults") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq distinct: expected 0x5555, got 0x3535",
+                        ),
+                        ("verilator", "increment_decrement::increment_decrement_vectors") => (
+                            "mismatch",
+                            "execute",
+                            "expect_output: expected [119, 114, 97, 112, 32, 49, 53, 32, 48, 10, 101, 108, 101, 109, 10",
+                        ),
+                        (
+                            "verilator",
+                            "interfaces::rewrites_nested_references_and_keeps_declaration_functions",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:39:32: Can't find definition of 'rows[2]'",
+                        ),
+                        (
+                            "verilator",
+                            "interfaces::shadows_interface_items_from_each_declarator_on",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:8:35: Found definition of 'helper' as a VAR but expected a task/function",
+                        ),
+                        ("verilator", "interfaces::shadows_interface_items_from_the_formal_on") => {
+                            (
+                                "compile_error",
+                                "compile",
+                                "source_0.sv:7:70: Found definition of 'helper' as a VAR but expected a task/function",
+                            )
+                        }
+                        ("verilator", "logic_gates::delayed_primitive_instances") => {
+                            ("mismatch", "execute", "assert_eq y: expected 0x0, got 0x1")
+                        }
+                        ("verilator", "logic_gates::udp_delayed_array") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
+                        ("verilator", "operators::let_declarations") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:6:16: Unsupported: let typed ports",
+                        ),
+                        (
+                            "verilator",
+                            "procedural::non_ansi_subroutine_ports_take_variable_declarations",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:28:18: Non-ANSI I/O declaration of signal conflicts with type declaration: 'n'",
+                        ),
+                        (
+                            "verilator",
+                            "program::exited_mailbox_getters_leave_nothing_to_their_reused_activation",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "expect_output: expected [101, 109, 112, 116, 121, 10, 110, 117, 109, 32, 48, 10], got []",
+                        ),
+                        (
+                            "verilator",
+                            "system_functions::casts_address_destinations_as_assignments",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "expect_output: expected [49, 10, 49, 10, 49, 10, 49, 32, 79, 78, 69, 10], got [49, 10, 49,",
+                        ),
+                        (
+                            "verilator",
+                            "system_functions::time_format_sets_the_format_of_later_conversions",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:21:20: syntax error, unexpected ';', expecting '('",
+                        ),
+                        (
+                            "verilator",
+                            "timing::finite_feedback_through_one_interconnect_instance_converges",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:7:22: Unsupported: interconnect",
+                        ),
+                        (
+                            "verilator",
+                            "virtual_interfaces::calls_find_hierarchical_names_from_each_instance",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq d0: expected 0x5a, got 0x0",
+                        ),
+                        (
+                            "verilator",
+                            "virtual_interfaces::calls_find_names_of_ancestors_and_generate_blocks",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq b0: expected 0x10, got 0x0",
+                        ),
+                        (
+                            "verilator",
+                            "virtual_interfaces::calls_of_interfaces_without_instances",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:4:9: Can't find definition of scope/variable: 'CONTROL'",
+                        ),
+                        (
+                            "verilator",
+                            "virtual_interfaces::class_property_member_pulse_within_one_step_is_an_occurrence",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "expect_output: expected [112, 117, 108, 115, 101, 32, 49, 48, 48, 48, 10], got []",
+                        ),
+                        (
+                            "verilator",
+                            "virtual_interfaces::named_event_triggers_reach_the_instance",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3:11: Unsupported: virtual interface trigger on 'event' type",
+                        ),
+                        (
+                            "verilator",
+                            "virtual_interfaces::retargeted_class_property_covergroup_sampler_follows_new_interface",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:25:41: Unsupported: arguments of 'get_inst_coverage' of coverpoint or cross 'c",
+                        ),
+                        ("verilator", "virtual_interfaces::string_members") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3:12: Unsupported: virtual interface trigger on 'string' type",
+                        ),
+                        (
+                            "verilator",
+                            "virtual_interfaces::waits_on_member_levels_through_class_properties",
+                        ) => (
+                            "runtime_error",
+                            "execute",
+                            "native testbench failed: exit status: 1; see runtime.log and protocol.log",
+                        ),
+                        (
+                            "verilator",
+                            "virtual_interfaces::waits_on_named_events_through_virtual_interfaces",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3:11: Unsupported: virtual interface trigger on 'event' type",
+                        ),
                         ("icarus", "timing::continuous_delay_last_pending_change") => {
                             ("mismatch", "execute", "assert_eq y: expected 0x0, got 0xxx")
                         }
@@ -3396,4 +3835,45 @@ fn xezim_retained_failures_match_their_review() {
         );
     }
     assert_eq!(cited.len(), bugs.len(), "every listed bug has a case");
+}
+
+/// The shards a daily run splits the SystemVerilog catalogue into are whole
+/// groups that together hold every case once, and none of them has more
+/// cases than another by more than the largest group.
+#[test]
+fn shards_partition_the_catalogue_by_group() {
+    let cases: Vec<_> = celox_test_suite::sv::cases().collect();
+    let group = |name: &str| name.split("::").next().unwrap().to_owned();
+    let shards: Vec<Vec<_>> = (1..=4)
+        .map(|index| celox_test_suite::verification::shard_cases(&cases, index, 4))
+        .collect();
+    let mut covered: Vec<_> = shards.iter().flatten().map(|case| case.name).collect();
+    covered.sort_unstable();
+    let mut all: Vec<_> = cases.iter().map(|case| case.name).collect();
+    all.sort_unstable();
+    assert_eq!(covered, all);
+    let groups: Vec<BTreeSet<_>> = shards
+        .iter()
+        .map(|shard| shard.iter().map(|case| group(case.name)).collect())
+        .collect();
+    for (index, shard) in groups.iter().enumerate() {
+        for other in &groups[index + 1..] {
+            assert!(shard.is_disjoint(other));
+        }
+    }
+    let largest = cases
+        .iter()
+        .map(|case| {
+            cases
+                .iter()
+                .filter(|other| group(other.name) == group(case.name))
+                .count()
+        })
+        .max()
+        .unwrap();
+    let sizes: Vec<_> = shards.iter().map(Vec::len).collect();
+    assert!(
+        sizes.iter().max().unwrap() - sizes.iter().min().unwrap() <= largest,
+        "{sizes:?}"
+    );
 }

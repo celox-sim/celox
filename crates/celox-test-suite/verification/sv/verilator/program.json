@@ -26,6 +26,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "program::exited_mailbox_getters_leave_nothing_to_their_reused_activation at 279:3: expect_output: expected [101, 109, 112, 116, 121, 10, 110, 117, 109, 32, 48, 10], got []",
+      "expectation": "Simulation",
+      "name": "program::exited_mailbox_getters_leave_nothing_to_their_reused_activation",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator 5.052 continues a program initial procedure after $exit and does not end the program's other initial procedures. IEEE 1800-2023 24.7 ends every initial procedure of the calling program.",
       "expectation": "Simulation",
       "known_issue": {
