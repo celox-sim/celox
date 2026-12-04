@@ -198,8 +198,24 @@ impl Ff<'_, '_> {
         let width = self
             .m
             .comparison_width(&query, &query)
-            .ok_or_else(|| unsupported("packed plusargs query"))?;
-        let (query_id, _) = self.host_hidden("plusargs_query", &query, width, false, true)?;
+            .ok_or_else(|| unsupported("packed integral or string plusargs query"))?;
+        let query_kind = if self.m.expr_is_string(&query) {
+            celox_design::ValueKind::StrRef
+        } else {
+            celox_design::ValueKind::Bits
+        };
+        let (query_id, _) = self.host_hidden(
+            "plusargs_query",
+            &query,
+            width,
+            false,
+            query_kind == celox_design::ValueKind::Bits,
+        )?;
+        self.m
+            .variables
+            .get_mut(&query_id)
+            .expect("plusargs query")
+            .value_kind = query_kind;
         let value_query = function == sv::ir::SystemFunction::ValuePlusargs;
         let mut results = Vec::new();
         let (ret_id, ret_name) = self.m.temp("plusargs_result", 32, true, false);
@@ -268,7 +284,7 @@ impl Ff<'_, '_> {
             kind: HostRequestKind::Plusargs,
             operation: u32::from(value_query),
             args: vec![HostRequestValue {
-                value_kind: celox_design::ValueKind::Bits,
+                value_kind: query_kind,
                 float_precision: None,
                 id: query_id,
                 width,

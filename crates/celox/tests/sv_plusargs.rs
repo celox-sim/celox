@@ -5,6 +5,7 @@ module Top(output logic ok);
   logic [127:0] query, text;
   logic [7:0] value, missing, bad;
   int found;
+  string prefix, format;
   initial begin
     query = "number=%d";
     value = 0; missing = 91; bad = 0;
@@ -14,6 +15,14 @@ module Top(output logic ok);
     ok &= !$value$plusargs("absent=%d", missing) && missing == 91;
     ok &= $value$plusargs("text=%s", text) && text == "hello";
     ok &= $value$plusargs("bad=%d", bad) && $isunknown(bad);
+    prefix = "HELLO";
+    ok &= $test$plusargs(prefix.substr(0, 2));
+    prefix = "number";
+    format = {prefix, "=%d"};
+    ok &= $value$plusargs(format, value) && value == 244;
+    format = "text=%s";
+    ok &= $value$plusargs(format, format) && format == "hello";
+    ok &= !$test$plusargs(format) && !$value$plusargs({format, "=%d"}, missing) && missing == 91;
   end
 endmodule
 "#;

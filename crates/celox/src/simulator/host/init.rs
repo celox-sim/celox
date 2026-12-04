@@ -172,7 +172,15 @@ impl<B: SimBackend> Simulator<B> {
                 },
             ));
         }
-        let query = query_value.to_bytes_be();
+        let packed;
+        let query = if site.args[0].value_kind == celox_design::ValueKind::StrRef {
+            let handle = query_value.to_u32_digits().first().copied().unwrap_or(0);
+            self.backend.heap().string(handle)
+        } else {
+            packed = query_value.to_bytes_be();
+            &packed
+        };
+        // A query variable ignores leading nulls (IEEE 1800-2023 21.6).
         let query = query
             .iter()
             .position(|byte| *byte != 0)
