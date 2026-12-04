@@ -183,6 +183,28 @@
     },
     {
       "category": "Types",
+      "detail": "string::string_inside_ranges at 622:27: assert_eq result: expected 0x1ff, got 0x142",
+      "expectation": "Simulation",
+      "name": "string::string_inside_ranges",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::string_inside_ranges_combinational at 636:27: assert_eq matched: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::string_inside_ranges_combinational",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "string::string_parameters_keep_their_text",

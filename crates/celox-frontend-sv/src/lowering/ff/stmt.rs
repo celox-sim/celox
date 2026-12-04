@@ -551,8 +551,26 @@ impl Ff<'_, '_> {
         items: &[sv::ir::CaseItem],
         default: Option<&[sv::ir::Stmt]>,
     ) -> Result<bool, sv::AnalyzerError> {
-        // Evaluate the selector once.
-        let selector = if self.m.calls(selector) {
+        // A label can call a function that assigns to the selector. Keep
+        // the original string handle for every comparison in this case.
+        let capture_string = kind == sv::ir::CaseKind::Inside
+            && self.m.expr_is_string(selector)
+            && items
+                .iter()
+                .flat_map(|item| &item.labels)
+                .any(|label| match label {
+                    sv::ir::CaseLabel::Value(value) => self.m.calls(value),
+                    sv::ir::CaseLabel::Range { low, high } => {
+                        self.m.calls(low) || self.m.calls(high)
+                    }
+                });
+        let selector = if capture_string {
+            self.heap_operand(
+                selector,
+                Some((32, false)),
+                Some(celox_design::ValueKind::StrRef),
+            )?
+        } else if self.m.calls(selector) {
             self.hoist(selector)?
         } else {
             selector.clone()

@@ -652,3 +652,53 @@ endmodule
   (assert_eq empty_bits 0) (assert_eq live_bits 24) (assert_eq char_bits 8)
   (assert_eq queue_bits 40) (assert_eq fixed_bits 48) (assert_eq joined_bits 24)
   (assert_eq selected_bits 48) (assert_eq literal_bits 24))
+(case string_inside_ranges
+  (source "ranges.sv" #"module Top(output bit [8:0] result, output int calls);
+    string upper = "beta", middle = "alphabet", lower = "alpha";
+    function automatic string key();
+      calls++;
+      return middle;
+    endfunction
+    initial begin
+      result[0] = key() inside {"else", [lower:upper], ["q":"zz"]};
+      result[1] = !(middle inside {[upper:lower]});
+      result[2] = lower inside {[lower:upper]};
+      result[3] = upper inside {[lower:upper]};
+      result[4] = 8'h62 inside {[lower:upper]};
+      case (key()) inside
+        [upper:lower]: ;
+        [lower:upper]: result[5] = 1;
+        default: ;
+      endcase
+      result[7] = middle inside {[$:upper]};
+      result[8] = middle inside {[lower:$]};
+      middle = "beyond";
+      result[6] = !(middle inside {[lower:upper]});
+      middle = "m";
+      case (middle) inside
+        [change_middle():"o"]: result[6] = 0;
+        ["a":"p"]: result[6] &= middle == "z";
+        default: result[6] = 0;
+      endcase
+    end
+    function automatic string change_middle();
+      middle = "z";
+      return "n";
+    endfunction
+endmodule"#)
+  (top Top) (run_until 0) (assert_eq result 511) (assert_eq calls 2))
+
+(case string_inside_ranges_combinational
+  (source "comb_ranges.sv" #"module Top(output bit matched, selected);
+    string word = "azure", lower = "amber", upper = "blue";
+    always_comb begin
+      matched = word inside {[lower:upper]};
+      case (word) inside
+        [lower:upper]: selected = 1;
+        default: selected = 0;
+      endcase
+    end
+    initial #1 upper = "axe";
+  endmodule"#)
+  (top Top) (run_until 0) (assert_eq matched 1) (assert_eq selected 1)
+  (run_until 2) (assert_eq matched 0) (assert_eq selected 0))
