@@ -382,6 +382,14 @@ pub(in crate::ast) fn query_value(
             });
         }
     }
+    // A constant parameter can be bound before module variable types are
+    // available. Check the container again in the operand's resolved scope.
+    if function != SystemFunction::Bits
+        && session.constant_query == Some(root)
+        && let Some(value) = containers::query(root, native, tree, session, &context)?
+    {
+        return Ok(Some(value));
+    }
     if function == SystemFunction::Size
         && let Some(value) = interface_array_size(
             root,

@@ -3131,3 +3131,46 @@ endmodule
   (assert_eq nested_rank 3) (assert_eq nested_unpacked 2)
   (assert_eq row_rank 3) (assert_eq row_unpacked 2)
   (assert_eq class_rank 1) (assert_eq packed_rank 3) (assert_eq calls 0))
+
+(case runtime_container_dimension
+  (source "runtime_dimension.sv" #"
+    module Top(output bit outer_ok, inner_ok, growing_ok, map_ok,
+               output int selectors, snapshots);
+      typedef logic [7:4] word_t;
+      typedef word_t words_t[$];
+      words_t q;
+      int m[byte], n; string first_dim = "d";
+      function automatic words_t snapshot(); snapshots++; return q; endfunction
+      function automatic int select_dim(); selectors++; return n; endfunction
+      initial begin
+        q.push_back(4'hc); q.push_back(4'h0); n = 1;
+        outer_ok = $size(snapshot(), select_dim()) == 2;
+        n = 2;
+        inner_ok = $left(snapshot(), select_dim()) == 7
+                && $right(q, select_dim()) == 4 && $size(q, n) == 4;
+        n = 1; q.push_back(4'h0);
+        growing_ok = $high(q, n) == 2 && $increment(q, n) == -1 && $size(q, $size(first_dim)) == 3;
+        m[-8] = 0; m[13] = 0;
+        map_ok = $low(m, n) == -8 && $high(m, n) == 13;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 1)
+  (assert_eq outer_ok 1) (assert_eq inner_ok 1) (assert_eq growing_ok 1)
+  (assert_eq map_ok 1) (assert_eq selectors 3) (assert_eq snapshots 1))
+
+(case runtime_container_dimension_out_of_range
+  (source "invalid_dimension.sv" #"
+    module Top(output bit huge, zero_dim, ambiguous, inner_ok);
+      bit [6:3] a[][2];
+      logic [71:0] n;
+      initial begin
+        n = (72'd1 << 64) + 1; huge = $size(a, n) === 32'bx;
+        n = 0; zero_dim = $high(a, n) === 32'bx;
+        n = 'x; ambiguous = $left(a, n) === 32'bx;
+        n = 3; inner_ok = $right(a, n) == 3;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 1)
+  (assert_eq huge 1) (assert_eq zero_dim 1) (assert_eq ambiguous 1) (assert_eq inner_ok 1))

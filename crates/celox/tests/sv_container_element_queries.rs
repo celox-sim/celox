@@ -186,3 +186,86 @@ fn bits_rejects_string_types_and_dynamic_function_results() {
         .build()
         .expect_err("a dynamic string has no constant width");
 }
+
+#[test]
+fn runtime_selector_reports_only_the_selected_illegal_dimension() {
+    for (decl, legal, illegal, message) in [
+        ("int rows[$][$];", 3, 2, "an inner variable-sized dimension"),
+        (
+            "int rows[string];",
+            2,
+            1,
+            "an associative dimension requires an integral index",
+        ),
+    ] {
+        let source = format!(
+            r#"
+            module Top; {decl} int n;
+              initial begin
+                n = {legal}; $display("%0d", $size(rows, n));
+                #1; n = {illegal}; $display("%0d", $size(rows, n));
+              end
+            endmodule"#
+        );
+        let mut sim =
+            Simulation::from_sv_sources(vec![(source.as_str(), Path::new("dimension.sv"))], "Top")
+                .build()
+                .unwrap();
+        sim.run_until(0).unwrap();
+        assert!(sim.drain_runtime_events().into_iter().any(
+            |event| matches!(event, celox::RuntimeEvent::Display { message } if message == b"32")
+        ));
+        let error = sim.run_until(u64::MAX).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
+}
+
+#[test]
+fn constant_dimension_casts_are_checked_before_simulation() {
+    let source = r#"
+        module Top;
+          bit [7:0] queue[$];
+          localparam int W = $size(queue[0], int'(1));
+          initial $display("%0d %0d", W, $left(queue, 3'(10)));
+        endmodule
+    "#;
+    assert_eq!(display(source, true), ["8 7"]);
+
+    for (declaration, query, diagnostic) in [
+        (
+            "bit [7:0] queue[$];",
+            "localparam int W = $size(queue, int'(2));",
+            "fixed-size operand type",
+        ),
+        (
+            "int queue[$][$];",
+            "initial $display(\"%0d\", $size(queue, int'(2)));",
+            "inner variable-sized dimension",
+        ),
+    ] {
+        let source = format!("module Top; {declaration} {query} endmodule");
+        let error =
+            Simulation::from_sv_sources(vec![(source.as_str(), Path::new("bounds.sv"))], "Top")
+                .build()
+                .expect_err("illegal array query must fail at elaboration")
+                .to_string();
+        assert!(error.contains(diagnostic), "{error}");
+    }
+}
+
+#[test]
+fn simplifying_a_condition_preserves_unknown_dimension_results() {
+    let source = r#"
+        module Top;
+          bit [7:0] queue[$];
+          int n;
+          initial begin
+            for (n = 0; n < 2; n++) begin
+              if (($size(queue, n) == 0) || ($size(queue, n) != 0)) $display("true");
+              else $display("false");
+            end
+          end
+        endmodule
+    "#;
+    assert_eq!(display(source, true), ["false", "true"]);
+}
