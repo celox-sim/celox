@@ -365,8 +365,11 @@ fn try_run(
     let module = WasmtimeModule::new(&engine, &wasm.bytes).expect("compile Wasm module");
     let mut store = Store::new(&engine, ());
     let pages = layout.merged_total_size.div_ceil(65536) as u32;
-    let memory = Memory::new(&mut store, wasmtime::MemoryType::new(pages, None))
-        .expect("create Wasm memory");
+    let memory = Memory::new(
+        &mut store,
+        wasmtime::MemoryType::new(pages, None).expect("create Wasm memory type"),
+    )
+    .expect("create Wasm memory");
     let mut linker = Linker::new(&engine);
     linker
         .define(&mut store, "env", "memory", memory)
