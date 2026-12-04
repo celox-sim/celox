@@ -1366,6 +1366,10 @@
     "sv_scan_hierarchical_path": {
       "title": "Scanning %m fails to assign the current hierarchical path",
       "standard": "IEEE 1800-2023 21.3.4.3 Table 21-7"
+    },
+    "sv_string_container_dimension_counts": {
+      "title": "The dimension count of a container omits its terminal string type",
+      "standard": "IEEE 1800-2023 20.7"
     }
   },
   "cases": [
@@ -6875,6 +6879,14 @@
       "classification": "xezim_bug",
       "bug": "sv_scan_hierarchical_path",
       "note": "A %m directive needs no input and should assign the declaration scope of each function. A standalone empty-input scan also returns zero and leaves the previous string intact."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::string_container_dimension_counts",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_string_container_dimension_counts",
+      "note": "For string names[int], $dimensions is 2 and $unpacked_dimensions is 1. xezim reports 1 and 0. For two nested queue dimensions it reports 2 and 1 instead of 3 and 2. Verilator passes both pairs."
     }
   ]
 }

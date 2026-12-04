@@ -394,6 +394,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "containers::ordering_wide_four_state",
                 "containers::package_scoped_container_methods",
                 "containers::returned_patterns_take_the_result_type",
+                "containers::string_container_dimension_counts",
                 "containers::string_indices_from_calls",
                 "containers::untargeted_and_nested_container_merges",
                 "containers::wide_associative_keys",
