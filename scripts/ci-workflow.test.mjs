@@ -550,7 +550,7 @@ test("CI reports each Rust run to Mergify without weakening test failures", () =
   assert.doesNotMatch(retry, /continue-on-error/);
   assert.equal(retry.split("uses:")[1], upload.split("uses:")[1]);
   assert.match(upload, /if: \(success\(\) \|\| failure\(\)\) && env.HAS_MERGIFY_TOKEN == 'true' && hashFiles\('work\/ci-reports\/rust\/\*.xml'\) != ''/);
-  assert.match(upload, /uses: mergifyio\/gha-mergify-ci@[0-9a-f]{40} # v27/);
+  assert.match(upload, /uses: mergifyio\/gha-mergify-ci@[0-9a-f]{40} # v31/);
   assert.match(upload, /report_path: work\/ci-reports\/rust\/\*.xml/);
   assert.match(upload, /job_name: rust-tests/);
   assert.match(upload, /test_step_outcome: .*steps.workspace-tests.outcome.*steps.scoped-tests.outcome/);
