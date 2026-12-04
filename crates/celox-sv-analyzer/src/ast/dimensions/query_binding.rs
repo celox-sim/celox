@@ -478,63 +478,45 @@ pub(in crate::ast) fn query_value(
             count.map(|count| integer(count as i128))
         }
         SystemFunction::Size => {
-            let dimension = dimension
-                .map(|value| expr_to_const(session, value))
-                .unwrap_or_else(|| Some(ConstExpr::Literal("1".into())));
-            // A dimension or a width that calls a function the scan of the
-            // constant calls missed has no value here, and fails the
-            // analysis rather than giving the unknown size of a dimension
-            // out of range (see `ConstantFunctions::reject_missed`).
-            if let Some(dimension) = &dimension {
-                tree.functions.reject_missed(dimension)?;
+            // A constant call missed by the dependency scan must still be
+            // diagnosed, even when it is in an unselected dimension.
+            if let Some(expr) = dimension
+                .clone()
+                .and_then(|expr| expr_to_const(session, expr))
+            {
+                tree.functions.reject_missed(&expr)?;
             }
-            for width in shape.iter().flat_map(|shape| {
-                shape
+            if let Some(shape) = &shape {
+                let mut sizes = Vec::new();
+                for width in shape
                     .unpacked
                     .iter()
                     .map(|d| &d.width)
                     .chain(shape.packed.iter().map(|d| &d.width))
-            }) {
-                tree.functions.reject_missed(width)?;
-            }
-            let index = dimension
-                .and_then(|value| eval_ast_const_expr(&tree.functions, &value, &context.const_env));
-            let width = if let (Some(shape), Some(index)) = (&shape, index) {
-                let index = usize::try_from(index).ok().and_then(|i| i.checked_sub(1));
-                if index == Some(0)
-                    && structure_dims.is_none()
-                    && let Some(width) = function_first_width(argument, tree, &context)
                 {
-                    Some(width as i128)
-                } else {
-                    index
-                        .and_then(|index| {
-                            shape
-                                .unpacked
-                                .iter()
-                                .map(|d| &d.width)
-                                .chain(shape.packed.iter().map(|d| &d.width))
-                                .nth(index)
-                        })
-                        .and_then(|width| {
-                            eval_ast_const_expr(&tree.functions, width, &context.const_env)
-                        })
+                    tree.functions.reject_missed(width)?;
+                    sizes.push(eval_ast_const_expr(
+                        &tree.functions,
+                        width,
+                        &context.const_env,
+                    ));
                 }
-                .or_else(|| {
-                    // A scalar integral has one element.
-                    (shape.unpacked.is_empty()
-                        && shape.packed.is_empty()
-                        && !shape.chandle
-                        && structure_dims.is_none()
-                        && index == Some(0))
-                    .then_some(1)
-                })
+                if structure_dims.is_none() {
+                    if let Some(width) = function_first_width(argument, tree, &context) {
+                        let first = Some(width as i128);
+                        if let Some(slot) = sizes.first_mut() {
+                            *slot = first;
+                        } else {
+                            sizes.push(first);
+                        }
+                    } else if sizes.is_empty() && !shape.chandle {
+                        sizes.push(Some(1));
+                    }
+                }
+                super::queries::dimension_query(tree, session, &sizes, dimension, &context)
             } else {
                 None
-            };
-            width
-                .map(integer)
-                .or_else(|| shape.as_ref().map(|_| Expr::Literal("32'bx".into())))
+            }
         }
         SystemFunction::ArrayQuery(query) => {
             let bounds = shape.as_ref().and_then(|shape| {
@@ -548,23 +530,23 @@ pub(in crate::ast) fn query_value(
                         .and_then(|width| {
                             eval_ast_const_expr(&tree.functions, width, &context.const_env)
                         })?;
-                    return Some(vec![(width - 1, 0)]);
+                    return Some(vec![Some(query.at_bounds(width - 1, 0))]);
                 }
-                shape
+                let mut values = Vec::new();
+                for (left, right) in shape
                     .unpacked
                     .iter()
                     .map(|d| (&d.left, &d.right))
                     .chain(shape.packed.iter().map(|d| (&d.left, &d.right)))
-                    .map(|(l, r)| {
-                        Some((
-                            eval_ast_const_expr(&tree.functions, l, &context.const_env)?,
-                            eval_ast_const_expr(&tree.functions, r, &context.const_env)?,
-                        ))
-                    })
-                    .collect::<Option<Vec<_>>>()
+                {
+                    let left = eval_ast_const_expr(&tree.functions, left, &context.const_env)?;
+                    let right = eval_ast_const_expr(&tree.functions, right, &context.const_env)?;
+                    values.push(Some(query.at_bounds(left, right)));
+                }
+                Some(values)
             });
             bounds.and_then(|bounds| {
-                super::queries::bound_query(tree, session, query, &bounds, dimension, &context)
+                super::queries::dimension_query(tree, session, &bounds, dimension, &context)
             })
         }
         _ => unreachable!(),

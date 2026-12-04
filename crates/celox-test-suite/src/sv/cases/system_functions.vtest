@@ -3941,3 +3941,48 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1))
+
+(case size_selects_runtime_dimension
+  (source "size_dimension.sv" #"
+    module Top(output int row_size, column_size, packed_size, calls, operand_calls);
+      typedef bit [7:0] matrix_t[3:2][1:4];
+      matrix_t matrix;
+      int n;
+      function automatic int dimension();
+        calls++;
+        return n;
+      endfunction
+      function automatic bit [15:0] word_value();
+        operand_calls++;
+        return 0;
+      endfunction
+      initial begin
+        n = 1; row_size = $size(matrix, dimension());
+        n = 2; column_size = $size(matrix, dimension());
+        n = 3; packed_size = $size(matrix_t, dimension());
+        n = 1; packed_size += $size(word_value(), dimension());
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 1)
+  (assert_eq row_size 2) (assert_eq column_size 4) (assert_eq packed_size 24)
+  (assert_eq calls 4) (assert_eq operand_calls 0))
+
+(case size_returns_unknown_for_runtime_dimension_outside_range
+  (source "missing_dimension.sv" #"
+    module Top(output bit ok);
+      logic [7:0] values[2];
+      logic signed [71:0] n;
+      int calls;
+      function automatic logic signed [71:0] dimension(); calls++; return n; endfunction
+      initial begin
+        n = 0; ok = $size(values, dimension()) === 32'bx;
+        n = -1; ok &= $size(values, dimension()) === 32'bx;
+        n = 72'h100000000000000001; ok &= $size(values, dimension()) === 32'bx;
+        n = 'x; ok &= $size(values, dimension()) === 32'bx;
+        n = 2; ok &= $size(values, dimension()) == 8;
+        ok &= calls == 5;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 1) (assert_eq ok 1))

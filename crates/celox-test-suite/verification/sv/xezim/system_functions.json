@@ -1297,6 +1297,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "system_functions::size_returns_unknown_for_runtime_dimension_outside_range at 3988:40: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "system_functions::size_returns_unknown_for_runtime_dimension_outside_range",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "system_functions::size_selects_runtime_dimension at 3968:3: assert_eq row_size: expected 0x2, got 0x8",
+      "expectation": "Simulation",
+      "name": "system_functions::size_selects_runtime_dimension",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

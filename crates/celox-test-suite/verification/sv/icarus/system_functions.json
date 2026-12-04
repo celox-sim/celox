@@ -1965,6 +1965,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
+      "expectation": "Simulation",
+      "name": "system_functions::size_returns_unknown_for_runtime_dimension_outside_range",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:17: error: Type names are not valid expressions here.\n<case>/source_0.sv:17: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:17:               : Expression is: <type>\n<case>/source_0.sv:17:               : Expression type: 10PETypename\n2 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "system_functions::size_selects_runtime_dimension",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
