@@ -1177,6 +1177,7 @@ which designs need the timed `Simulation` API and what the host can observe.
   or container layouts must be regenerated.
 - **Loop progress.** A run-time loop in `always_ff` that stops making
   progress reports a runtime error naming its loop variable.
+- **Memory data in string literals (D.14).** `$sreadmemh(mem, start, finish, ...)` and `$sreadmemb` read hexadecimal or binary words from one or more string literals. They accept the same address directives, comments and four-state digits as memory files.
 - **Memory files.** <a id="memory-files"></a> `$readmemh` and `$readmemb`
   read their file when they execute (21.4), never when the design is
   compiled, so compiled code, a JIT cache, and native images see the file

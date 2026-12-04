@@ -6776,6 +6776,13 @@
       "classification": "xezim_bug",
       "bug": "sv_size_runtime_dimension",
       "note": "With selector 1 the size of the unpacked range [3:2] is 2. xezim returns 8, the width of the packed element."
+    },
+    {
+      "suite": "sv",
+      "name": "file_core::string_memory_loads_follow_address_order",
+      "status": "mismatch",
+      "classification": "optional_annex_d_task",
+      "note": "xezim 0.11.3 reports that it ignores both $sreadmemh and $sreadmemb. The five prefilled hexadecimal words remain ee and the three binary words remain unknown. Annex D.1 makes availability of these tasks optional."
     }
   ]
 }

@@ -171,6 +171,7 @@ case still runs its original assertions by default.
 
 | Tag | Additional expectation |
 | --- | --- |
+| `optional_annex_d_task` | Requires a system task described in informative Annex D of IEEE 1800-2023 |
 | `evaluation_order` | A specific order for effectful input arguments or expression operands (13.5, 11.4.2) |
 | `assignment_pattern_evaluation` | Source order or evaluation count for effectful array-pattern items (10.9.1, 11.4.2) |
 | `deferred_function_effects` | Celox FF function effects are deferred so later statements read old state, whereas SV copy-out is blocking (4.9.7) |

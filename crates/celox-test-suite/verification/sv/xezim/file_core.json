@@ -10,6 +10,21 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "file_core::string_memory_loads_follow_address_order at 43:27: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "file_core::string_memory_loads_follow_address_order",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": true,
+      "tag_reasons": {
+        "optional_annex_d_task": "Requires an optional system task described in informative Annex D of IEEE 1800-2023."
+      },
+      "tags": [
+        "optional_annex_d_task"
+      ]
     }
   ]
 }

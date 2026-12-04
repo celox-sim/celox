@@ -308,12 +308,23 @@ impl Comb<'_, '_> {
                 Ok(store)
             }
             sv::ir::Stmt::SystemTask {
-                task: sv::ir::SystemTask::Readmem(format),
+                task:
+                    task @ (sv::ir::SystemTask::Readmem(format) | sv::ir::SystemTask::Sreadmem(format)),
                 args,
                 site,
                 ..
             } => {
-                self.readmem(&mut store, frames, *format, args, site.as_ref())?;
+                let inline = matches!(task, sv::ir::SystemTask::Sreadmem(_))
+                    .then(|| StringMemoryLoad::from_args(*task, args))
+                    .transpose()?;
+                self.readmem(
+                    &mut store,
+                    frames,
+                    *format,
+                    args,
+                    inline.as_ref(),
+                    site.as_ref(),
+                )?;
                 Ok(store)
             }
             // IEEE 1800-2023 24.7: `$exit` outside a program block is

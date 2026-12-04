@@ -83,6 +83,7 @@ pub enum Expectation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TestTag {
+    OptionalAnnexDTask,
     EvaluationOrder,
     AssignmentPatternEvaluation,
     DeferredFunctionEffects,
@@ -96,6 +97,7 @@ impl TestTag {
     /// Stable machine-readable identifier, independent of Rust variant names.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::OptionalAnnexDTask => "optional_annex_d_task",
             Self::EvaluationOrder => "evaluation_order",
             Self::AssignmentPatternEvaluation => "assignment_pattern_evaluation",
             Self::DeferredFunctionEffects => "deferred_function_effects",
@@ -109,6 +111,9 @@ impl TestTag {
     /// Why the tagged oracle needs more than the SV requirements.
     pub const fn reason(self) -> &'static str {
         match self {
+            Self::OptionalAnnexDTask => {
+                "Requires an optional system task described in informative Annex D of IEEE 1800-2023."
+            }
             Self::EvaluationOrder => {
                 "Requires a particular evaluation order for effectful arguments or expression operands; SV does not guarantee that order (IEEE 1800-2023 13.5, 11.4.2)."
             }
