@@ -1220,6 +1220,8 @@ pub(super) fn array_variable_name(id: ExprId, tree: &AnalysisContext<'_>) -> Opt
     }
 }
 
+/// Materialize the sequence of a one-dimensional fixed-size variable
+/// from its left bound to its right bound (7.6).
 pub(super) fn fixed_array_literal(
     id: ExprId,
     tree: &AnalysisContext<'_>,
@@ -1227,41 +1229,63 @@ pub(super) fn fixed_array_literal(
     dims: &PackedDimensions,
     target: &ContainerType,
 ) -> Converted<Expr> {
+    if target.element_is_unpacked_struct(table) || target.element.container().is_some() {
+        return Err(unsupported(
+            "fixed-size array class property of unpacked structures or containers with an array",
+        ));
+    }
+    let mut values = fixed_array_elements(id, tree, table, dims)?;
+    if let Some(record) = &target.record {
+        values = values
+            .into_iter()
+            .map(|value| classes::object_call(ObjectOp::Box(record.clone()), vec![value]))
+            .collect();
+    }
+    Ok(call(ContainerOp::Literal, target.layout.clone(), values))
+}
+
+pub(super) fn fixed_array_elements(
+    id: ExprId,
+    tree: &AnalysisContext<'_>,
+    table: &semantic_types::TyTable,
+    dims: &PackedDimensions,
+) -> Converted<Vec<Expr>> {
     let other =
-        || unsupported("fixed-size array class property with an array other than a variable");
+        || unsupported("expected a directly named one-dimensional fixed-size array variable");
     let name = array_variable_name(id, tree).ok_or_else(other)?;
     let shape = dims.get(&name).ok_or_else(other)?;
     let [range] = shape.unpacked.as_slice() else {
         return Err(other());
     };
-    if shape.container().is_some()
-        || target.record.is_some()
-        || target.element.container().is_some()
-    {
-        return Err(unsupported(
-            "fixed-size array class property of unpacked structures or containers with an array",
-        ));
+    if shape.container().is_some() {
+        return Err(other());
     }
     let bound = |expr: &ConstExpr| {
         eval_ast_const_expr(&tree.functions, expr, &dims.const_env).ok_or_else(other)
     };
     let (left, right) = (bound(&range.left)?, bound(&range.right)?);
-    let indices: Vec<i128> = if left <= right {
-        (left..=right).collect()
-    } else {
-        (right..=left).rev().collect()
-    };
-    let mut values = Vec::with_capacity(indices.len());
-    for index in indices {
-        let lvalue = selects::lvalue_from_indices(
-            tree,
-            name.clone(),
-            vec![ConstExpr::Literal(index.to_string())],
-            dims,
-        )?;
-        values.push(statements::expr_from_lvalue(tree, table, &lvalue, dims));
+    if left.abs_diff(right) >= MAX_FIXED_PROPERTY_ELEMENTS {
+        return Err(unsupported(
+            "fixed-size array exceeds the container element limit",
+        ));
     }
-    Ok(call(ContainerOp::Literal, target.layout.clone(), values))
+    (0..=left.abs_diff(right))
+        .map(|offset| {
+            let offset = offset as i128;
+            let index = if left <= right {
+                left + offset
+            } else {
+                left - offset
+            };
+            let lvalue = selects::lvalue_from_indices(
+                tree,
+                name.clone(),
+                vec![ConstExpr::Literal(index.to_string())],
+                dims,
+            )?;
+            Ok(statements::expr_from_lvalue(tree, table, &lvalue, dims))
+        })
+        .collect()
 }
 
 /// The container of `target`'s elements that a new object holds for a
@@ -2854,10 +2878,6 @@ mod tests {
     fn unsupported_container_forms_fail_before_lowering() {
         for (source, expected) in [
             (
-                "module Top; bit[127:0] q[$]; initial q.sort(); endmodule",
-                "sorting elements wider than 64 bits",
-            ),
-            (
                 "module Top; int a[int], n; function int k(); n++; return n; endfunction initial a[k()] += 1; endmodule",
                 "compound assignment to a dynamic element selected with a side effect",
             ),
@@ -2966,12 +2986,10 @@ mod method_call_tests {
 
     #[test]
     fn ordering_with_clauses_are_not_silently_ignored() {
-        // `reverse` and `shuffle` take no with clause (IEEE 1800-2023 7.12.2), and the
-        // ordering methods of a fixed array take none yet.
+        // Only sort and rsort accept with, and neither applies to associative arrays (7.12.2).
         for call in [
             "a.reverse with (item)",
             "a.shuffle with (item)",
-            "f.sort with (-item)",
             "m.sort with (item)",
         ] {
             let source = format!("module Top; int a[], f[4], m[int]; initial {call}; endmodule");
@@ -2984,12 +3002,10 @@ mod method_call_tests {
 
     #[test]
     fn ordering_with_receivers_are_read_once() {
-        // The sort reads and updates its array many times.
         let source = "module Top; class H; int q[$]; endclass H h;
              function H get(); return h; endfunction
              initial get().q.sort with (item); endmodule";
-        let error = crate::analyze_source(source, Path::new("ordering-receiver.sv")).unwrap_err();
-        assert!(error.to_string().contains("side effect"), "{error}");
+        crate::analyze_source(source, Path::new("ordering-receiver.sv")).unwrap();
     }
 
     #[test]
@@ -3151,6 +3167,17 @@ pub(super) fn element_member(
         }
         names.push(instances::normalize_identifier(&name.spelling));
         current = expression_binding::ungroup(*expression, native);
+        if let Some((storage, handle)) = locators::record_iterator(current, native, dims)
+            && !storage.element.members.is_empty()
+            && !storage.element_is_unpacked_struct(&session.types)
+        {
+            names.reverse();
+            if !storage.element.members.iter().any(|m| m.name() == names[0]) {
+                return Ok(None);
+            }
+            let value = element_read(&storage, &session.types, handle);
+            return packed_member_path(storage.element.clone(), value, names, tree, dims);
+        }
         if native_struct_element(current, native, tree, session, dims)?.is_some() {
             break current;
         }
@@ -3222,8 +3249,16 @@ pub(super) fn element_member(
     } else {
         parts.into_iter().next().expect("one leaf")
     };
-    let mut member_type = member_type;
-    let mut value = value;
+    packed_member_path(member_type, value, packed, tree, dims)
+}
+
+fn packed_member_path(
+    mut member_type: Type,
+    mut value: Expr,
+    packed: Vec<String>,
+    tree: &AnalysisContext<'_>,
+    dims: &PackedDimensions,
+) -> Converted<Option<(Type, Expr)>> {
     for name in packed {
         let Some(member) = member_type
             .members

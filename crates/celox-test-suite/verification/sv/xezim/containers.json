@@ -135,6 +135,61 @@
     },
     {
       "category": "Types",
+      "detail": "containers::ordering_default_iterator_named_index at 2827:27: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::ordering_default_iterator_named_index",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::ordering_selected_receiver_once at 2814:27: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::ordering_selected_receiver_once",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::ordering_updates_in_nested_selectors at 2846:27: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::ordering_updates_in_nested_selectors",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::ordering_wide_and_fixed_keys at 2739:27: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::ordering_wide_and_fixed_keys",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::ordering_wide_four_state at 2763:27: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::ordering_wide_four_state",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Xezim 0.11.4 misclassifies rows[next_row()].shuffle() on a queue-valued associative array element as a class method and aborts at time 0 with a null class handle diagnostic. IEEE 1800-2023 7.12.2 permits shuffle on this selected queue. The standalone probe reproduces the diagnostic; Verilator 5.052 and all Celox backends pass the shared case.",
       "expectation": "Simulation",
       "name": "containers::shuffle_nested_receivers",
