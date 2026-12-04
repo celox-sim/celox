@@ -44,7 +44,7 @@
       "standard": "IEEE 1800-2023 29.8"
     },
     "sv_udp_instance_arrays": {
-      "title": "UDP instance arrays do not preserve each lane’s port and state semantics",
+      "title": "UDP instance arrays do not preserve each lane\u2019s port and state semantics",
       "standard": "IEEE 1800-2023 28.3.5, 29.8"
     },
     "sv_pull_supply_drivers": {
@@ -1310,6 +1310,14 @@
     "sv_scan_fixed_byte_array_output": {
       "title": "A %s scan into a fixed byte array counts an assignment but leaves the array empty",
       "standard": "IEEE 1800-2023 21.3.4.3, 5.9"
+    },
+    "sv_wildcard_associative_key_width": {
+      "title": "Wildcard associative indices with the same numerical value at different widths create distinct entries",
+      "standard": "IEEE 1800-2023 7.8.1"
+    },
+    "sv_wildcard_associative_unknown_key": {
+      "title": "High X or Z bits in wildcard associative indices do not invalidate the index",
+      "standard": "IEEE 1800-2023 7.8.1, 7.8.6"
     }
   },
   "cases": [
@@ -1500,7 +1508,7 @@
       "name": "comb_observer::test_comb_function_direct_array_argument_converts_each_element",
       "status": "compile_error",
       "classification": "suite_issue",
-      "note": "The emitted SV passes `narrow` (logic signed [3:0] narrow[2]) to formal `logic signed [7:0] x[2]` of `pick`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"16:26: cannot assign logic signed [3:0] $[2] to argument 'x' of 'pick' of type logic signed [7:0] $[2]: element types logic signed [7:0] and logic signed [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
+      "note": "The emitted SV passes `narrow` (logic signed [3:0] narrow[2]) to formal `logic signed [7:0] x[2]` of `pick`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"16:26: cannot assign logic signed [3:0] $[2] to argument 'x' of 'pick' of type logic signed [7:0] $[2]: element types logic signed [7:0] and logic signed [3:0] are not equivalent (IEEE 1800-2017 \u00a76.22.2, \u00a77.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
     },
     {
       "suite": "veryl",
@@ -1538,7 +1546,7 @@
       "name": "comb_observer::test_comb_statement_function_direct_array_argument_converts_each_element",
       "status": "compile_error",
       "classification": "suite_issue",
-      "note": "The emitted SV passes `narrow` (logic signed [3:0] narrow[2]) to formal `logic signed [7:0] x[2]` of task-like function `capture`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"15:17: cannot assign logic signed [3:0] $[2] to argument 'x' of 'capture' of type logic signed [7:0] $[2]: element types logic signed [7:0] and logic signed [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
+      "note": "The emitted SV passes `narrow` (logic signed [3:0] narrow[2]) to formal `logic signed [7:0] x[2]` of task-like function `capture`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"15:17: cannot assign logic signed [3:0] $[2] to argument 'x' of 'capture' of type logic signed [7:0] $[2]: element types logic signed [7:0] and logic signed [3:0] are not equivalent (IEEE 1800-2017 \u00a76.22.2, \u00a77.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
     },
     {
       "suite": "veryl",
@@ -1561,7 +1569,7 @@
       "name": "enum_type::test_enum_assign_and_compare",
       "status": "compile_error",
       "classification": "suite_issue",
-      "note": "The emitted SV `always_comb c = i;` assigns a `logic [1:0]` input directly to a variable of enum type `Color`. Enumerated types are strongly typed and such an assignment requires an explicit cast (6.19.3, example `c = 1; // Invalid assignment`), so xezim correctly rejects it: \"cannot assign logic [1:0] to 'c' of type enum Color: an enum takes only its own members, values of its own type, or an explicit cast (IEEE 1800-2017 §6.19.3)\". The Veryl emitter should emit `c = Color'(i);`."
+      "note": "The emitted SV `always_comb c = i;` assigns a `logic [1:0]` input directly to a variable of enum type `Color`. Enumerated types are strongly typed and such an assignment requires an explicit cast (6.19.3, example `c = 1; // Invalid assignment`), so xezim correctly rejects it: \"cannot assign logic [1:0] to 'c' of type enum Color: an enum takes only its own members, values of its own type, or an explicit cast (IEEE 1800-2017 \u00a76.19.3)\". The Veryl emitter should emit `c = Color'(i);`."
     },
     {
       "suite": "veryl",
@@ -1647,14 +1655,14 @@
       "name": "flip_flop::test_ff_function_call_converts_array_literal_view_for_wider_nested_formal",
       "status": "compile_error",
       "classification": "suite_issue",
-      "note": "The emitted SV passes `outer`'s formal `logic [3:0] x[2]` on to `inner(x, index)` whose formal is `logic [7:0] x[2]`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"16:22: cannot assign logic [3:0] $[2] to argument 'x' of 'inner' of type logic [7:0] $[2]: element types logic [7:0] and logic [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
+      "note": "The emitted SV passes `outer`'s formal `logic [3:0] x[2]` on to `inner(x, index)` whose formal is `logic [7:0] x[2]`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"16:22: cannot assign logic [3:0] $[2] to argument 'x' of 'inner' of type logic [7:0] $[2]: element types logic [7:0] and logic [3:0] are not equivalent (IEEE 1800-2017 \u00a76.22.2, \u00a77.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
     },
     {
       "suite": "veryl",
       "name": "flip_flop::test_ff_function_call_converts_forwarded_static_array_element",
       "status": "compile_error",
       "classification": "suite_issue",
-      "note": "The emitted SV passes `outer`'s formal `logic [3:0] x[2]` on to `inner(x)` whose formal is `logic [7:0] x[2]`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"13:22: cannot assign logic [3:0] $[2] to argument 'x' of 'inner' of type logic [7:0] $[2]: element types logic [7:0] and logic [3:0] are not equivalent (IEEE 1800-2017 §6.22.2, §7.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
+      "note": "The emitted SV passes `outer`'s formal `logic [3:0] x[2]` on to `inner(x)` whose formal is `logic [7:0] x[2]`. Input arguments are copied as by assignment (13.5.1), and unpacked arrays are assignment compatible only when element types are equivalent (7.6); logic [3:0] and logic [7:0] are not (6.22.2). xezim correctly rejects it: \"13:22: cannot assign logic [3:0] $[2] to argument 'x' of 'inner' of type logic [7:0] $[2]: element types logic [7:0] and logic [3:0] are not equivalent (IEEE 1800-2017 \u00a76.22.2, \u00a77.6)\". The Veryl emitter must emit an element-wise conversion (or the case must not expect an SV simulation)."
     },
     {
       "suite": "veryl",
@@ -3101,7 +3109,7 @@
       "status": "mismatch",
       "classification": "xezim_bug",
       "bug": "sv_hier-X20",
-      "note": "packed_down/packed_up/outer_down/outer_up/selected_bit are 0/1 instead of 0xb/0xb/0xa/0xa/1: selects of OFFSET [2:1][7:4] and UP [1:2][4:7] ignore the declared ranges (X20). invalid_is_x=0 and overhang_checks=0 are the out-of-range→x defect (X21). signed_value=1 / unsigned_part=0 (expected -1/15) come from SIGNED[0][0] of nibble_t [1:0][1:0] selecting one bit instead of a signed nibble element (X26, also wrong procedurally)."
+      "note": "packed_down/packed_up/outer_down/outer_up/selected_bit are 0/1 instead of 0xb/0xb/0xa/0xa/1: selects of OFFSET [2:1][7:4] and UP [1:2][4:7] ignore the declared ranges (X20). invalid_is_x=0 and overhang_checks=0 are the out-of-range\u2192x defect (X21). signed_value=1 / unsigned_part=0 (expected -1/15) come from SIGNED[0][0] of nibble_t [1:0][1:0] selecting one bit instead of a signed nibble element (X26, also wrong procedurally)."
     },
     {
       "suite": "sv",
@@ -4044,7 +4052,7 @@
       "status": "compile_error",
       "classification": "xezim_bug",
       "bug": "sysfn-X13",
-      "note": "xezim rejects the `resetall on line 13 with \"`resetall is illegal inside a design element (IEEE 1800-2017 §22.3)\", but that line follows endmodule and is outside every design element. The false detection comes from the earlier one-line modules (`module A(); timeunit 10ns; endmodule`). After splitting them onto two lines in a copy (cases/<name>/split.sv) the case compiles but still gets ok=0 from the argument and current-scope query bugs."
+      "note": "xezim rejects the `resetall on line 13 with \"`resetall is illegal inside a design element (IEEE 1800-2017 \u00a722.3)\", but that line follows endmodule and is outside every design element. The false detection comes from the earlier one-line modules (`module A(); timeunit 10ns; endmodule`). After splitting them onto two lines in a copy (cases/<name>/split.sv) the case compiles but still gets ok=0 from the argument and current-scope query bugs."
     },
     {
       "suite": "sv",
@@ -6652,6 +6660,22 @@
       "classification": "xezim_bug",
       "bug": "veryl-X19",
       "note": "The third input has bit 10 z and bit 0 clear, so flip returns its argument unchanged and q must keep the z (expected 0x3Z00 in that nibble). Called from always_ff, xezim returns the z bit as x (0x3X00): a function argument is passed by copying (13.5.1) and a z bit is a value (6.3.1), so the call must not change it."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::wildcard_wide_keys",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_wildcard_associative_key_width",
+      "note": "Writing 193-bit indices 0, 5, and 255 raises num() from 5 to 8. Reads with narrower indices still return the old values. IEEE 1800-2023 7.8.1 removes leading zeros."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::wildcard_wide_unknown_key",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_wildcard_associative_unknown_key",
+      "note": "exists() returns 1 with X in bit 136 of a wildcard key, and delete() with Z in that bit removes the entry with the same known low bits. An index containing any X or Z is invalid under IEEE 1800-2023 7.8.1 and 7.8.6."
     }
   ]
 }

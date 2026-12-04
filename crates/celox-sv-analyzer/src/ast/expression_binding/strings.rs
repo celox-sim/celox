@@ -133,6 +133,7 @@ pub(in crate::ast) fn operands(
     let strings = match op {
         // A format keeps its type: the frontend reads a literal one as text.
         StringOp::FromBits
+        | StringOp::WildcardKeyText
         | StringOp::FromHandle
         | StringOp::Itoa(_)
         | StringOp::Realtoa

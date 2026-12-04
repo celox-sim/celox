@@ -118,6 +118,7 @@ impl ProcModule<'_> {
         };
         // A word's position, which the reader gives in 64 bits, is the
         // index's bit pattern.
+        let key_width = key_width.unwrap_or(64);
         if key_width > 64 {
             return Err(unsupported(format!(
                 "`{name}` into an associative array whose index is wider than 64 bits"

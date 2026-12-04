@@ -210,7 +210,7 @@ pub(super) enum ArrayKind {
         bound: Option<u32>,
     },
     Associative {
-        key: TyId,
+        key: Option<TyId>,
     },
 }
 
@@ -821,7 +821,10 @@ impl TyTable {
                     ArrayKind::Dynamic => "[]".to_owned(),
                     ArrayKind::Queue { bound: None } => "[$]".to_owned(),
                     ArrayKind::Queue { bound: Some(bound) } => format!("[$:{bound}]"),
-                    ArrayKind::Associative { key } => format!("[{}]", self.canonical_text(*key)),
+                    ArrayKind::Associative { key: Some(key) } => {
+                        format!("[{}]", self.canonical_text(*key))
+                    }
+                    ArrayKind::Associative { key: None } => "[*]".into(),
                 };
                 format!("{}{dimension}", self.canonical_text(*element))
             }
@@ -1075,7 +1078,7 @@ impl TyTable {
             TyData::Array { kind, element } => TyData::Array {
                 kind: match kind {
                     ArrayKind::Associative { key } => ArrayKind::Associative {
-                        key: self.canonical(*key),
+                        key: key.map(|key| self.canonical(key)),
                     },
                     kind => kind.clone(),
                 },
