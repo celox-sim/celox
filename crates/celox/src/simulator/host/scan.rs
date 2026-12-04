@@ -99,6 +99,16 @@ impl<B: SimBackend> Simulator<B> {
                 unit_power: time_format.units - unit_power,
                 precision: time_format.precision,
             };
+            // Only formats that can contain a scope conversion need the instance path.
+            let scope = if format.iter().any(|ch| ch.eq_ignore_ascii_case(&b'm')) {
+                super::format::hierarchical_scope(
+                    site.scope.as_ref(),
+                    self.process_scope(site.process.index()),
+                )
+            } else {
+                None
+            };
+            let scope = scope.as_deref();
             let outcome = if site.operation == 0 {
                 // Packed strings are right-aligned; leading zero padding is
                 // outside their textual contents, including for %c.
@@ -119,16 +129,17 @@ impl<B: SimBackend> Simulator<B> {
                 } else {
                     source.as_slice()
                 };
-                celox_runtime::scan::scan_timed_fields(
+                celox_runtime::scan::scan_timed_fields_in_scope(
                     &mut SliceInput::new(source),
                     format,
                     &destinations,
                     true,
                     time,
+                    scope,
                 )
             } else {
                 let descriptor = source.to_u32().unwrap_or_default();
-                celox_runtime::scan::scan_timed_fields(
+                celox_runtime::scan::scan_timed_fields_in_scope(
                     &mut FileInput {
                         files: self.files_mut(),
                         descriptor,
@@ -137,6 +148,7 @@ impl<B: SimBackend> Simulator<B> {
                     &destinations,
                     false,
                     time,
+                    scope,
                 )
             }
             .map_err(error)?;

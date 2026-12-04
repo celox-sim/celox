@@ -188,6 +188,32 @@ fn fscanf_resizes_byte_sequences_without_losing_file_nuls() {
 }
 
 #[test]
+fn fscanf_assigns_the_scope_at_eof_and_leaves_the_file_position_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("scope.txt");
+    std::fs::write(&path, b" !").unwrap();
+    let rtl = format!(
+        r#"module Top(output bit ok);
+        int fd,n,ch; string path;
+        initial begin : read_file
+            fd=$fopen("{}", "r");
+            n=$fscanf(fd,"%m",path); ch=$fgetc(fd);
+            ok=n==1 && path=="Top.read_file" && ch==32;
+            n=$fscanf(fd,"%*m%c",ch); ok &= n==1 && ch==33;
+            n=$fscanf(fd,"%m%c",path,ch);
+            ok &= n==1 && path=="Top.read_file" && ch==33;
+            $fclose(fd);
+        end endmodule"#,
+        path.display()
+    );
+    let mut sim = Simulation::from_sv_sources(vec![(&rtl, Path::new("scope.sv"))], "Top")
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("ok")), 1u8.into());
+}
+
+#[test]
 fn fscanf_reads_strengths_and_preserves_the_mismatching_byte() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("strengths.txt");

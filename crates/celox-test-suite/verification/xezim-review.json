@@ -1362,6 +1362,10 @@
     "sv_string_array_query_dimensions": {
       "title": "String literals are sized as character strings and invalid string dimensions return a known value",
       "standard": "IEEE 1800-2023 5.9, 6.16, 20.7"
+    },
+    "sv_scan_hierarchical_path": {
+      "title": "Scanning %m fails to assign the current hierarchical path",
+      "standard": "IEEE 1800-2023 21.3.4.3 Table 21-7"
     }
   },
   "cases": [
@@ -6855,6 +6859,22 @@
       "classification": "xezim_bug",
       "bug": "sv_string_array_query_dimensions",
       "note": "The 72-bit selector 2^64 + 1 and a selector containing X are outside the single string dimension. xezim fails to return the unknown integer for these queries."
+    },
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_hierarchical_path",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_hierarchical_path",
+      "note": "In a named block a standalone scan with %m%c returns zero, leaving both the string and following character unchanged."
+    },
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_subroutine_scope",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_hierarchical_path",
+      "note": "A %m directive needs no input and should assign the declaration scope of each function. A standalone empty-input scan also returns zero and leaves the previous string intact."
     }
   ]
 }

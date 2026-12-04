@@ -6,7 +6,8 @@
 //! of the destination; radix X/Z digits retain their four-state representation.
 //! Raw `%u` and `%z` fields consume native-endian 32-bit words, least-significant
 //! word first. `%v` reads the scalar logic value of a strength triplet.
-//! Real conversions accept real and shortreal destinations.
+//! `%m` assigns the lexical scope without reading input. Real conversions
+//! accept real and shortreal destinations.
 mod time;
 pub use time::TimeConversion;
 
@@ -130,7 +131,7 @@ fn format_directives(format: &[u8]) -> Result<Vec<Directive>, String> {
         position += 1;
         match code {
             b'd' | b'h' | b'x' | b'o' | b'b' | b'c' | b'e' | b'f' | b'g' | b's' | b'u' | b'z'
-            | b'v' | b't' => {}
+            | b'v' | b't' | b'm' => {}
             _ => return Err(format!("unsupported scan conversion %{}", code as char)),
         }
         directives.push(Directive::Conversion {
@@ -232,22 +233,26 @@ fn word_field(
     }
     // A fixed unpacked array stores the word from its left bound, which is
     // the least significant byte in the flattened destination (5.9).
-    let mut value = if fixed_bytes.is_some() {
+    let value = if fixed_bytes.is_some() {
         BigUint::from_bytes_le(bytes.make_contiguous())
     } else {
-        BigUint::from_bytes_be(bytes.make_contiguous())
+        packed_text(bytes.make_contiguous(), packed_bits.unwrap_or(0))
     };
-    if let Some(bits) = packed_bits
-        && bits % 8 != 0
-        && bytes.len() == bits.div_ceil(8)
-    {
-        value &= (BigUint::from(1u8) << bits) - 1u8;
-    }
     Ok(Field::bits(Value {
         value,
         mask: BigUint::default(),
     }))
 }
+/// Assign characters to a packed integral, retaining its least significant bits.
+fn packed_text(bytes: &[u8], width: usize) -> BigUint {
+    let start = bytes.len().saturating_sub(width.div_ceil(8));
+    let mut value = BigUint::from_bytes_be(&bytes[start..]);
+    if value.bits() > width as u64 {
+        value &= (BigUint::from(1u8) << width) - 1u8;
+    }
+    value
+}
+
 /// Decode the strength triplet of a scalar net (21.2.1.4, Tables 21-3
 /// through 21-5). A variable stores only the logic value of the net.
 fn strength_field(
@@ -627,7 +632,20 @@ pub fn scan_timed_fields(
     nul_is_space: bool,
     time: TimeConversion,
 ) -> Result<Outcome<ScannedValue>, String> {
-    scan_fields_timed(input, format, destinations, nul_is_space, time)
+    scan_fields_timed(input, format, destinations, nul_is_space, time, None)
+}
+
+/// Scan fields using both the time format in effect at the call site and
+/// its lexical scope, without packing string or byte-sequence results.
+pub fn scan_timed_fields_in_scope(
+    input: &mut impl Input,
+    format: &[u8],
+    destinations: &[Target],
+    nul_is_space: bool,
+    time: TimeConversion,
+    scope: Option<&str>,
+) -> Result<Outcome<ScannedValue>, String> {
+    scan_fields_timed(input, format, destinations, nul_is_space, time, scope)
 }
 
 /// Scan using the time format in effect at the call site.
@@ -638,7 +656,7 @@ pub fn scan_timed_targets(
     nul_is_space: bool,
     time: TimeConversion,
 ) -> Result<Outcome, String> {
-    let fields = scan_fields_timed(input, format, destinations, nul_is_space, time)?;
+    let fields = scan_fields_timed(input, format, destinations, nul_is_space, time, None)?;
     Ok(pack_outcome(fields))
 }
 
@@ -674,6 +692,25 @@ pub fn scan_fields(
         destinations,
         nul_is_space,
         TimeConversion::default(),
+        None,
+    )
+}
+
+/// Scan in the lexical scope of the call. A `%m` assignment reads no input.
+pub fn scan_fields_in_scope(
+    input: &mut impl Input,
+    format: &[u8],
+    destinations: &[Target],
+    nul_is_space: bool,
+    scope: Option<&str>,
+) -> Result<Outcome<ScannedValue>, String> {
+    scan_fields_timed(
+        input,
+        format,
+        destinations,
+        nul_is_space,
+        TimeConversion::default(),
+        scope,
     )
 }
 
@@ -683,6 +720,7 @@ fn scan_fields_timed(
     destinations: &[Target],
     nul_is_space: bool,
     time: TimeConversion,
+    scope: Option<&str>,
 ) -> Result<Outcome<ScannedValue>, String> {
     validate_format(format, destinations.len())?;
     let directives = format_directives(format)?;
@@ -694,13 +732,19 @@ fn scan_fields_timed(
             ..
         } = directive
         {
+            if *code == b'm' && scope.is_none() {
+                return Err("scan %m requires the current hierarchical scope".into());
+            }
             match (code, destinations[assigned]) {
                 (b's', Target::String | Target::FixedBytes(_) | Target::ByteSequence)
                 | (b't', Target::Numeric(_)) => {}
                 (_, Target::FixedBytes(_) | Target::ByteSequence) => {
                     return Err("scan byte array destination requires %s".into());
                 }
-                (_, Target::String) => return Err("scan string destination requires %s".into()),
+                (b'm', Target::String) => {}
+                (_, Target::String) => {
+                    return Err("scan string destination requires %s or %m".into());
+                }
                 (code, Target::Numeric(destination)) => {
                     let real = matches!(code, b'e' | b'f' | b'g');
                     if real != destination.float_precision.is_some() {
@@ -758,6 +802,17 @@ fn scan_fields_timed(
                 let bits = numeric.map(|d| d.width);
                 let result = match code {
                     b's' => word_field(input, width, destination, nul_is_space),
+                    b'm' => {
+                        let bytes = scope.unwrap_or_default().as_bytes();
+                        Ok(match destination {
+                            Some(Target::Numeric(d)) => Field::bits(Value {
+                                value: packed_text(bytes, d.width),
+                                mask: BigUint::default(),
+                            }),
+                            Some(_) => Field::Matched(ScannedValue::Bytes(bytes.to_vec())),
+                            None => Field::Matched(ScannedValue::Bytes(Vec::new())),
+                        })
+                    }
                     b'v' => strength_field(input, width, nul_is_space),
                     b'u' | b'z' => binary_field(
                         input,

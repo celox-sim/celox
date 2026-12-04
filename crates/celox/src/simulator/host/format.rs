@@ -43,6 +43,21 @@ pub(super) fn format_result(heap: &mut celox_heap::Heap, kind: ValueKind, messag
     }
 }
 
+/// Resolve the lexical scope of a formatted input or output call under its instance.
+pub(super) fn hierarchical_scope(
+    scope: Option<&celox_design::FormatScope>,
+    process_scope: Option<String>,
+) -> Option<String> {
+    match scope {
+        Some(celox_design::FormatScope::Absolute(name)) => Some(name.clone()),
+        Some(celox_design::FormatScope::Relative(path)) => Some(match process_scope {
+            Some(instance) => format!("{instance}.{path}"),
+            None => path.clone(),
+        }),
+        None => process_scope,
+    }
+}
+
 /// The text `$sformatf` request `site` makes of the values of its arguments
 /// (`values`, value and unknown planes), in a process whose `%m` names
 /// `process_scope`, at `timestamp`: what `$write` prints for the same format
@@ -103,14 +118,7 @@ pub(crate) fn format_message(
     // A run-time format's `%m` names the scope of the call: a named block,
     // generate block or subroutine under the instance that runs it, or a
     // scope of a package or the compilation unit.
-    let scope = match &site.scope {
-        Some(celox_design::FormatScope::Absolute(name)) => Some(name.clone()),
-        Some(celox_design::FormatScope::Relative(path)) => Some(match process_scope {
-            Some(instance) => format!("{instance}.{path}"),
-            None => path.clone(),
-        }),
-        None => process_scope,
-    };
+    let scope = hierarchical_scope(site.scope.as_ref(), process_scope);
     let format = RuntimeEventSite {
         kind: RuntimeEventKind::Write,
         template: None,
