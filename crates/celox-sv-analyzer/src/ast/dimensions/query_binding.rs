@@ -347,14 +347,19 @@ pub(in crate::ast) fn query_value(
         // Array variables supply bounds at run time. A dynamically sized
         // array type identifier cannot be queried directly (20.7).
         let operand = expression_binding::ungroup(argument, native);
-        let dynamic_array = |ty: &Type| {
+        let dynamic_type = |ty: &Type| {
             ty.container()
                 .is_some_and(|container| container.fixed.is_none())
+                || matches!(
+                    function,
+                    SystemFunction::Size | SystemFunction::ArrayQuery(_)
+                ) && ty.kind() == TypeKind::String
+                    && ty.unpacked_ranges.is_empty()
         };
         let is_dynamic_type = match &native.expression(operand).kind {
             ExprKind::Name(id) => {
                 let name = instances::normalize_identifier(&id.spelling);
-                context.type_aliases.get(&name).is_some_and(dynamic_array)
+                context.type_aliases.get(&name).is_some_and(dynamic_type)
                     && context.get(&name).is_none()
                     && !context.const_env.contains_key(&name)
                     && !context.parameter_values.contains_key(&name)
@@ -363,7 +368,7 @@ pub(in crate::ast) fn query_value(
             ExprKind::Member { separator, .. } if separator == "::" => {
                 classes::specializations::scoped_type(tree, session, operand, &context)?
                     .as_ref()
-                    .is_some_and(dynamic_array)
+                    .is_some_and(dynamic_type)
             }
             _ => false,
         };
@@ -402,15 +407,15 @@ pub(in crate::ast) fn query_value(
     // A chandle's storage and an unpacked structure's flattened members
     // contribute to `$bits` but add no packed dimension (6.14, 7.2, 20.7).
     let bits = shape.clone();
-    let structure_dims = if function == SystemFunction::Bits {
+    let operand_ty = if function == SystemFunction::Bits {
         None
     } else {
         shape
             .as_ref()
             .and_then(|shape| shape.bound(&session.types))
             .or_else(|| expression_types::type_of(tree, session, argument, native, &context).ok())
-            .and_then(|ty| session.types.unpacked_struct_dimensions(ty))
     };
+    let structure_dims = operand_ty.and_then(|ty| session.types.unpacked_struct_dimensions(ty));
     if let Some(shape) = &mut shape
         && (shape.chandle || structure_dims.is_some())
     {
@@ -430,6 +435,20 @@ pub(in crate::ast) fn query_value(
     } else {
         None
     };
+    if matches!(
+        function,
+        SystemFunction::Size | SystemFunction::ArrayQuery(_)
+    ) && (operand_ty
+        .is_some_and(|ty| matches!(session.types.data(ty), semantic_types::TyData::String))
+        || shape
+            .as_ref()
+            .is_some_and(|shape| shape.string && shape.unpacked.is_empty()))
+    {
+        return string_dimension_query(
+            root, argument, function, dimension, tree, session, &context,
+        )
+        .map(Some);
+    }
     let value = match function {
         SystemFunction::Bits => {
             let width = if let Some(shape) = &bits {
@@ -554,6 +573,71 @@ pub(in crate::ast) fn query_value(
     value
         .map(Some)
         .ok_or_else(|| unsupported(format!("operand of `{}`", name.spelling)))
+}
+
+/// A string's character indices run from zero to its current length minus one
+/// (6.16). Only a query of that dimension can read the string value (20.7).
+fn string_dimension_query(
+    root: ExprId,
+    argument: ExprId,
+    function: SystemFunction,
+    dimension: Option<Expr>,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
+) -> Converted<Expr> {
+    if bound_type_operand(argument, tree, context)? {
+        return Err(AnalyzerError::InvalidSystemTfCall {
+            name: function.name().into(),
+            detail: "a dynamically sized string type has no current bounds".into(),
+        });
+    }
+    if session.constant_query == Some(root) {
+        return Err(AnalyzerError::InvalidSystemTfCall {
+            name: function.name().into(),
+            detail: "a query of a dynamically sized string cannot be a constant expression".into(),
+        });
+    }
+    let value = match function {
+        SystemFunction::ArrayQuery(ArrayQuery::Left | ArrayQuery::Low) => integer(0),
+        SystemFunction::ArrayQuery(ArrayQuery::Increment) => Expr::Literal("32'shffffffff".into()),
+        _ => {
+            let mut evaluated = context.clone();
+            evaluated.type_query = false;
+            let string = expression_binding::bind(argument, tree, session, &evaluated)?;
+            // String parameters reach lowering as packed constant bytes.
+            let packed = matches!(&string, Expr::Literal(_))
+                || matches!(&string, Expr::Ident(name) if evaluated.const_env.contains_key(name)
+                    || evaluated.parameter_values.contains_key(name));
+            let string = if packed {
+                expression_binding::string_call(StringOp::FromBits, vec![string])
+            } else {
+                string
+            };
+            let len = expression_binding::string_call(StringOp::Len, vec![string]);
+            if function == SystemFunction::Size {
+                len
+            } else {
+                Expr::Binary {
+                    left: Box::new(len),
+                    op: BinaryOp::Sub,
+                    right: Box::new(integer(1)),
+                }
+            }
+        }
+    };
+    Ok(match dimension {
+        None => value,
+        Some(dimension) => Expr::Mux {
+            condition: Box::new(Expr::Binary {
+                left: Box::new(dimension),
+                op: BinaryOp::EqCase,
+                right: Box::new(integer(1)),
+            }),
+            then_expr: Box::new(value),
+            else_expr: Box::new(Expr::Literal("32'sbx".into())),
+        },
+    })
 }
 
 /// Query interface array metadata without admitting interface handles as data
@@ -972,9 +1056,6 @@ fn special_dimension_count(
             }
             _ => None,
         },
-        ExprKind::Literal(text) if text.starts_with('"') => {
-            Some(usize::from(function == SystemFunction::Dimensions))
-        }
         ExprKind::Literal(text)
             if !text.contains('\'')
                 && text.replace('_', "").parse::<f64>().is_ok()
@@ -1155,6 +1236,22 @@ pub(in crate::ast) fn shape(
                         expression,
                         dimension,
                     } => {
+                        // A character selected from a string has the fixed type
+                        // byte regardless of its current length (6.16).
+                        if let DimensionKind::Index(index) = dimension.kind
+                            && expression_binding::native_string(
+                                tree,
+                                session,
+                                *expression,
+                                native,
+                                context,
+                            )
+                        {
+                            expression_binding::bind(*expression, tree, session, context)?;
+                            validate_index(index, tree, session, context)?;
+                            values.push(scalar(8, true, true));
+                            continue;
+                        }
                         // An element of a dynamic array, a queue or an
                         // associative array has the element type of the
                         // container, whatever the index, which a query
