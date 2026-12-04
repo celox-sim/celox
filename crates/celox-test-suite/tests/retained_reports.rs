@@ -1161,6 +1161,17 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq independent: expected 0x1, got 0x0",
                         ),
+                        ("icarus", "string::current_string_array_queries") => {
+                            ("compile_error", "compile", "Segmentation fault")
+                        }
+                        ("icarus", "string::current_string_array_queries_invalid_dimension") => {
+                            ("runtime_error", "execute", "native testbench failed")
+                        }
+                        ("verilator", "string::current_string_array_queries") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq empty_ok: expected 0x1, got 0x0",
+                        ),
                         ("icarus", "string::foreach_iterates_the_characters") => {
                             ("compile_error", "compile", "syntax error")
                         }
