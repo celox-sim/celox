@@ -68,7 +68,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:23:42: error: cannot convert ‘VlUnpacked<unsigned char, 3>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:41:29: error: cannot convert ‘VlUnpacked<unsigned char, 4>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:53:42: error: cannot convert ‘VlQueue<unsigned char>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:63:42: error: cannot convert ‘VlQueue<unsigned char>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:74:42: error: cannot convert ‘VlQueue<unsigned char>’ to ‘IData’ {aka ‘unsigned int’}",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:23:42: error: cannot convert \u2018VlUnpacked<unsigned char, 3>\u2019 to \u2018IData\u2019 {aka \u2018unsigned int\u2019}\nVdut___024root__0.cpp:41:29: error: cannot convert \u2018VlUnpacked<unsigned char, 4>\u2019 to \u2018IData\u2019 {aka \u2018unsigned int\u2019}\nVdut___024root__0.cpp:53:42: error: cannot convert \u2018VlQueue<unsigned char>\u2019 to \u2018IData\u2019 {aka \u2018unsigned int\u2019}\nVdut___024root__0.cpp:63:42: error: cannot convert \u2018VlQueue<unsigned char>\u2019 to \u2018IData\u2019 {aka \u2018unsigned int\u2019}\nVdut___024root__0.cpp:74:42: error: cannot convert \u2018VlQueue<unsigned char>\u2019 to \u2018IData\u2019 {aka \u2018unsigned int\u2019}",
       "expectation": "Simulation",
       "name": "scan::sscanf_unpacked_byte_sequences",
       "phase": "compile",
@@ -105,6 +105,17 @@
       "detail": "scan::sscanf_time_format_and_scope at 324:55: assert_eq format_rounds: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "scan::sscanf_time_format_and_scope",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "scan::sscanf_selected_byte_rows at 511:27: assert_eq fixed_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_selected_byte_rows",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,
