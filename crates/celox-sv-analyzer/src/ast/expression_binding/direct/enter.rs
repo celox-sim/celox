@@ -514,7 +514,7 @@ fn enter_kind(
                     name: name.spelling.clone(),
                     args: Vec::new(),
                     order: Vec::new(),
-                    system: Some(function),
+                    system: Some((function, id)),
                 },
                 Vec::new(),
             )

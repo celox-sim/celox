@@ -499,8 +499,9 @@ impl Ff<'_, '_> {
             Expr::Call {
                 callee:
                     sv::ir::Callee::System(
-                        function
-                        @ (sv::ir::SystemFunction::Sscanf | sv::ir::SystemFunction::Fscanf),
+                        function @ (sv::ir::SystemFunction::Sscanf
+                        | sv::ir::SystemFunction::Fscanf
+                        | sv::ir::SystemFunction::ScopedScan { .. }),
                     ),
                 args,
                 ..

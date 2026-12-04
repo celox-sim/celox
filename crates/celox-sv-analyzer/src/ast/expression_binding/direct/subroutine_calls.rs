@@ -527,7 +527,7 @@ fn enter_system_call(
             name,
             args: actuals.clone(),
             order: Vec::new(),
-            system: Some(function),
+            system: Some((function, id)),
         },
         actuals.into_iter().flatten().map(|id| (id, None)).collect(),
     )))
@@ -688,6 +688,7 @@ fn text_output_variable(place: LValue) -> Option<Expr> {
 /// The call of system function `function`, named `name`, of its bound
 /// actuals, whose native expressions are `args`.
 pub(super) fn finish_system_call(
+    call: ExprId,
     function: SystemFunction,
     name: String,
     args: Vec<Option<ExprId>>,
@@ -920,6 +921,19 @@ pub(super) fn finish_system_call(
                 });
             }
         }
+        let function = if matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf) {
+            let unit_power = timescales::scope_unit_power(call, tree)?;
+            if unit_power == 0 {
+                function
+            } else {
+                SystemFunction::ScopedScan {
+                    file: function == SystemFunction::Fscanf,
+                    unit_power,
+                }
+            }
+        } else {
+            function
+        };
         Expr::Call {
             callee: Callee::System(function),
             args: operands.into_iter().map(Some).collect(),

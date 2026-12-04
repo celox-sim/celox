@@ -15,13 +15,19 @@ impl Ff<'_, '_> {
                 function.name()
             )));
         }
+        let (file, unit_power) = match function {
+            sv::ir::SystemFunction::Sscanf => (false, 0),
+            sv::ir::SystemFunction::Fscanf => (true, 0),
+            sv::ir::SystemFunction::ScopedScan { file, unit_power } => (file, unit_power),
+            _ => unreachable!("scan function"),
+        };
         let mut inputs = Vec::new();
         for (position, argument) in args.iter().take(2).enumerate() {
             let argument = argument
                 .as_ref()
                 .ok_or_else(|| unsupported("omitted scan source/format"))?;
             let byte_source = position == 0
-                && function == sv::ir::SystemFunction::Sscanf
+                && !file
                 && matches!(argument,
                     Expr::Call { callee: sv::ir::Callee::Object(op), .. }
                         if matches!(op.as_ref(), sv::ir::ObjectOp::Stream(sv::ir::StreamOp::ToContainer(_)))
@@ -35,11 +41,7 @@ impl Ff<'_, '_> {
                 })?;
             // File descriptors are 32-bit packed values (21.3.1), even when
             // the actual expression has a wider integral type.
-            let width = if function == sv::ir::SystemFunction::Fscanf && position == 0 {
-                32
-            } else {
-                width
-            };
+            let width = if file && position == 0 { 32 } else { width };
             let value_kind = if byte_source {
                 ValueKind::ObjRef
             } else if self.m.expr_is_string(&argument) {
@@ -66,7 +68,7 @@ impl Ff<'_, '_> {
                 id,
                 width,
                 signed: false,
-                is_string: function != sv::ir::SystemFunction::Fscanf || position != 0,
+                is_string: !file || position != 0,
             });
         }
         let (result_id, result_name) = self.m.temp("scan_count", 32, true, false);
@@ -162,6 +164,11 @@ impl Ff<'_, '_> {
             }
             destinations.push((lvalues, output, guards));
         }
+        // A dynamic format can introduce %t. Capture the shared format
+        // after evaluating the destination selectors and before suspending.
+        if let Some(format) = time_format_operand(self.m, true) {
+            inputs.push(self.format_input(&format)?);
+        }
         let site = self
             .sites
             .host_request
@@ -171,10 +178,10 @@ impl Ff<'_, '_> {
         self.sites.host_request.push(HostRequestSite {
             process: celox_design::SiteProcess::own(0),
             kind: HostRequestKind::Scan,
-            operation: u32::from(function == sv::ir::SystemFunction::Fscanf),
+            operation: u32::from(file),
             args: inputs,
             results,
-            strings: Vec::new(),
+            strings: vec![unit_power.to_string()],
             scope: None,
             home: None,
         });

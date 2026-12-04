@@ -1354,6 +1354,10 @@
     "sv_integral_associative_bounds": {
       "title": "Array queries use incorrect bounds for integral associative dimensions",
       "standard": "IEEE 1800-2023 20.7"
+    },
+    "sv_scan_time_fields": {
+      "title": "Time fields do not assign a value in $sscanf",
+      "standard": "IEEE 1800-2023 21.3.4.3, Table 21-7"
     }
   },
   "cases": [
@@ -6823,6 +6827,14 @@
       "classification": "xezim_bug",
       "bug": "sv_integral_associative_bounds",
       "note": "On an empty associative array with a 73-bit integral key both $low and $high return the unknown integer. xezim fails the case-equality check."
+    },
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_time_format_and_scope",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_time_fields",
+      "note": "With a 1 ns time unit and 1 ps precision, scanning \"1250\" with %t must assign 1.25 and return 1. xezim 0.11.3 returns 0 and leaves the real destination at zero, both with the default format and after $timeformat."
     }
   ]
 }

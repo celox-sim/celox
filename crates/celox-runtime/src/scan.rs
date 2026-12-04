@@ -7,6 +7,9 @@
 //! Raw `%u` and `%z` fields consume native-endian 32-bit words, least-significant
 //! word first. `%v` reads the scalar logic value of a strength triplet.
 //! Real conversions accept real and shortreal destinations.
+mod time;
+pub use time::TimeConversion;
+
 use celox_design::FloatPrecision;
 use num_bigint::BigUint;
 use std::io;
@@ -127,8 +130,7 @@ fn format_directives(format: &[u8]) -> Result<Vec<Directive>, String> {
         position += 1;
         match code {
             b'd' | b'h' | b'x' | b'o' | b'b' | b'c' | b'e' | b'f' | b'g' | b's' | b'u' | b'z'
-            | b'v' => {}
-            b't' => return Err("scan %t requires unsupported $timeformat scaling".into()),
+            | b'v' | b't' => {}
             _ => return Err(format!("unsupported scan conversion %{}", code as char)),
         }
         directives.push(Directive::Conversion {
@@ -487,6 +489,24 @@ fn real_field(
     precision: FloatPrecision,
     nul_is_space: bool,
 ) -> io::Result<Field> {
+    decimal_field(input, width, nul_is_space, |text| {
+        let bits = match precision {
+            FloatPrecision::F32 => u64::from(text.parse::<f32>().ok()?.to_bits()),
+            FloatPrecision::F64 => text.parse::<f64>().ok()?.to_bits(),
+        };
+        Some(Value {
+            value: bits.into(),
+            mask: BigUint::default(),
+        })
+    })
+}
+
+fn decimal_field(
+    input: &mut impl Input,
+    width: Option<usize>,
+    nul_is_space: bool,
+    convert: impl FnOnce(&str) -> Option<Value>,
+) -> io::Result<Field> {
     skip_space(input, nul_is_space)?;
     let mut text = Vec::new();
     let mut digits = false;
@@ -535,17 +555,7 @@ fn real_field(
         return Ok(Field::Mismatch);
     }
     let text = std::str::from_utf8(&text).expect("ASCII floating field");
-    let payload = match precision {
-        FloatPrecision::F32 => text.parse::<f32>().map(|value| u64::from(value.to_bits())),
-        FloatPrecision::F64 => text.parse::<f64>().map(f64::to_bits),
-    };
-    match payload {
-        Ok(bits) => Ok(Field::bits(Value {
-            value: bits.into(),
-            mask: BigUint::default(),
-        })),
-        Err(_) => Ok(Field::Mismatch),
-    }
+    Ok(convert(text).map_or(Field::Mismatch, Field::bits))
 }
 
 /// Convert an entire real field for a plusarg (21.6), rejecting a valid
@@ -605,7 +615,35 @@ pub fn scan_targets(
     nul_is_space: bool,
 ) -> Result<Outcome, String> {
     let fields = scan_fields(input, format, destinations, nul_is_space)?;
-    Ok(Outcome {
+    Ok(pack_outcome(fields))
+}
+
+/// Scan fields using the time format in effect at the call site, without
+/// packing string or byte-sequence results into integers.
+pub fn scan_timed_fields(
+    input: &mut impl Input,
+    format: &[u8],
+    destinations: &[Target],
+    nul_is_space: bool,
+    time: TimeConversion,
+) -> Result<Outcome<ScannedValue>, String> {
+    scan_fields_timed(input, format, destinations, nul_is_space, time)
+}
+
+/// Scan using the time format in effect at the call site.
+pub fn scan_timed_targets(
+    input: &mut impl Input,
+    format: &[u8],
+    destinations: &[Target],
+    nul_is_space: bool,
+    time: TimeConversion,
+) -> Result<Outcome, String> {
+    let fields = scan_fields_timed(input, format, destinations, nul_is_space, time)?;
+    Ok(pack_outcome(fields))
+}
+
+fn pack_outcome(fields: Outcome<ScannedValue>) -> Outcome {
+    Outcome {
         count: fields.count,
         values: fields
             .values
@@ -620,7 +658,7 @@ pub fn scan_targets(
                 })
             })
             .collect(),
-    })
+    }
 }
 
 /// Read the fields without packing string or byte-sequence results into integers.
@@ -629,6 +667,22 @@ pub fn scan_fields(
     format: &[u8],
     destinations: &[Target],
     nul_is_space: bool,
+) -> Result<Outcome<ScannedValue>, String> {
+    scan_fields_timed(
+        input,
+        format,
+        destinations,
+        nul_is_space,
+        TimeConversion::default(),
+    )
+}
+
+fn scan_fields_timed(
+    input: &mut impl Input,
+    format: &[u8],
+    destinations: &[Target],
+    nul_is_space: bool,
+    time: TimeConversion,
 ) -> Result<Outcome<ScannedValue>, String> {
     validate_format(format, destinations.len())?;
     let directives = format_directives(format)?;
@@ -641,7 +695,8 @@ pub fn scan_fields(
         } = directive
         {
             match (code, destinations[assigned]) {
-                (b's', Target::String | Target::FixedBytes(_) | Target::ByteSequence) => {}
+                (b's', Target::String | Target::FixedBytes(_) | Target::ByteSequence)
+                | (b't', Target::Numeric(_)) => {}
                 (_, Target::FixedBytes(_) | Target::ByteSequence) => {
                     return Err("scan byte array destination requires %s".into());
                 }
@@ -710,6 +765,13 @@ pub fn scan_fields(
                         width.or(bits).unwrap_or(32),
                         bits.unwrap_or(0),
                     ),
+                    b't' => decimal_field(input, width, nul_is_space, |text| match numeric {
+                        Some(destination) => time.convert(text, destination),
+                        None => Some(Value {
+                            value: BigUint::default(),
+                            mask: BigUint::default(),
+                        }),
+                    }),
                     b'e' | b'f' | b'g' => {
                         let precision = numeric
                             .and_then(|d| d.float_precision)
@@ -830,7 +892,7 @@ mod tests {
 
     #[test]
     fn format_validation_and_character_width() {
-        for format in [b"%t".as_slice(), b"%0d", b"%q"] {
+        for format in [b"%0d".as_slice(), b"%q"] {
             assert!(validate_format(format, 1).is_err());
         }
         let mut input = SliceInput::new(b"ab");

@@ -78,6 +78,27 @@ impl<B: SimBackend> Simulator<B> {
                     }
                 })
                 .collect::<Vec<_>>();
+            let time_format = site
+                .args
+                .get(2)
+                .map(|arg| {
+                    let (bits, _) = self.backend.get_four_state(arg.id);
+                    super::runtime_events::TimeFormat::from_bits(&bits)
+                })
+                .unwrap_or_default();
+            // Older scan sites had neither a lexical scale nor a format operand.
+            let unit_power = match site.strings.first() {
+                Some(power) => power
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|power| (-17..=17).contains(power))
+                    .ok_or_else(|| error("invalid scan time unit".into()))?,
+                None => 0,
+            };
+            let time = celox_runtime::scan::TimeConversion {
+                unit_power: time_format.units - unit_power,
+                precision: time_format.precision,
+            };
             let outcome = if site.operation == 0 {
                 // Packed strings are right-aligned; leading zero padding is
                 // outside their textual contents, including for %c.
@@ -98,15 +119,16 @@ impl<B: SimBackend> Simulator<B> {
                 } else {
                     source.as_slice()
                 };
-                celox_runtime::scan::scan_fields(
+                celox_runtime::scan::scan_timed_fields(
                     &mut SliceInput::new(source),
                     format,
                     &destinations,
                     true,
+                    time,
                 )
             } else {
                 let descriptor = source.to_u32().unwrap_or_default();
-                celox_runtime::scan::scan_fields(
+                celox_runtime::scan::scan_timed_fields(
                     &mut FileInput {
                         files: self.files_mut(),
                         descriptor,
@@ -114,6 +136,7 @@ impl<B: SimBackend> Simulator<B> {
                     format,
                     &destinations,
                     false,
+                    time,
                 )
             }
             .map_err(error)?;
