@@ -26,6 +26,17 @@
       "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
+      "name": "synthesizable::block_local_names_shadow_other_signals",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "synthesizable::block_locals_and_dependent_assignments_accumulate",
       "phase": "execute",
       "status": "passed",
@@ -46,9 +57,31 @@
     },
     {
       "category": "Combinational",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "synthesizable::casex_ignores_unknown_selector_bits",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::casez_and_casex_treat_wildcard_bits_as_dont_care",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "synthesizable::continuous_assignment_targets_declare_implicit_nets",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -168,7 +201,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:6:41: Input port connection 'b' as part of a module instance array requires 8 or 16 bits, but connection's CONST ''0' generates 1 bits. (IEEE 1800-2023 23.3.3)\n                               : ... note: In instance 'Top'\n    6 |                     Pass u[1:0](.a(a), .b('0), .y(y));\n      |                                         ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:6:41: Input port connection 'b' as part of a module instance array requires 8 or 16 bits, but connection's CONST ''0' generates 1 bits. (IEEE 1800-2023 23.3.3)\n                               : ... note: In instance 'Top'\n    6 |                     Pass u[1:0](.a(a), .b('0), .y(y));\n      |                                         ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
       "expectation": "CompilationError",
       "name": "synthesizable::instance_arrays_reject_a_fill_literal_tie_off",
       "phase": "compile",
@@ -179,7 +212,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:6:41: Input port connection 'b' as part of a module instance array requires 8 or 16 bits, but connection's CONST '?32?sh0' generates 32 bits. (IEEE 1800-2023 23.3.3)\n                               : ... note: In instance 'Top'\n    6 |                     Pass u[1:0](.a(a), .b(0), .y(y));\n      |                                         ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:6:41: Input port connection 'b' as part of a module instance array requires 8 or 16 bits, but connection's CONST '?32?sh0' generates 32 bits. (IEEE 1800-2023 23.3.3)\n                               : ... note: In instance 'Top'\n    6 |                     Pass u[1:0](.a(a), .b(0), .y(y));\n      |                                         ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
       "expectation": "CompilationError",
       "name": "synthesizable::instance_arrays_reject_an_unsized_constant_tie_off",
       "phase": "compile",
@@ -204,6 +237,62 @@
       "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::instance_arrays_with_non_zero_based_range",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "synthesizable::named_calls_in_constant_contexts",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "Verilator 5.052 binds the default b=a to the earlier formal a and returns 22 for f(.a(2)) when the enclosing module a is 5. IEEE 1800-2023 13.5.3 evaluates defaults in the scope containing the subroutine declaration, requiring 25. Celox passes all five backend variants.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/verilator.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_default_argument_scope",
+        "observed_version": "Verilator 5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 binds the default b=a to the earlier formal a and returns 22 for f(.a(2)) when the enclosing module a is 5. IEEE 1800-2023 13.5.3 evaluates defaults in the scope containing the subroutine declaration, requiring 25. Celox passes all five backend variants.",
+        "upstream": []
+      },
+      "name": "synthesizable::named_calls_preserve_defaults_and_declaration_scope",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "synthesizable::named_calls_respect_generate_signatures",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "synthesizable::nested_block_locals_shadow_ports",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -269,6 +358,39 @@
       "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
+      "name": "synthesizable::type_parameter_bindings_preserve_alias_dimensions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "synthesizable::type_parameter_bindings_preserve_packed_members",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "synthesizable::type_parameter_bindings_use_caller_scope",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "synthesizable::type_parameters_are_bound_by_instantiations",
       "phase": "execute",
       "status": "passed",
@@ -283,29 +405,6 @@
       "name": "synthesizable::typedef_unpacked_arrays_are_not_instance_arrays",
       "phase": "execute",
       "status": "passed",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Combinational",
-      "detail": "Verilator 5.052 binds the default b=a to the earlier formal a and returns 22 for f(.a(2)) when the enclosing module a is 5. IEEE 1800-2023 13.5.3 evaluates defaults in the scope containing the subroutine declaration, requiring 25. Celox passes all five backend variants.",
-      "expectation": "Simulation",
-      "known_issue": {
-        "id": "sv_verilator_default_argument_scope",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 binds the default b=a to the earlier formal a and returns 22 for f(.a(2)) when the enclosing module a is 5. IEEE 1800-2023 13.5.3 evaluates defaults in the scope containing the subroutine declaration, requiring 25. Celox passes all five backend variants.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/verilator.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      },
-      "name": "synthesizable::named_calls_preserve_defaults_and_declaration_scope",
-      "phase": "skip",
-      "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

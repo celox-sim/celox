@@ -2,11 +2,132 @@
   "cases": [
     {
       "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::always_on_member_edges",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "virtual_interfaces::calls_find_hierarchical_names_from_each_instance at 1375:3: assert_eq d0: expected 0x5a, got 0x0",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::calls_find_hierarchical_names_from_each_instance",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "virtual_interfaces::calls_find_names_of_ancestors_and_generate_blocks at 1416:3: assert_eq b0: expected 0x10, got 0x0",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::calls_find_names_of_ancestors_and_generate_blocks",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:4:9: Can't find definition of scope/variable: 'CONTROL'\n    4 |         CONTROL.data = v;\n      |         ^~~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::calls_of_interfaces_without_instances",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::class_call_arguments_and_package_results",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "virtual_interfaces::class_property_member_pulse_within_one_step_is_an_occurrence at 1781:3: expect_output: expected [112, 117, 108, 115, 101, 32, 49, 48, 48, 48, 10], got []",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::class_property_member_pulse_within_one_step_is_an_occurrence",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::class_property_mixed_event_control_with_a_compound_item",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "four-state expectations",
       "expectation": "Simulation",
       "name": "virtual_interfaces::four_state_members",
       "phase": "compile",
       "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::function_results",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::increments_arrays_and_package_variables",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::increments_in_expressions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::interface_ports_and_array_elements",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -37,6 +158,28 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::member_selects",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::members_sized_by_imported_constants",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Verilator 5.052 aborts with \"Null pointer dereferenced\" at an event control or a `wait` on a member through a static virtual interface variable, even one assigned before the wait. IEEE 1800-2023 9.4.2, 9.4.3 and 25.9 wait on the member of the instance the variable denotes. Celox passes the cases.",
       "expectation": "Simulation",
       "known_issue": {
@@ -61,7 +204,117 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:15:13: Operator ASSIGN expected 'bus_if' interface on Assign RHS but 'o' is a different interface ('other_if').\n                                : ... note: In instance 'Top'\n   15 |         v = o;\n      |             ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::modport_ports_and_constant_sized_members",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::multidimensional_and_package_arrays",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-ZERODLY: <case>/testbench.sv:103:25: Value of # delay control statically unknown. Assuming it can be #0.\n                                            : ... If all # delays are non-zero at runtime,\n                                            : ... use '--no-sched-zero-delay' for improved performance.\n                                            : ... If a real #0 is expected at runtime,\n                                            : ... use '--sched-zero-delay' to suppress this warning.\n  103 |         if (t1 > $time) #(t1 - $time);\n      |                         ^\n                  ... For warning description see https://verilator.org/warn/ZERODLY?v=5.054\n                  ... Use \"/* verilator lint_off ZERODLY */\" and lint_on around source to disable this message.\n%Error-UNSUPPORTED: <case>/source_0.sv:3:11: Unsupported: virtual interface trigger on 'event' type\n                                           : ... note: In instance 'celox_suite_tb.dut.b1'\n    3 |     event go;\n      |           ^~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::named_event_triggers_reach_the_instance",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::null_equality_and_assignment",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::package_configuration_database",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::package_generic_member_reads",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::package_types_of_interfaces_with_class_formals",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::package_types_of_parameterized_interfaces",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::properties_arguments_and_member_writes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::queue_pops_and_output_arguments",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:15:13: Operator ASSIGN expected 'bus_if' interface on Assign RHS but 'o' is a different interface ('other_if').\n                                : ... note: In instance 'Top'\n   15 |         v = o;\n      |             ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
       "expectation": "CompilationError",
       "name": "virtual_interfaces::rejects_another_interface",
       "phase": "compile",
@@ -72,7 +325,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:10:17: Operator ASSIGN expected 'bus_if' interface on Assign RHS but 'number' is not an interface.\n                                : ... note: In instance 'Top'\n   10 |     initial v = number();\n      |                 ^~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:10:17: Operator ASSIGN expected 'bus_if' interface on Assign RHS but 'number' is not an interface.\n                                : ... note: In instance 'Top'\n   10 |     initial v = number();\n      |                 ^~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
       "expectation": "CompilationError",
       "name": "virtual_interfaces::rejects_call_results_of_other_types",
       "phase": "compile",
@@ -83,7 +336,18 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:15:15: Virtual interface argument 'x' requires a compatible interface type, parameters, and modport.\n                                : ... note: In instance 'Top'\n   15 |         d.set(1);\n      |               ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:8:17: Operator ASSIGN expected 'bus' interface on Assign RHS but 'w' is a different interface ('bus__W10').\n                               : ... note: In instance 'Top'\n    8 |     initial v = w;\n      |                 ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "CompilationError",
+      "name": "virtual_interfaces::rejects_instances_of_other_specializations",
+      "phase": "compile",
+      "status": "rejected",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:15:15: Virtual interface argument 'x' requires a compatible interface type, parameters, and modport.\n                                : ... note: In instance 'Top'\n   15 |         d.set(1);\n      |               ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
       "expectation": "CompilationError",
       "name": "virtual_interfaces::rejects_integers_as_class_call_arguments",
       "phase": "compile",
@@ -94,7 +358,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:13:21: Virtual interface argument 'x' requires a compatible interface type, parameters, and modport.\n                                : ... note: In instance 'Top'\n   13 |     initial d = new(1);\n      |                     ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:13:21: Virtual interface argument 'x' requires a compatible interface type, parameters, and modport.\n                                : ... note: In instance 'Top'\n   13 |     initial d = new(1);\n      |                     ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
       "expectation": "CompilationError",
       "name": "virtual_interfaces::rejects_integers_as_constructor_arguments",
       "phase": "compile",
@@ -105,7 +369,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:7:26: Operator ASSIGN expected 'bus_if' interface on Assign RHS but '?32?sh1' is not an interface.\n                               : ... note: In instance 'Top'\n    7 |     initial handles[0] = 1;\n      |                          ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:7:26: Operator ASSIGN expected 'bus_if' interface on Assign RHS but '?32?sh1' is not an interface.\n                               : ... note: In instance 'Top'\n    7 |     initial handles[0] = 1;\n      |                          ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
       "expectation": "CompilationError",
       "name": "virtual_interfaces::rejects_integers_in_arrays_of_virtual_interfaces",
       "phase": "compile",
@@ -116,7 +380,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:8:31: Incompatible types of operands of condition operator: BASICDTYPE 'bit' and BASICDTYPE 'bit'\n                               : ... note: In instance 'Top'\n    8 |     initial handles[0] = flag ? 1 : null;\n      |                               ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:8:31: Operator ASSIGN expected 'bus_if' interface on Assign RHS but '' is not an interface.\n                               : ... note: In instance 'Top'\n    8 |     initial handles[0] = flag ? 1 : null;\n      |                               ^\n%Error: Exiting due to 2 error(s)\n",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:8:31: Incompatible types of operands of condition operator: BASICDTYPE 'bit' and BASICDTYPE 'null'\n                               : ... note: In instance 'Top'\n    8 |     initial handles[0] = flag ? 1 : null;\n      |                               ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: <case>/source_0.sv:8:31: Operator ASSIGN expected 'bus_if' interface on Assign RHS but '' is not an interface.\n                               : ... note: In instance 'Top'\n    8 |     initial handles[0] = flag ? 1 : null;\n      |                               ^\n%Error: Exiting due to 2 error(s)\n",
       "expectation": "CompilationError",
       "name": "virtual_interfaces::rejects_integers_in_conditional_array_elements",
       "phase": "compile",
@@ -127,7 +391,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:8:17: Operator ASSIGN expected no interface modport on Assign RHS but got 'mon' modport.\n                               : ... note: In instance 'Top.child'\n    8 |     initial v = p;\n      |                 ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:8:17: Operator ASSIGN expected no interface modport on Assign RHS but got 'mon' modport.\n                               : ... note: In instance 'Top.child'\n    8 |     initial v = p;\n      |                 ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
       "expectation": "CompilationError",
       "name": "virtual_interfaces::rejects_modport_ports_to_full_interface",
       "phase": "compile",
@@ -138,7 +402,7 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:9:17: Operator ASSIGN expected no interface modport on Assign RHS but got 'mon' modport.\n                               : ... note: In instance 'Top'\n    9 |     initial v = m;\n      |                 ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:9:17: Operator ASSIGN expected no interface modport on Assign RHS but got 'mon' modport.\n                               : ... note: In instance 'Top'\n    9 |     initial v = m;\n      |                 ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
       "expectation": "CompilationError",
       "name": "virtual_interfaces::rejects_modport_to_full_interface",
       "phase": "compile",
@@ -149,11 +413,44 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:10:19: Ref argument requires matching types; port 'x' requires 'bit[31:0]' but connection is 'IFACEREFDTYPE'.\n                                : ... note: In instance 'Top'\n   10 |     initial forge(v);\n      |                   ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:10:19: Operator TASKREF 'forge' expected non-interface on Function Argument but 'v' is an interface.\n                                : ... note: In instance 'Top'\n   10 |     initial forge(v);\n      |                   ^\n%Error: Exiting due to 2 error(s)\n",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:11:16: Operator ASSIGN expected 'bus_if' interface on Assign RHS but 'other' is a different interface ('other_if').\n                                : ... note: In instance 'Top'\n   11 |         return other;\n      |                ^~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "CompilationError",
+      "name": "virtual_interfaces::rejects_package_results_of_other_interfaces",
+      "phase": "compile",
+      "status": "rejected",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:10:19: Ref argument requires matching types; port 'x' requires 'bit[31:0]' but connection is 'virtual interface bus_if'.\n                                : ... note: In instance 'Top'\n   10 |     initial forge(v);\n      |                   ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: <case>/source_0.sv:10:19: Operator TASKREF 'forge' expected non-interface on Function Argument but 'v' is an interface.\n                                : ... note: In instance 'Top'\n   10 |     initial forge(v);\n      |                   ^\n%Error: Exiting due to 2 error(s)\n",
       "expectation": "CompilationError",
       "name": "virtual_interfaces::rejects_virtual_interfaces_as_integral_references",
       "phase": "compile",
       "status": "rejected",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:25:41: Unsupported: arguments of 'get_inst_coverage' of coverpoint or cross 'cp'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   25 |         void'(m.cg.cp.get_inst_coverage(covered, total));\n      |                                         ^~~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::retargeted_class_property_covergroup_sampler_follows_new_interface",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::retargeted_class_property_wait_follows_new_interface",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -178,6 +475,94 @@
       "name": "virtual_interfaces::retargets_with_ordinary_events",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::specializations_of_interfaces_with_class_formals",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::specializations_of_parameterized_interfaces",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-WIDTHEXPAND: <case>/source_0.sv:20:12: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's LOGAND generates 1 bits.\n                                              : ... note: In instance 'celox_suite_tb.dut'\n   20 |         ok = ra == \"A-x!\" && rb == \"B-x!\" && a.name == \"A-x\";\n      |            ^\n                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=5.054\n                      ... Use \"/* verilator lint_off WIDTHEXPAND */\" and lint_on around source to disable this message.\n%Warning-ZERODLY: <case>/testbench.sv:103:25: Value of # delay control statically unknown. Assuming it can be #0.\n                                            : ... If all # delays are non-zero at runtime,\n                                            : ... use '--no-sched-zero-delay' for improved performance.\n                                            : ... If a real #0 is expected at runtime,\n                                            : ... use '--sched-zero-delay' to suppress this warning.\n  103 |         if (t1 > $time) #(t1 - $time);\n      |                         ^\n                  ... For warning description see https://verilator.org/warn/ZERODLY?v=5.054\n                  ... Use \"/* verilator lint_off ZERODLY */\" and lint_on around source to disable this message.\n%Error-UNSUPPORTED: <case>/source_0.sv:3:12: Unsupported: virtual interface trigger on 'string' type\n                                           : ... note: In instance 'celox_suite_tb.dut.a'\n    3 |     string name = \"none\";\n      |            ^~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error-UNSUPPORTED: <case>/source_0.sv:4:29: Unsupported: virtual interface trigger on 'string' type\n                                           : ... note: In instance 'celox_suite_tb.dut.a'\n    4 |     task tell(output string s); @(posedge clk); s = {name, \"!\"}; endtask\n      |                             ^\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::string_members",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::subroutine_select_bounds_read_instance_members",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::subroutines_read_imported_package_items",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::type_parameter_values",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::unit_import_package_variables",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::unpacked_array_members",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -232,6 +617,39 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::waits_on_member_levels_through_class_properties",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-WIDTHTRUNC: <case>/source_0.sv:9:48: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's TIME generates 64 bits.\n                                            : ... note: In instance 'celox_suite_tb'\n    9 |         task on_go(output int at); @(v.go); at = $time; endtask\n      |                                                ^\n                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=5.054\n                     ... Use \"/* verilator lint_off WIDTHTRUNC */\" and lint_on around source to disable this message.\n%Warning-WIDTHTRUNC: <case>/source_0.sv:10:64: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's TIME generates 64 bits.\n                                             : ... note: In instance 'celox_suite_tb'\n   10 |         task on_level(output int at); wait(v.go.triggered); at = $time; endtask\n      |                                                                ^\n%Warning-WIDTHTRUNC: <case>/source_0.sv:29:41: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's TIME generates 64 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   29 |     initial begin #1 @(v1.go); module_1 = $time; end\n      |                                         ^\n%Warning-WIDTHTRUNC: <case>/source_0.sv:30:61: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's TIME generates 64 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   30 |     initial begin #1 @(v2.go or v2.stop or other); module_2 = $time; end\n      |                                                             ^\n%Warning-WIDTHTRUNC: <case>/source_0.sv:31:44: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's TIME generates 64 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   31 |     initial begin #1 @(moved.go); moved_at = $time; end\n      |                                            ^\n%Warning-ZERODLY: <case>/testbench.sv:103:25: Value of # delay control statically unknown. Assuming it can be #0.\n                                            : ... If all # delays are non-zero at runtime,\n                                            : ... use '--no-sched-zero-delay' for improved performance.\n                                            : ... If a real #0 is expected at runtime,\n                                            : ... use '--sched-zero-delay' to suppress this warning.\n  103 |         if (t1 > $time) #(t1 - $time);\n      |                         ^\n                  ... For warning description see https://verilator.org/warn/ZERODLY?v=5.054\n                  ... Use \"/* verilator lint_off ZERODLY */\" and lint_on around source to disable this message.\n%Error-UNSUPPORTED: <case>/source_0.sv:3:11: Unsupported: virtual interface trigger on 'event' type\n                                           : ... note: In instance 'celox_suite_tb.dut.b1'\n    3 |     event go;\n      |           ^~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::waits_on_named_events_through_virtual_interfaces",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::waits_on_unknown_member_levels_through_class_properties",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Verilator 5.052 aborts with \"Null pointer dereferenced\" at an event control or a `wait` on a member through a static virtual interface variable, even one assigned before the wait. IEEE 1800-2023 9.4.2, 9.4.3 and 25.9 wait on the member of the instance the variable denotes. Celox passes the cases.",
       "expectation": "Simulation",
       "known_issue": {
@@ -250,6 +668,17 @@
       "name": "virtual_interfaces::waits_with_guards_signed_members_and_automatic_tasks",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::writes_from_instances_of_one_module",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

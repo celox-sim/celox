@@ -80,104 +80,258 @@
     },
     {
       "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_continuous_elements",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_dynamic_indices",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Verilator 5.052 reads words[0][0] as the existing words[1][0] element of string words[2:1][0:0], so its comparison to the empty string is false. IEEE 1800-2023 7.4.5 requires an invalid string-array read to return the empty string. Only the invalid-index case is excluded; normal multidimensional copies, slices and character reads pass.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-arrays-verilator.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_fixed_string_array_invalid_indices",
+        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 reads words[0][0] as the existing words[1][0] element of string words[2:1][0:0], so its comparison to the empty string is false. IEEE 1800-2023 7.4.5 requires an invalid string-array read to return the empty string. Only the invalid-index case is excluded; normal multidimensional copies, slices and character reads pass.",
+        "upstream": []
+      },
       "name": "string::fixed_array_invalid_indices",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_verilator_fixed_string_array_invalid_indices",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
-        "reason": "Verilator 5.052 reads words[0][0] as the existing words[1][0] element of string words[2:1][0:0], so its comparison to the empty string is false. IEEE 1800-2023 7.4.5 requires an invalid string-array read to return the empty string. Only the invalid-index case is excluded; normal multidimensional copies, slices and character reads pass.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-arrays-verilator.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_loops_and_copy",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_multidimensional_slices",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Verilator 5.052 reports an internal error in V3Ast.h:1113 (AstNode is not of expected type, but instead has type ARRAYSEL) for putc and integer-conversion methods on fixed string-array elements. The standalone conversion probe reproduces the error at words[0].itoa(-17). IEEE 1800-2023 6.16.2 and 6.16.11-14 define these methods on string variables.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-array-mutations-verilator.json",
+          "verification/repros/sv_string_array_mutations_methods.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_fixed_string_array_mutations",
+        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
+        "phase": "compile",
+        "reason": "Verilator 5.052 reports an internal error in V3Ast.h:1113 (AstNode is not of expected type, but instead has type ARRAYSEL) for putc and integer-conversion methods on fixed string-array elements. The standalone conversion probe reproduces the error at words[0].itoa(-17). IEEE 1800-2023 6.16.2 and 6.16.11-14 define these methods on string variables.",
+        "upstream": []
+      },
       "name": "string::fixed_array_mutating_methods",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_verilator_fixed_string_array_mutations",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
-        "reason": "Verilator 5.052 reports an internal error in V3Ast.h:1113 (AstNode is not of expected type, but instead has type ARRAYSEL) for putc and integer-conversion methods on fixed string-array elements. The standalone conversion probe reproduces the error at words[0].itoa(-17). IEEE 1800-2023 6.16.2 and 6.16.11-14 define these methods on string variables.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-array-mutations-verilator.json",
-          "verification/repros/sv_string_array_mutations_methods.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Verilator 5.052 reports an internal error in V3Ast.h:1113 (AstNode is not of expected type, but instead has type ARRAYSEL) for putc and integer-conversion methods on fixed string-array elements. The standalone conversion probe reproduces the error at words[0].itoa(-17). IEEE 1800-2023 6.16.2 and 6.16.11-14 define these methods on string variables.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-array-mutations-verilator.json",
+          "verification/repros/sv_string_array_mutations_methods.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_fixed_string_array_mutations",
+        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
+        "phase": "compile",
+        "reason": "Verilator 5.052 reports an internal error in V3Ast.h:1113 (AstNode is not of expected type, but instead has type ARRAYSEL) for putc and integer-conversion methods on fixed string-array elements. The standalone conversion probe reproduces the error at words[0].itoa(-17). IEEE 1800-2023 6.16.2 and 6.16.11-14 define these methods on string variables.",
+        "upstream": []
+      },
       "name": "string::fixed_array_mutation_indices",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_verilator_fixed_string_array_mutations",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
-        "reason": "Verilator 5.052 reports an internal error in V3Ast.h:1113 (AstNode is not of expected type, but instead has type ARRAYSEL) for putc and integer-conversion methods on fixed string-array elements. The standalone conversion probe reproduces the error at words[0].itoa(-17). IEEE 1800-2023 6.16.2 and 6.16.11-14 define these methods on string variables.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-array-mutations-verilator.json",
-          "verification/repros/sv_string_array_mutations_methods.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Verilator 5.052 reports an internal error in V3Ast.h:1113 (AstNode is not of expected type, but instead has type ARRAYSEL) for putc and integer-conversion methods on fixed string-array elements. The standalone conversion probe reproduces the error at words[0].itoa(-17). IEEE 1800-2023 6.16.2 and 6.16.11-14 define these methods on string variables.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-array-mutations-verilator.json",
+          "verification/repros/sv_string_array_mutations_methods.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_fixed_string_array_mutations",
+        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
+        "phase": "compile",
+        "reason": "Verilator 5.052 reports an internal error in V3Ast.h:1113 (AstNode is not of expected type, but instead has type ARRAYSEL) for putc and integer-conversion methods on fixed string-array elements. The standalone conversion probe reproduces the error at words[0].itoa(-17). IEEE 1800-2023 6.16.2 and 6.16.11-14 define these methods on string variables.",
+        "upstream": []
+      },
       "name": "string::fixed_array_mutations",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_verilator_fixed_string_array_mutations",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
-        "reason": "Verilator 5.052 reports an internal error in V3Ast.h:1113 (AstNode is not of expected type, but instead has type ARRAYSEL) for putc and integer-conversion methods on fixed string-array elements. The standalone conversion probe reproduces the error at words[0].itoa(-17). IEEE 1800-2023 6.16.2 and 6.16.11-14 define these methods on string variables.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-array-mutations-verilator.json",
-          "verification/repros/sv_string_array_mutations_methods.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_mutations_invalid_indices",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_pattern_rows",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_ports_and_local_lifetime",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_survives_heap_collections",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_unknown_indices",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::foreach_iterates_the_characters",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::local_bindings_shadow_imported_string_types",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "string::methods",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::real_conversions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::string_case_statements",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::string_inside_sets",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,

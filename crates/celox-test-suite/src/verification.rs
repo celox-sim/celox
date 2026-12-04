@@ -58,6 +58,56 @@ struct Args {
     /// external-verification (or ~/.cache/celox/external-verification).
     #[arg(long)]
     cache: Option<PathBuf>,
+    /// Select shard I of N (`I/N`, 1-based) of the case groups (see
+    /// [`shard_cases`]), also for `--list`, so that a run split into jobs
+    /// covers each case once.
+    #[arg(long, value_parser = parse_shard)]
+    shard: Option<(usize, usize)>,
+}
+
+fn parse_shard(text: &str) -> std::result::Result<(usize, usize), String> {
+    let (index, count) = text
+        .split_once('/')
+        .ok_or_else(|| format!("expected I/N, got {text}"))?;
+    let index: usize = index
+        .parse()
+        .map_err(|_| format!("bad shard index in {text}"))?;
+    let count: usize = count
+        .parse()
+        .map_err(|_| format!("bad shard count in {text}"))?;
+    if count == 0 || index == 0 || index > count {
+        return Err(format!("shard {text} is not one of 1/N..N/N"));
+    }
+    Ok((index, count))
+}
+
+/// The cases of shard `index` (1-based) of `count`: whole groups (the part
+/// of a name before `::`), assigned largest first to the shard with the
+/// fewest cases so far, ties to the lower shard and then by group name. The
+/// assignment depends only on `cases`, so the shards of one catalogue
+/// partition it.
+pub fn shard_cases<'a>(cases: &[&'a TestCase], index: usize, count: usize) -> Vec<&'a TestCase> {
+    let group = |case: &TestCase| case.name.split("::").next().unwrap_or(case.name);
+    let mut sizes = std::collections::BTreeMap::<&str, usize>::new();
+    for case in cases {
+        *sizes.entry(group(case)).or_default() += 1;
+    }
+    let mut groups: Vec<(&str, usize)> = sizes.into_iter().collect();
+    groups.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mut loads = vec![0usize; count];
+    let mut shard_of = std::collections::BTreeMap::new();
+    for (name, size) in groups {
+        let shard = (0..count)
+            .min_by_key(|&shard| (loads[shard], shard))
+            .unwrap();
+        loads[shard] += size;
+        shard_of.insert(name, shard + 1);
+    }
+    cases
+        .iter()
+        .copied()
+        .filter(|case| shard_of[group(case)] == index)
+        .collect()
 }
 
 /// A suite to verify: its cases and the reviewed tool exclusions.
@@ -102,10 +152,12 @@ impl Tool {
 }
 
 fn selected_cases(args: &Args, suite: &Suite) -> Vec<&'static TestCase> {
-    suite
-        .cases
-        .iter()
-        .copied()
+    let cases = match args.shard {
+        Some((index, count)) => shard_cases(&suite.cases, index, count),
+        None => suite.cases.clone(),
+    };
+    cases
+        .into_iter()
         .filter(|case| case.name.contains(&args.filter))
         .filter(|case| !args.exclude_stronger_than_sv || !case.has_stronger_than_sv_expectations())
         .collect()

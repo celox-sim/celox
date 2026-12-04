@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_class_property_outputs",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "scan::sscanf_fixed_byte_array_words at 323:27: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "scan::sscanf_fixed_byte_array_words",
@@ -13,22 +24,77 @@
     },
     {
       "category": "Sequential",
-      "detail": "scan::sscanf_string_and_packed_fields at 252:3: assert_eq words_ok: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
-      "name": "scan::sscanf_string_and_packed_fields",
+      "name": "scan::sscanf_inputs_before_property_outputs",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Sequential",
-      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:23:42: error: cannot convert ‘VlUnpacked<unsigned char, 3>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:41:29: error: cannot convert ‘VlUnpacked<unsigned char, 4>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:53:42: error: cannot convert ‘VlQueue<unsigned char>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:63:42: error: cannot convert ‘VlQueue<unsigned char>’ to ‘IData’ {aka ‘unsigned int’}\nVdut___024root__0.cpp:74:42: error: cannot convert ‘VlQueue<unsigned char>’ to ‘IData’ {aka ‘unsigned int’}",
+      "detail": "",
       "expectation": "Simulation",
-      "name": "scan::sscanf_unpacked_byte_sequences",
+      "name": "scan::sscanf_integral_fields_and_failure_counts",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_multiple_outputs_and_packed_input",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_radix_unknowns_and_unknown_input",
       "phase": "compile",
-      "status": "compile_error",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_real_fields_width_and_suppression",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_selected_strings",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_string_and_packed_fields",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -50,6 +116,65 @@
         "upstream": []
       },
       "name": "scan::sscanf_string_format_expression",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_string_inputs_and_discarded_return",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_unformatted_four_state_vectors",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_unformatted_two_state_words",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator 5.054 accepts these designs and generates C++ that does not compile (for example \"cannot convert 'VlUnpacked<unsigned char, 3>' to 'IData'\" for a byte array as a format string, or no operator== for two VlQueue values), so it runs none of them. The compiler's positions in the generated C++ depend on the output directory, so the failures are kept as reviewed exclusions rather than executed results. The constructs are defined by IEEE 1800-2023 (byte arrays as format strings and $sformat destinations, 21.3.3 and 21.2.1; queue equality, 7.10 and 11.4.5; covergroups, 19; constraints, 18).",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_internal_error",
+        "evidence": [
+          "src/sv/cases/string_format.vtest",
+          "src/sv/cases/containers.vtest",
+          "src/sv/cases/covergroup.vtest",
+          "src/sv/cases/scan.vtest",
+          "src/sv/cases/class.vtest"
+        ],
+        "id": "sv_verilator_generated_cpp_errors",
+        "observed_version": "Verilator 5.054",
+        "phase": "compile",
+        "reason": "Verilator 5.054 accepts these designs and generates C++ that does not compile (for example \"cannot convert 'VlUnpacked<unsigned char, 3>' to 'IData'\" for a byte array as a format string, or no operator== for two VlQueue values), so it runs none of them. The compiler's positions in the generated C++ depend on the output directory, so the failures are kept as reviewed exclusions rather than executed results. The constructs are defined by IEEE 1800-2023 (byte arrays as format strings and $sformat destinations, 21.3.3 and 21.2.1; queue equality, 7.10 and 11.4.5; covergroups, 19; constraints, 18).",
+        "upstream": []
+      },
+      "name": "scan::sscanf_unpacked_byte_sequences",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,

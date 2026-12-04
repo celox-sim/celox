@@ -2,7 +2,7 @@
   "cases": [
     {
       "category": "Sequential",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:9:34: syntax error, unexpected posedge, expecting IDENTIFIER-for-type\n    9 |   watch observe(.value(bus), .ck(posedge clk));\n      |                                  ^~~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:9:34: syntax error, unexpected posedge, expecting IDENTIFIER-for-type\n    9 |   watch observe(.value(bus), .ck(posedge clk));\n      |                                  ^~~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
       "expectation": "Simulation",
       "name": "checkers::compilation_unit_event_and_data",
       "phase": "compile",
@@ -13,7 +13,18 @@
     },
     {
       "category": "Sequential",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:8:20: syntax error, unexpected negedge, expecting ')'\n    8 |   checked check_it(negedge clk, bus, bus);\n      |                    ^~~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "checkers::data_clock_and_disabled_implication",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:8:20: syntax error, unexpected negedge, expecting ')'\n    8 |   checked check_it(negedge clk, bus, bus);\n      |                    ^~~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
       "expectation": "Simulation",
       "name": "checkers::grouped_clocks_and_type_operands",
       "phase": "compile",
@@ -24,7 +35,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:3:11: Unsupported: 'checker' below unit-level\n    3 |   checker hit(event ck, input logic d);\n      |           ^~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error: <case>/source_0.sv:6:10: syntax error, unexpected posedge, expecting ')'\n    6 |   hit h1(posedge clk, a);\n      |          ^~~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:7:10: syntax error, unexpected negedge, expecting ')'\n    7 |   hit h2(negedge clk, b);\n      |          ^~~~~~~\n%Error: Exiting due to 3 error(s)\n",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:3:11: Unsupported: 'checker' below unit-level\n    3 |   checker hit(event ck, input logic d);\n      |           ^~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error: <case>/source_0.sv:6:10: syntax error, unexpected posedge, expecting ')'\n    6 |   hit h1(posedge clk, a);\n      |          ^~~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: <case>/source_0.sv:7:10: syntax error, unexpected negedge, expecting ')'\n    7 |   hit h2(negedge clk, b);\n      |          ^~~~~~~\n%Error: Exiting due to 3 error(s)\n",
       "expectation": "Simulation",
       "name": "checkers::module_scope_cover_instances",
       "phase": "compile",

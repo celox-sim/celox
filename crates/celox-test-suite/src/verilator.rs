@@ -165,6 +165,24 @@ pub fn is_source_rejection(code: Option<i32>, log: &str, sources: &[PathBuf]) ->
                     || diagnostic
                         == "Assignment between 2-state and 4-state types requires equivalent element types (IEEE 1800-2023 6.22.2, 7.6)"
                     || diagnostic.starts_with("Illegal assignment: Unmatched array sizes in dimension ")
+                    || diagnostic == "Illegal assignment: Unmatched array sizes (IEEE 1800-2023 7.6)"
+                    // IEEE 1800-2023 10.9.1: a replication or positional
+                    // pattern of another element count, and 7.6: an unpacked
+                    // array port connected to a non-array.
+                    || diagnostic.starts_with("Assignment pattern missed initializing elements: ")
+                    || (diagnostic.starts_with("Illegal input port connection '")
+                        && diagnostic.ends_with(
+                            "', mismatch between port which is an array, and expression which is not an array. (IEEE 1800-2023 7.6)",
+                        ))
+                    // IEEE 1800-2023 28.3.6: too many or too few bits for the
+                    // terminals of a gate instance array.
+                    || (diagnostic.starts_with("Gate primitive connection expects ")
+                        && diagnostic.ends_with("(IEEE 1800-2023 28.3.6)"))
+                    // IEEE 1800-2023 11.5.1: constant part-select bounds and a
+                    // constant indexed part-select width.
+                    || diagnostic.starts_with("Expecting expression to be constant, but variable isn't const: '")
+                    || diagnostic == "Width of :+ or :- bit slice range isn't a constant"
+                    || diagnostic == "First value of [a:b] isn't a constant, maybe you want +: or -:"
                     // IEEE 1800-2023 6.19: enumerator identifiers must be unique.
                     || diagnostic.starts_with("Duplicate declaration of enum value: ")
                     // IEEE 1800-2023 23.3.3.5: an instance array connection width.
@@ -197,7 +215,9 @@ pub fn is_source_rejection(code: Option<i32>, log: &str, sources: &[PathBuf]) ->
                     // IEEE 1800-2023 13.5.2, 6.22.2: a virtual interface
                     // actual of an integral ref formal.
                     || (diagnostic.starts_with("Ref argument requires matching types; port '")
-                        && diagnostic.ends_with("' but connection is 'IFACEREFDTYPE'."))
+                        && (diagnostic.ends_with("' but connection is 'IFACEREFDTYPE'.")
+                            || diagnostic.contains("' but connection is 'virtual interface ")
+                                && diagnostic.ends_with("'.")))
                     || (diagnostic.starts_with("Operator TASKREF '")
                         && diagnostic.contains("' expected non-interface on Function Argument but '")
                         && diagnostic.ends_with("' is an interface."))
@@ -214,6 +234,7 @@ pub fn is_source_rejection(code: Option<i32>, log: &str, sources: &[PathBuf]) ->
         } else if let Some(warning) = line.strip_prefix("%Warning-WIDTHEXPAND: ") {
             if !source_diagnostic(warning, sources).is_some_and(|text| {
                 text.starts_with("Operator ASSIGN expects ")
+                    || text.starts_with("Operator AND expects ")
                     || text.starts_with("Input port connection '")
             }) {
                 return false;

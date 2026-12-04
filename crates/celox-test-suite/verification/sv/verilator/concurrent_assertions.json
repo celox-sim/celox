@@ -2,6 +2,39 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::assertion_actions_call_functions_that_may_fork",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::assertions_of_nested_interface_instances",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::assume_cover_and_generate",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "four-state expectations",
       "expectation": "Simulation",
       "name": "concurrent_assertions::boolean_iff_properties",
@@ -16,17 +49,17 @@
       "detail": "Verilator 5.052 runs a concurrent assertion action before its clocked NBA update (action_value=0 instead of 1), and fails an assertion whose disable iff becomes true in NBA (failed=1 instead of 0). IEEE 1800-2023 16.5/16.5.1/16.12/16.14.1 require the unsampled disable condition after NBA and actions in Reactive. Standalone Top and Wrapped reproduce both results; installed xezim agrees with the strict expectations for these cases. The sampled-history case similarly skips a newly enabled evaluation after NBA (passed=1 instead of 2); pinned xezim 0.11.4 gives passed=2, failed=1.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_verilator_concurrent_regions",
         "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 runs a concurrent assertion action before its clocked NBA update (action_value=0 instead of 1), and fails an assertion whose disable iff becomes true in NBA (failed=1 instead of 0). IEEE 1800-2023 16.5/16.5.1/16.12/16.14.1 require the unsampled disable condition after NBA and actions in Reactive. Standalone Top and Wrapped reproduce both results; installed xezim agrees with the strict expectations for these cases. The sampled-history case similarly skips a newly enabled evaluation after NBA (passed=1 instead of 2); pinned xezim 0.11.4 gives passed=2, failed=1.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_sampled_history.json",
           "verification/repros/sv_concurrent_regions.json",
           "LIMITATIONS.md#systemverilog-suite"
-        ]
+        ],
+        "id": "sv_verilator_concurrent_regions",
+        "observed_version": "Verilator 5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 runs a concurrent assertion action before its clocked NBA update (action_value=0 instead of 1), and fails an assertion whose disable iff becomes true in NBA (failed=1 instead of 0). IEEE 1800-2023 16.5/16.5.1/16.12/16.14.1 require the unsampled disable condition after NBA and actions in Reactive. Standalone Top and Wrapped reproduce both results; installed xezim agrees with the strict expectations for these cases. The sampled-history case similarly skips a newly enabled evaluation after NBA (passed=1 instead of 2); pinned xezim 0.11.4 gives passed=2, failed=1.",
+        "upstream": []
       },
       "name": "concurrent_assertions::disable_iff_after_nba",
       "phase": "skip",
@@ -37,7 +70,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:6:3: Unsupported: expect\n    6 |   expect (@(posedge clk) ##1 nb == value) ok = 1; else ok = 0;\n      |   ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:13:6: Unsupported: expect\n   13 |   #1 expect (@(posedge clk) a ##1 b) r1 = 1; else r1 = 2;\n      |      ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:15:3: Unsupported: expect\n   15 |   expect (@(posedge clk) c |-> a) r2 = 1; else r2 = 2;\n      |   ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:17:3: Unsupported: expect\n   17 |   expect (@(posedge clk) a2b) r4 = 1; else r4 = 2;\n      |   ^~~~~~\n%Error: Exiting due to 4 error(s)\n",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:6:3: Unsupported: expect\n    6 |   expect (@(posedge clk) ##1 nb == value) ok = 1; else ok = 0;\n      |   ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error-UNSUPPORTED: <case>/source_0.sv:13:6: Unsupported: expect\n   13 |   #1 expect (@(posedge clk) a ##1 b) r1 = 1; else r1 = 2;\n      |      ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:15:3: Unsupported: expect\n   15 |   expect (@(posedge clk) c |-> a) r2 = 1; else r2 = 2;\n      |   ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:17:3: Unsupported: expect\n   17 |   expect (@(posedge clk) a2b) r4 = 1; else r4 = 2;\n      |   ^~~~~~\n%Error: Exiting due to 4 error(s)\n",
       "expectation": "Simulation",
       "name": "concurrent_assertions::expect_statements",
       "phase": "compile",
@@ -48,7 +81,18 @@
     },
     {
       "category": "Sequential",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:6:3: Unsupported: multiclocked sequence or property\n                                          : ... note: In instance 'celox_suite_tb.dut'\n    6 |   @(negedge clk) cnt < 2;\n      |   ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:9:17: Unsupported: clocking event inside sequence expression\n                                           : ... note: In instance 'celox_suite_tb.dut'\n    9 |  sequence tick; @(posedge clk) cnt == 2; endsequence\n      |                 ^\n%Error: <case>/source_0.sv:11:2: Concurrent assertion has no clock (IEEE 1800-2023 16.16)\n                               : ... note: In instance 'celox_suite_tb.dut'\n                               : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context\n   11 |  assert property (tick |-> zero) else tick_failed++;\n      |  ^~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 3 error(s)\n",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::labeled_assertion_actions_name_the_label",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:6:3: Unsupported: multiclocked sequence or property\n                                          : ... note: In instance 'celox_suite_tb.dut'\n    6 |   @(negedge clk) cnt < 2;\n      |   ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error-UNSUPPORTED: <case>/source_0.sv:9:17: Unsupported: clocking event inside sequence expression\n                                           : ... note: In instance 'celox_suite_tb.dut'\n    9 |  sequence tick; @(posedge clk) cnt == 2; endsequence\n      |                 ^\n%Error: <case>/source_0.sv:11:2: Concurrent assertion has no clock (IEEE 1800-2023 16.16)\n                               : ... note: In instance 'celox_suite_tb.dut'\n                               : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context\n   11 |  assert property (tick |-> zero) else tick_failed++;\n      |  ^~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 3 error(s)\n",
       "expectation": "Simulation",
       "name": "concurrent_assertions::named_sequence_leading_clock",
       "phase": "compile",
@@ -59,7 +103,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "Verilator build exit status: 139; see <case>/build.log\n%Error: Verilator internal fault, sorry. Suggest trying --debug --gdbbt\n%Error: Command Failed ulimit -s unlimited 2>/dev/null; exec /nix/store/i5hjqqy2qk6jac8mnnaxnlh8yfi49wjh-verilator-5.052/bin/verilator_bin --cc --exe --build -j 1 --vpi --public-flat-rw --timing --assert --coverage-user -Wno-fatal --x-initial 0 --x-assign 0 --prefix Vdut --top-module celox_suite_tb --Mdir <case>/obj -CFLAGS -O0 -MAKEFLAGS OPT_FAST=-O0\\ OPT_SLOW=-O0 <case>/timescale.sv <case>/source_0.sv <case>/testbench.sv <case>/harness.cpp\n",
+      "detail": "Verilator build exit status: 139; see <case>/build.log\n%Error: Verilator internal fault, sorry. Suggest trying --debug --gdbbt\n%Error: Command Failed ulimit -s unlimited 2>/dev/null; exec /nix/store/3ijs52kzm68s2jpx2n8igld31zfpzry3-verilator-5.054/bin/verilator_bin --cc --exe --build -j 1 --vpi --public-flat-rw --timing --assert --coverage-user -Wno-fatal --x-initial 0 --x-assign 0 --prefix Vdut --top-module celox_suite_tb --Mdir <case>/obj -CFLAGS -O0 -MAKEFLAGS OPT_FAST=-O0\\ OPT_SLOW=-O0 <case>/timescale.sv <case>/source_0.sv <case>/testbench.sv <case>/harness.cpp\n",
       "expectation": "Simulation",
       "name": "concurrent_assertions::named_sequences_and_properties",
       "phase": "compile",
@@ -70,20 +114,86 @@
     },
     {
       "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::named_until_property",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::overlapped_boolean_implication",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::overlapped_unknown_antecedent",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::predicates_before_all_actions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::sampled_fixed_array_history",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::sampled_history_explicit_nesting",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator 5.052 rejects the third (gate) argument of $past: Unsupported: $past expr2 and/or clock arguments. IEEE 1800-2023 16.9.3 permits this gating expression. Pinned xezim 0.11.4 and Celox pass the unchanged case.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_verilator_gated_past",
         "category": "simulator_unsupported",
-        "phase": "compile",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 rejects the third (gate) argument of $past: Unsupported: $past expr2 and/or clock arguments. IEEE 1800-2023 16.9.3 permits this gating expression. Pinned xezim 0.11.4 and Celox pass the unchanged case.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_sampled_history.json",
           "verification/repros/sv_sampled_history.sv",
           "LIMITATIONS.md#systemverilog-suite"
-        ]
+        ],
+        "id": "sv_verilator_gated_past",
+        "observed_version": "Verilator 5.052",
+        "phase": "compile",
+        "reason": "Verilator 5.052 rejects the third (gate) argument of $past: Unsupported: $past expr2 and/or clock arguments. IEEE 1800-2023 16.9.3 permits this gating expression. Pinned xezim 0.11.4 and Celox pass the unchanged case.",
+        "upstream": []
       },
       "name": "concurrent_assertions::sampled_history_gates_and_indices",
       "phase": "skip",
@@ -94,20 +204,42 @@
     },
     {
       "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::sampled_history_predicates",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::sampled_history_unknown_transitions",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator 5.052 runs a concurrent assertion action before its clocked NBA update (action_value=0 instead of 1), and fails an assertion whose disable iff becomes true in NBA (failed=1 instead of 0). IEEE 1800-2023 16.5/16.5.1/16.12/16.14.1 require the unsampled disable condition after NBA and actions in Reactive. Standalone Top and Wrapped reproduce both results; installed xezim agrees with the strict expectations for these cases. The sampled-history case similarly skips a newly enabled evaluation after NBA (passed=1 instead of 2); pinned xezim 0.11.4 gives passed=2, failed=1.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_verilator_concurrent_regions",
         "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 runs a concurrent assertion action before its clocked NBA update (action_value=0 instead of 1), and fails an assertion whose disable iff becomes true in NBA (failed=1 instead of 0). IEEE 1800-2023 16.5/16.5.1/16.12/16.14.1 require the unsampled disable condition after NBA and actions in Reactive. Standalone Top and Wrapped reproduce both results; installed xezim agrees with the strict expectations for these cases. The sampled-history case similarly skips a newly enabled evaluation after NBA (passed=1 instead of 2); pinned xezim 0.11.4 gives passed=2, failed=1.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_sampled_history.json",
           "verification/repros/sv_concurrent_regions.json",
           "LIMITATIONS.md#systemverilog-suite"
-        ]
+        ],
+        "id": "sv_verilator_concurrent_regions",
+        "observed_version": "Verilator 5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 runs a concurrent assertion action before its clocked NBA update (action_value=0 instead of 1), and fails an assertion whose disable iff becomes true in NBA (failed=1 instead of 0). IEEE 1800-2023 16.5/16.5.1/16.12/16.14.1 require the unsampled disable condition after NBA and actions in Reactive. Standalone Top and Wrapped reproduce both results; installed xezim agrees with the strict expectations for these cases. The sampled-history case similarly skips a newly enabled evaluation after NBA (passed=1 instead of 2); pinned xezim 0.11.4 gives passed=2, failed=1.",
+        "upstream": []
       },
       "name": "concurrent_assertions::sampled_history_while_disabled",
       "phase": "skip",
@@ -121,17 +253,17 @@
       "detail": "Verilator 5.052 runs a concurrent assertion action before its clocked NBA update (action_value=0 instead of 1), and fails an assertion whose disable iff becomes true in NBA (failed=1 instead of 0). IEEE 1800-2023 16.5/16.5.1/16.12/16.14.1 require the unsampled disable condition after NBA and actions in Reactive. Standalone Top and Wrapped reproduce both results; installed xezim agrees with the strict expectations for these cases. The sampled-history case similarly skips a newly enabled evaluation after NBA (passed=1 instead of 2); pinned xezim 0.11.4 gives passed=2, failed=1.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_verilator_concurrent_regions",
         "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 runs a concurrent assertion action before its clocked NBA update (action_value=0 instead of 1), and fails an assertion whose disable iff becomes true in NBA (failed=1 instead of 0). IEEE 1800-2023 16.5/16.5.1/16.12/16.14.1 require the unsampled disable condition after NBA and actions in Reactive. Standalone Top and Wrapped reproduce both results; installed xezim agrees with the strict expectations for these cases. The sampled-history case similarly skips a newly enabled evaluation after NBA (passed=1 instead of 2); pinned xezim 0.11.4 gives passed=2, failed=1.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_sampled_history.json",
           "verification/repros/sv_concurrent_regions.json",
           "LIMITATIONS.md#systemverilog-suite"
-        ]
+        ],
+        "id": "sv_verilator_concurrent_regions",
+        "observed_version": "Verilator 5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 runs a concurrent assertion action before its clocked NBA update (action_value=0 instead of 1), and fails an assertion whose disable iff becomes true in NBA (failed=1 instead of 0). IEEE 1800-2023 16.5/16.5.1/16.12/16.14.1 require the unsampled disable condition after NBA and actions in Reactive. Standalone Top and Wrapped reproduce both results; installed xezim agrees with the strict expectations for these cases. The sampled-history case similarly skips a newly enabled evaluation after NBA (passed=1 instead of 2); pinned xezim 0.11.4 gives passed=2, failed=1.",
+        "upstream": []
       },
       "name": "concurrent_assertions::sampled_predicate_live_action",
       "phase": "skip",
@@ -153,11 +285,22 @@
     },
     {
       "category": "Sequential",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-WIDTHTRUNC: <case>/source_0.sv:38:59: Operator ASSIGN expects 4 bits on the Assign RHS, but Assign RHS's CONST '5'h1f' generates 5 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   38 |  property w; bit [3:0] y; @(posedge clk) (cnt % 4 == 1, y = 5'h1f) |-> y == 4'hf; endproperty\n      |                                                           ^\n                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=5.052\n                     ... Use \"/* verilator lint_off WIDTHTRUNC */\" and lint_on around source to disable this message.\n%Warning-SIDEEFFECT: <case>/source_0.sv:27:47: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   27 |  assert property (@(posedge clk) (cnt % 4 == 1, step(1)) ##0 (1, step(2)) |-> 1);\n      |                                               ^\n                     ... For warning description see https://verilator.org/warn/SIDEEFFECT?v=5.052\n                     ... Use \"/* verilator lint_off SIDEEFFECT */\" and lint_on around source to disable this message.\n%Warning-SIDEEFFECT: <case>/source_0.sv:27:49: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   27 |  assert property (@(posedge clk) (cnt % 4 == 1, step(1)) ##0 (1, step(2)) |-> 1);\n      |                                                 ^~~~\n%Warning-SIDEEFFECT: <case>/source_0.sv:27:64: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   27 |  assert property (@(posedge clk) (cnt % 4 == 1, step(1)) ##0 (1, step(2)) |-> 1);\n      |                                                                ^\n%Warning-SIDEEFFECT: <case>/source_0.sv:27:66: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   27 |  assert property (@(posedge clk) (cnt % 4 == 1, step(1)) ##0 (1, step(2)) |-> 1);\n      |                                                                  ^~~~\n%Warning-SIDEEFFECT: <case>/source_0.sv:33:68: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   33 |   @(posedge clk) (cnt % 4 == 1, x = cnt * 10) |-> ##3 (out == x + 7, note(x), seen(cnt * 2), pair(.sink(acc), .v(cnt)));\n      |                                                                    ^\n%Warning-SIDEEFFECT: <case>/source_0.sv:33:70: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   33 |   @(posedge clk) (cnt % 4 == 1, x = cnt * 10) |-> ##3 (out == x + 7, note(x), seen(cnt * 2), pair(.sink(acc), .v(cnt)));\n      |                                                                      ^~~~\n%Warning-SIDEEFFECT: <case>/source_0.sv:33:79: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   33 |   @(posedge clk) (cnt % 4 == 1, x = cnt * 10) |-> ##3 (out == x + 7, note(x), seen(cnt * 2), pair(.sink(acc), .v(cnt)));\n      |                                                                               ^~~~\n%Warning-SIDEEFFECT: <case>/source_0.sv:33:94: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   33 |   @(posedge clk) (cnt % 4 == 1, x = cnt * 10) |-> ##3 (out == x + 7, note(x), seen(cnt * 2), pair(.sink(acc), .v(cnt)));\n      |                                                                                              ^~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:33:105: Unsupported: Write to variable in sampled expression\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   33 |   @(posedge clk) (cnt % 4 == 1, x = cnt * 10) |-> ##3 (out == x + 7, note(x), seen(cnt * 2), pair(.sink(acc), .v(cnt)));\n      |                                                                                                         ^~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error: Exiting due to 1 error(s)\n",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-WIDTHTRUNC: <case>/source_0.sv:38:59: Operator ASSIGN expects 4 bits on the Assign RHS, but Assign RHS's CONST '5'h1f' generates 5 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   38 |  property w; bit [3:0] y; @(posedge clk) (cnt % 4 == 1, y = 5'h1f) |-> y == 4'hf; endproperty\n      |                                                           ^\n                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=5.054\n                     ... Use \"/* verilator lint_off WIDTHTRUNC */\" and lint_on around source to disable this message.\n%Warning-SIDEEFFECT: <case>/source_0.sv:27:47: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   27 |  assert property (@(posedge clk) (cnt % 4 == 1, step(1)) ##0 (1, step(2)) |-> 1);\n      |                                               ^\n                     ... For warning description see https://verilator.org/warn/SIDEEFFECT?v=5.054\n                     ... Use \"/* verilator lint_off SIDEEFFECT */\" and lint_on around source to disable this message.\n%Warning-SIDEEFFECT: <case>/source_0.sv:27:49: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   27 |  assert property (@(posedge clk) (cnt % 4 == 1, step(1)) ##0 (1, step(2)) |-> 1);\n      |                                                 ^~~~\n%Warning-SIDEEFFECT: <case>/source_0.sv:27:64: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   27 |  assert property (@(posedge clk) (cnt % 4 == 1, step(1)) ##0 (1, step(2)) |-> 1);\n      |                                                                ^\n%Warning-SIDEEFFECT: <case>/source_0.sv:27:66: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   27 |  assert property (@(posedge clk) (cnt % 4 == 1, step(1)) ##0 (1, step(2)) |-> 1);\n      |                                                                  ^~~~\n%Warning-SIDEEFFECT: <case>/source_0.sv:33:68: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   33 |   @(posedge clk) (cnt % 4 == 1, x = cnt * 10) |-> ##3 (out == x + 7, note(x), seen(cnt * 2), pair(.sink(acc), .v(cnt)));\n      |                                                                    ^\n%Warning-SIDEEFFECT: <case>/source_0.sv:33:70: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   33 |   @(posedge clk) (cnt % 4 == 1, x = cnt * 10) |-> ##3 (out == x + 7, note(x), seen(cnt * 2), pair(.sink(acc), .v(cnt)));\n      |                                                                      ^~~~\n%Warning-SIDEEFFECT: <case>/source_0.sv:33:79: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   33 |   @(posedge clk) (cnt % 4 == 1, x = cnt * 10) |-> ##3 (out == x + 7, note(x), seen(cnt * 2), pair(.sink(acc), .v(cnt)));\n      |                                                                               ^~~~\n%Warning-SIDEEFFECT: <case>/source_0.sv:33:94: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   33 |   @(posedge clk) (cnt % 4 == 1, x = cnt * 10) |-> ##3 (out == x + 7, note(x), seen(cnt * 2), pair(.sink(acc), .v(cnt)));\n      |                                                                                              ^~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:33:105: Unsupported: Write to variable in sampled expression\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   33 |   @(posedge clk) (cnt % 4 == 1, x = cnt * 10) |-> ##3 (out == x + 7, note(x), seen(cnt * 2), pair(.sink(acc), .v(cnt)));\n      |                                                                                                         ^~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error: Exiting due to 1 error(s)\n",
       "expectation": "Simulation",
       "name": "concurrent_assertions::sequences_over_cycles",
       "phase": "compile",
       "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "concurrent_assertions::strong_until_pending_at_finish at 538:19: assert_eq f2: expected 0x8, got 0x2",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::strong_until_pending_at_finish",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -177,9 +320,20 @@
       "category": "Sequential",
       "detail": "four-state expectations",
       "expectation": "Simulation",
-      "name": "concurrent_assertions::sampled_fixed_array_history",
+      "name": "concurrent_assertions::unknown_predicates_and_disable_conditions",
       "phase": "compile",
       "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "concurrent_assertions::until_properties at 511:2: assert_eq dp: expected 0x6, got 0x7",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::until_properties",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

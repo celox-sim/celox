@@ -2,6 +2,39 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::always_ff_event_order",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::always_ff_falling_clock_reset_first",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "timing::always_ff_reset_first_four_state",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator 5.052 schedules an always @* that calls a timed task differently from its event control: the task called for a = 5 at 3 ns writes y at 6 ns instead of 5 ns, a nonblocking update after the task's 1 ns delay lands at 2 ns instead of 3 ns, and a standalone probe shows it rerunning the call for a change made while the task was suspended and for variables only the task body reads. IEEE 1800-2023 9.4.2.2 makes the implicit event list the variables the statement reads, the task's arguments but not its body, and 9.4.2 waits only for changes after the event control is reached. Icarus passes the unchanged shared assertions.",
       "expectation": "Simulation",
       "known_issue": {
@@ -195,6 +228,177 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_automatic_tasks",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_delays",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_events",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_four_state",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator 5.052 evaluates the destination index increment before the intra-assignment delay. IEEE 1800-2023 10.4.1 evaluates the blocking destination at the time specified by the timing control; 9.4.5 samples only the RHS before waiting. The standalone probe prints early index=1 and selected=0029 instead of early index=0 and selected=2900. Icarus 13.0, pinned xezim 0.11.4 and Celox give the required late destination value.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/repros/sv_blocking_intra_assignment.sv",
+          "verification/repros/sv_blocking_intra_assignment.json",
+          "LIMITATIONS.md#blocking-intra-assignment-controls"
+        ],
+        "id": "sv_verilator_intra_assignment_lvalue_timing",
+        "observed_version": "Verilator 5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 evaluates the destination index increment before the intra-assignment delay. IEEE 1800-2023 10.4.1 evaluates the blocking destination at the time specified by the timing control; 9.4.5 samples only the RHS before waiting. The standalone probe prints early index=1 and selected=0029 instead of early index=0 and selected=2900. Icarus 13.0, pinned xezim 0.11.4 and Celox give the required late destination value.",
+        "upstream": []
+      },
+      "name": "timing::blocking_intra_assignment_late_target",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_net_shadow_is_variable",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_nonpositive_unknown_repeat",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-PROCASSWIRE: <case>/source_0.sv:4:11: Procedural assignment to wire, perhaps intended var (IEEE 1800-2023 6.5): 'w'\n                                           : ... note: In instance 'Top'\n    4 |   initial w = #10 a & b;\n      |           ^\n                    ... For error description see https://verilator.org/warn/PROCASSWIRE?v=5.054\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "CompilationError",
+      "name": "timing::blocking_intra_assignment_rejects_net",
+      "phase": "compile",
+      "status": "rejected",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator 5.052 accepts an initial assignment to a select of an explicitly declared output wire. IEEE 1800-2023 10.3 Table 10-1 requires a variable for an ordinary procedural assignment. The adapter-free default probe is accepted by Verilator and rejected by Icarus 13.0. Celox rejects the unchanged negative case.",
+      "expectation": "CompilationError",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/repros/sv_intra_assignment_review.sv",
+          "verification/repros/sv_intra_assignment_review.json",
+          "LIMITATIONS.md#blocking-intra-assignment-controls"
+        ],
+        "id": "sv_verilator_procedural_net_port_select",
+        "observed_version": "Verilator 5.052",
+        "phase": "compile",
+        "reason": "Verilator 5.052 accepts an initial assignment to a select of an explicitly declared output wire. IEEE 1800-2023 10.3 Table 10-1 requires a variable for an ordinary procedural assignment. The adapter-free default probe is accepted by Verilator and rejected by Icarus 13.0. Celox rejects the unchanged negative case.",
+        "upstream": []
+      },
+      "name": "timing::blocking_intra_assignment_rejects_net_port_select",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-PROCASSWIRE: <case>/source_0.sv:4:33: Procedural assignment to wire, perhaps intended var (IEEE 1800-2023 6.5): 'w'\n                                           : ... note: In instance 'Top'\n    4 |   task automatic write_value(); w = #1 1'b1; endtask\n      |                                 ^\n                    ... For error description see https://verilator.org/warn/PROCASSWIRE?v=5.054\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "CompilationError",
+      "name": "timing::blocking_intra_assignment_rejects_task_net_write",
+      "phase": "compile",
+      "status": "rejected",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator 5.052 rejects the repeat event control with Unsupported: repeat event control. IEEE 1800-2023 9.4.5 permits repeated intra-assignment event waits. Icarus 13.0, pinned xezim 0.11.4 and Celox pass the unchanged case; the standalone REPEAT_EVENT probe reproduces the rejection.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "verification/repros/sv_blocking_intra_assignment.sv",
+          "verification/repros/sv_blocking_intra_assignment.json",
+          "LIMITATIONS.md#blocking-intra-assignment-controls"
+        ],
+        "id": "sv_verilator_intra_assignment_repeat_event",
+        "observed_version": "Verilator 5.052",
+        "phase": "compile",
+        "reason": "Verilator 5.052 rejects the repeat event control with Unsupported: repeat event control. IEEE 1800-2023 9.4.5 permits repeated intra-assignment event waits. Icarus 13.0, pinned xezim 0.11.4 and Celox pass the unchanged case; the standalone REPEAT_EVENT probe reproduces the rejection.",
+        "upstream": []
+      },
+      "name": "timing::blocking_intra_assignment_repeat_events",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_tag_checks",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::blocking_write_edges_read_values_before_nonblocking_updates",
       "phase": "execute",
       "status": "passed",
@@ -264,6 +468,28 @@
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::child_port_pulses_reach_waiters_settled",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "timing::comb_startup_ignores_final_four_state",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::comb_startup_ignores_final_two_state",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -371,6 +597,241 @@
     },
     {
       "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_four_state",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_generate_parameters",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_inertial",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_last_pending_change",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_four_state",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_gate_driver",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_independent",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_initializer",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_initializer_four_state",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_initializer_generate",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_mixed_generate",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_partially_undriven",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator 5.052 reschedules an entire delayed vector when another bit changes, postponing the first bit: the standalone probe prints w=00 selected=00 at 10.1 ns instead of 01 for both. IEEE 1800-2023 10.3.3 and 28.16 apply the independent net delay to each bit. Xezim and Celox preserve the first bit deadline. Only the whole-vector and selected-driver cases are excluded.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/independent-net-delays-verilator.json",
+          "verification/repros/sv_independent_net_delay.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_independent_net_delays",
+        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 reschedules an entire delayed vector when another bit changes, postponing the first bit: the standalone probe prints w=00 selected=00 at 10.1 ns instead of 01 for both. IEEE 1800-2023 10.3.3 and 28.16 apply the independent net delay to each bit. Xezim and Celox preserve the first bit deadline. Only the whole-vector and selected-driver cases are excluded.",
+        "upstream": []
+      },
+      "name": "timing::continuous_delay_net_per_bit",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator 5.052 reschedules an entire delayed vector when another bit changes, postponing the first bit: the standalone probe prints w=00 selected=00 at 10.1 ns instead of 01 for both. IEEE 1800-2023 10.3.3 and 28.16 apply the independent net delay to each bit. Xezim and Celox preserve the first bit deadline. Only the whole-vector and selected-driver cases are excluded.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/independent-net-delays-verilator.json",
+          "verification/repros/sv_independent_net_delay.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_independent_net_delays",
+        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 reschedules an entire delayed vector when another bit changes, postponing the first bit: the standalone probe prints w=00 selected=00 at 10.1 ns instead of 01 for both. IEEE 1800-2023 10.3.3 and 28.16 apply the independent net delay to each bit. Xezim and Celox preserve the first bit deadline. Only the whole-vector and selected-driver cases are excluded.",
+        "upstream": []
+      },
+      "name": "timing::continuous_delay_net_selected_drivers",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_selected_drivers",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_sized_vector",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_unchanged_rhs",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_wide_context",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_zero",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::cross_file_package_initializers_keep_static_clock_baseline",
@@ -395,7 +856,40 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::delayed_nonblocking_assignments_of_recursive_functions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::delays_resume_initial_blocks_at_later_times",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::derived_clocks_follow_active_region_commits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::derived_clocks_follow_several_nonblocking_updates",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -451,7 +945,62 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::edge_blocking_results_precede_later_process_writes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::edge_nonblocking_updates_follow_writes_their_blocking_results_wake",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::edge_nonblocking_updates_keep_later_writes_of_other_bits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::edge_waits_count_generated_clock_edges_in_any_declaration_order",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::edge_waits_on_nba_toggled_clock_read_pre_edge_values",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::edge_waits_on_nba_updated_divided_clock_read_pre_edge_values",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -574,6 +1123,28 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::final_procedure_output_survives_finish",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "the design did not finish after run_to_finish",
+      "expectation": "Simulation",
+      "name": "timing::final_procedure_output_survives_program_completion",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::finish_from_a_delay_process_between_clock_edges",
       "phase": "execute",
       "status": "passed",
@@ -599,6 +1170,17 @@
       "name": "timing::finite_active_feedback_preserves_convergence",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:7:22: Unsupported: interconnect\n    7 |     module Mid(input interconnect bus, input bit [7:0] s, b, output bit [7:0] a);\n      |                      ^~~~~~~~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error-UNSUPPORTED: <case>/source_0.sv:13:7: Unsupported: interconnect\n   13 |       interconnect bus0, bus1;\n      |       ^~~~~~~~~~~~\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "timing::finite_feedback_through_one_interconnect_instance_converges",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -694,6 +1276,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::iff_conditions_apply_to_their_own_items",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator 5.052 judges an `iff` condition after the process that writes the event signal suspends, not at the write: with `clk = 1; en = 0;` from en = 1 it counts no event, with nonblocking updates `clk <= 1; en <= 0;` from en = 1 it counts none either, and an always_comb that writes `en = a; clk = a; en = 0;` gives no event of its `clk` write while `en` is 1. IEEE 1800-2023 9.4.2.3 judges the condition when the event occurs, and 10.4.2 applies nonblocking updates in issue order, so all three are events. Standalone probes print n=0, n=1 and n=0 in Verilator where the spec gives 1, 2 and 1; Icarus 13.0 rejects `iff` in event controls. A hierarchical waiter on clk also sees the later en write of a child always_comb (clk=a; en=a), giving rejected=2 instead of 0; reversing those writes correctly gives accepted=2.",
       "expectation": "Simulation",
       "known_issue": {
@@ -712,6 +1305,28 @@
       "name": "timing::iff_conditions_are_judged_at_the_write",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::iff_conditions_are_judged_before_edge_processes_run",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::iff_conditions_consume_occurrences_while_false",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -784,6 +1399,50 @@
       "name": "timing::iff_conditions_preserve_cross_module_combinational_order",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::iff_conditions_read_automatic_task_arguments",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::iff_conditions_see_writes_before_the_event",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::iff_events_occur_only_while_the_condition_holds",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::iff_forked_automatic_gates_are_separate",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -884,6 +1543,17 @@
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::intermediate_combinational_writes_reach_concatenated_ports",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::intermediate_combinational_writes_reach_part_select_waiters_settled",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -1061,6 +1731,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "timing::monitor_reports_changes_of_expression_arguments at 4184:3: expect_output: expected [49, 32, 48, 32, 48, 10, 49, 32, 49, 32, 48, 10, 51, 32, 49, 32, 48, 10], got [49, 32, 48, 32, 48, 10, 49, 32, 48, 32, 48, 10, 49, 32, 49, 32, 48, 10, 51, 32, 49, 32, 48, 10]",
+      "expectation": "Simulation",
+      "name": "timing::monitor_reports_changes_of_expression_arguments",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::narrow_nonblocking_updates_keep_the_other_bits",
@@ -1127,11 +1808,99 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::nonblocking_variable_delay at 4266:17: assert_eq q: expected 0x22, got 0x33",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_delays",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_flip_flop",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_four_state",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_fractional",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_outlives_caller",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_positions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
       "expectation": "Simulation",
       "name": "timing::nonblocking_variable_delay",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_variable_delay_task",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_variable_delay_unknown",
+      "phase": "compile",
+      "status": "unsupported",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1218,7 +1987,29 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::plain_always_iff_events_run_as_processes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::plain_always_multi_bit_edges_follow_the_lsb",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::port_waits_wake_in_the_slot_of_the_write",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -1232,6 +2023,28 @@
       "name": "timing::printed_finish_notice_is_design_output",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "timing::process_dynamic_writes_preserve_xz",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "timing::process_dynamic_writes_preserve_xz_at_unknown_positions",
+      "phase": "compile",
+      "status": "unsupported",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1510,6 +2323,39 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::static_formals_of_package_tasks",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::static_function_readonly_initializer_calls_execute_once",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::static_function_storage_is_shared_between_processes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::statically_satisfied_waits_preserve_distinct_activation_times",
       "phase": "execute",
       "status": "passed",
@@ -1608,6 +2454,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::timed_task_declared_static_locals_are_shared",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "four-state expectations",
       "expectation": "Simulation",
       "name": "timing::timed_task_four_state_storage_survives_suspension",
@@ -1644,6 +2501,50 @@
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::timed_task_static_formals_remain_shared",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::timed_task_static_locals_are_shared",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::timed_task_static_locals_follow_their_scope",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::timed_task_static_locals_in_forked_children",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::timed_task_static_locals_take_nonblocking_updates_and_waits",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -1742,6 +2643,28 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::wildcard_blocks_in_a_converging_feedback_loop",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::wildcard_blocks_with_crossing_output_dependencies",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::zero_delay_process_ends_a_pulse_after_its_edge_triggers",
       "phase": "execute",
       "status": "passed",
@@ -1756,148 +2679,6 @@
       "name": "timing::zero_trip_child_dependencies_ignore_body_and_step",
       "phase": "execute",
       "status": "passed",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Sequential",
-      "detail": "the design did not finish after run_to_finish",
-      "expectation": "Simulation",
-      "name": "timing::final_procedure_output_survives_program_completion",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Sequential",
-      "detail": "Verilator 5.052 evaluates the destination index increment before the intra-assignment delay. IEEE 1800-2023 10.4.1 evaluates the blocking destination at the time specified by the timing control; 9.4.5 samples only the RHS before waiting. The standalone probe prints early index=1 and selected=0029 instead of early index=0 and selected=2900. Icarus 13.0, pinned xezim 0.11.4 and Celox give the required late destination value.",
-      "expectation": "Simulation",
-      "known_issue": {
-        "id": "sv_verilator_intra_assignment_lvalue_timing",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 evaluates the destination index increment before the intra-assignment delay. IEEE 1800-2023 10.4.1 evaluates the blocking destination at the time specified by the timing control; 9.4.5 samples only the RHS before waiting. The standalone probe prints early index=1 and selected=0029 instead of early index=0 and selected=2900. Icarus 13.0, pinned xezim 0.11.4 and Celox give the required late destination value.",
-        "upstream": [],
-        "evidence": [
-          "verification/repros/sv_blocking_intra_assignment.sv",
-          "verification/repros/sv_blocking_intra_assignment.json",
-          "LIMITATIONS.md#blocking-intra-assignment-controls"
-        ]
-      },
-      "name": "timing::blocking_intra_assignment_late_target",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Sequential",
-      "detail": "Verilator 5.052 rejects the repeat event control with Unsupported: repeat event control. IEEE 1800-2023 9.4.5 permits repeated intra-assignment event waits. Icarus 13.0, pinned xezim 0.11.4 and Celox pass the unchanged case; the standalone REPEAT_EVENT probe reproduces the rejection.",
-      "expectation": "Simulation",
-      "known_issue": {
-        "id": "sv_verilator_intra_assignment_repeat_event",
-        "category": "simulator_unsupported",
-        "phase": "compile",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 rejects the repeat event control with Unsupported: repeat event control. IEEE 1800-2023 9.4.5 permits repeated intra-assignment event waits. Icarus 13.0, pinned xezim 0.11.4 and Celox pass the unchanged case; the standalone REPEAT_EVENT probe reproduces the rejection.",
-        "upstream": [],
-        "evidence": [
-          "verification/repros/sv_blocking_intra_assignment.sv",
-          "verification/repros/sv_blocking_intra_assignment.json",
-          "LIMITATIONS.md#blocking-intra-assignment-controls"
-        ]
-      },
-      "name": "timing::blocking_intra_assignment_repeat_events",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Sequential",
-      "detail": "Verilator 5.052 accepts an initial assignment to a select of an explicitly declared output wire. IEEE 1800-2023 10.3 Table 10-1 requires a variable for an ordinary procedural assignment. The adapter-free default probe is accepted by Verilator and rejected by Icarus 13.0. Celox rejects the unchanged negative case.",
-      "expectation": "CompilationError",
-      "known_issue": {
-        "id": "sv_verilator_procedural_net_port_select",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 accepts an initial assignment to a select of an explicitly declared output wire. IEEE 1800-2023 10.3 Table 10-1 requires a variable for an ordinary procedural assignment. The adapter-free default probe is accepted by Verilator and rejected by Icarus 13.0. Celox rejects the unchanged negative case.",
-        "upstream": [],
-        "evidence": [
-          "verification/repros/sv_intra_assignment_review.sv",
-          "verification/repros/sv_intra_assignment_review.json",
-          "LIMITATIONS.md#blocking-intra-assignment-controls"
-        ]
-      },
-      "name": "timing::blocking_intra_assignment_rejects_net_port_select",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Sequential",
-      "detail": "Verilator 5.052 reschedules an entire delayed vector when another bit changes, postponing the first bit: the standalone probe prints w=00 selected=00 at 10.1 ns instead of 01 for both. IEEE 1800-2023 10.3.3 and 28.16 apply the independent net delay to each bit. Xezim and Celox preserve the first bit deadline. Only the whole-vector and selected-driver cases are excluded.",
-      "expectation": "Simulation",
-      "name": "timing::continuous_delay_net_per_bit",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_verilator_independent_net_delays",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
-        "reason": "Verilator 5.052 reschedules an entire delayed vector when another bit changes, postponing the first bit: the standalone probe prints w=00 selected=00 at 10.1 ns instead of 01 for both. IEEE 1800-2023 10.3.3 and 28.16 apply the independent net delay to each bit. Xezim and Celox preserve the first bit deadline. Only the whole-vector and selected-driver cases are excluded.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/independent-net-delays-verilator.json",
-          "verification/repros/sv_independent_net_delay.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Sequential",
-      "detail": "Verilator 5.052 reschedules an entire delayed vector when another bit changes, postponing the first bit: the standalone probe prints w=00 selected=00 at 10.1 ns instead of 01 for both. IEEE 1800-2023 10.3.3 and 28.16 apply the independent net delay to each bit. Xezim and Celox preserve the first bit deadline. Only the whole-vector and selected-driver cases are excluded.",
-      "expectation": "Simulation",
-      "name": "timing::continuous_delay_net_selected_drivers",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_verilator_independent_net_delays",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
-        "reason": "Verilator 5.052 reschedules an entire delayed vector when another bit changes, postponing the first bit: the standalone probe prints w=00 selected=00 at 10.1 ns instead of 01 for both. IEEE 1800-2023 10.3.3 and 28.16 apply the independent net delay to each bit. Xezim and Celox preserve the first bit deadline. Only the whole-vector and selected-driver cases are excluded.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/independent-net-delays-verilator.json",
-          "verification/repros/sv_independent_net_delay.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Sequential",
-      "detail": "timing::monitor_reports_changes_of_expression_arguments at 4087:3: expect_output: expected [49, 32, 48, 32, 48, 10, 49, 32, 49, 32, 48, 10, 51, 32, 49, 32, 48, 10], got [49, 32, 48, 32, 48, 10, 49, 32, 48, 32, 48, 10, 49, 32, 49, 32, 48, 10, 51, 32, 49, 32, 48, 10]",
-      "expectation": "Simulation",
-      "name": "timing::monitor_reports_changes_of_expression_arguments",
-      "phase": "execute",
-      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

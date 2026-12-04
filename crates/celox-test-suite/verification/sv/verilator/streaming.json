@@ -26,6 +26,28 @@
     },
     {
       "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "streaming::streaming_combinational",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "streaming::streaming_contexts",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "Verilator 5.052 generates C++ that g++ rejects for i = {>>{q, 16'h1234}} with an empty byte q[$] (\"invalid cast from type 'VlQueue<unsigned char>' to type 'IData'\"), and sizes the stream from the fixed operand alone (WIDTHEXPAND, 16 bits). IEEE 1800-2023 11.4.14.1 streams every element of a queue operand, none of an empty one, and 11.4.14 left-aligns the stream in the wider target, giving 32'h12340000. xezim 0.11.3 passes the case.",
       "expectation": "Simulation",
       "known_issue": {
@@ -113,6 +135,39 @@
       "name": "streaming::streaming_dynamic_with",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "streaming::streaming_operand_types",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "streaming::streaming_pack_alignment",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "streaming::streaming_reorder",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

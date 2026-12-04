@@ -57,6 +57,149 @@
     },
     {
       "category": "Functions",
+      "detail": "system_functions::casts_address_destinations_as_assignments at 3811:3: expect_output: expected [49, 10, 49, 10, 49, 10, 49, 32, 79, 78, 69, 10], got [49, 10, 49, 10, 48, 10, 49, 32, 79, 78, 69, 10]",
+      "expectation": "Simulation",
+      "name": "system_functions::casts_address_destinations_as_assignments",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::casts_between_numeric_types",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "system_functions::casts_evaluate_destination_operands_once at 3565:3: expect_output: expected [48, 32, 49, 10, 49, 32, 50, 32, 72, 73, 71, 72, 10, 49, 32, 51, 32, 49, 10, 49, 32, 49, 10, 48, 32, 50, 10, 49, 10, 49, 32, 49, 32, 72, 73, 71, 72, 10, 48, 32, 50, 32, 10], got [48, 32, 48, 10, 49, 32, 49, 32, 72, 73, 71, 72, 10, 49, 32, 50, 32, 49, 10, 49, 32, 49, 10, 48, 32, 49, 10, 49, 10, 49, 32, 49, 32, 72, 73, 71, 72, 10, 48, 32, 49, 32, 10]",
+      "expectation": "Simulation",
+      "name": "system_functions::casts_evaluate_destination_operands_once",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::casts_of_comparisons_and_cast_results",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::casts_of_constants_to_enumerated_types",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::casts_of_members_of_specialized_structures",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::casts_through_struct_members_and_string_keys",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-WIDTHTRUNC: <case>/source_0.sv:10:17: Operator ASSIGN expects 4 bits on the Assign RHS, but Assign RHS's VARREF 'v' generates 32 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   10 |             if ($cast(l, v))\n      |                 ^~~~~\n                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=5.054\n                     ... Use \"/* verilator lint_off WIDTHTRUNC */\" and lint_on around source to disable this message.\n%Warning-WIDTHTRUNC: <case>/source_0.sv:10:13: Logical operator IF expects 1 bit on the If, but If's COND generates 32 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   10 |             if ($cast(l, v))\n      |             ^~\n%Warning-WIDTHEXPAND: <case>/source_0.sv:20:22: Operator ADD expects 64 bits on the LHS, but LHS's VARREF 'n' generates 32 bits.\n                                              : ... note: In instance 'celox_suite_tb.dut'\n   20 |         $cast(col, n + 3);\n      |                      ^\n                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=5.054\n                      ... Use \"/* verilator lint_off WIDTHEXPAND */\" and lint_on around source to disable this message.\n%Error-ENUMVALUE: <case>/source_0.sv:20:20: Implicit conversion to enum 'enum Top.Colors' from 'int' (IEEE 1800-2023 6.19.3)\n                                          : ... note: In instance 'celox_suite_tb.dut'\n                                          : ... Suggest use enum's mnemonic, or static cast\n   20 |         $cast(col, n + 3);\n      |                    ^\n                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=5.054\n%Error-ENUMVALUE: <case>/source_0.sv:20:24: Implicit conversion to enum 'enum Top.Colors' from 'bit[31:0]' (IEEE 1800-2023 6.19.3)\n                                          : ... note: In instance 'celox_suite_tb.dut'\n                                          : ... Suggest use enum's mnemonic, or static cast\n   20 |         $cast(col, n + 3);\n      |                        ^\n%Warning-WIDTHEXPAND: <case>/source_0.sv:22:27: Operator ADD expects 64 bits on the LHS, but LHS's VARREF 'n' generates 32 bits.\n                                              : ... note: In instance 'celox_suite_tb.dut'\n   22 |         if (!$cast(col, n + 8))\n      |                           ^\n%Error-ENUMVALUE: <case>/source_0.sv:22:25: Implicit conversion to enum 'enum Top.Colors' from 'int' (IEEE 1800-2023 6.19.3)\n                                          : ... note: In instance 'celox_suite_tb.dut'\n                                          : ... Suggest use enum's mnemonic, or static cast\n   22 |         if (!$cast(col, n + 8))\n      |                         ^\n%Error-ENUMVALUE: <case>/source_0.sv:22:29: Implicit conversion to enum 'enum Top.Colors' from 'bit[31:0]' (IEEE 1800-2023 6.19.3)\n                                          : ... note: In instance 'celox_suite_tb.dut'\n                                          : ... Suggest use enum's mnemonic, or static cast\n   22 |         if (!$cast(col, n + 8))\n      |                             ^\n%Warning-WIDTHTRUNC: <case>/source_0.sv:22:13: Logical operator LOGNOT expects 1 bit on the LHS, but LHS's COND generates 32 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   22 |         if (!$cast(col, n + 8))\n      |             ^\n%Warning-WIDTHTRUNC: <case>/source_0.sv:32:28: Operator ASSIGN expects 4 bits on the Assign RHS, but Assign RHS's MEMBERSEL 'raw' generates 32 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   32 |         $display(\"%0d %s\", $cast(h.level, h.raw), h.level.name());\n      |                            ^~~~~\n%Error: Exiting due to 4 error(s)\n",
+      "expectation": "Simulation",
+      "name": "system_functions::casts_to_enumerated_types",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::casts_to_enumerated_types_check_whole_values",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:26:28: Unsupported: $cast to 'enum Top.Bit' from 'class Item'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : ... Suggest try static cast\n   26 |         $display(\"%0d %s\", $cast(b, h), b.name());\n      |                            ^~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error-UNSUPPORTED: <case>/source_0.sv:28:28: Unsupported: $cast to 'enum Top.Bit' from 'class Item'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : ... Suggest try static cast\n   28 |         $display(\"%0d %s\", $cast(b, h), b.name());\n      |                            ^~~~~\n%Error: <case>/source_0.sv:29:37: Operator SEL expects a numeric Select LHS operand, but it has data type 'null' (IEEE 1800-2023 11.3)\n                                : ... note: In instance 'celox_suite_tb.dut'\n   29 |         $display(\"%0d %s\", $cast(b, null), b.name());\n      |                                     ^~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error-UNSUPPORTED: <case>/source_0.sv:31:32: Unsupported: $cast to 'enum Top.Bit' from 'class Item'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : ... Suggest try static cast\n   31 |         $display(\"%0d %s %0d\", $cast(b, m.make), b.name(), m.made);\n      |                                ^~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:32:28: Unsupported: $cast to 'enum Top.Bit' from 'virtual interface bus_if'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : ... Suggest try static cast\n   32 |         $display(\"%0d %s\", $cast(b, v), b.name());\n      |                            ^~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:33:28: Unsupported: $cast to 'enum Top.Bit' from 'class Item'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : ... Suggest try static cast\n   33 |         $display(\"%0d %s\", $cast(b, choose ? h1 : h2), b.name());\n      |                            ^~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:34:28: Unsupported: $cast to 'enum Top.Bit' from 'class Item'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : ... Suggest try static cast\n   34 |         $display(\"%0d %s\", $cast(b, choose ? h1 : null), b.name());\n      |                            ^~~~~\n%Error: <case>/source_0.sv:35:37: Operator SEL expects a numeric Select LHS operand, but it has data type 'chandle' (IEEE 1800-2023 11.3)\n                                : ... note: In instance 'celox_suite_tb.dut'\n   35 |         $display(\"%0d %s\", $cast(b, c), b.name());\n      |                                     ^\n%Warning-WIDTHTRUNC: <case>/source_0.sv:35:28: Operator ASSIGN expects 4 bits on the Assign RHS, but Assign RHS's VARREF 'c' generates 64 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   35 |         $display(\"%0d %s\", $cast(b, c), b.name());\n      |                            ^~~~~\n                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=5.054\n                     ... Use \"/* verilator lint_off WIDTHTRUNC */\" and lint_on around source to disable this message.\n%Warning-WIDTHEXPAND: <case>/source_0.sv:36:44: Operator COND expects 64 bits on the Conditional True, but Conditional True's CONST '4'h0' generates 4 bits.\n                                              : ... note: In instance 'celox_suite_tb.dut'\n   36 |         $display(\"%0d %s\", $cast(b, choose ? 4'd0 : 4'd5), b.name());\n      |                                            ^\n                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=5.054\n                      ... Use \"/* verilator lint_off WIDTHEXPAND */\" and lint_on around source to disable this message.\n%Warning-WIDTHEXPAND: <case>/source_0.sv:36:44: Operator COND expects 64 bits on the Conditional False, but Conditional False's CONST '4'h5' generates 4 bits.\n                                              : ... note: In instance 'celox_suite_tb.dut'\n   36 |         $display(\"%0d %s\", $cast(b, choose ? 4'd0 : 4'd5), b.name());\n      |                                            ^\n%Error: Exiting due to 8 error(s)\n",
+      "expectation": "Simulation",
+      "name": "system_functions::casts_to_enumerated_types_reject_class_handles",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "system_functions::casts_to_enumerated_types_reject_unknown_bits",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-WIDTHEXPAND: <case>/source_0.sv:8:39: Operator ADD expects 64 bits on the LHS, but LHS's VARREF 'a' generates 2 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n    8 |         $display(\"%0d %s\", $cast(w, a + b), w.name());\n      |                                       ^\n                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=5.054\n                      ... Use \"/* verilator lint_off WIDTHEXPAND */\" and lint_on around source to disable this message.\n%Warning-WIDTHEXPAND: <case>/source_0.sv:8:39: Operator ADD expects 64 bits on the RHS, but RHS's VARREF 'b' generates 2 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n    8 |         $display(\"%0d %s\", $cast(w, a + b), w.name());\n      |                                       ^\n%Warning-SELRANGE: <case>/source_0.sv:8:39: Extracting 3 bits from only 2 bit number\n                                          : ... note: In instance 'celox_suite_tb.dut'\n    8 |         $display(\"%0d %s\", $cast(w, a + b), w.name());\n      |                                       ^\n                   ... For warning description see https://verilator.org/warn/SELRANGE?v=5.054\n                   ... Use \"/* verilator lint_off SELRANGE */\" and lint_on around source to disable this message.\n%Warning-WIDTHEXPAND: <case>/source_0.sv:8:39: Operator ADD expects 8 bits on the LHS, but LHS's VARREF 'a' generates 2 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n    8 |         $display(\"%0d %s\", $cast(w, a + b), w.name());\n      |                                       ^\n%Warning-WIDTHEXPAND: <case>/source_0.sv:8:39: Operator ADD expects 8 bits on the RHS, but RHS's VARREF 'b' generates 2 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n    8 |         $display(\"%0d %s\", $cast(w, a + b), w.name());\n      |                                       ^\n%Error-ENUMVALUE: <case>/source_0.sv:8:37: Implicit conversion to enum 'enum Top.Wide' from 'logic[7:0]' (IEEE 1800-2023 6.19.3)\n                                         : ... note: In instance 'celox_suite_tb.dut'\n                                         : ... Suggest use enum's mnemonic, or static cast\n    8 |         $display(\"%0d %s\", $cast(w, a + b), w.name());\n      |                                     ^\n                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=5.054\n%Error-ENUMVALUE: <case>/source_0.sv:8:41: Implicit conversion to enum 'enum Top.Wide' from 'logic[7:0]' (IEEE 1800-2023 6.19.3)\n                                         : ... note: In instance 'celox_suite_tb.dut'\n                                         : ... Suggest use enum's mnemonic, or static cast\n    8 |         $display(\"%0d %s\", $cast(w, a + b), w.name());\n      |                                         ^\n%Warning-SELRANGE: <case>/source_0.sv:10:37: Extracting 3 bits from only 1 bit number\n                                           : ... note: In instance 'celox_suite_tb.dut'\n   10 |         $display(\"%0d %s\", $cast(w, '1), w.name());\n      |                                     ^~\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "system_functions::casts_to_enumerated_types_size_sources_by_themselves",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::character_formats_preserve_non_utf8_bytes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
       "detail": "four-state expectations",
       "expectation": "Simulation",
       "name": "system_functions::countbits_in_constant_expressions",
@@ -134,6 +277,50 @@
     },
     {
       "category": "Functions",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:12:14: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_save'\n   12 |     r_save = $coverage_save(23, \"db\");\n      |              ^~~~~~~~~~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error-UNSUPPORTED: <case>/source_0.sv:13:13: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_get_max'\n   13 |     r_sum = $coverage_get_max(T - 1, 11, $root);\n      |             ^~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:14:13: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_get_max'\n   14 |     r_bad = $coverage_get_max(T + 1, 11, $root);\n      |             ^~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:15:13: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_get'\n   15 |     r_min = $coverage_get(-128'sh80000000000000000000000000000000, 11, $root);\n      |             ^~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:16:5: Unsupported: IEEE 1800-2005 reserved word not implemented: '$set_coverage_db_name'\n   16 |     $set_coverage_db_name(next_name());\n      |     ^~~~~~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:17:5: Unsupported: IEEE 1800-2005 reserved word not implemented: '$load_coverage_db'\n   17 |     $load_coverage_db(next_name());\n      |     ^~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:18:5: Unsupported: IEEE 1800-2005 reserved word not implemented: '$load_coverage_db'\n   18 |     $load_coverage_db(name);\n      |     ^~~~~~~~~~~~~~~~~\n%Error: Exiting due to 7 error(s)\n",
+      "expectation": "Simulation",
+      "name": "system_functions::coverage_selectors_and_database_names",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:6:15: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_control'\n    6 |     r_check = $coverage_control(3, 23, 11, $root);\n      |               ^~~~~~~~~~~~~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error-UNSUPPORTED: <case>/source_0.sv:7:14: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_control'\n    7 |     r_stop = $coverage_control(1, 23, 11, $root);\n      |              ^~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:8:13: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_get_max'\n    8 |     r_max = $coverage_get_max(23, 11, $root.Top);\n      |             ^~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:9:13: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_get'\n    9 |     r_get = $coverage_get(22, 10, \"Top\");\n      |             ^~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:10:13: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_get_max'\n   10 |     r_bad = $coverage_get_max(99, 11, $root);\n      |             ^~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:11:13: Unsupported: IEEE 1800-2005 reserved word not implemented: '$get_coverage'\n   11 |     total = $get_coverage();\n      |             ^~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:12:5: Unsupported: IEEE 1800-2005 reserved word not implemented: '$set_coverage_db_name'\n   12 |     $set_coverage_db_name(\"db\");\n      |     ^~~~~~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:13:5: Unsupported: IEEE 1800-2005 reserved word not implemented: '$load_coverage_db'\n   13 |     $load_coverage_db(\"db\");\n      |     ^~~~~~~~~~~~~~~~~\n%Error: Exiting due to 8 error(s)\n",
+      "expectation": "Simulation",
+      "name": "system_functions::coverage_without_instrumentation",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::dimensions_counts_declared_arrays",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "system_functions::dimensions_is_independent_of_unknown_values",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
       "detail": "Verilator 5.052 returns 1 for $dimensions(chandle). IEEE 1800-2023 6.14 and 20.7 make a chandle a nonarray pointer type, not an integral bit vector, so the expected result is 0.",
       "expectation": "Simulation",
       "known_issue": {
@@ -180,6 +367,83 @@
     },
     {
       "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::dimensions_preserves_selected_and_expression_types",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::dimensions_resolves_imported_function_returns",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::dimensions_resolves_package_array_constants",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::dimensions_resolves_preceding_block_declarations",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::dimensions_resolves_procedural_parameters_and_indices",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::dimensions_resolves_procedural_scopes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::dimensions_resolves_types_and_constant_scopes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
       "detail": "Verilator 5.052 reports 0 for one-bit vector operands of $dimensions, including sized literals and signing conversions. IEEE 1800-2023 6.20.2, 6.24.1 and 20.7 require vector rank 1; Slang 12.0.0 corroborates these type shapes.",
       "expectation": "Simulation",
       "known_issue": {
@@ -205,7 +469,40 @@
       "category": "Functions",
       "detail": "",
       "expectation": "Simulation",
+      "name": "system_functions::dimensions_types_function_pattern_arguments",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "system_functions::display_arguments_are_sized_as_ieee_specifies",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::display_expressions_propagate_operand_widths",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::display_field_flags",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -269,6 +566,28 @@
     },
     {
       "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::isunbounded_binds_procedural_aliases_in_declaration_order",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::isunbounded_generate_guards_preserve_short_circuit_bounds",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
       "detail": "Verilator 5.052 rejects $ and a parameter whose value is $ as an instance parameter override (UNSUPPORTED / cannot convert defparam value to constant). IEEE 1800-2023 6.20.7 permits assigning the symbolic value to another parameter. Slang accepts all four instances and preserves the unbounded value.",
       "expectation": "Simulation",
       "known_issue": {
@@ -286,6 +605,28 @@
       "name": "system_functions::isunbounded_handles_overrides_and_forwarding",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::isunbounded_preserves_lexical_scopes_and_short_circuits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::isunbounded_preserves_parameter_values_and_result_type",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -315,6 +656,28 @@
     },
     {
       "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::isunbounded_reports_bounded_parameters",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::isunbounded_resolves_package_and_local_parameters",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
       "detail": "Verilator 5.052 rejects $ assigned to scalar logic parameters in procedural blocks (UNSUPPORTED: Unbounded outside of queue or string operations). IEEE 1800-2023 6.20.7 permits $ for simple bit vector parameter types, including logic (6.11.1). Slang accepts both cases.",
       "expectation": "Simulation",
       "known_issue": {
@@ -332,6 +695,17 @@
       "name": "system_functions::isunbounded_restores_procedural_parameter_bindings",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::isunbounded_restores_procedural_parameter_type_metadata",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -361,11 +735,292 @@
     },
     {
       "category": "Functions",
+      "detail": "Verilator 5.052 rejects standalone $unit and $root operands of $printtimescale, expecting :: and a dotted hierarchy respectively. IEEE 1800-2023 20.4.2 explicitly accepts both special scope operands.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/verilator.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_printtimescale_special_scopes",
+        "observed_version": "Verilator 5.052",
+        "phase": "compile",
+        "reason": "Verilator 5.052 rejects standalone $unit and $root operands of $printtimescale, expecting :: and a dotted hierarchy respectively. IEEE 1800-2023 20.4.2 explicitly accepts both special scope operands.",
+        "upstream": []
+      },
+      "name": "system_functions::printtimescale_displays_unit_and_global_precision",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator 5.052 prints the Top caller scale for a package operand of $printtimescale, reports 1ps instead of the declared 10ps precision inside the package procedure, and omits the required parentheses around the design element name. IEEE 1800-2023 20.4.2 selects the queried/current design element and specifies the display format; 3.14.2.3 preserves its declared precision.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/verilator.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_printtimescale_scope",
+        "observed_version": "Verilator 5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 prints the Top caller scale for a package operand of $printtimescale, reports 1ps instead of the declared 10ps precision inside the package procedure, and omits the required parentheses around the design element name. IEEE 1800-2023 20.4.2 selects the queried/current design element and specifies the display format; 3.14.2.3 preserves its declared precision.",
+        "upstream": []
+      },
+      "name": "system_functions::printtimescale_preserves_package_subroutine_scope",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator 5.052 does not compute $random with the Annex N algorithm: seeding with 0 returns 1631467331 instead of 303379748, and an unseeded $random draws from its own RNG. IEEE 1800-2023 20.14.1 and Annex N define $random as rtl_dist_uniform(seed, LONG_MIN, LONG_MAX) so that implementations repeat the same values. A standalone probe prints the Annex N sequence in Icarus 13.0 and different values in Verilator.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/repros/sv_random.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_random_algorithm",
+        "observed_version": "Verilator 5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 does not compute $random with the Annex N algorithm: seeding with 0 returns 1631467331 instead of 303379748, and an unseeded $random draws from its own RNG. IEEE 1800-2023 20.14.1 and Annex N define $random as rtl_dist_uniform(seed, LONG_MIN, LONG_MAX) so that implementations repeat the same values. A standalone probe prints the Annex N sequence in Icarus 13.0 and different values in Verilator.",
+        "upstream": []
+      },
+      "name": "system_functions::random_follows_annex_n_and_updates_its_seed",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator 5.052 does not compute $random with the Annex N algorithm: seeding with 0 returns 1631467331 instead of 303379748, and an unseeded $random draws from its own RNG. IEEE 1800-2023 20.14.1 and Annex N define $random as rtl_dist_uniform(seed, LONG_MIN, LONG_MAX) so that implementations repeat the same values. A standalone probe prints the Annex N sequence in Icarus 13.0 and different values in Verilator.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/repros/sv_random.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_random_algorithm",
+        "observed_version": "Verilator 5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 does not compute $random with the Annex N algorithm: seeding with 0 returns 1631467331 instead of 303379748, and an unseeded $random draws from its own RNG. IEEE 1800-2023 20.14.1 and Annex N define $random as rtl_dist_uniform(seed, LONG_MIN, LONG_MAX) so that implementations repeat the same values. A standalone probe prints the Annex N sequence in Icarus 13.0 and different values in Verilator.",
+        "upstream": []
+      },
+      "name": "system_functions::random_without_a_seed_continues_its_stream",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator 5.052 scope randomization produces values outside the declared enum domain. Its generated scope helper calls basicStdRandomization with the integer bit width and no enum value table, including for a direct enum variable without a typedef alias. IEEE 1800-2023 18.3 and 18.12 require enum draws to stay in the declared set. Both shared cases retain their original domain assertions.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/repros/sv_scope_enum_randomize_verilator.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_scope_enum_randomize",
+        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 scope randomization produces values outside the declared enum domain. Its generated scope helper calls basicStdRandomization with the integer bit width and no enum value table, including for a direct enum variable without a typedef alias. IEEE 1800-2023 18.3 and 18.12 require enum draws to stay in the declared set. Both shared cases retain their original domain assertions.",
+        "upstream": []
+      },
+      "name": "system_functions::scope_randomize_enum_order",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator 5.052 scope randomization produces values outside the declared enum domain. Its generated scope helper calls basicStdRandomization with the integer bit width and no enum value table, including for a direct enum variable without a typedef alias. IEEE 1800-2023 18.3 and 18.12 require enum draws to stay in the declared set. Both shared cases retain their original domain assertions.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/repros/sv_scope_enum_randomize_verilator.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_scope_enum_randomize",
+        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 scope randomization produces values outside the declared enum domain. Its generated scope helper calls basicStdRandomization with the integer bit width and no enum value table, including for a direct enum variable without a typedef alias. IEEE 1800-2023 18.3 and 18.12 require enum draws to stay in the declared set. Both shared cases retain their original domain assertions.",
+        "upstream": []
+      },
+      "name": "system_functions::scope_randomize_enum_values",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::scope_randomize_fills_arbitrary_packed_widths",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::scope_randomize_obeys_control_flow_and_statement_order",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
       "detail": "four-state expectations",
       "expectation": "Simulation",
       "name": "system_functions::signed_casts_in_parameters",
       "phase": "compile",
       "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::string_literals_follow_numeric_format_specifiers",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::time_format_captures_a_runtime_suffix",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::time_format_consumes_its_expression_argument",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::time_format_defaults_to_the_smallest_precision",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::time_format_in_an_always_ff_procedure",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::time_format_in_combinational_processes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::time_format_scales_each_scope_to_the_smallest_precision",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::time_format_scales_string_literals",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:21:20: syntax error, unexpected ';', expecting '('\n   21 |         $timeformat;\n      |                    ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "system_functions::time_format_sets_the_format_of_later_conversions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::time_format_values_are_self_determined",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::timescale_queries_accept_directives_before_unit_declarations",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -557,6 +1212,17 @@
     },
     {
       "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::timescale_queries_resolve_declarations_and_return_types",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
       "detail": "Verilator 5.052 ignores the design-element argument of $timeunit and returns the caller module unit, while $timeprecision returns the design-wide minimum even in a package function. IEEE 1800-2023 20.4.1 requires the selected/current design element scale. A standalone probe with own, child, leaf and package scales reproduces the disagreement without the suite testbench; Slang accepts the sources in SV 2023 mode.",
       "expectation": "Simulation",
       "known_issue": {
@@ -672,303 +1338,6 @@
     },
     {
       "category": "Functions",
-      "detail": "Verilator 5.052 rejects standalone $unit and $root operands of $printtimescale, expecting :: and a dotted hierarchy respectively. IEEE 1800-2023 20.4.2 explicitly accepts both special scope operands.",
-      "expectation": "Simulation",
-      "name": "system_functions::printtimescale_displays_unit_and_global_precision",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_verilator_printtimescale_special_scopes",
-        "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 rejects standalone $unit and $root operands of $printtimescale, expecting :: and a dotted hierarchy respectively. IEEE 1800-2023 20.4.2 explicitly accepts both special scope operands.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/verilator.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Functions",
-      "detail": "Verilator 5.052 prints the Top caller scale for a package operand of $printtimescale, reports 1ps instead of the declared 10ps precision inside the package procedure, and omits the required parentheses around the design element name. IEEE 1800-2023 20.4.2 selects the queried/current design element and specifies the display format; 3.14.2.3 preserves its declared precision.",
-      "expectation": "Simulation",
-      "name": "system_functions::printtimescale_preserves_package_subroutine_scope",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_verilator_printtimescale_scope",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 prints the Top caller scale for a package operand of $printtimescale, reports 1ps instead of the declared 10ps precision inside the package procedure, and omits the required parentheses around the design element name. IEEE 1800-2023 20.4.2 selects the queried/current design element and specifies the display format; 3.14.2.3 preserves its declared precision.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/verilator.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Functions",
-      "detail": "Verilator 5.052 uses the host thread/context RNG for $urandom, so separately seeded design processes interfere when clocked independently. IEEE 1800-2023 18.14.1-2 requires a separate stream per SystemVerilog process, independent of thread execution order. The shared case seeds two module-instance processes identically and compares their streams after alternating activations.",
-      "expectation": "Simulation",
-      "name": "system_functions::urandom_keeps_process_and_instance_streams_independent",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "phase": "execute",
-        "upstream": [],
-        "evidence": [
-          "verification/repros/sv_urandom.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ],
-        "id": "sv_verilator_urandom_process_state",
-        "category": "simulator_disagreement",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 uses the host thread/context RNG for $urandom, so separately seeded design processes interfere when clocked independently. IEEE 1800-2023 18.14.1-2 requires a separate stream per SystemVerilog process, independent of thread execution order. The shared case seeds two module-instance processes identically and compares their streams after alternating activations."
-      }
-    },
-    {
-      "category": "Functions",
-      "detail": "Verilator 5.052 treats a zero $urandom seed as an entropy request, so reseeding with zero does not reproduce the sequence. IEEE 1800-2023 18.13.1 permits any integral seed and requires the same sequence for the same seed. A standalone run reports zero_seed_repeat=0 in Verilator and 1 in Icarus; nonzero seeding repeats in both.",
-      "expectation": "Simulation",
-      "name": "system_functions::urandom_reseeds_and_shares_the_calling_process_stream",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "phase": "execute",
-        "upstream": [],
-        "evidence": [
-          "verification/repros/sv_urandom.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ],
-        "id": "sv_verilator_urandom_zero_seed",
-        "category": "simulator_disagreement",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 treats a zero $urandom seed as an entropy request, so reseeding with zero does not reproduce the sequence. IEEE 1800-2023 18.13.1 permits any integral seed and requires the same sequence for the same seed. A standalone run reports zero_seed_repeat=0 in Verilator and 1 in Icarus; nonzero seeding repeats in both."
-      }
-    },
-    {
-      "category": "Functions",
-      "detail": "Verilator 5.052 moves an unseeded $urandom draw before the preceding seeded call when optimizing the clocked body, breaking the reseeded reference sequence. Its generated C++ assigns second from VL_RANDOM_I before the preceding VL_URANDOM_SEEDED_II call. IEEE 1800-2023 18.13.1 requires the seed to determine the following stream; 18.14.2 localizes its state to the calling process. The original sequential assertions, short circuits and indexed draw are preserved.",
-      "expectation": "Simulation",
-      "name": "system_functions::urandom_respects_short_circuits_and_evaluates_indices_once",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "phase": "execute",
-        "upstream": [],
-        "evidence": [
-          "verification/repros/sv_urandom.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ],
-        "id": "sv_verilator_urandom_statement_order",
-        "category": "simulator_disagreement",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 moves an unseeded $urandom draw before the preceding seeded call when optimizing the clocked body, breaking the reseeded reference sequence. Its generated C++ assigns second from VL_RANDOM_I before the preceding VL_URANDOM_SEEDED_II call. IEEE 1800-2023 18.13.1 requires the seed to determine the following stream; 18.14.2 localizes its state to the calling process. The original sequential assertions, short circuits and indexed draw are preserved."
-      }
-    },
-    {
-      "category": "Functions",
-      "detail": "Verilator 5.052 moves an unseeded $urandom draw before the preceding seeded call when optimizing the clocked body, breaking the reseeded reference sequence. Its generated C++ assigns second from VL_RANDOM_I before the preceding VL_URANDOM_SEEDED_II call. IEEE 1800-2023 18.13.1 requires the seed to determine the following stream; 18.14.2 localizes its state to the calling process. The original sequential assertions, short circuits and indexed draw are preserved.",
-      "expectation": "Simulation",
-      "name": "system_functions::urandom_select_keeps_distinct_source_calls",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "phase": "execute",
-        "upstream": [],
-        "evidence": [
-          "verification/repros/sv_urandom.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ],
-        "id": "sv_verilator_urandom_statement_order",
-        "category": "simulator_disagreement",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 moves an unseeded $urandom draw before the preceding seeded call when optimizing the clocked body, breaking the reseeded reference sequence. Its generated C++ assigns second from VL_RANDOM_I before the preceding VL_URANDOM_SEEDED_II call. IEEE 1800-2023 18.13.1 requires the seed to determine the following stream; 18.14.2 localizes its state to the calling process. The original sequential assertions, short circuits and indexed draw are preserved."
-      }
-    },
-    {
-      "category": "Functions",
-      "expectation": "Simulation",
-      "name": "system_functions::urandom_extends_signed_seed_values",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "detail": "Verilator 5.052 treats a zero $urandom seed as an entropy request, so reseeding with zero does not reproduce the sequence. IEEE 1800-2023 18.13.1 permits any integral seed and requires the same sequence for the same seed. A standalone run reports zero_seed_repeat=0 in Verilator and 1 in Icarus; nonzero seeding repeats in both.",
-      "phase": "skip",
-      "status": "ignored",
-      "known_issue": {
-        "phase": "execute",
-        "upstream": [],
-        "evidence": [
-          "verification/repros/sv_urandom.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ],
-        "id": "sv_verilator_urandom_zero_seed",
-        "category": "simulator_disagreement",
-        "observed_version": "Verilator 5.052",
-        "reason": "Verilator 5.052 treats a zero $urandom seed as an entropy request, so reseeding with zero does not reproduce the sequence. IEEE 1800-2023 18.13.1 permits any integral seed and requires the same sequence for the same seed. A standalone run reports zero_seed_repeat=0 in Verilator and 1 in Icarus; nonzero seeding repeats in both."
-      }
-    },
-    {
-      "category": "Functions",
-      "detail": "Verilator 5.052 does not compute $random with the Annex N algorithm: seeding with 0 returns 1631467331 instead of 303379748, and an unseeded $random draws from its own RNG. IEEE 1800-2023 20.14.1 and Annex N define $random as rtl_dist_uniform(seed, LONG_MIN, LONG_MAX) so that implementations repeat the same values. A standalone probe prints the Annex N sequence in Icarus 13.0 and different values in Verilator.",
-      "expectation": "Simulation",
-      "known_issue": {
-        "category": "simulator_disagreement",
-        "evidence": [
-          "verification/repros/sv_random.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ],
-        "id": "sv_verilator_random_algorithm",
-        "observed_version": "Verilator 5.052",
-        "phase": "execute",
-        "reason": "Verilator 5.052 does not compute $random with the Annex N algorithm: seeding with 0 returns 1631467331 instead of 303379748, and an unseeded $random draws from its own RNG. IEEE 1800-2023 20.14.1 and Annex N define $random as rtl_dist_uniform(seed, LONG_MIN, LONG_MAX) so that implementations repeat the same values. A standalone probe prints the Annex N sequence in Icarus 13.0 and different values in Verilator.",
-        "upstream": []
-      },
-      "name": "system_functions::random_follows_annex_n_and_updates_its_seed",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Functions",
-      "detail": "Verilator 5.052 does not compute $random with the Annex N algorithm: seeding with 0 returns 1631467331 instead of 303379748, and an unseeded $random draws from its own RNG. IEEE 1800-2023 20.14.1 and Annex N define $random as rtl_dist_uniform(seed, LONG_MIN, LONG_MAX) so that implementations repeat the same values. A standalone probe prints the Annex N sequence in Icarus 13.0 and different values in Verilator.",
-      "expectation": "Simulation",
-      "known_issue": {
-        "category": "simulator_disagreement",
-        "evidence": [
-          "verification/repros/sv_random.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ],
-        "id": "sv_verilator_random_algorithm",
-        "observed_version": "Verilator 5.052",
-        "phase": "execute",
-        "reason": "Verilator 5.052 does not compute $random with the Annex N algorithm: seeding with 0 returns 1631467331 instead of 303379748, and an unseeded $random draws from its own RNG. IEEE 1800-2023 20.14.1 and Annex N define $random as rtl_dist_uniform(seed, LONG_MIN, LONG_MAX) so that implementations repeat the same values. A standalone probe prints the Annex N sequence in Icarus 13.0 and different values in Verilator.",
-        "upstream": []
-      },
-      "name": "system_functions::random_without_a_seed_continues_its_stream",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Functions",
-      "detail": "",
-      "expectation": "Simulation",
-      "name": "system_functions::time_format_defaults_to_the_smallest_precision",
-      "phase": "execute",
-      "status": "passed",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Functions",
-      "detail": "",
-      "expectation": "Simulation",
-      "name": "system_functions::time_format_scales_each_scope_to_the_smallest_precision",
-      "phase": "execute",
-      "status": "passed",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Functions",
-      "detail": "",
-      "expectation": "Simulation",
-      "name": "system_functions::time_format_scales_string_literals",
-      "phase": "execute",
-      "status": "passed",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Functions",
-      "detail": "",
-      "expectation": "Simulation",
-      "name": "system_functions::time_format_values_are_self_determined",
-      "phase": "execute",
-      "status": "passed",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Functions",
-      "expectation": "Simulation",
-      "name": "system_functions::scope_randomize_enum_order",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "detail": "Verilator 5.052 scope randomization produces values outside the declared enum domain. Its generated scope helper calls basicStdRandomization with the integer bit width and no enum value table, including for a direct enum variable without a typedef alias. IEEE 1800-2023 18.3 and 18.12 require enum draws to stay in the declared set. Both shared cases retain their original domain assertions.",
-      "known_issue": {
-        "id": "sv_verilator_scope_enum_randomize",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
-        "reason": "Verilator 5.052 scope randomization produces values outside the declared enum domain. Its generated scope helper calls basicStdRandomization with the integer bit width and no enum value table, including for a direct enum variable without a typedef alias. IEEE 1800-2023 18.3 and 18.12 require enum draws to stay in the declared set. Both shared cases retain their original domain assertions.",
-        "upstream": [],
-        "evidence": [
-          "verification/repros/sv_scope_enum_randomize_verilator.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      },
-      "phase": "skip",
-      "status": "ignored"
-    },
-    {
-      "category": "Functions",
-      "expectation": "Simulation",
-      "name": "system_functions::scope_randomize_enum_values",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "detail": "Verilator 5.052 scope randomization produces values outside the declared enum domain. Its generated scope helper calls basicStdRandomization with the integer bit width and no enum value table, including for a direct enum variable without a typedef alias. IEEE 1800-2023 18.3 and 18.12 require enum draws to stay in the declared set. Both shared cases retain their original domain assertions.",
-      "known_issue": {
-        "id": "sv_verilator_scope_enum_randomize",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
-        "reason": "Verilator 5.052 scope randomization produces values outside the declared enum domain. Its generated scope helper calls basicStdRandomization with the integer bit width and no enum value table, including for a direct enum variable without a typedef alias. IEEE 1800-2023 18.3 and 18.12 require enum draws to stay in the declared set. Both shared cases retain their original domain assertions.",
-        "upstream": [],
-        "evidence": [
-          "verification/repros/sv_scope_enum_randomize_verilator.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      },
-      "phase": "skip",
-      "status": "ignored"
-    },
-    {
-      "category": "Functions",
       "detail": "Verilator 5.052 spells $typename differently from IEEE 1800-2023 20.6.1: it drops a signing other than the default (logic signed [0:7] gives logic[0:7], int unsigned gives int, byte unsigned gives byte), writes shortreal as real and bit [3:0][1:0] as bit[1:0][3:0], writes enumeration values in hex separated by semicolons without the base type (enum{R=2'h0;G=2'h2;}) where 20.6.1 writes enum logic[1:0]{R=2'd0,G=2'd2}, drops packed and signed from structs, and writes a variable of a class type parameter as PARAMTYPEDTYPE 'T' and a class as class{}item. Rules b, e and f of 20.6.1 keep each of these; xezim 0.11.3 also deviates and Icarus 13.0 rejects the operands.",
       "expectation": "Simulation",
       "known_issue": {
@@ -1047,6 +1416,29 @@
     },
     {
       "category": "Functions",
+      "detail": "Verilator 5.052 rejects a string method called on the result of $typename ($typename(int).len(): \"Syntax error: Not expecting BASICDTYPE under a ATTROF in dotted expression\"). IEEE 1800-2023 20.6.1 returns a string, 6.16.1 defines len() on strings and A.8.2 permits a system function call as the root of a method call; xezim 0.11.3 compiles the case.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/repros/sv_typename_scopes.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_typename_method_call",
+        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
+        "phase": "compile",
+        "reason": "Verilator 5.052 rejects a string method called on the result of $typename ($typename(int).len(): \"Syntax error: Not expecting BASICDTYPE under a ATTROF in dotted expression\"). IEEE 1800-2023 20.6.1 returns a string, 6.16.1 defines len() on strings and A.8.2 permits a system function call as the root of a method call; xezim 0.11.3 compiles the case.",
+        "upstream": []
+      },
+      "name": "system_functions::typename_scopes_and_string_operands",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
       "detail": "Verilator 5.052 spells $typename differently from IEEE 1800-2023 20.6.1: it drops a signing other than the default (logic signed [0:7] gives logic[0:7], int unsigned gives int, byte unsigned gives byte), writes shortreal as real and bit [3:0][1:0] as bit[1:0][3:0], writes enumeration values in hex separated by semicolons without the base type (enum{R=2'h0;G=2'h2;}) where 20.6.1 writes enum logic[1:0]{R=2'd0,G=2'd2}, drops packed and signed from structs, and writes a variable of a class type parameter as PARAMTYPEDTYPE 'T' and a class as class{}item. Rules b, e and f of 20.6.1 keep each of these; xezim 0.11.3 also deviates and Icarus 13.0 rejects the operands.",
       "expectation": "Simulation",
       "known_issue": {
@@ -1073,21 +1465,252 @@
     },
     {
       "category": "Functions",
-      "detail": "Verilator 5.052 rejects a string method called on the result of $typename ($typename(int).len(): \"Syntax error: Not expecting BASICDTYPE under a ATTROF in dotted expression\"). IEEE 1800-2023 20.6.1 returns a string, 6.16.1 defines len() on strings and A.8.2 permits a system function call as the root of a method call; xezim 0.11.3 compiles the case.",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_accepts_defaulted_function_arguments",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_accepts_explicit_default_omissions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_accepts_function_result_arguments",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_checks_unevaluated_indices",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_counts_declared_arrays",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_is_independent_of_unknown_values",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_prefers_values_over_imported_types",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_preserves_selection_and_return_types",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_publishes_array_parameters_before_declarations",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_publishes_dependent_array_parameters",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_resolves_package_array_constants",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_resolves_preceding_block_declarations",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_resolves_preceding_module_declarations",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_resolves_procedural_scopes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_resolves_sibling_declarators",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_resolves_types_and_constant_scopes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_restores_shadowed_array_rank",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_selects_integral_atoms",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_types_function_pattern_arguments",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::unpacked_dimensions_validates_writable_function_arguments",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::urandom_comb_executes_in_statement_order",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator 5.052 treats a zero $urandom seed as an entropy request, so reseeding with zero does not reproduce the sequence. IEEE 1800-2023 18.13.1 permits any integral seed and requires the same sequence for the same seed. A standalone run reports zero_seed_repeat=0 in Verilator and 1 in Icarus; nonzero seeding repeats in both.",
       "expectation": "Simulation",
       "known_issue": {
-        "category": "simulator_compile_limitation",
+        "category": "simulator_disagreement",
         "evidence": [
-          "verification/repros/sv_typename_scopes.json",
+          "verification/repros/sv_urandom.json",
           "LIMITATIONS.md#systemverilog-suite"
         ],
-        "id": "sv_verilator_typename_method_call",
-        "observed_version": "Verilator 5.052 2026-09-05 rev v5.052",
-        "phase": "compile",
-        "reason": "Verilator 5.052 rejects a string method called on the result of $typename ($typename(int).len(): \"Syntax error: Not expecting BASICDTYPE under a ATTROF in dotted expression\"). IEEE 1800-2023 20.6.1 returns a string, 6.16.1 defines len() on strings and A.8.2 permits a system function call as the root of a method call; xezim 0.11.3 compiles the case.",
+        "id": "sv_verilator_urandom_zero_seed",
+        "observed_version": "Verilator 5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 treats a zero $urandom seed as an entropy request, so reseeding with zero does not reproduce the sequence. IEEE 1800-2023 18.13.1 permits any integral seed and requires the same sequence for the same seed. A standalone run reports zero_seed_repeat=0 in Verilator and 1 in Icarus; nonzero seeding repeats in both.",
         "upstream": []
       },
-      "name": "system_functions::typename_scopes_and_string_operands",
+      "name": "system_functions::urandom_extends_signed_seed_values",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
@@ -1096,75 +1719,123 @@
     },
     {
       "category": "Functions",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-WIDTHTRUNC: <case>/source_0.sv:10:17: Operator ASSIGN expects 4 bits on the Assign RHS, but Assign RHS's VARREF 'v' generates 32 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   10 |             if ($cast(l, v))\n      |                 ^~~~~\n                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=5.052\n                     ... Use \"/* verilator lint_off WIDTHTRUNC */\" and lint_on around source to disable this message.\n%Warning-WIDTHTRUNC: <case>/source_0.sv:10:13: Logical operator IF expects 1 bit on the If, but If's COND generates 32 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   10 |             if ($cast(l, v))\n      |             ^~\n%Warning-WIDTHEXPAND: <case>/source_0.sv:20:22: Operator ADD expects 64 bits on the LHS, but LHS's VARREF 'n' generates 32 bits.\n                                              : ... note: In instance 'celox_suite_tb.dut'\n   20 |         $cast(col, n + 3);\n      |                      ^\n                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=5.052\n                      ... Use \"/* verilator lint_off WIDTHEXPAND */\" and lint_on around source to disable this message.\n%Error-ENUMVALUE: <case>/source_0.sv:20:20: Implicit conversion to enum 'enum{}Top.Colors' from 'int' (IEEE 1800-2023 6.19.3)\n                                          : ... note: In instance 'celox_suite_tb.dut'\n                                          : ... Suggest use enum's mnemonic, or static cast\n   20 |         $cast(col, n + 3);\n      |                    ^\n                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=5.052\n%Error-ENUMVALUE: <case>/source_0.sv:20:24: Implicit conversion to enum 'enum{}Top.Colors' from 'bit[31:0]' (IEEE 1800-2023 6.19.3)\n                                          : ... note: In instance 'celox_suite_tb.dut'\n                                          : ... Suggest use enum's mnemonic, or static cast\n   20 |         $cast(col, n + 3);\n      |                        ^\n%Warning-WIDTHEXPAND: <case>/source_0.sv:22:27: Operator ADD expects 64 bits on the LHS, but LHS's VARREF 'n' generates 32 bits.\n                                              : ... note: In instance 'celox_suite_tb.dut'\n   22 |         if (!$cast(col, n + 8))\n      |                           ^\n%Error-ENUMVALUE: <case>/source_0.sv:22:25: Implicit conversion to enum 'enum{}Top.Colors' from 'int' (IEEE 1800-2023 6.19.3)\n                                          : ... note: In instance 'celox_suite_tb.dut'\n                                          : ... Suggest use enum's mnemonic, or static cast\n   22 |         if (!$cast(col, n + 8))\n      |                         ^\n%Error-ENUMVALUE: <case>/source_0.sv:22:29: Implicit conversion to enum 'enum{}Top.Colors' from 'bit[31:0]' (IEEE 1800-2023 6.19.3)\n                                          : ... note: In instance 'celox_suite_tb.dut'\n                                          : ... Suggest use enum's mnemonic, or static cast\n   22 |         if (!$cast(col, n + 8))\n      |                             ^\n%Warning-WIDTHTRUNC: <case>/source_0.sv:22:13: Logical operator LOGNOT expects 1 bit on the LHS, but LHS's COND generates 32 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   22 |         if (!$cast(col, n + 8))\n      |             ^\n%Warning-WIDTHTRUNC: <case>/source_0.sv:32:28: Operator ASSIGN expects 4 bits on the Assign RHS, but Assign RHS's MEMBERSEL 'raw' generates 32 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   32 |         $display(\"%0d %s\", $cast(h.level, h.raw), h.level.name());\n      |                            ^~~~~\n%Error: Exiting due to 4 error(s)\n",
+      "detail": "",
       "expectation": "Simulation",
-      "name": "system_functions::casts_to_enumerated_types",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Functions",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:26:28: Unsupported: $cast to 'enum{}Top.Bit' from 'class{}Item'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : ... Suggest try static cast\n   26 |         $display(\"%0d %s\", $cast(b, h), b.name());\n      |                            ^~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:28:28: Unsupported: $cast to 'enum{}Top.Bit' from 'class{}Item'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : ... Suggest try static cast\n   28 |         $display(\"%0d %s\", $cast(b, h), b.name());\n      |                            ^~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:31:32: Unsupported: $cast to 'enum{}Top.Bit' from 'class{}Item'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : ... Suggest try static cast\n   31 |         $display(\"%0d %s %0d\", $cast(b, m.make), b.name(), m.made);\n      |                                ^~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:32:28: Unsupported: $cast to 'enum{}Top.Bit' from 'IFACEREFDTYPE'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : ... Suggest try static cast\n   32 |         $display(\"%0d %s\", $cast(b, v), b.name());\n      |                            ^~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:33:28: Unsupported: $cast to 'enum{}Top.Bit' from 'class{}Item'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : ... Suggest try static cast\n   33 |         $display(\"%0d %s\", $cast(b, choose ? h1 : h2), b.name());\n      |                            ^~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:34:28: Unsupported: $cast to 'enum{}Top.Bit' from 'class{}Item'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : ... Suggest try static cast\n   34 |         $display(\"%0d %s\", $cast(b, choose ? h1 : null), b.name());\n      |                            ^~~~~\n%Error: <case>/source_0.sv:35:37: Expected numeric type, but got a 'chandle' data type\n                                : ... note: In instance 'celox_suite_tb.dut'\n   35 |         $display(\"%0d %s\", $cast(b, c), b.name());\n      |                                     ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Warning-WIDTHTRUNC: <case>/source_0.sv:35:28: Operator ASSIGN expects 4 bits on the Assign RHS, but Assign RHS's VARREF 'c' generates 64 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n   35 |         $display(\"%0d %s\", $cast(b, c), b.name());\n      |                            ^~~~~\n                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=5.052\n                     ... Use \"/* verilator lint_off WIDTHTRUNC */\" and lint_on around source to disable this message.\n%Warning-WIDTHEXPAND: <case>/source_0.sv:36:44: Operator COND expects 64 bits on the Conditional True, but Conditional True's CONST '4'h0' generates 4 bits.\n                                              : ... note: In instance 'celox_suite_tb.dut'\n   36 |         $display(\"%0d %s\", $cast(b, choose ? 4'd0 : 4'd5), b.name());\n      |                                            ^\n                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=5.052\n                      ... Use \"/* verilator lint_off WIDTHEXPAND */\" and lint_on around source to disable this message.\n%Warning-WIDTHEXPAND: <case>/source_0.sv:36:44: Operator COND expects 64 bits on the Conditional False, but Conditional False's CONST '4'h5' generates 4 bits.\n                                              : ... note: In instance 'celox_suite_tb.dut'\n   36 |         $display(\"%0d %s\", $cast(b, choose ? 4'd0 : 4'd5), b.name());\n      |                                            ^\n%Error-ENUMVALUE: <case>/source_0.sv:36:46: Implicit conversion to enum 'enum{}Top.Bit' from 'bit[3:0]' (IEEE 1800-2023 6.19.3)\n                                          : ... note: In instance 'celox_suite_tb.dut'\n                                          : ... Suggest use enum's mnemonic, or static cast\n   36 |         $display(\"%0d %s\", $cast(b, choose ? 4'd0 : 4'd5), b.name());\n      |                                              ^~~~\n                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=5.052\n%Error-ENUMVALUE: <case>/source_0.sv:36:53: Implicit conversion to enum 'enum{}Top.Bit' from 'bit[3:0]' (IEEE 1800-2023 6.19.3)\n                                          : ... note: In instance 'celox_suite_tb.dut'\n                                          : ... Suggest use enum's mnemonic, or static cast\n   36 |         $display(\"%0d %s\", $cast(b, choose ? 4'd0 : 4'd5), b.name());\n      |                                                     ^~~~\n%Error: Exiting due to 9 error(s)\n",
-      "expectation": "Simulation",
-      "name": "system_functions::casts_to_enumerated_types_reject_class_handles",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Functions",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-WIDTHEXPAND: <case>/source_0.sv:8:39: Operator ADD expects 64 bits on the LHS, but LHS's VARREF 'a' generates 2 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n    8 |         $display(\"%0d %s\", $cast(w, a + b), w.name());\n      |                                       ^\n                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=5.052\n                      ... Use \"/* verilator lint_off WIDTHEXPAND */\" and lint_on around source to disable this message.\n%Warning-WIDTHEXPAND: <case>/source_0.sv:8:39: Operator ADD expects 64 bits on the RHS, but RHS's VARREF 'b' generates 2 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n    8 |         $display(\"%0d %s\", $cast(w, a + b), w.name());\n      |                                       ^\n%Warning-SELRANGE: <case>/source_0.sv:8:39: Extracting 3 bits from only 2 bit number\n                                          : ... note: In instance 'celox_suite_tb.dut'\n    8 |         $display(\"%0d %s\", $cast(w, a + b), w.name());\n      |                                       ^\n                   ... For warning description see https://verilator.org/warn/SELRANGE?v=5.052\n                   ... Use \"/* verilator lint_off SELRANGE */\" and lint_on around source to disable this message.\n%Warning-WIDTHEXPAND: <case>/source_0.sv:8:39: Operator ADD expects 8 bits on the LHS, but LHS's VARREF 'a' generates 2 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n    8 |         $display(\"%0d %s\", $cast(w, a + b), w.name());\n      |                                       ^\n%Warning-WIDTHEXPAND: <case>/source_0.sv:8:39: Operator ADD expects 8 bits on the RHS, but RHS's VARREF 'b' generates 2 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n    8 |         $display(\"%0d %s\", $cast(w, a + b), w.name());\n      |                                       ^\n%Error-ENUMVALUE: <case>/source_0.sv:8:37: Implicit conversion to enum 'enum{}Top.Wide' from 'logic[7:0]' (IEEE 1800-2023 6.19.3)\n                                         : ... note: In instance 'celox_suite_tb.dut'\n                                         : ... Suggest use enum's mnemonic, or static cast\n    8 |         $display(\"%0d %s\", $cast(w, a + b), w.name());\n      |                                     ^\n                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=5.052\n%Error-ENUMVALUE: <case>/source_0.sv:8:41: Implicit conversion to enum 'enum{}Top.Wide' from 'logic[7:0]' (IEEE 1800-2023 6.19.3)\n                                         : ... note: In instance 'celox_suite_tb.dut'\n                                         : ... Suggest use enum's mnemonic, or static cast\n    8 |         $display(\"%0d %s\", $cast(w, a + b), w.name());\n      |                                         ^\n%Warning-SELRANGE: <case>/source_0.sv:10:37: Extracting 3 bits from only 1 bit number\n                                           : ... note: In instance 'celox_suite_tb.dut'\n   10 |         $display(\"%0d %s\", $cast(w, '1), w.name());\n      |                                     ^~\n%Error: Exiting due to 2 error(s)\n",
-      "expectation": "Simulation",
-      "name": "system_functions::casts_to_enumerated_types_size_sources_by_themselves",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Functions",
-      "detail": "system_functions::casts_evaluate_destination_operands_once at 3409:3: expect_output: expected [48, 32, 49, 10, 49, 32, 50, 32, 72, 73, 71, 72, 10, 49, 32, 51, 32, 49, 10, 49, 32, 49, 10, 48, 32, 50, 10, 49, 10, 49, 32, 49, 32, 72, 73, 71, 72, 10, 48, 32, 50, 32, 10], got [48, 32, 48, 10, 49, 32, 49, 32, 72, 73, 71, 72, 10, 49, 32, 50, 32, 49, 10, 49, 32, 49, 10, 48, 32, 49, 10, 49, 10, 49, 32, 49, 32, 72, 73, 71, 72, 10, 48, 32, 49, 32, 10]",
-      "expectation": "Simulation",
-      "name": "system_functions::casts_evaluate_destination_operands_once",
+      "name": "system_functions::urandom_has_an_unsigned_self_determined_result",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Functions",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-CASTCONST: <case>/source_0.sv:19:28: $cast will always return one as 'enum{}Top.E' is always castable from 'enum{}Top.E'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : ... Suggest static cast\n   19 |         $display(\"%0d %s\", $cast(e, HIGH), e.name());\n      |                            ^~~~~\n                    ... For warning description see https://verilator.org/warn/CASTCONST?v=5.052\n                    ... Use \"/* verilator lint_off CASTCONST */\" and lint_on around source to disable this message.\n%Error: <case>/source_0.sv:6:16: Value too wide for 64-bits expected in this context 128'h80000000000000000000000000000000\n    6 |         HIGH = 128'h80000000000000000000000000000000\n      |                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error-UNSUPPORTED: <case>/source_0.sv:19:44: Unsupported: enum next/prev/name method on enum with > 64 bits\n   19 |         $display(\"%0d %s\", $cast(e, HIGH), e.name());\n      |                                            ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:22:37: Unsupported: enum next/prev/name method on enum with > 64 bits\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   22 |         $display(\"%0d %s\", $cast(e, raw), e.name());\n      |                                     ^~~\n%Error-UNSUPPORTED: <case>/source_0.sv:22:43: Unsupported: enum next/prev/name method on enum with > 64 bits\n   22 |         $display(\"%0d %s\", $cast(e, raw), e.name());\n      |                                           ^\n%Error-UNSUPPORTED: <case>/source_0.sv:24:37: Unsupported: enum next/prev/name method on enum with > 64 bits\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   24 |         $display(\"%0d %s\", $cast(e, raw), e.name());\n      |                                     ^~~\n%Error-UNSUPPORTED: <case>/source_0.sv:24:43: Unsupported: enum next/prev/name method on enum with > 64 bits\n   24 |         $display(\"%0d %s\", $cast(e, raw), e.name());\n      |                                           ^\n%Error-UNSUPPORTED: <case>/source_0.sv:26:30: Unsupported: enum next/prev/name method on enum with > 64 bits\n   26 |         $display(\"%s %s %s\", e.next().name(), e.prev().name(), e.last().name());\n      |                              ^\n%Error-UNSUPPORTED: <case>/source_0.sv:26:47: Unsupported: enum next/prev/name method on enum with > 64 bits\n   26 |         $display(\"%s %s %s\", e.next().name(), e.prev().name(), e.last().name());\n      |                                               ^\n%Error-UNSUPPORTED: <case>/source_0.sv:26:66: Unsupported: enum next/prev/name method on enum with > 64 bits\n   26 |         $display(\"%s %s %s\", e.next().name(), e.prev().name(), e.last().name());\n      |                                                                  ^~~~\n%Error: <case>/source_0.sv:8:47: Value too wide for 64-bits expected in this context 100'hffffffffffffffffffffffffb\n    8 |     typedef enum logic signed [99:0] {MINUS = -100'sd5, PLUS = 100'sd7} S;\n      |                                               ^\n%Error-UNSUPPORTED: <case>/source_0.sv:28:37: Unsupported: enum next/prev/name method on enum with > 64 bits\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   28 |         $display(\"%0d %s\", $cast(s, -5), s.name());\n      |                                     ^\n%Error-ENUMVALUE: <case>/source_0.sv:28:38: Implicit conversion to enum 'enum{}Top.S' from 'logic[99:0]' (IEEE 1800-2023 6.19.3)\n                                          : ... note: In instance 'celox_suite_tb.dut'\n                                          : ... Suggest use enum's mnemonic, or static cast\n   28 |         $display(\"%0d %s\", $cast(s, -5), s.name());\n      |                                      ^\n                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:28:42: Unsupported: enum next/prev/name method on enum with > 64 bits\n   28 |         $display(\"%0d %s\", $cast(s, -5), s.name());\n      |                                          ^\n%Error-UNSUPPORTED: <case>/source_0.sv:29:41: Unsupported: enum next/prev/name method on enum with > 64 bits\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   29 |         $display(\"%0d %s %0d\", $cast(s, 100'sd8), s.name(), s);\n      |                                         ^~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:29:51: Unsupported: enum next/prev/name method on enum with > 64 bits\n   29 |         $display(\"%0d %s %0d\", $cast(s, 100'sd8), s.name(), s);\n      |                                                   ^\n%Error: Exiting due to 15 error(s)\n",
+      "detail": "Verilator 5.052 uses the host thread/context RNG for $urandom, so separately seeded design processes interfere when clocked independently. IEEE 1800-2023 18.14.1-2 requires a separate stream per SystemVerilog process, independent of thread execution order. The shared case seeds two module-instance processes identically and compares their streams after alternating activations.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/repros/sv_urandom.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_urandom_process_state",
+        "observed_version": "Verilator 5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 uses the host thread/context RNG for $urandom, so separately seeded design processes interfere when clocked independently. IEEE 1800-2023 18.14.1-2 requires a separate stream per SystemVerilog process, independent of thread execution order. The shared case seeds two module-instance processes identically and compares their streams after alternating activations.",
+        "upstream": []
+      },
+      "name": "system_functions::urandom_keeps_process_and_instance_streams_independent",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "system_functions::urandom_range_stays_within_its_bounds",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator 5.052 treats a zero $urandom seed as an entropy request, so reseeding with zero does not reproduce the sequence. IEEE 1800-2023 18.13.1 permits any integral seed and requires the same sequence for the same seed. A standalone run reports zero_seed_repeat=0 in Verilator and 1 in Icarus; nonzero seeding repeats in both.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/repros/sv_urandom.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_urandom_zero_seed",
+        "observed_version": "Verilator 5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 treats a zero $urandom seed as an entropy request, so reseeding with zero does not reproduce the sequence. IEEE 1800-2023 18.13.1 permits any integral seed and requires the same sequence for the same seed. A standalone run reports zero_seed_repeat=0 in Verilator and 1 in Icarus; nonzero seeding repeats in both.",
+        "upstream": []
+      },
+      "name": "system_functions::urandom_reseeds_and_shares_the_calling_process_stream",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator 5.052 moves an unseeded $urandom draw before the preceding seeded call when optimizing the clocked body, breaking the reseeded reference sequence. Its generated C++ assigns second from VL_RANDOM_I before the preceding VL_URANDOM_SEEDED_II call. IEEE 1800-2023 18.13.1 requires the seed to determine the following stream; 18.14.2 localizes its state to the calling process. The original sequential assertions, short circuits and indexed draw are preserved.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/repros/sv_urandom.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_urandom_statement_order",
+        "observed_version": "Verilator 5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 moves an unseeded $urandom draw before the preceding seeded call when optimizing the clocked body, breaking the reseeded reference sequence. Its generated C++ assigns second from VL_RANDOM_I before the preceding VL_URANDOM_SEEDED_II call. IEEE 1800-2023 18.13.1 requires the seed to determine the following stream; 18.14.2 localizes its state to the calling process. The original sequential assertions, short circuits and indexed draw are preserved.",
+        "upstream": []
+      },
+      "name": "system_functions::urandom_respects_short_circuits_and_evaluates_indices_once",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator 5.052 moves an unseeded $urandom draw before the preceding seeded call when optimizing the clocked body, breaking the reseeded reference sequence. Its generated C++ assigns second from VL_RANDOM_I before the preceding VL_URANDOM_SEEDED_II call. IEEE 1800-2023 18.13.1 requires the seed to determine the following stream; 18.14.2 localizes its state to the calling process. The original sequential assertions, short circuits and indexed draw are preserved.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/repros/sv_urandom.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_verilator_urandom_statement_order",
+        "observed_version": "Verilator 5.052",
+        "phase": "execute",
+        "reason": "Verilator 5.052 moves an unseeded $urandom draw before the preceding seeded call when optimizing the clocked body, breaking the reseeded reference sequence. Its generated C++ assigns second from VL_RANDOM_I before the preceding VL_URANDOM_SEEDED_II call. IEEE 1800-2023 18.13.1 requires the seed to determine the following stream; 18.14.2 localizes its state to the calling process. The original sequential assertions, short circuits and indexed draw are preserved.",
+        "upstream": []
+      },
+      "name": "system_functions::urandom_select_keeps_distinct_source_calls",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-CASTCONST: <case>/source_0.sv:19:28: $cast will always return one as 'enum Top.E' is always castable from 'enum Top.E'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n                                            : ... Suggest static cast\n   19 |         $display(\"%0d %s\", $cast(e, HIGH), e.name());\n      |                            ^~~~~\n                    ... For warning description see https://verilator.org/warn/CASTCONST?v=5.054\n                    ... Use \"/* verilator lint_off CASTCONST */\" and lint_on around source to disable this message.\n%Error: <case>/source_0.sv:6:16: Value too wide for 64-bits expected in this context 128'h80000000000000000000000000000000\n    6 |         HIGH = 128'h80000000000000000000000000000000\n      |                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error-UNSUPPORTED: <case>/source_0.sv:22:37: Unsupported: enum next/prev method on enum with > 64 bits\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   22 |         $display(\"%0d %s\", $cast(e, raw), e.name());\n      |                                     ^~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error-UNSUPPORTED: <case>/source_0.sv:24:37: Unsupported: enum next/prev method on enum with > 64 bits\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   24 |         $display(\"%0d %s\", $cast(e, raw), e.name());\n      |                                     ^~~\n%Error-UNSUPPORTED: <case>/source_0.sv:26:30: Unsupported: enum next/prev method on enum with > 64 bits\n   26 |         $display(\"%s %s %s\", e.next().name(), e.prev().name(), e.last().name());\n      |                              ^\n%Error-UNSUPPORTED: <case>/source_0.sv:26:47: Unsupported: enum next/prev method on enum with > 64 bits\n   26 |         $display(\"%s %s %s\", e.next().name(), e.prev().name(), e.last().name());\n      |                                               ^\n%Error: <case>/source_0.sv:8:47: Value too wide for 64-bits expected in this context 100'hffffffffffffffffffffffffb\n    8 |     typedef enum logic signed [99:0] {MINUS = -100'sd5, PLUS = 100'sd7} S;\n      |                                               ^\n%Error-UNSUPPORTED: <case>/source_0.sv:28:37: Unsupported: enum next/prev method on enum with > 64 bits\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   28 |         $display(\"%0d %s\", $cast(s, -5), s.name());\n      |                                     ^\n%Error-UNSUPPORTED: <case>/source_0.sv:29:41: Unsupported: enum next/prev method on enum with > 64 bits\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   29 |         $display(\"%0d %s %0d\", $cast(s, 100'sd8), s.name(), s);\n      |                                         ^~~~~~~\n%Error: Exiting due to 8 error(s)\n",
       "expectation": "Simulation",
       "name": "system_functions::wide_enumerated_types",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Functions",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:6:15: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_control'\n    6 |     r_check = $coverage_control(3, 23, 11, $root);\n      |               ^~~~~~~~~~~~~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:7:14: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_control'\n    7 |     r_stop = $coverage_control(1, 23, 11, $root);\n      |              ^~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:8:13: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_get_max'\n    8 |     r_max = $coverage_get_max(23, 11, $root.Top);\n      |             ^~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:9:13: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_get'\n    9 |     r_get = $coverage_get(22, 10, \"Top\");\n      |             ^~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:10:13: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_get_max'\n   10 |     r_bad = $coverage_get_max(99, 11, $root);\n      |             ^~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:11:13: Unsupported: IEEE 1800-2005 reserved word not implemented: '$get_coverage'\n   11 |     total = $get_coverage();\n      |             ^~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:12:5: Unsupported: IEEE 1800-2005 reserved word not implemented: '$set_coverage_db_name'\n   12 |     $set_coverage_db_name(\"db\");\n      |     ^~~~~~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:13:5: Unsupported: IEEE 1800-2005 reserved word not implemented: '$load_coverage_db'\n   13 |     $load_coverage_db(\"db\");\n      |     ^~~~~~~~~~~~~~~~~\n%Error: Exiting due to 8 error(s)\n",
-      "expectation": "Simulation",
-      "name": "system_functions::coverage_without_instrumentation",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Functions",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:12:14: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_save'\n   12 |     r_save = $coverage_save(23, \"db\");\n      |              ^~~~~~~~~~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:13:13: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_get_max'\n   13 |     r_sum = $coverage_get_max(T - 1, 11, $root);\n      |             ^~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:14:13: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_get_max'\n   14 |     r_bad = $coverage_get_max(T + 1, 11, $root);\n      |             ^~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:15:13: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_get'\n   15 |     r_min = $coverage_get(-128'sh80000000000000000000000000000000, 11, $root);\n      |             ^~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:16:5: Unsupported: IEEE 1800-2005 reserved word not implemented: '$set_coverage_db_name'\n   16 |     $set_coverage_db_name(next_name());\n      |     ^~~~~~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:17:5: Unsupported: IEEE 1800-2005 reserved word not implemented: '$load_coverage_db'\n   17 |     $load_coverage_db(next_name());\n      |     ^~~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:18:5: Unsupported: IEEE 1800-2005 reserved word not implemented: '$load_coverage_db'\n   18 |     $load_coverage_db(name);\n      |     ^~~~~~~~~~~~~~~~~\n%Error: Exiting due to 7 error(s)\n",
-      "expectation": "Simulation",
-      "name": "system_functions::coverage_selectors_and_database_names",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,

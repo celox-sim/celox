@@ -35,7 +35,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::bin_arrays_have_a_bin_for_each_value_or_share_the_values at 324:2: expect_output: expected [118, 97, 108, 117, 101, 115, 32, 55, 46, 49, 52, 10, 102, 111, 117, 114, 32, 53, 48, 46, 48, 48, 32, 102, 105, 118, 101, 32, 51, 51, 46, 51, 51, 10, 102, 111, 117, 114, 32, 55, 53, 46, 48, 48, 32, 102, 105, 118, 101, 32, 51, 51, 46, 51, 51, 10, 102, 111, 117, 114, 32, 49, 48, 48, 46, 48, 48, 32, 102, 105, 118, 101, 32, 54, 54, 46, 54, 55, 10], got [118, 97, 108, 117, 101, 115, 32, 57, 46, 53, 57, 10, 102, 111, 117, 114, 32, 53, 48, 46, 48, 48, 32, 102, 105, 118, 101, 32, 51, 51, 46, 51, 51, 10, 102, 111, 117, 114, 32, 55, 53, 46, 48, 48, 32, 102, 105, 118, 101, 32, 51, 51, 46, 51, 51, 10, 102, 111, 117, 114, 32, 49, 48, 48, 46, 48, 48, 32, 102, 105, 118, 101, 32, 54, 54, 46, 54, 55, 10]",
+      "detail": "covergroup::bin_arrays_have_a_bin_for_each_value_or_share_the_values at 355:2: expect_output: expected [118, 97, 108, 117, 101, 115, 32, 55, 46, 49, 52, 10, 102, 111, 117, 114, 32, 53, 48, 46, 48, 48, 32, 102, 105, 118, 101, 32, 51, 51, 46, 51, 51, 10, 102, 111, 117, 114, 32, 55, 53, 46, 48, 48, 32, 102, 105, 118, 101, 32, 51, 51, 46, 51, 51, 10, 102, 111, 117, 114, 32, 49, 48, 48, 46, 48, 48, 32, 102, 105, 118, 101, 32, 54, 54, 46, 54, 55, 10], got [118, 97, 108, 117, 101, 115, 32, 57, 46, 53, 57, 10, 102, 111, 117, 114, 32, 53, 48, 46, 48, 48, 32, 102, 105, 118, 101, 32, 51, 51, 46, 51, 51, 10, 102, 111, 117, 114, 32, 55, 53, 46, 48, 48, 32, 102, 105, 118, 101, 32, 51, 51, 46, 51, 51, 10, 102, 111, 117, 114, 32, 49, 48, 48, 46, 48, 48, 32, 102, 105, 118, 101, 32, 54, 54, 46, 54, 55, 10]",
       "expectation": "Simulation",
       "name": "covergroup::bin_arrays_have_a_bin_for_each_value_or_share_the_values",
       "phase": "execute",
@@ -57,7 +57,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::bus_transitions_through_a_reference at 1515:2: expect_output: expected [50, 32, 49, 50, 48, 10], got [48, 32, 48, 10]",
+      "detail": "covergroup::bus_transitions_through_a_reference at 1584:2: expect_output: expected [50, 32, 49, 50, 48, 10], got [48, 32, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::bus_transitions_through_a_reference",
       "phase": "execute",
@@ -68,7 +68,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::clocked_instances_take_stop_start_and_sample at 1038:2: expect_output: expected [51, 32, 56, 10, 51, 55, 46, 53, 48, 10], got [48, 32, 48, 10, 53, 48, 46, 48, 48, 10]",
+      "detail": "covergroup::clocked_instances_take_stop_start_and_sample at 1107:2: expect_output: expected [51, 32, 56, 10, 51, 55, 46, 53, 48, 10], got [48, 32, 48, 10, 53, 48, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::clocked_instances_take_stop_start_and_sample",
       "phase": "execute",
@@ -79,7 +79,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::clocking_event_forms_sample_their_occurrences at 971:2: expect_output: expected [56, 32, 56, 10, 56, 32, 56, 10, 56, 32, 56, 10, 52, 32, 56, 10, 50, 32, 56, 10, 50, 53, 46, 48, 48, 10], got [48, 32, 48, 10, 48, 32, 48, 10, 48, 32, 48, 10, 48, 32, 48, 10, 48, 32, 48, 10, 50, 53, 46, 48, 48, 10]",
+      "detail": "covergroup::clocking_event_forms_sample_their_occurrences at 1040:2: expect_output: expected [56, 32, 56, 10, 56, 32, 56, 10, 56, 32, 56, 10, 52, 32, 56, 10, 50, 32, 56, 10, 50, 53, 46, 48, 48, 10], got [48, 32, 48, 10, 48, 32, 48, 10, 48, 32, 48, 10, 48, 32, 48, 10, 48, 32, 48, 10, 50, 53, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::clocking_event_forms_sample_their_occurrences",
       "phase": "execute",
@@ -112,7 +112,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::constructed_instances_of_a_divided_clock_sample_before_the_updates at 1257:2: expect_output: expected [51, 32, 51, 32, 51, 32, 51, 32, 51, 32, 51, 32, 51, 55, 46, 53, 48, 10], got [48, 32, 48, 32, 48, 32, 48, 32, 48, 32, 48, 32, 51, 55, 46, 53, 48, 10]",
+      "detail": "covergroup::constructed_instances_of_a_divided_clock_sample_before_the_updates at 1326:2: expect_output: expected [51, 32, 51, 32, 51, 32, 51, 32, 51, 32, 51, 32, 51, 55, 46, 53, 48, 10], got [48, 32, 48, 32, 48, 32, 48, 32, 48, 32, 48, 32, 51, 55, 46, 53, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::constructed_instances_of_a_divided_clock_sample_before_the_updates",
       "phase": "execute",
@@ -123,7 +123,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::constructed_instances_take_stop_start_and_sample at 1204:2: expect_output: expected [51, 32, 56, 10, 51, 55, 46, 53, 48, 10], got [48, 32, 48, 10, 53, 48, 46, 48, 48, 10]",
+      "detail": "covergroup::constructed_instances_take_stop_start_and_sample at 1273:2: expect_output: expected [51, 32, 56, 10, 51, 55, 46, 53, 48, 10], got [48, 32, 48, 10, 53, 48, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::constructed_instances_take_stop_start_and_sample",
       "phase": "execute",
@@ -222,7 +222,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::cross_of_variables_has_a_bin_for_each_pair_of_bins at 562:2: expect_output: expected [56, 46, 53, 57, 10], got [48, 46, 48, 48, 10]",
+      "detail": "covergroup::cross_of_variables_has_a_bin_for_each_pair_of_bins at 593:2: expect_output: expected [56, 46, 53, 57, 10], got [48, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::cross_of_variables_has_a_bin_for_each_pair_of_bins",
       "phase": "execute",
@@ -233,7 +233,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::cross_retain_auto_bins_removes_the_automatic_bins at 692:2: expect_output: expected [57, 49, 46, 54, 55, 10], got [55, 54, 46, 54, 55, 10]",
+      "detail": "covergroup::cross_retain_auto_bins_removes_the_automatic_bins at 723:2: expect_output: expected [57, 49, 46, 54, 55, 10], got [55, 54, 46, 54, 55, 10]",
       "expectation": "Simulation",
       "name": "covergroup::cross_retain_auto_bins_removes_the_automatic_bins",
       "phase": "execute",
@@ -244,7 +244,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::cross_select_expressions_combine_binsof_conditions at 726:2: expect_output: expected [55, 53, 46, 55, 54, 10], got [55, 50, 46, 53, 53, 10]",
+      "detail": "covergroup::cross_select_expressions_combine_binsof_conditions at 757:2: expect_output: expected [55, 53, 46, 55, 54, 10], got [55, 50, 46, 53, 53, 10]",
       "expectation": "Simulation",
       "name": "covergroup::cross_select_expressions_combine_binsof_conditions",
       "phase": "execute",
@@ -288,7 +288,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::embedded_covergroup_samples_through_a_virtual_interface at 1178:2: expect_output: expected [51, 32, 49, 54, 10], got [48, 32, 48, 10]",
+      "detail": "covergroup::embedded_covergroup_samples_through_a_virtual_interface at 1247:2: expect_output: expected [51, 32, 49, 54, 10], got [48, 32, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::embedded_covergroup_samples_through_a_virtual_interface",
       "phase": "execute",
@@ -299,11 +299,26 @@
     },
     {
       "category": "Sequential",
-      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:121:75: error: cannot convert ‘Vdut___024root*’ to ‘Vdut_Top__03a__03aC*’\nVdut_Top__03a__03aC__Vclpkg__0.cpp:142:236: error: ‘vlSymsp’ was not declared in this scope",
+      "detail": "Verilator 5.054 accepts these designs and generates C++ that does not compile (for example \"cannot convert 'VlUnpacked<unsigned char, 3>' to 'IData'\" for a byte array as a format string, or no operator== for two VlQueue values), so it runs none of them. The compiler's positions in the generated C++ depend on the output directory, so the failures are kept as reviewed exclusions rather than executed results. The constructs are defined by IEEE 1800-2023 (byte arrays as format strings and $sformat destinations, 21.3.3 and 21.2.1; queue equality, 7.10 and 11.4.5; covergroups, 19; constraints, 18).",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_internal_error",
+        "evidence": [
+          "src/sv/cases/string_format.vtest",
+          "src/sv/cases/containers.vtest",
+          "src/sv/cases/covergroup.vtest",
+          "src/sv/cases/scan.vtest",
+          "src/sv/cases/class.vtest"
+        ],
+        "id": "sv_verilator_generated_cpp_errors",
+        "observed_version": "Verilator 5.054",
+        "phase": "compile",
+        "reason": "Verilator 5.054 accepts these designs and generates C++ that does not compile (for example \"cannot convert 'VlUnpacked<unsigned char, 3>' to 'IData'\" for a byte array as a format string, or no operator== for two VlQueue values), so it runs none of them. The compiler's positions in the generated C++ depend on the output directory, so the failures are kept as reviewed exclusions rather than executed results. The constructs are defined by IEEE 1800-2023 (byte arrays as format strings and $sformat destinations, 21.3.3 and 21.2.1; queue equality, 7.10 and 11.4.5; covergroups, 19; constraints, 18).",
+        "upstream": []
+      },
       "name": "covergroup::embedded_covergroups_sample_at_events_of_their_class",
-      "phase": "compile",
-      "status": "compile_error",
+      "phase": "skip",
+      "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -321,7 +336,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::ignored_and_illegal_cross_products_are_no_bins at 638:2: expect_output: expected [54, 46, 52, 50, 10, 51, 56, 46, 56, 57, 10], got [48, 46, 48, 48, 10, 48, 46, 48, 48, 10]",
+      "detail": "covergroup::ignored_and_illegal_cross_products_are_no_bins at 669:2: expect_output: expected [54, 46, 52, 50, 10, 51, 56, 46, 56, 57, 10], got [48, 46, 48, 48, 10, 48, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::ignored_and_illegal_cross_products_are_no_bins",
       "phase": "execute",
@@ -387,11 +402,26 @@
     },
     {
       "category": "Sequential",
-      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:18:53: Member 'X' not found in covergroup 'cg_t'\n                                : ... note: In instance 'celox_suite_tb.dut'\n   18 |    $display(\"%0d %0d %0.2f\", covered, total, arr[i].X.get_inst_coverage());\n      |                                                     ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error-UNSUPPORTED: <case>/source_0.sv:18:55: Unsupported: Member call on object 'CONST '1'h0'' which is a 'BASICDTYPE 'bit''\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   18 |    $display(\"%0d %0d %0.2f\", covered, total, arr[i].X.get_inst_coverage());\n      |                                                       ^~~~~~~~~~~~~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error: Exiting due to 2 error(s)\n",
+      "detail": "Verilator 5.054 accepts these designs and generates C++ that does not compile (for example \"cannot convert 'VlUnpacked<unsigned char, 3>' to 'IData'\" for a byte array as a format string, or no operator== for two VlQueue values), so it runs none of them. The compiler's positions in the generated C++ depend on the output directory, so the failures are kept as reviewed exclusions rather than executed results. The constructs are defined by IEEE 1800-2023 (byte arrays as format strings and $sformat destinations, 21.3.3 and 21.2.1; queue equality, 7.10 and 11.4.5; covergroups, 19; constraints, 18).",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_internal_error",
+        "evidence": [
+          "src/sv/cases/string_format.vtest",
+          "src/sv/cases/containers.vtest",
+          "src/sv/cases/covergroup.vtest",
+          "src/sv/cases/scan.vtest",
+          "src/sv/cases/class.vtest"
+        ],
+        "id": "sv_verilator_generated_cpp_errors",
+        "observed_version": "Verilator 5.054",
+        "phase": "compile",
+        "reason": "Verilator 5.054 accepts these designs and generates C++ that does not compile (for example \"cannot convert 'VlUnpacked<unsigned char, 3>' to 'IData'\" for a byte array as a format string, or no operator== for two VlQueue values), so it runs none of them. The compiler's positions in the generated C++ depend on the output directory, so the failures are kept as reviewed exclusions rather than executed results. The constructs are defined by IEEE 1800-2023 (byte arrays as format strings and $sformat destinations, 21.3.3 and 21.2.1; queue equality, 7.10 and 11.4.5; covergroups, 19; constraints, 18).",
+        "upstream": []
+      },
       "name": "covergroup::interface_covergroups_sample_their_instance",
-      "phase": "compile",
-      "status": "compile_error",
+      "phase": "skip",
+      "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -409,7 +439,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::named_events_sample_their_triggers at 995:2: expect_output: expected [50, 32, 52, 10, 51, 32, 52, 10], got [48, 32, 48, 10, 48, 32, 48, 10]",
+      "detail": "covergroup::named_events_sample_their_triggers at 1064:2: expect_output: expected [50, 32, 52, 10, 51, 32, 52, 10], got [48, 32, 48, 10, 48, 32, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::named_events_sample_their_triggers",
       "phase": "execute",
@@ -475,18 +505,18 @@
     },
     {
       "category": "Sequential",
-      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut_Top__0.cpp:12:57: error: invalid use of non-static data member ‘Vdut_Top__03a__03aenabled::__PVT__type_option’\nVdut_Top__0.cpp:15:69: error: invalid use of non-static data member ‘Vdut_Top__03a__03adisabled::__PVT__type_option’\nVdut_Top__0.cpp:20:57: error: invalid use of non-static data member ‘Vdut_Top__03a__03arounded::__PVT__type_option’\nVdut_ReadOption__S2__0.cpp:12:56: error: invalid use of non-static data member ‘Vdut_ReadOption__S2__03a__03acg::__PVT__type_option’\nVdut_ReadOption__S3__0.cpp:12:56: error: invalid use of non-static data member ‘Vdut_ReadOption__S3__03a__03acg::__PVT__type_option’",
+      "detail": "covergroup::read_strobe_type_option at 842:26: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "covergroup::read_strobe_type_option",
-      "phase": "compile",
-      "status": "compile_error",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::reference_arguments_are_read_at_each_sample at 1315:2: expect_output: expected [54, 32, 50, 52, 10, 52, 32, 50, 52, 10, 51, 55, 46, 53, 48, 32, 49, 50, 46, 53, 48, 10], got [48, 32, 48, 10, 48, 32, 48, 10, 51, 55, 46, 53, 48, 32, 49, 50, 46, 53, 48, 10]",
+      "detail": "covergroup::reference_arguments_are_read_at_each_sample at 1384:2: expect_output: expected [54, 32, 50, 52, 10, 52, 32, 50, 52, 10, 51, 55, 46, 53, 48, 32, 49, 50, 46, 53, 48, 10], got [48, 32, 48, 10, 48, 32, 48, 10, 51, 55, 46, 53, 48, 32, 49, 50, 46, 53, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::reference_arguments_are_read_at_each_sample",
       "phase": "execute",
@@ -497,7 +527,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::reference_arguments_track_their_actuals at 1287:2: expect_output: expected [55, 32, 51, 50, 10, 54, 32, 51, 50, 10, 49, 56, 46, 55, 53, 32, 49, 50, 46, 53, 48, 10], got [48, 32, 48, 10, 48, 32, 48, 10, 49, 56, 46, 55, 53, 32, 49, 50, 46, 53, 48, 10]",
+      "detail": "covergroup::reference_arguments_track_their_actuals at 1356:2: expect_output: expected [55, 32, 51, 50, 10, 54, 32, 51, 50, 10, 49, 56, 46, 55, 53, 32, 49, 50, 46, 53, 48, 10], got [48, 32, 48, 10, 48, 32, 48, 10, 49, 56, 46, 55, 53, 32, 49, 50, 46, 53, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::reference_arguments_track_their_actuals",
       "phase": "execute",
@@ -552,6 +582,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "covergroup::shared_sampler_processes_sample_pre_edge_values",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:14:5: Unsupported: 'stop' of coverpoint or cross 'cb'\n                                           : ... note: In instance 'celox_suite_tb.dut'\n   14 |   c.cb.stop();\n      |     ^~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error-UNSUPPORTED: <case>/source_0.sv:16:5: Unsupported: 'start' of coverpoint or cross 'cb'\n                                           : ... note: In instance 'celox_suite_tb.dut'\n   16 |   c.cb.start();\n      |     ^~\n%Error-UNSUPPORTED: <case>/source_0.sv:18:32: Unsupported: arguments of 'get_inst_coverage' of coverpoint or cross 'ca'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   18 |   void'(c.ca.get_inst_coverage(covered, total)); $display(\"%0d %0d\", covered, total);\n      |                                ^~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:19:32: Unsupported: arguments of 'get_inst_coverage' of coverpoint or cross 'cb'\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   19 |   void'(c.cb.get_inst_coverage(covered, total)); $display(\"%0d %0d\", covered, total);\n      |                                ^~~~~~~\n%Error: Exiting due to 4 error(s)\n",
       "expectation": "Simulation",
       "name": "covergroup::stop_and_start_control_collection",
@@ -585,7 +626,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::transition_bins_of_the_example_of_19_5_2 at 1347:2: expect_output: expected [52, 32, 49, 49, 32, 49, 32, 49, 49, 32, 48, 32, 49, 49, 10], got [48, 32, 48, 32, 48, 32, 48, 32, 48, 32, 48, 10]",
+      "detail": "covergroup::transition_bins_of_the_example_of_19_5_2 at 1416:2: expect_output: expected [52, 32, 49, 49, 32, 49, 32, 49, 49, 32, 48, 32, 49, 49, 10], got [48, 32, 48, 32, 48, 32, 48, 32, 48, 32, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::transition_bins_of_the_example_of_19_5_2",
       "phase": "execute",

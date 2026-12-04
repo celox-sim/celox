@@ -44,7 +44,7 @@ jobs:
   external-suites:
     needs: yield
     if: needs.yield.outputs.run == 'true'
-    name: External suite (${{ matrix.suite }}, ${{ matrix.tool }})
+    name: External suite (${{ matrix.suite }}, ${{ matrix.tool }}${{ matrix.shard && format(', {0}/{1}', matrix.shard, matrix.shards) || '' }})
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -52,6 +52,22 @@ jobs:
       matrix:
         suite: [veryl, sv]
         tool: [verilator, icarus, xezim]
+        shard: [""]
+        # The SystemVerilog suite on Verilator takes about 200 minutes of
+        # case runs (8.7 cases a minute at --jobs 2) after about 20 minutes
+        # of setup, longer than one job may run (90 minutes). It runs as five
+        # jobs of whole case groups, about a fifth of the cases each
+        # (--shard), so that each takes about 65 minutes and a timeout loses
+        # one shard only.
+        exclude:
+          - suite: sv
+            tool: verilator
+        include:
+          - { suite: sv, tool: verilator, shard: 1, shards: 5 }
+          - { suite: sv, tool: verilator, shard: 2, shards: 5 }
+          - { suite: sv, tool: verilator, shard: 3, shards: 5 }
+          - { suite: sv, tool: verilator, shard: 4, shards: 5 }
+          - { suite: sv, tool: verilator, shard: 5, shards: 5 }
     env:
       VERIFY_TOOL: ${{ matrix.tool }}
       # xezim builds from source, so only its jobs enter the shell with it.
@@ -59,6 +75,9 @@ jobs:
       VERIFY_SUITE: ${{ matrix.suite }}
       VERIFY_BIN: ${{ matrix.suite == 'sv' && format('verify-sv-{0}', matrix.tool) || format('verify-{0}', matrix.tool) }}
       VERIFY_BASELINE: ${{ matrix.suite == 'sv' && format('crates/celox-test-suite/verification/sv/{0}.json', matrix.tool) || format('crates/celox-test-suite/verification/{0}.json', matrix.tool) }}
+      # A shard catalogues and verifies its own cases, which the check compares
+      # with the one retained baseline.
+      VERIFY_SHARD: ${{ matrix.shard && format('--shard {0}/{1}', matrix.shard, matrix.shards) || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -91,7 +110,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/external-suite"
           nix develop "$VERIFY_SHELL" --no-update-lock-file --command \
             cargo run --locked -p celox-test-suite --features "$VERIFY_TOOL" \
-            --bin "$VERIFY_BIN" -- --list > "$RUNNER_TEMP/external-suite/catalogue.json"
+            --bin "$VERIFY_BIN" -- --list $VERIFY_SHARD > "$RUNNER_TEMP/external-suite/catalogue.json"
 
       - name: Verify every shared case against the external simulator
         id: verify
@@ -102,7 +121,7 @@ jobs:
           rm -f "$RUNNER_TEMP/external-suite/logs/results.json"
           if nix develop "$VERIFY_SHELL" --no-update-lock-file --command \
             cargo run --locked -p celox-test-suite --features "$VERIFY_TOOL" \
-            --bin "$VERIFY_BIN" -- --fresh --jobs 2 \
+            --bin "$VERIFY_BIN" -- --fresh --jobs 2 $VERIFY_SHARD \
             --output "$RUNNER_TEMP/external-suite/logs"; then
             task_verify_status=0
           else
@@ -124,7 +143,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: external-suite-${{ matrix.suite }}-${{ matrix.tool }}
+          name: external-suite-${{ matrix.suite }}-${{ matrix.tool }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
           # Keep evidence rather than hundreds of generated simulator binaries.
           path: |
             ${{ runner.temp }}/external-suite/catalogue.json

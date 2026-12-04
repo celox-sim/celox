@@ -214,7 +214,24 @@ test("external comparisons run independently of product validation", () => {
   // The check reads the complete results, with run counts and reuse flags;
   // a retained --report copy omits them.
   assert.match(external, /--output "\$RUNNER_TEMP\/external-suite\/logs"/);
-  assert.match(external, /--bin "\$VERIFY_BIN" -- --fresh --jobs 2/);
+  assert.match(external, /--bin "\$VERIFY_BIN" -- --fresh --jobs 2 \$VERIFY_SHARD/);
+  // The SystemVerilog suite on Verilator runs as five shards of whole case
+  // groups; every other pair runs as one job.
+  assert.match(external, /exclude:\n {10}- suite: sv\n {12}tool: verilator/);
+  for (const shard of [1, 2, 3, 4, 5]) {
+    assert.match(
+      external,
+      new RegExp(`- \\{ suite: sv, tool: verilator, shard: ${shard}, shards: 5 \\}`),
+    );
+  }
+  assert.match(
+    external,
+    /VERIFY_SHARD: \$\{\{ matrix\.shard && format\('--shard \{0\}\/\{1\}', matrix\.shard, matrix\.shards\) \|\| '' \}\}/,
+  );
+  assert.match(
+    external,
+    /name: external-suite-\$\{\{ matrix\.suite \}\}-\$\{\{ matrix\.tool \}\}\$\{\{ matrix\.shard && format\('-\{0\}', matrix\.shard\) \|\| '' \}\}/,
+  );
   assert.match(
     external,
     /"\$RUNNER_TEMP\/external-suite\/logs\/results\.json" "\$VERIFY_BASELINE"/,
@@ -222,7 +239,7 @@ test("external comparisons run independently of product validation", () => {
   assert.match(external, /if: always\(\)/);
   assert.match(
     external,
-    /--bin "\$VERIFY_BIN" -- --list > "\$RUNNER_TEMP\/external-suite\/catalogue\.json"/,
+    /--bin "\$VERIFY_BIN" -- --list \$VERIFY_SHARD > "\$RUNNER_TEMP\/external-suite\/catalogue\.json"/,
   );
   assert.match(
     external,
