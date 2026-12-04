@@ -319,3 +319,32 @@ fn fscanf_on_standard_input_allows_snapshots_before_execution() {
     simulation.checkpoint().unwrap();
     simulation.save_state().unwrap();
 }
+
+#[test]
+fn fscanf_preserves_nul_bytes_in_selected_rows() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("bytes.bin");
+    std::fs::write(&path, b"\0Z\0 AB").unwrap();
+    let rtl = format!(
+        r#"module Top(output bit ok);
+        byte words[][], rows[][3], filled[], empty[];
+        int fd, n;
+        string fmt = "%S %s";
+        initial begin
+            words = new[2]; rows = new[2];
+            fd = $fopen("{}","rb");
+            n = $fscanf(fd, fmt, words[0], rows[1]);
+            filled = words[0]; empty = words[1];
+            ok = n == 2 && filled.size() == 3 && filled[0] == 0
+                 && filled[1] == 90 && filled[2] == 0 && empty.size() == 0
+                 && rows[1][0] == 65 && rows[1][1] == 66 && rows[1][2] == 0;
+            $fclose(fd);
+        end endmodule"#,
+        path.display()
+    );
+    let mut sim = Simulation::from_sv_sources(vec![(&rtl, Path::new("rows.sv"))], "Top")
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("ok")), 1u8.into());
+}
