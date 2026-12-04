@@ -162,6 +162,12 @@ pub enum SystemFunction {
     /// Integral formatted input (21.3.4.3).
     Sscanf,
     Fscanf,
+    /// A scan whose lexical time unit differs from the simulation tick.
+    /// Unit power is the decimal exponent of their ratio (21.3.4.3).
+    ScopedScan {
+        file: bool,
+        unit_power: i32,
+    },
 }
 
 /// An array query function that selects one bound of a dimension (20.7).
@@ -261,6 +267,7 @@ impl SystemFunction {
                 | Self::Feof
                 | Self::Sscanf
                 | Self::Fscanf
+                | Self::ScopedScan { .. }
                 | Self::TestPlusargs
                 | Self::QFull
                 | Self::ValuePlusargs
@@ -402,8 +409,8 @@ impl SystemFunction {
             Self::Fgetc => "$fgetc",
             Self::Ungetc => "$ungetc",
             Self::Feof => "$feof",
-            Self::Sscanf => "$sscanf",
-            Self::Fscanf => "$fscanf",
+            Self::Sscanf | Self::ScopedScan { file: false, .. } => "$sscanf",
+            Self::Fscanf | Self::ScopedScan { file: true, .. } => "$fscanf",
         }
     }
 
@@ -480,6 +487,7 @@ impl SystemFunction {
                     | Self::Feof
                     | Self::Sscanf
                     | Self::Fscanf
+                    | Self::ScopedScan { .. }
                     | Self::UrandomRange
                     | Self::ScopeRandomize
                     | Self::ScopeRandomizeEnum
@@ -533,7 +541,8 @@ impl SystemFunction {
             || (matches!(self, Self::ValuePlusargs | Self::QFull) && position == 1)
             || (matches!(self, Self::Fread | Self::Fgets) && position == 0)
             || (self == Self::Ferror && position == 1)
-            || (matches!(self, Self::Sscanf | Self::Fscanf) && position >= 2)
+            || (matches!(self, Self::Sscanf | Self::Fscanf | Self::ScopedScan { .. })
+                && position >= 2)
             || (matches!(
                 self,
                 Self::Process(
@@ -626,6 +635,7 @@ impl SystemFunction {
             | Self::Ungetc
             | Self::Sscanf
             | Self::Fscanf
+            | Self::ScopedScan { .. }
             | Self::Feof => Some((32, true)),
             Self::Urandom | Self::UrandomRange | Self::Stime | Self::Fopen => Some((32, false)),
             Self::Rtoi => Some((32, true)),

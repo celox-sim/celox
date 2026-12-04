@@ -380,3 +380,22 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1))
+(case sscanf_time_format_and_scope
+  (source "scan_time.sv" #"
+module Top(output bit default_units, format_rounds, integer_rounds);
+  real r;
+  time t;
+  int count, keep;
+  initial begin
+    count = $sscanf("1250", "%t", r);
+    default_units = count == 1 && r == 1.25;
+    $timeformat(-3, 2, " ms", 10);
+    count = $sscanf("10.345", "%t", r);
+    format_rounds = count == 1 && r == 10350000.0;
+    $timeformat(-9, 1, "ns", 0);
+    count = $sscanf("12.49,7", "%t,%d", t, keep);
+    integer_rounds = count == 2 && t == 13 && keep == 7;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq default_units 1) (assert_eq format_rounds 1) (assert_eq integer_rounds 1))
