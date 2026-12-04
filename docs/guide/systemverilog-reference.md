@@ -52,6 +52,24 @@ For features with partial support, each table states both the **Supported** subs
 | **`defparam` assignments** | Overriding a parameter of a direct child module instance of the module containing the `defparam` (including inside a generate block) | Paths through a child instance (`a.b.P`), paths starting at `$root`, elements of instance arrays, interface instances, and parameters of the statement's own scope |
 | **`let` declarations (11.12)** | Declarations in modules, interfaces, programs, generate blocks, subroutines, and sequential or parallel blocks; typed, named and default arguments | `let` at compilation-unit scope or in packages, checkers, or clocking blocks; calls in a scope that redeclares a name used in the `let` body |
 
+### Design configurations {#configurations}
+
+Select a SystemVerilog configuration with `--top Run:config` or pass
+`"work.Run:config"` to `from_sv_sources`. All input files belong to
+the default library `work`. A module can share the configuration's name.
+
+```systemverilog
+config Run;
+  design work.Top;
+  default liblist work;
+  cell work.Model use work.FastModel;
+endconfig
+```
+
+The `design` statement can select several top-level modules. The `cell`
+rule binds authored instances of `Model` to `FastModel` before the compiler
+resolves their parameters and port connections (IEEE 1800-2023 33.4.1).
+
 ### Hierarchical references {#hierarchical-references}
 
 | Aspect | Supported | Not supported |

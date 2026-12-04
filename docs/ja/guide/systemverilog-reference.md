@@ -51,6 +51,25 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 | **`defparam` 代入** | `defparam` 文を含むモジュールの直接の子モジュールインスタンスのパラメータ上書き（generate ブロック内を含む） | 子インスタンス越しのパス（`a.b.P`）、`$root` 起点のパス、インスタンス配列要素、interface インスタンス、文自身のスコープのパラメータ |
 | **`let` 宣言（11.12）** | モジュール・interface・program・generate ブロック・サブルーチン・順次／並列ブロックでの宣言。型付き引数・名前付き引数・既定の引数値に対応 | コンパイル単位・package・checker・clocking ブロック内の `let`。本体が使う名前を再宣言するスコープでの呼び出し |
 
+### 設計コンフィギュレーション {#configurations}
+
+SystemVerilog のコンフィギュレーションを選ぶには、CLI に
+`--top Run:config` を指定するか、`from_sv_sources` に
+`"work.Run:config"` を渡します。入力ファイルは既定のライブラリ
+`work` に属します。コンフィギュレーションにはモジュールと同じ名前を付けられます。
+
+```systemverilog
+config Run;
+  design work.Top;
+  default liblist work;
+  cell work.Model use work.FastModel;
+endconfig
+```
+
+`design` には複数のトップモジュールを指定できます。この例では
+`Model` の各インスタンスを `FastModel` に結び付けてから、
+そのパラメータとポート接続を解決します（IEEE 1800-2023 33.4.1）。
+
 ### 階層参照 {#hierarchical-references}
 
 | 観点 | 対応 | 未対応 |
