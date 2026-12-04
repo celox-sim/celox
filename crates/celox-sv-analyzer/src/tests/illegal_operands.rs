@@ -195,3 +195,18 @@ fn string_bounds_require_a_value_and_cannot_supply_a_constant() {
         );
     }
 }
+
+#[test]
+fn a_container_dimension_selector_must_be_integral() {
+    for ty in ["real", "string", "chandle"] {
+        let source = format!(
+            "module Top; int q[$]; {ty} n; initial $display(\"%d\", $size(q, n)); endmodule"
+        );
+        let error = analyze_source(&source, Path::new("selector.sv")).unwrap_err();
+        assert!(
+            matches!(error.source_error(), AnalyzerError::InvalidSystemTfCall { name, detail }
+             if name == "$size" && detail.contains("dimension selector must be integral")),
+            "{error}"
+        );
+    }
+}
