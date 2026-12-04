@@ -1987,6 +1987,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:14: error: Type names are not valid expressions here.\n<case>/source_0.sv:14: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:14:               : Expression is: <type>\n<case>/source_0.sv:14:               : Expression type: 10PETypename\n<case>/source_0.sv:14: error: Type names are not valid expressions here.\n<case>/source_0.sv:14: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:14:               : Expression is: <type>\n<case>/source_0.sv:14:               : Expression type: 10PETypename\n<case>/source_0.sv:15: error: Invalid data type for $bits().\n<case>/source_0.sv:15: error: Invalid data type for $bits().\n6 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "system_functions::real_array_query_dimensions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "system_functions::real_array_function_bounds",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
