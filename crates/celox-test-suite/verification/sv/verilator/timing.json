@@ -1901,6 +1901,39 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::delayed_concatenated_outputs at 4381:17: assert_eq hi: expected 0x2, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::delayed_concatenated_outputs",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::fractional_transition_delays at 4365:57: assert_eq y: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::fractional_transition_delays",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::gate_array_independent_pending_transitions at 4353:18: assert_eq y: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::gate_array_independent_pending_transitions",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
