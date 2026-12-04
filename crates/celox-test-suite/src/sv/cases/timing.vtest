@@ -210,6 +210,30 @@ endmodule
   (set a 1) (run_until 16) (assert_eq y 0)
   (run_until 17) (assert_eq y 1))
 
+(case continuous_delay_last_pending_change
+  (source "continuous_delay.sv" #"
+module Top(output wire [7:0] y, output wire [3:0] qd);
+  logic [7:0] a = 0;
+  assign #10 y = a;
+  bit clk = 0;
+  always #4 clk = ~clk;
+  logic [3:0] q = 0;
+  always_ff @(posedge clk) q <= q + 4'd3;
+  assign #3 qd = q;
+  initial begin
+    #1 a = 1; #3 a = 2; #3 a = 3;
+    #20 a = 3;
+  end
+endmodule
+"#)
+  (top Top) (run_until 6) (assert_eq qd 0)
+  (run_until 7) (assert_eq qd 3)
+  (run_until 14) (assert_eq qd 3)
+  (run_until 15) (assert_eq qd 6)
+  (run_until 16) (assert_eq y 0)
+  (run_until 17) (assert_eq y 3)
+  (run_until 30) (assert_eq y 3))
+
 (case continuous_delay_unchanged_rhs
   (source "continuous_delay.sv" #"
 module Top(input bit a, b, output wire y);

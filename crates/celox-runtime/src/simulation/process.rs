@@ -10,7 +10,7 @@ use super::round::Round;
 use super::wait::wake_in_region;
 use super::{RESUMED_PROCESSES, SimulationState};
 use crate::{
-    SimulatorErrorCode,
+    SignalRef, SimulatorErrorCode,
     backend::SimBackend,
     timing::{Halt, ProcessState},
 };
@@ -134,6 +134,13 @@ impl<B: SimBackend> SimulationState<B> {
             self.slot_resumed.pop_front();
         }
         self.slot_resumed.push_back(process);
+        // Its wait or its deadline resumed it: neither holds any more, and it
+        // arms both again when it waits again.
+        if self.model.processes[process].deadline.is_some() {
+            self.process_state.waiters.remove(process);
+            self.process_wakeups
+                .retain(|&std::cmp::Reverse((_, id))| id != process);
+        }
         let kernel = self.restore_activation(executor.backend_mut(), process);
         if let Some(activation) = self.process_state.activations.get_mut(process) {
             activation.control.level_wait = false;
@@ -280,6 +287,23 @@ impl<B: SimBackend> SimulationState<B> {
                             word & celox_design::PROCESS_LEVEL_WAIT != 0;
                     }
                     self.register_waiter(executor.backend(), process, site)?;
+                    // A wait that also ends at a time resumes the process
+                    // then, unless a change resumes it first. An earlier
+                    // time is one that overflowed.
+                    if let Some(deadline) = self.model.processes[process].deadline
+                        && let Some(time) = deadline_time(executor.backend(), deadline)
+                    {
+                        if time < self.scheduler.time {
+                            return Err(Halt::Error(SimulatorErrorCode::Runtime {
+                                message: format!(
+                                    "process {process} delay overflows simulation time"
+                                ),
+                                signals: Vec::new(),
+                            }));
+                        }
+                        self.process_wakeups
+                            .push(std::cmp::Reverse((time, process)));
+                    }
                 }
                 Some(ProcessStatus::Fork) => {
                     let encoded = delay();
@@ -683,4 +707,13 @@ impl<B: SimBackend> SimulationState<B> {
             self.process_state.ready.extend(inactive);
         }
     }
+}
+
+/// The time a wait that ends at a time ends at
+/// ([`celox_design::ProcessSlots::deadline`]), if it is armed.
+pub(super) fn deadline_time<B: SimBackend>(backend: &B, deadline: SignalRef) -> Option<u64> {
+    let value = backend.get(deadline);
+    value
+        .bit(celox_design::PROCESS_DEADLINE_ARMED_BIT as u64)
+        .then(|| value.iter_u64_digits().next().unwrap_or(0))
 }

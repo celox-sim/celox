@@ -492,6 +492,7 @@ impl ScopeSymbols {
                     synthetic: process.synthetic,
                     repeats: process.repeats,
                     assertion_actions: process.assertion_actions,
+                    deadline: process.deadline.as_deref().map(|name| rename.name(name)),
                 })
                 .collect();
             self.signals.push(signal);
@@ -799,6 +800,7 @@ impl ScopeSymbols {
                     synthetic: process.synthetic,
                     repeats: process.repeats,
                     assertion_actions: process.assertion_actions,
+                    deadline: process.deadline.as_deref().map(|name| rename.name(name)),
                 })
                 .collect(),
             aliases: HashMap::default(),

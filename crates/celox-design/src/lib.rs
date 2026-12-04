@@ -1378,7 +1378,27 @@ pub struct ProcessSlots<A> {
     /// a call (32 bits; zero otherwise). The runtime keeps the stack below
     /// it with the activation until it runs again, and clears the slot.
     pub call_top: Option<A>,
+    /// For a kernel whose level waits also end at a time, the variable
+    /// holding that time ([`PROCESS_DEADLINE_WIDTH`] bits): an absolute
+    /// simulation time in ticks of the global precision in the low 64 bits,
+    /// valid when bit [`PROCESS_DEADLINE_ARMED_BIT`] is set, so every time
+    /// up to `u64::MAX` is a deadline. When the kernel suspends
+    /// at a wait, the scheduler also wakes it at this time; whichever comes
+    /// first, the variable change or the time, cancels the other, and the
+    /// kernel checks its wait itself. A wait that ends at a time without a
+    /// variable change resumes it. A deadline earlier than the time the
+    /// kernel suspends at is a time that overflowed (the kernel computes it
+    /// as its current time plus a delay, which wraps): the scheduler reports
+    /// the delay overflow, as for a delay.
+    pub deadline: Option<A>,
 }
+
+/// Width of [`ProcessSlots::deadline`].
+pub const PROCESS_DEADLINE_WIDTH: usize = 65;
+
+/// The bit of [`ProcessSlots::deadline`] set when the wait ends at the time
+/// in the bits below it.
+pub const PROCESS_DEADLINE_ARMED_BIT: usize = 64;
 
 /// Width of [`ProcessSlots::call_top`].
 pub const PROCESS_CALL_TOP_WIDTH: usize = 32;
@@ -1440,6 +1460,7 @@ impl<A> ProcessSlots<A> {
             status: map(self.status),
             delay: map(self.delay),
             call_top: self.call_top.map(&mut map),
+            deadline: self.deadline.map(&mut map),
         }
     }
 

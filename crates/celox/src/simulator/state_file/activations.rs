@@ -730,10 +730,36 @@ impl<B: SimBackend> Simulator<B> {
             return;
         }
         let mut scheduled = BTreeSet::new();
+        // A process waiting until a deadline (`ProcessSlots::deadline`) has
+        // a wakeup at that time besides its waiter entry.
+        let waiting: BTreeSet<usize> = record
+            .waiters
+            .iter()
+            .filter_map(|waiter| processes.get(&waiter.process).copied())
+            .collect();
+        let mut deadlines = BTreeSet::new();
+        for (id, _) in &record.wakeups {
+            if let Some(&index) = processes.get(id) {
+                let kernel = activations[index].kernel;
+                if self.program.runtime_schema.processes[kernel]
+                    .deadline
+                    .is_some()
+                    && waiting.contains(&index)
+                    && !deadlines.insert(index)
+                {
+                    errors.push(format!("invalid scheduled {id}"));
+                }
+            }
+        }
         for id in record
             .wakeups
             .iter()
             .map(|(id, _)| id)
+            .filter(|id| {
+                processes
+                    .get(id)
+                    .is_none_or(|index| !deadlines.contains(index))
+            })
             .chain(record.waiters.iter().map(|w| &w.process))
             .chain(&record.ready)
             .chain(&record.deferred_ready)
@@ -789,15 +815,18 @@ impl<B: SimBackend> Simulator<B> {
         };
         for (id, _) in &record.wakeups {
             if let Some(&index) = processes.get(id) {
-                if control(index).is_some_and(|(status, _)| {
-                    !matches!(
-                        celox_design::ProcessStatus::from_code(status as u8),
-                        Some(
-                            celox_design::ProcessStatus::Delay
-                                | celox_design::ProcessStatus::InactiveDelay
+                // The waiter entry checks a deadline's control.
+                if !deadlines.contains(&index)
+                    && control(index).is_some_and(|(status, _)| {
+                        !matches!(
+                            celox_design::ProcessStatus::from_code(status as u8),
+                            Some(
+                                celox_design::ProcessStatus::Delay
+                                    | celox_design::ProcessStatus::InactiveDelay
+                            )
                         )
-                    )
-                }) {
+                    })
+                {
                     errors.push(format!("wakeup control differs for {id}"));
                 }
             }

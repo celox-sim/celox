@@ -266,6 +266,8 @@ pub struct ProcessRefs {
     pub delay: SignalRef,
     /// See [`celox_design::ProcessSlots::call_top`].
     pub call_top: Option<SignalRef>,
+    /// See [`celox_design::ProcessSlots::deadline`].
+    pub deadline: Option<SignalRef>,
     /// Wait sites by local index: their terms.
     pub wait_sites: Vec<Vec<TermRefs>>,
     /// Nonblocking sites by local index.
@@ -323,6 +325,7 @@ impl ProcessRefs {
             status,
             delay,
             call_top: None,
+            deadline: None,
             wait_sites: Vec::new(),
             nba_sites: Vec::new(),
             host_requests: Vec::new(),

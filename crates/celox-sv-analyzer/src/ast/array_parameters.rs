@@ -678,6 +678,7 @@ impl ArrayParameter {
             synthetic: true,
             repeats: false,
             assertion_actions: false,
+            deadline: None,
         })
     }
 }
