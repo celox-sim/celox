@@ -671,6 +671,22 @@
       "title": "A write to a part-select of a struct member inside a packed union (`u.parts.lo[3:0] = v`) is lost",
       "standard": "IEEE 1800-2023 7.3.1, 7.2"
     },
+    "sv_wide_ordering": {
+      "title": "Array ordering loses element or sort-key information for wide packed values",
+      "standard": "IEEE 1800-2023 7.12.2"
+    },
+    "sv_wide_four_state_ordering": {
+      "title": "Sorting a wide four-state array does not preserve the multiset of elements",
+      "standard": "IEEE 1800-2023 7.12.2"
+    },
+    "sv_selected_ordering_receiver": {
+      "title": "Array ordering methods fail to update the originally selected nested receiver",
+      "standard": "IEEE 1800-2023 7.12.2, 11.4.2"
+    },
+    "sv_sort_default_item_index": {
+      "title": "The default sort iterator and an explicit index method produce the wrong order",
+      "standard": "IEEE 1800-2023 7.12, 7.12.2"
+    },
     "sv_new-X9": {
       "title": "A tagged union expression whose payload is an unparenthesized identifier or literal (`tagged Full data`, `tagged Full 8'd4`) is a parse error",
       "standard": "IEEE 1800-2023 11.9 Syntax 11-6, A.8.4"
@@ -5483,6 +5499,46 @@
       "classification": "xezim_bug",
       "bug": "sv_rest-X89",
       "note": "h.p = '{h.p.b, h.p.a} prints \"2 2\" instead of \"2 1\", and items[next_index()].p = '{7, 8} calls next_index() once per member, writing items[1].p.a and items[2].p.b, with i = 3 instead of 1."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::ordering_default_iterator_named_index",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_sort_default_item_index",
+      "note": "The omitted first iterator name should leave item available with the explicitly named index method. The resulting values have the wrong order."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::ordering_selected_receiver_once",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_selected_ordering_receiver",
+      "note": "A side-effectful subarray index selects the receiver. The assertions on the two rows and index evaluations do not both hold."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::ordering_updates_in_nested_selectors",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_selected_ordering_receiver",
+      "note": "Pre- and post-increment/decrement in nested row selectors must each execute once while updating the selected row."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::ordering_wide_and_fixed_keys",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_wide_ordering",
+      "note": "The 96-bit signed queue, packed struct keys, 129-bit sort key and dynamic array checks do not all hold after sorting."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::ordering_wide_four_state",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_wide_four_state_ordering",
+      "note": "The test compares all 73-bit elements with case equality after sort. At least one value or unknown bit is lost."
     },
     {
       "suite": "sv",

@@ -8,21 +8,24 @@
 //! holds, order a container of its elements and copy them back.
 use super::*;
 use celox_sv_syntax::ExprKind;
-use system_functions::{ContainerKind, ContainerLayout, ContainerOp, HandleProperty, StringOp};
+use system_functions::{ContainerKind, ContainerOp, HandleProperty, ObjectOp, StringOp};
 
 impl BodyBuilder<'_, '_, '_> {
-    /// The statements of `a.reverse()`, `a.sort()`, `a.rsort()` or
-    /// `a.shuffle()` when statement expression `id` is one, of a fixed-size
-    /// unpacked array variable of one dimension, which no container holds
-    /// (IEEE 1800-2023 7.12.2): its elements are copied into a container,
-    /// from its left index to its right one (7.4), ordered there as a
-    /// container's are, and copied back.
-    pub(super) fn fixed_ordering_statement(
+    /// Bind ordering on ordinary fixed arrays and projected or wide-key
+    /// ordering on heap-backed arrays (IEEE 1800-2023 7.12.2).
+    pub(super) fn ordering_statement(
         &mut self,
         id: celox_sv_syntax::ExprId,
     ) -> Converted<Option<Vec<Stmt>>> {
         let native = self.syntax().declarations();
         let id = expression_binding::ungroup(id, native);
+        let (id, predicate) = match native.expression(id).kind {
+            ExprKind::ArrayMethodWith {
+                expression,
+                predicate,
+            } => (expression, Some(predicate)),
+            _ => (id, None),
+        };
         let (member, arguments) = match &native.expression(id).kind {
             ExprKind::Call {
                 expression,
@@ -45,47 +48,110 @@ impl BodyBuilder<'_, '_, '_> {
             "shuffle" => ContainerOp::Shuffle,
             _ => return Ok(None),
         };
-        let Some(array) = containers::array_variable_name(*base, &self.tree) else {
-            return Ok(None);
-        };
-        let Some(shape) = self.dims.get(&array) else {
-            return Ok(None);
-        };
-        if separator != "." || shape.container().is_some() || shape.unpacked.len() != 1 {
+        if separator != "." {
             return Ok(None);
         }
-        let Some(declared) = type_names::declared_type(shape).cloned() else {
-            return Ok(None);
+        let sort = matches!(op, ContainerOp::Sort | ContainerOp::Rsort);
+        let (target, fixed_array) = if let Some(target) =
+            containers::native_type(*base, native, &self.tree, self.session, &self.dims)?
+        {
+            let wide =
+                target.record.is_some() && !target.element_is_unpacked_struct(&self.session.types);
+            if predicate.is_none() && !(sort && wide) {
+                return Ok(None);
+            }
+            (target, None)
+        } else {
+            let Some(array) = containers::array_variable_name(*base, &self.tree) else {
+                return Ok(None);
+            };
+            let Some(shape) = self
+                .dims
+                .get(&array)
+                .filter(|s| s.container().is_none() && s.unpacked.len() == 1)
+            else {
+                return Ok(None);
+            };
+            let Some(declared) = type_names::declared_type(shape).cloned() else {
+                return Ok(None);
+            };
+            self.native_lvalue(*base, false)?;
+            let target = containers::fixed_storage(
+                &declared,
+                &self.session.types,
+                &self.tree,
+                &self.dims,
+                "ordering receiver",
+            )?;
+            (target, Some(array))
         };
-        // The methods take no arguments; `a.sort()` lists one empty one.
-        if !matches!(
-            arguments,
-            [] | [celox_sv_syntax::Argument {
-                name: None,
-                value: None,
-                ..
-            }]
-        ) {
+        if predicate.is_some() && !sort {
+            return Err(unsupported(
+                "with clause on an ordering method other than sort or rsort",
+            ));
+        }
+        // `a.sort()` lists one empty argument.
+        let arguments = match arguments {
+            [argument] if argument.name.is_none() && argument.value.is_none() => &[],
+            arguments => arguments,
+        };
+        let arg_name =
+            |arg: &celox_sv_syntax::Argument| match arg.value.map(|id| &native.expression(id).kind)
+            {
+                Some(ExprKind::Name(name)) if arg.name.is_none() => {
+                    Ok(instances::normalize_identifier(&name.spelling))
+                }
+                _ => Err(unsupported("ordering method iterator argument")),
+            };
+        let names = match arguments {
+            [] => ("item".into(), "index".into()),
+            [item] => (arg_name(item)?, "index".into()),
+            [item, method] if item.name.is_none() && item.value.is_none() => {
+                ("item".into(), arg_name(method)?)
+            }
+            [item, method] => (arg_name(item)?, arg_name(method)?),
+            _ => return Err(unsupported("ordering method arguments")),
+        };
+        if predicate.is_none() && !arguments.is_empty() {
             return Err(unsupported("ordering method arguments"));
         }
-        // The array is written as an assignment writes it.
-        self.native_lvalue(*base, false)?;
-        let target = containers::fixed_storage(
-            &declared,
-            &self.session.types,
-            &self.tree,
-            &self.dims,
-            "class property",
-        )?;
+        let descending = op == ContainerOp::Rsort;
+        let Some(array) = fixed_array else {
+            if matches!(target.layout.kind, ContainerKind::Associative { .. }) {
+                return Err(unsupported(
+                    "an associative array has no ordering methods (IEEE 1800-2023 7.12.2)",
+                ));
+            }
+            containers::check_written_storage(*base, &self.tree, self.session, &self.dims)?;
+            // Every read and write in the generated sort addresses the same
+            // array, even when its key reassigns a selector or class owner.
+            let mut statements = Vec::new();
+            if predicate.is_some() {
+                self.save_ordering_receiver(*base, &mut statements)?;
+            } else {
+                self.save_destination(*base, true, &mut statements)?;
+            }
+            let array = self.native_value(*base)?;
+            if inlining::effectful(&array) {
+                return Err(unsupported(
+                    "ordering method with expression on an array read through an expression with a side effect",
+                ));
+            }
+            statements.extend(self.sort_by_key(array, target, predicate, &names, descending)?);
+            return Ok(Some(statements));
+        };
         let layout = target.layout.clone();
-        if matches!(op, ContainerOp::Sort | ContainerOp::Rsort) {
+        if sort && predicate.is_none() {
             // Chandles have no relational operators (6.14, 7.12.2).
             if target.element.is_chandle() {
                 return Err(AnalyzerError::IllegalChandleUse {
                     detail: "sorting chandles".into(),
                 });
             }
-            if layout.handle == Some(HandleProperty::Object) {
+            if layout.handle == Some(HandleProperty::Object)
+                && (target.record.is_none()
+                    || target.element_is_unpacked_struct(&self.session.types))
+            {
                 return Err(unsupported(
                     "sorting class handles requires a with expression",
                 ));
@@ -99,14 +165,7 @@ impl BodyBuilder<'_, '_, '_> {
             &target,
         )?;
         self.rename_expr(&mut elements);
-        // A container is held by its handle (see `containers::with_dimensions`).
-        let mut held = Type::new(TypeKind::Object);
-        held.packed_ranges.push(PackedRange::new(
-            ConstExpr::Literal("31".into()),
-            ConstExpr::Literal("0".into()),
-        ));
-        held.keep_container(Some(target.clone()));
-        let ordered = self.declare("$celox_ordered", held);
+        let ordered = self.declare("$celox_ordered", containers::of((*target).clone()));
         let ident = || Expr::Ident(ordered.clone());
         let mut stmts = vec![
             Stmt::Local {
@@ -118,8 +177,22 @@ impl BodyBuilder<'_, '_, '_> {
                 rhs: elements,
                 nonblocking: false,
             },
-            Stmt::Eval(containers::call(op, layout.clone(), vec![ident()])),
         ];
+        if predicate.is_some() || (sort && target.record.is_some()) {
+            stmts.extend(self.sort_by_key(
+                ident(),
+                target.clone(),
+                predicate,
+                &names,
+                descending,
+            )?);
+        } else {
+            stmts.push(Stmt::Eval(containers::call(
+                op,
+                layout.clone(),
+                vec![ident()],
+            )));
+        }
         let (left, right) = target.fixed.expect("the range of a fixed-size array");
         let indices: Vec<i128> = if left <= right {
             (left..=right).collect()
@@ -150,71 +223,14 @@ impl BodyBuilder<'_, '_, '_> {
         Ok(Some(stmts))
     }
 
-    /// The statements of `a.sort with (key)` or `a.rsort with (key)` when
-    /// statement expression `id` is one.
-    pub(super) fn ordering_with_statement(
+    fn sort_by_key(
         &mut self,
-        id: celox_sv_syntax::ExprId,
-    ) -> Converted<Option<Vec<Stmt>>> {
-        let native = self.syntax().declarations();
-        let ExprKind::ArrayMethodWith {
-            expression: call,
-            predicate,
-        } = native.expression(id).kind
-        else {
-            return Ok(None);
-        };
-        let (member, arguments) = match &native.expression(call).kind {
-            ExprKind::Call {
-                expression,
-                arguments,
-            } => (*expression, arguments.as_slice()),
-            _ => (call, &[][..]),
-        };
-        let ExprKind::Member {
-            expression: base,
-            separator,
-            name,
-        } = &native.expression(member).kind
-        else {
-            return Ok(None);
-        };
-        let descending = match name.spelling.as_str() {
-            "sort" => false,
-            "rsort" => true,
-            _ => return Ok(None),
-        };
-        if separator != "." {
-            return Ok(None);
-        }
-        containers::check_written_storage(*base, &self.tree, self.session, &self.dims)?;
-        let Some(target) =
-            containers::native_type(*base, native, &self.tree, self.session, &self.dims)?
-        else {
-            return Err(unsupported(
-                "ordering method with expression on a fixed array",
-            ));
-        };
-        if matches!(target.layout.kind, ContainerKind::Associative { .. }) {
-            return Err(AnalyzerError::Parse(
-                "an associative array has no ordering methods (IEEE 1800-2023 7.12.2)".into(),
-            ));
-        }
-        // `a.sort()` lists one empty argument.
-        let arguments = match arguments {
-            [argument] if argument.name.is_none() && argument.value.is_none() => &[],
-            arguments => arguments,
-        };
-        let iterator = match arguments {
-            [] => "item".to_string(),
-            [argument] if argument.name.is_none() => {
-                match argument.value.map(|value| &native.expression(value).kind) {
-                    Some(ExprKind::Name(name)) => instances::normalize_identifier(&name.spelling),
-                    _ => return Err(unsupported("ordering method iterator argument")),
-                }
-            }
-            _ => return Err(unsupported("ordering method arguments")),
-        };
+        array: Expr,
+        target: Arc<ContainerType>,
+        predicate: Option<celox_sv_syntax::ExprId>,
+        names: &(String, String),
+        descending: bool,
+    ) -> Converted<Vec<Stmt>> {
         let element = target.element.clone();
         let layout = target.layout.clone();
         // An element held in a record (see `unpacked_structs::record`) is
@@ -233,56 +249,68 @@ impl BodyBuilder<'_, '_, '_> {
             None => (element.clone(), element.clone()),
         };
         let record = target.record.is_some().then(|| target.clone());
-        let array = self.native_value(*base)?;
-        // The loops read and update the array many times, so a receiver
-        // read through an expression with a side effect, such as
-        // `f().q.sort with (item)`, could name another array each time.
-        if inlining::effectful(&array) {
-            return Err(unsupported(
-                "ordering method with expression on an array read through an expression with a side effect",
-            ));
-        }
         let item = self.declare("$celox_sort_item", item_type);
-        let (key, key_type) = self.ordering_key(predicate, &iterator, &element, &item, record)?;
-        // A key type whose bounds call a function the scan of the constant
-        // calls missed has no width, and would be ordered at 32 bits.
-        self.tree.functions.reject_missed_in_type(&key_type)?;
-        let key_layout = ContainerLayout {
-            kind: ContainerKind::Queue { capacity: 0 },
-            width: if key_type.kind() == TypeKind::String {
-                32
-            } else {
-                casts::expr_type_from_type(&self.tree.functions, &key_type, &self.dims.const_env)
-                    .map_or(32, |shape| shape.width as u32)
-            },
-            signed: key_type.kind() != TypeKind::String && key_type.is_signed(),
-            // An integral key keeps its unknown bits, which order no element
-            // (11.4.4).
-            two_state: key_type.kind() == TypeKind::String,
-            handle: (key_type.kind() == TypeKind::String).then_some(HandleProperty::String),
-            enum_values: None,
-            key_enum_values: None,
-            fixed_elements: None,
-        };
-        // A container is held by its handle (see `containers::with_dimensions`).
-        let mut keys_type = Type::new(TypeKind::Object);
-        keys_type.packed_ranges.push(PackedRange::new(
-            ConstExpr::Literal("31".into()),
-            ConstExpr::Literal("0".into()),
-        ));
-        keys_type.keep_container(Some(Arc::new(ContainerType {
-            key: None,
-            layout: key_layout.clone(),
-            element: key_type.clone(),
-            record: None,
-            fixed: None,
-            binding: Default::default(),
-        })));
-        let keys = self.declare("$celox_sort_keys", keys_type);
         let index = self.declare("$celox_sort_index", int_type());
+        let source_index = if predicate.is_some()
+            && target
+                .fixed
+                .is_some_and(|(left, right)| left != 0 || right < left)
+        {
+            self.declare("$celox_sort_source_index", int_type())
+        } else {
+            index.clone()
+        };
+        let (key, key_type) = match predicate {
+            Some(predicate) => {
+                let scope = locators::Iterator::scope(
+                    &self.dims,
+                    (&names.0, &names.1),
+                    &source_index,
+                    &element,
+                    &int_type(),
+                    record.map(|c| (c, item.clone())),
+                );
+                self.ordering_key(predicate, &names.0, &item, scope)?
+            }
+            None => (
+                containers::element_read(&target, &self.session.types, Expr::Ident(item.clone())),
+                element,
+            ),
+        };
+        // Resolve any constant call in the declared key width before
+        // selecting its storage layout.
+        self.tree.functions.reject_missed_in_type(&key_type)?;
+        // Store real keys by their IEEE payload. Compare the decoded reals
+        // so negative values, signed zero and unordered NaNs follow 11.4.4.
+        let real_key = matches!(key_type.kind(), TypeKind::Real | TypeKind::Shortreal);
+        let real_call = |function, value| Expr::Call {
+            callee: Callee::System(function),
+            args: vec![Some(value)],
+            arg_order: Vec::new(),
+        };
+        let (key, key_type) = if real_key {
+            (
+                real_call(SystemFunction::Realtobits, key),
+                vector_type(64, false),
+            )
+        } else {
+            (key, key_type)
+        };
+        let keys_type =
+            containers::queue_of(key_type.clone(), &self.tree, self.session, &self.dims)?;
+        let keys_storage = keys_type.container().expect("a queue").clone();
+        let key_layout = keys_storage.layout.clone();
+        let keys = self.declare("$celox_sort_keys", keys_type);
         let slot = self.declare("$celox_sort_slot", int_type());
         let held = self.declare("$celox_sort_held", held_type);
-        let held_key = self.declare("$celox_sort_held_key", key_type.clone());
+        let held_key = self.declare(
+            "$celox_sort_held_key",
+            if keys_storage.record.is_some() {
+                handle_type()
+            } else {
+                key_type.clone()
+            },
+        );
 
         let ident = |name: &str| Expr::Ident(name.to_string());
         let literal = |text: &str| Expr::Literal(text.to_string());
@@ -338,8 +366,18 @@ impl BodyBuilder<'_, '_, '_> {
                 order,
                 literal("0"),
             )
+        } else if real_key {
+            binary(
+                real_call(SystemFunction::Bitstoreal, key_at(ident(&slot))),
+                order,
+                real_call(SystemFunction::Bitstoreal, ident(&held_key)),
+            )
         } else {
-            binary(key_at(ident(&slot)), order, ident(&held_key))
+            binary(
+                containers::element_read(&keys_storage, &self.session.types, key_at(ident(&slot))),
+                order,
+                containers::element_read(&keys_storage, &self.session.types, ident(&held_key)),
+            )
         };
         let for_loop = |name: &str, start: &str, body| Stmt::Loop {
             kind: LoopKind::For,
@@ -352,7 +390,32 @@ impl BodyBuilder<'_, '_, '_> {
             name: name.to_string(),
             init: None,
         };
-        Ok(Some(vec![
+        let stored_key = match &keys_storage.record {
+            Some(record) => classes::object_call(ObjectOp::Box(record.clone()), vec![key]),
+            None => key,
+        };
+        let mut compute_key = vec![assign(&item, get(&index))];
+        if source_index != index {
+            let (left, right) = target.fixed.expect("a fixed array index");
+            compute_key.push(assign(
+                &source_index,
+                binary(
+                    literal(&format!("32'sh{:08x}", left as i32 as u32)),
+                    if left <= right {
+                        BinaryOp::Add
+                    } else {
+                        BinaryOp::Sub
+                    },
+                    ident(&index),
+                ),
+            ));
+        }
+        compute_key.push(Stmt::Eval(containers::call(
+            ContainerOp::PushBack,
+            key_layout.clone(),
+            vec![ident(&keys), stored_key],
+        )));
+        Ok(vec![
             local(&keys),
             local(&held_key),
             local(&held),
@@ -363,18 +426,7 @@ impl BodyBuilder<'_, '_, '_> {
                 &keys,
                 containers::call(ContainerOp::Literal, key_layout.clone(), Vec::new()),
             ),
-            for_loop(
-                &index,
-                "0",
-                vec![
-                    assign(&item, get(&index)),
-                    Stmt::Eval(containers::call(
-                        ContainerOp::PushBack,
-                        key_layout.clone(),
-                        vec![ident(&keys), key],
-                    )),
-                ],
-            ),
+            for_loop(&index, "0", compute_key),
             for_loop(
                 &index,
                 "1",
@@ -401,47 +453,47 @@ impl BodyBuilder<'_, '_, '_> {
                     set_key(next(&slot), ident(&held_key)),
                 ],
             ),
-        ]))
+        ])
+    }
+
+    /// Capture the receiver and its selectors once, in source order, before
+    /// evaluating the keys. A later selector can change an earlier index.
+    fn save_ordering_receiver(
+        &mut self,
+        base: celox_sv_syntax::ExprId,
+        statements: &mut Vec<Stmt>,
+    ) -> Converted<()> {
+        let (owners, indices, lasts) = self.destination_operands(base, true, true);
+        let mut operands: Vec<_> = owners
+            .into_iter()
+            .chain(indices)
+            .map(|id| (id, false))
+            .collect();
+        operands.extend(lasts.into_iter().map(|id| (id, true)));
+        let native = self.syntax().declarations();
+        operands.sort_by_key(|(id, _)| native.expression(*id).tokens.end);
+        for (id, last) in operands {
+            if last {
+                self.save_last_index(id, statements)?;
+            } else {
+                statements.extend(self.effects(&[id])?);
+                self.save_operands(vec![id], statements)?;
+            }
+        }
+        Ok(())
     }
 
     /// The key that `with` expression `predicate` gives the element in local
     /// `item`, which the expression names `iterator`, and its type: a string
-    /// or an integral value of at most 64 bits.
+    /// or an integral value.
     fn ordering_key(
         &mut self,
         predicate: celox_sv_syntax::ExprId,
         iterator: &str,
-        element: &Type,
         item: &str,
-        record: Option<Arc<ContainerType>>,
+        scope: PackedDimensions,
     ) -> Converted<(Expr, Type)> {
         let native = self.syntax().declarations();
-        // The iterator is visible in the with expression only (7.12).
-        let mut scope = self.dims.clone();
-        let shape = dimensions_from_type(element);
-        for key in parameters::binding_keys(iterator, &scope.const_env, shape.packed.len()) {
-            scope.const_env.remove(&key);
-        }
-        scope.parameter_values.remove(iterator);
-        match record {
-            // Members of the element are read from its record (see
-            // `locators::record_iterator`).
-            Some(container) => {
-                scope.remove(iterator);
-                scope.expression_signedness.remove(iterator);
-                Arc::make_mut(&mut scope.locator_iterators).push(locators::Iterator::record(
-                    iterator.to_string(),
-                    container,
-                    item.to_string(),
-                ));
-            }
-            None => {
-                scope.insert(iterator.to_string(), shape);
-                scope
-                    .expression_signedness
-                    .insert(iterator.to_string(), element.is_signed());
-            }
-        }
         let mut key =
             expression_binding::value(predicate, native, &self.tree, self.session, &scope)?;
         let string = expression_binding::string_value(&key, &scope)
@@ -455,13 +507,20 @@ impl BodyBuilder<'_, '_, '_> {
         let key_type = if string {
             key = expression_binding::string_operand(key, &scope);
             type_binding::builtin_type("string", None).expect("string is a builtin type")
+        } else if expression_binding::real_value(&key, &scope)
+            || expression_types::type_of(&self.tree, self.session, predicate, native, &scope)
+                .is_ok_and(|ty| {
+                    matches!(
+                        self.session.types.data(ty),
+                        semantic_types::TyData::Real | semantic_types::TyData::Shortreal
+                    )
+                })
+        {
+            Type::new(TypeKind::Real)
         } else {
-            if expression_binding::real_value(&key, &scope) {
-                return Err(unsupported("ordering method with a real key"));
-            }
             let bits = dimensions::bound_bits_type(&self.tree, &key, &scope)
-                .filter(|bits| (1..=64).contains(&bits.width))
-                .ok_or_else(|| unsupported("ordering method with a key wider than 64 bits"))?;
+                .filter(|bits| bits.width != 0)
+                .ok_or_else(|| unsupported("ordering method with a nonintegral key"))?;
             key = Expr::Resize {
                 expr: Box::new(key),
                 width: bits.width,

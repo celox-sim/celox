@@ -123,7 +123,7 @@ pub(super) struct Iterator {
     source: String,
     /// The name of the index querying method (7.12.4), if the iterator has
     /// one.
-    method: Option<String>,
+    method: String,
     /// The local holding the index.
     index: String,
     wildcard_index: bool,
@@ -133,19 +133,46 @@ pub(super) struct Iterator {
 }
 
 impl Iterator {
-    /// The iterator `source` of the `with` expression of an ordering method
-    /// over elements kept as records of `container`, whose record handle
-    /// local `handle` holds (see [`record_iterator`]). Like the iterator of
-    /// one over other elements, it has no index querying method, so that
-    /// `item.index` of an element with an `index` member reads that member.
-    pub(super) fn record(source: String, container: Arc<ContainerType>, handle: String) -> Self {
-        Self {
-            source,
-            method: None,
-            index: String::new(),
-            wildcard_index: false,
-            record: Some((container, handle)),
+    pub(super) fn scope(
+        dims: &PackedDimensions,
+        names: (&str, &str),
+        index: &str,
+        element: &Type,
+        index_type: &Type,
+        record: Option<(Arc<ContainerType>, String)>,
+    ) -> PackedDimensions {
+        let (iterator, method) = names;
+        // The iterator is visible in the with expression only (7.12).
+        let mut scope = dims.clone();
+        let shape = procedural::dimensions_from_type(element);
+        for key in parameters::binding_keys(iterator, &scope.const_env, shape.packed.len()) {
+            scope.const_env.remove(&key);
         }
+        scope.parameter_values.remove(iterator);
+        if record.is_some() {
+            scope.remove(iterator);
+            scope.expression_signedness.remove(iterator);
+        } else {
+            scope.insert(iterator.to_owned(), shape);
+            scope
+                .expression_signedness
+                .insert(iterator.to_owned(), element.is_signed());
+        }
+        Arc::make_mut(&mut scope.locator_iterators).push(Iterator {
+            source: iterator.to_owned(),
+            method: method.to_owned(),
+            index: index.to_string(),
+            wildcard_index: false,
+            record,
+        });
+        scope.insert(
+            index.to_string(),
+            procedural::dimensions_from_type(index_type),
+        );
+        scope
+            .expression_signedness
+            .insert(index.to_string(), index_type.is_signed());
+        scope
     }
 }
 
@@ -585,7 +612,7 @@ pub(super) fn bind(
             }
             Arc::make_mut(&mut scope.locator_iterators).push(Iterator {
                 source: call.iterator.clone(),
-                method: Some(call.index_method.clone()),
+                method: call.index_method.clone(),
                 index: index.clone(),
                 wildcard_index: call.array.wildcard_index(),
                 record: record
@@ -809,13 +836,30 @@ pub(super) fn index(
     else {
         return Ok(None);
     };
-    if separator != "." || iterator.method.as_deref() != Some(name.spelling.as_str()) {
+    if separator != "." || iterator.method != name.spelling.as_str() {
         return Ok(None);
     }
     if iterator.wildcard_index {
         return Err(unsupported(
             "iterator index query on a wildcard associative array (IEEE 1800-2023 7.12.4)",
         ));
+    }
+    // A bare member can denote a field of the element. The optional index
+    // method name lets a with clause address both values (7.12.4).
+    if member == id {
+        let field = instances::normalize_identifier(&name.spelling);
+        if iterator.record.as_ref().is_some_and(|(storage, _)| {
+            storage
+                .element_struct(&session.types)
+                .is_some_and(|s| s.member(&field).is_some())
+                || storage.element.members.iter().any(|m| m.name() == field)
+        }) || dims
+            .get(&receiver)
+            .is_some_and(|shape| shape.members.iter().any(|m| m.name() == field))
+            || expression_binding::objects::property(tree, session, id, native, dims)?.is_some()
+        {
+            return Ok(None);
+        }
     }
     let arguments = match arguments {
         [argument] if argument.name.is_none() && argument.value.is_none() => &[],

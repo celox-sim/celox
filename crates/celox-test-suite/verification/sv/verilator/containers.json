@@ -13,6 +13,39 @@
     },
     {
       "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:6:17: 'with' function expects simple variable name\n    6 |     values.sort(,pos) with (-item.pos());\n      |                 ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:6:18: 'with' function expects only up to one argument\n    6 |     values.sort(,pos) with (-item.pos());\n      |                  ^~~\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "containers::ordering_default_iterator_named_index",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::ordering_property_receiver_once at 2786:47: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::ordering_property_receiver_once",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:17:15: 'with' function expects only up to one argument\n   17 |     a.sort(v, idx) with (v.idx);\n      |               ^~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "containers::ordering_wide_and_fixed_keys",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "IEEE 1800-2023 7.10.1 requires q[-2:-2] and a slice of an empty queue to be empty. Verilator 5.052 returns all six elements for the negative singleton slice and crashes for an empty queue sliced as q[0:$]. The shared update case aborts in std::deque::operator[]; the standalone EMPTY_QUEUE reproduction segfaults. Its VlQueue::slice compares signed bounds with size_t and accesses index -1 of an empty deque.",
       "expectation": "Simulation",
       "known_issue": {
