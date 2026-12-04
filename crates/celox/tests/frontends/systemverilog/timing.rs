@@ -431,8 +431,8 @@ fn always_ff_run_as_a_process_excludes_hierarchical_writers() {
 fn unimplemented_timing_features_are_rejected() {
     for (body, construct, issue) in [
         (
-            "event e; initial ->> #1 e;",
-            "delayed nonblocking event trigger",
+            "event e; initial ->> @* e;",
+            "implicit nonblocking event trigger control",
             88,
         ),
         (

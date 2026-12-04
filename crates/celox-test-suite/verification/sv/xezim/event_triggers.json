@@ -1,0 +1,59 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:4:15: error: expected RParen, found KwOr 'or'\n    4 |       ->> @(a or b or a) first;\n      |               ^~\n<case>/source_0.sv:4:15: error: expected Semicolon, found KwOr 'or'\n    4 |       ->> @(a or b or a) first;\n      |               ^~\n<case>/source_0.sv:4:15: error: expected expression, found KwOr 'or'\n    4 |       ->> @(a or b or a) first;\n      |               ^~\n<case>/source_0.sv:4:18: error: expected Semicolon, found Identifier 'b'\n    4 |       ->> @(a or b or a) first;\n      |                  ^\n<case>/source_0.sv:4:20: error: expected Semicolon, found KwOr 'or'\n    4 |       ->> @(a or b or a) first;\n      |                    ^~\n<case>/source_0.sv:4:20: error: expected expression, found KwOr 'or'\n    4 |       ->> @(a or b or a) first;\n      |                    ^~\n<case>/source_0.sv:4:23: error: expected Semicolon, found Identifier 'a'\n    4 |       ->> @(a or b or a) first;\n      |                       ^\n<case>/source_0.sv:4:24: error: expected Semicolon, found RParen ')'\n    4 |       ->> @(a or b or a) first;\n      |                        ^\n<case>/source_0.sv:4:24: error: expected expression, found RParen ')'\n    4 |       ->> @(a or b or a) first;\n      |                        ^\n<case>/source_0.sv:4:26: error: expected Semicolon, found Identifier 'first'\n    4 |       ->> @(a or b or a) first;\n      |                          ^~~~~\n<case>/source_0.sv:5:15: error: expected RParen, found KwOr 'or'\n    5 |       ->> @(c or b) second;\n      |               ^~\n<case>/source_0.sv:5:15: error: expected Semicolon, found KwOr 'or'\n    5 |       ->> @(c or b) second;\n      |               ^~\n<case>/source_0.sv:5:15: error: expected expression, found KwOr 'or'\n    5 |       ->> @(c or b) second;\n      |               ^~\n<case>/source_0.sv:5:18: error: expected Semicolon, found Identifier 'b'\n    5 |       ->> @(c or b) second;\n      |                  ^\n<case>/source_0.sv:5:19: error: expected Semicolon, found RParen ')'\n    5 |       ->> @(c or b) second;\n      |                   ^\n<case>/source_0.sv:5:19: error: expected expression, found RParen ')'\n    5 |       ->> @(c or b) second;\n      |                   ^\n<case>/source_0.sv:5:21: error: expected Semicolon, found Identifier 'second'\n    5 |       ->> @(c or b) second;\n      |                     ^~~~~~\nParsed 3 file(s): 3 descriptions, 22 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "event_triggers::controlled_nba_trigger_event_lists",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:9:11: error: expected expression, found KwRepeat 'repeat'\n    9 |       ->> repeat(count()) @(a or b) c;\n      |           ^~~~~~\n<case>/source_0.sv:9:27: error: expected Semicolon, found At '@'\n    9 |       ->> repeat(count()) @(a or b) c;\n      |                           ^\n<case>/source_0.sv:10:11: error: expected expression, found KwRepeat 'repeat'\n    10 |       ->> repeat(-1) @a d;\n       |           ^~~~~~\n<case>/source_0.sv:10:22: error: expected Semicolon, found At '@'\n    10 |       ->> repeat(-1) @a d;\n       |                      ^\n<case>/source_0.sv:11:11: error: expected expression, found KwRepeat 'repeat'\n    11 |       ->> repeat(100'h100000000000000000001) @a huge;\n       |           ^~~~~~\n<case>/source_0.sv:11:46: error: expected Semicolon, found At '@'\n    11 |       ->> repeat(100'h100000000000000000001) @a huge;\n       |                                              ^\nParsed 3 file(s): 3 descriptions, 6 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "event_triggers::controlled_nba_trigger_repeat",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:3:17: error: expected expression, found KwRepeat 'repeat'\n    3 |     initial ->> repeat(3'b1x1) @a b;\n      |                 ^~~~~~\n<case>/source_0.sv:3:32: error: expected Semicolon, found At '@'\n    3 |     initial ->> repeat(3'b1x1) @a b;\n      |                                ^\n<case>/source_0.sv:3:32: error: unexpected: \"@\"\n    3 |     initial ->> repeat(3'b1x1) @a b;\n      |                                ^\nParsed 3 file(s): 3 descriptions, 3 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "event_triggers::controlled_nba_trigger_repeat_unknown",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:3:14: error: expected expression, found Hash '#'\n    3 |  initial ->> #(64'd4294967300) e;\n      |              ^\n<case>/source_0.sv:3:32: error: expected Semicolon, found Identifier 'e'\n    3 |  initial ->> #(64'd4294967300) e;\n      |                                ^\n<case>/source_0.sv:3:33: error: expected identifier, found Semicolon ';'\n    3 |  initial ->> #(64'd4294967300) e;\n      |                                 ^\nParsed 3 file(s): 3 descriptions, 3 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "event_triggers::controlled_nba_trigger_wide_delay",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:6:13: error: expected Semicolon, found Identifier 'c'\n    6 |    ->> @(b) c;\n      |             ^\n<case>/source_0.sv:7:9: error: expected Semicolon, found Identifier 'a'\n    7 |    ->> @a b;\n      |         ^\n<case>/source_0.sv:8:8: error: expected expression, found Hash '#'\n    8 |    ->> #(delay_value) dest;\n      |        ^\n<case>/source_0.sv:8:23: error: expected Semicolon, found Identifier 'dest'\n    8 |    ->> #(delay_value) dest;\n      |                       ^~~~\nParsed 3 file(s): 3 descriptions, 4 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "event_triggers::controlled_nba_triggers",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

@@ -405,6 +405,30 @@ impl Ff<'_, '_> {
         }
         Ok(match expr {
             Expr::Call {
+                callee:
+                    sv::ir::Callee::System(sv::ir::SystemFunction::DelayTicks {
+                        unit_exponent,
+                        precision_exponent,
+                        subtick_exponent,
+                    }),
+                args,
+                ..
+            } => {
+                let [Some(amount)] = args.as_slice() else {
+                    return Err(unsupported("missing delay expression"));
+                };
+                let amount = self.hoist(amount)?;
+                let (ticks, _) = self.delay_ticks(
+                    &amount,
+                    10u64.pow(u32::from(*unit_exponent)),
+                    10u64.pow(u32::from(*precision_exponent)),
+                    10u64.pow(u32::from(*subtick_exponent)),
+                )?;
+                let (id, name) = self.m.temp("event_delay", 64, false, false);
+                self.store(id, SIROffset::Static(0), 64, ticks);
+                Expr::Ident(name)
+            }
+            Expr::Call {
                 callee: sv::ir::Callee::System(sv::ir::SystemFunction::Process(op)),
                 args,
                 ..
