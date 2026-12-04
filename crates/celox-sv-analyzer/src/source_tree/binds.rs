@@ -30,6 +30,30 @@ fn contains(outer: TokenRange, inner: TokenRange) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }
 
+/// The nearest nested definition visible from this use site (3.12.1, 23.4).
+pub(crate) fn visible_nested_unit<'a>(
+    declarations: &'a Declarations,
+    name: &str,
+    range: TokenRange,
+) -> Option<&'a Unit> {
+    declarations
+        .nested_units
+        .iter()
+        .filter(|nested| crate::normalize_identifier(&nested.name.spelling) == name)
+        .filter_map(|nested| {
+            let parent = declarations
+                .all_units()
+                .filter(|outer| {
+                    !std::ptr::eq(*outer, nested) && contains(outer.tokens, nested.tokens)
+                })
+                .min_by_key(|outer| outer.tokens.end - outer.tokens.start)?;
+            contains(parent.tokens, range)
+                .then_some((parent.tokens.end - parent.tokens.start, nested))
+        })
+        .min_by_key(|(size, _)| *size)
+        .map(|(_, nested)| nested)
+}
+
 /// The tokens of `declarations` with the instantiation of each of its bind
 /// directives moved before the end keyword of the module or interface it
 /// binds into, and the directives left out.
@@ -42,28 +66,13 @@ pub(super) fn spliced(declarations: &Declarations) -> Result<Vec<Token>, Analyze
             .filter(|unit| contains(unit.tokens, range))
             .min_by_key(|unit| unit.tokens.end - unit.tokens.start)
     };
-    // The design element `name` that the scope of `range` sees: one nested
-    // in a design element holding `range`, the innermost, or else one of the
-    // compilation unit.
     let declared = |name: &str, range: TokenRange| {
-        let named = |unit: &&Unit| crate::normalize_identifier(&unit.name.spelling) == name;
-        declarations
-            .nested_units
-            .iter()
-            .filter(named)
-            .filter_map(|nested| {
-                // The design element that declares `nested`, which sees it.
-                let scope = units()
-                    .filter(|outer| {
-                        !std::ptr::eq(*outer, nested) && contains(outer.tokens, nested.tokens)
-                    })
-                    .min_by_key(|outer| outer.tokens.end - outer.tokens.start)?;
-                contains(scope.tokens, range)
-                    .then(|| (scope.tokens.end - scope.tokens.start, nested))
-            })
-            .min_by_key(|(size, _)| *size)
-            .map(|(_, nested)| nested)
-            .or_else(|| declarations.units.iter().find(named))
+        visible_nested_unit(declarations, name, range).or_else(|| {
+            declarations
+                .units
+                .iter()
+                .find(|unit| crate::normalize_identifier(&unit.name.spelling) == name)
+        })
     };
     let generate_blocks: Vec<TokenRange> = declarations
         .body_items

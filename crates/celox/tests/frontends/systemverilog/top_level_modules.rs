@@ -758,3 +758,161 @@ endmodule
         );
     }
 }
+
+/// A config may share its name with a module (33.4.1.1). Selecting it binds
+/// the named cell before elaborating its parameters, ports and children.
+#[test]
+fn configuration_binds_cells_in_work() {
+    let rtl = r#"
+        module Base #(parameter int N=1)(output int y); assign y=N; endmodule
+        module Override #(parameter int N=2)(output int y); assign y=N+N; endmodule
+        module Top(output int y); Base #(.N(5)) u(y); endmodule
+        module Chosen(output int y); assign y=17; endmodule
+    "#;
+    let config = r#"
+        config Chosen;
+            design work.Top;
+            default liblist work;
+            cell work.Base use Override;
+        endconfig : Chosen
+    "#;
+    for (top, expected) in [("work.Chosen:config", 10u8), ("Top", 5), ("Chosen", 17)] {
+        let mut sim = celox::Simulator::from_sv_sources(
+            vec![(config, Path::new("select.sv")), (rtl, Path::new("rtl.sv"))],
+            top,
+        )
+        .build_interpreter()
+        .unwrap();
+        sim.eval_comb().unwrap();
+        assert_eq!(sim.get(sim.signal("y")), expected.into(), "{top}");
+    }
+}
+
+#[test]
+fn configuration_rejects_instance_liblist_before_applying_cell_replacement() {
+    let cell = "cell Base use Replacement;";
+    let instance = "instance Top.u liblist work;";
+    for rules in [format!("{cell} {instance}"), format!("{instance} {cell}")] {
+        let source = format!(
+            "module Base; endmodule module Replacement; endmodule
+             module Top; Base u(); endmodule
+             config Run; design Top; {rules} endconfig"
+        );
+        let result =
+            celox::Simulator::from_sv_sources(vec![(&source, Path::new("rules.sv"))], "Run:config")
+                .build_interpreter();
+        let error = result.expect_err("instance liblist must not be ignored");
+        assert!(
+            error
+                .to_string()
+                .contains("per-instance configuration liblist"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn configuration_cell_rules_preserve_lexically_visible_modules() {
+    let source = "
+        module Replacement(output int y); assign y=0; endmodule
+        module LibraryUser(output int y); Base u(y); endmodule
+        module Top(output int local_y, library_y);
+            module Base(output int y); assign y=1; endmodule
+            Base u(local_y);
+            LibraryUser other(library_y);
+        endmodule
+        config Run; design Top; cell Base use Replacement; endconfig";
+    let mut sim = celox::Simulator::from_sv_sources(
+        vec![(source, Path::new("lexical-cells.sv"))],
+        "Run:config",
+    )
+    .build_interpreter()
+    .unwrap();
+    sim.eval_comb().unwrap();
+    assert_eq!(sim.get(sim.signal("local_y")), 1u32.into());
+    assert_eq!(sim.get(sim.signal("library_y")), 0u32.into());
+}
+
+#[test]
+fn configuration_library_cells_must_be_compilation_unit_declarations() {
+    let rtl = "module Container;
+                   module Hidden(output int y); assign y=2; endmodule
+               endmodule
+               module Base(output int y); assign y=1; endmodule
+               module Top(output int y); Base u(y); endmodule";
+    for design in [
+        "design work.Hidden;",
+        "design Top; cell Base use work.Hidden;",
+    ] {
+        let config = format!("config Run; {design} endconfig");
+        let error = celox::Simulator::from_sv_sources(
+            vec![
+                (rtl, Path::new("cells.sv")),
+                (&config, Path::new("config.sv")),
+            ],
+            "Run:config",
+        )
+        .build_interpreter()
+        .expect_err("a nested module has no library cell of its own");
+        assert!(error.to_string().contains("Hidden"), "{error}");
+    }
+    for rule in ["default liblist;", "cell Base liblist;"] {
+        let config = format!("config Run; design Top; {rule} endconfig");
+        let mut sim = celox::Simulator::from_sv_sources(
+            vec![
+                (rtl, Path::new("cells.sv")),
+                (&config, Path::new("config.sv")),
+            ],
+            "Run:config",
+        )
+        .build_interpreter()
+        .unwrap();
+        sim.eval_comb().unwrap();
+        assert_eq!(sim.get(sim.signal("y")), 1u32.into(), "{rule}");
+    }
+}
+
+#[test]
+fn configuration_interface_planning_uses_the_selected_cell_ports() {
+    let cells = r#"
+        interface Bus; logic v; endinterface
+        module WithBus(Bus p, output logic y); assign y=p.v; endmodule
+        module WithBit(input logic p, output logic y); assign y=p; endmodule
+    "#;
+    for (original, replacement, connection) in [
+        ("WithBus", "WithBit", "1'b1"),
+        ("WithBit", "WithBus", "bus"),
+    ] {
+        let top = format!(
+            "module Top(output logic y); Bus bus(); assign bus.v=1;
+             {original} u({connection}, y); endmodule
+             config Run; design work.Top; cell {original} use {replacement}; endconfig"
+        );
+        let mut sim = celox::Simulator::from_sv_sources(
+            vec![(cells, Path::new("cells.sv")), (&top, Path::new("top.sv"))],
+            "Run:config",
+        )
+        .build_interpreter()
+        .unwrap();
+        sim.eval_comb().unwrap();
+        assert_eq!(sim.get(sim.signal("y")), 1u8.into(), "{replacement}");
+    }
+}
+
+#[test]
+fn configuration_selects_multiple_roots() {
+    let source = r#"
+        config Run; design first work.second; endconfig
+        module first; initial $display("%m"); endmodule
+        module second; initial $display("%m"); endmodule
+        module other; initial $display("%m"); endmodule
+    "#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("roots.sv"))], "Run:config")
+            .build()
+            .unwrap();
+    sim.run_until(0).unwrap();
+    let mut found = displays(&mut sim);
+    found.sort();
+    assert_eq!(found, ["first", "second"]);
+}
