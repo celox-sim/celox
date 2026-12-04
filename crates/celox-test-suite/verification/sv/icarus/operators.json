@@ -556,6 +556,17 @@
     },
     {
       "category": "Operators",
+      "detail": "Icarus build exit status: 12; see <case>/build.log\n<case>/source_0.sv:2: syntax error\n<case>/source_0.sv:2: error: Invalid module item.\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: error: Malformed statement\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Invalid module item.\n<case>/source_0.sv:7: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Syntax error in continuous assignment\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:9: Syntax in assignment statement l-value.\n<case>/source_0.sv:9: error: Incomprehensible case expression.\n",
+      "expectation": "Simulation",
+      "name": "operators::unbounded_inside_ranges",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "",
       "expectation": "Simulation",
       "name": "operators::unknown_logical_operand_evaluates_effectful_right_operand",
