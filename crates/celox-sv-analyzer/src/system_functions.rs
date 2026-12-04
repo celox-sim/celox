@@ -1466,6 +1466,18 @@ impl ContainerOp {
     }
 }
 
+/// The storage of an unpacked byte array assigned by a formatted scan.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ScanByteArray {
+    /// Inline storage with the first declared element in the low byte.
+    Fixed { width: usize },
+    /// A heap sequence, optionally constrained to a fixed property length.
+    Sequence {
+        layout: ContainerLayout,
+        size: Option<u64>,
+    },
+}
+
 /// An operation on class objects (IEEE 1800-2023 clause 8). The analyzer
 /// lays out each class and writes the layout into the operation, so the
 /// frontend needs no class table.
@@ -1565,11 +1577,8 @@ pub enum ObjectOp {
     NewEvent,
     /// A streaming concatenation of dynamically sized data, see [`StreamOp`].
     Stream(StreamOp),
-    /// Writable fixed byte array of a formatted scan, flattened with its
-    /// leftmost element in the low byte. The argument is its lvalue.
-    ScanByteArray {
-        width: usize,
-    },
+    /// Writable byte array of a formatted scan. Its sole argument is the lvalue.
+    ScanByteArray(ScanByteArray),
     /// The `%p` text of a container of unpacked structures, see
     /// [`AggregatePattern`].
     Pattern(AggregatePattern),
@@ -1928,7 +1937,7 @@ impl ObjectOp {
     /// Memory arguments changed by a container operation, including traversal's ref index.
     pub fn writes_argument(&self, position: usize) -> bool {
         match self {
-            Self::ScanByteArray { .. } => position == 0,
+            Self::ScanByteArray(_) => position == 0,
             Self::ScopeRandomize(program) => position < program.fields.len(),
             Self::Container { op, .. } if op.mutates() => position == 0,
             Self::Container {
@@ -1970,7 +1979,8 @@ impl ObjectOp {
             Self::Load(field) => (field.width as usize, field.signed),
             Self::Unbox(record) => (record.width(), false),
             Self::Stream(op) => op.result_type(),
-            Self::ScanByteArray { width } => (*width, false),
+            Self::ScanByteArray(ScanByteArray::Fixed { width }) => (*width, false),
+            Self::ScanByteArray(ScanByteArray::Sequence { .. }) => (32, false),
             Self::Coverage(op) => op.result_type(),
             Self::New { .. }
             | Self::ClassOf
@@ -1993,7 +2003,7 @@ impl fmt::Display for ObjectOp {
             Self::Pattern(_) => "assignment pattern text",
             Self::Concat(_) => "unpacked array concatenation",
             Self::Stream(_) => "streaming concatenation",
-            Self::ScanByteArray { .. } => "scan byte array destination",
+            Self::ScanByteArray(_) => "scan byte array destination",
             Self::New { .. } => "new",
             Self::Load(_) => "property read",
             Self::Store(_) => "property write",

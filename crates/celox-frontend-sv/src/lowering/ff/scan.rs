@@ -8,6 +8,7 @@ impl Ff<'_, '_> {
         args: &[Option<sv::ir::Expr>],
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
         use sv::ir::Expr;
+        use sv::system_functions::ScanByteArray;
         if !self.can_request() {
             return Err(unsupported(format!(
                 "{} requires Simulation scheduled execution",
@@ -82,16 +83,16 @@ impl Ff<'_, '_> {
             let argument = argument
                 .as_ref()
                 .ok_or_else(|| unsupported("omitted scan destination"))?;
-            let (argument, array_width) = match argument {
+            let (argument, array) = match argument {
                 Expr::Call {
                     callee: sv::ir::Callee::Object(op),
                     args,
                     ..
-                } if let sv::ir::ObjectOp::ScanByteArray { width } = op.as_ref() => {
+                } if let sv::ir::ObjectOp::ScanByteArray(kind) = op.as_ref() => {
                     let [Some(place)] = args.as_slice() else {
                         return Err(unsupported("scan byte array destination"));
                     };
-                    (place, Some(*width))
+                    (place, Some(kind))
                 }
                 argument => (argument, None),
             };
@@ -100,8 +101,10 @@ impl Ff<'_, '_> {
                 [one] => self.m.id(one.name()).and_then(|id| self.m.var(id).float),
                 _ => None,
             };
-            let width = if let Some(width) = array_width {
-                width
+            let width = if let Some(ScanByteArray::Fixed { width }) = array {
+                *width
+            } else if matches!(array, Some(ScanByteArray::Sequence { .. })) {
+                celox_design::HANDLE_WIDTH
             } else if let Some(precision) = precision {
                 precision.width()
             } else {
@@ -110,6 +113,7 @@ impl Ff<'_, '_> {
                 })?
             };
             let value_kind = match lvalues.parts.as_slice() {
+                _ if matches!(array, Some(ScanByteArray::Sequence { .. })) => ValueKind::ObjRef,
                 [one]
                     if self
                         .m
@@ -136,9 +140,27 @@ impl Ff<'_, '_> {
                 width,
                 signed: false,
                 // A bits result marked as text receives characters in unpacked element order.
-                is_string: array_width.is_some(),
+                is_string: matches!(array, Some(ScanByteArray::Fixed { .. })),
             });
-            destinations.push((lvalues, Expr::Ident(name), guards));
+            let mut output = Expr::Ident(name);
+            if let Some(ScanByteArray::Sequence { layout, size }) = array {
+                let (op, args) = match size {
+                    Some(n) => (
+                        sv::ir::ContainerOp::New,
+                        vec![Some(Expr::Literal(n.to_string())), Some(output)],
+                    ),
+                    None => (sv::ir::ContainerOp::Convert, vec![Some(output)]),
+                };
+                output = Expr::Call {
+                    callee: sv::ir::Callee::Object(Box::new(sv::ir::ObjectOp::Container {
+                        op,
+                        layout: layout.clone(),
+                    })),
+                    args,
+                    arg_order: Vec::new(),
+                };
+            }
+            destinations.push((lvalues, output, guards));
         }
         let site = self
             .sites
