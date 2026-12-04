@@ -32,7 +32,7 @@ fn calls_of_f(tree: &Declarations) -> usize {
 /// A `let` of a module is expanded where it is called, with positional,
 /// named, empty and default actuals; one called before its declaration, one
 /// that calls itself, a call with an unknown or repeated formal or too many
-/// actuals, and a `let` outside the items of a module, interface or program
+/// actuals, and duplicate declarations or a `let` in an unsupported scope
 /// are rejected (IEEE 1800-2023 11.12, 13.5.4).
 #[test]
 fn let_calls_expand_and_bind_their_actuals() {
@@ -42,6 +42,9 @@ fn let_calls_expand_and_bind_their_actuals() {
         "module M; logic a; let f(x = 0) = x; initial a = f(.x()); endmodule",
         "module M; logic a; let f = a; initial a = f; endmodule",
         "module M; (* keep *) let f(x) = x; initial $display(f(1)); endmodule",
+        "module M; function automatic int g(int i); let f(x) = i + x; return f(1); endfunction endmodule",
+        "module M; initial begin int a; let f = a; begin int b; $display(f); end end endmodule",
+        "module M; if (1) begin : g let f(x) = x; initial $display(f(3)); end endmodule",
     ] {
         assert_eq!(calls_of_f(&expanded(source)), 0, "{source}");
     }
@@ -70,13 +73,10 @@ fn let_calls_expand_and_bind_their_actuals() {
             "module M; let f(x) = x; initial $display(f()); endmodule",
             "no actual for formal `x`",
         ),
+        ("package P; let f(x) = x; endpackage", "outside a module"),
         (
-            "package P; let f(x) = x; endpackage",
-            "declared other than among the items",
-        ),
-        (
-            "module M; if (1) begin : g let f(x) = x; end endmodule",
-            "declared other than among the items",
+            "module M; if (1) begin : g let f(x) = x; let f = 1; end endmodule",
+            "declared twice in the same scope",
         ),
     ] {
         let error = expand(source)
@@ -107,6 +107,7 @@ fn let_bodies_resolve_their_names_where_they_are_declared() {
         "module M; localparam int i = 5; let f = i; for (genvar i = 0; i < 2; i++) begin : g \
          initial $display(f); end endmodule",
         "module M; logic a; let f(x) = x + a; function int g(int a); return f(1); endfunction endmodule",
+        "module M; initial begin int a; let f = a; begin int a; $display(f); end end endmodule",
     ] {
         let error = expand(source)
             .err()
@@ -119,6 +120,32 @@ fn let_bodies_resolve_their_names_where_they_are_declared() {
          endmodule",
     );
     assert_eq!(calls_of_f(&tree), 1);
+}
+
+#[test]
+fn a_generate_parameter_hiding_a_let_is_a_free_name() {
+    let source = "module M(output int y); let f = 1; \
+        if (1) begin : outer_scope localparam int f = 2; let g = f; \
+            if (1) begin : inner_scope localparam int f = 3; assign y = g; end \
+        end endmodule";
+    let error = expand(source).expect_err("capturing the inner f changes g");
+    assert!(error.contains("whose body names `f`"), "{error}");
+}
+
+#[test]
+fn a_hidden_let_adds_no_free_names_to_its_shadow() {
+    let tree = expanded(
+        "module M(output int y); localparam int x = 1; let f = x; \
+         if (1) begin : outer_scope localparam int f = 2; let g = f; \
+             if (1) begin : inner_scope localparam int x = 3; assign y = g; end \
+         end endmodule",
+    );
+    let assign = tree.assign_statements[0].tokens;
+    assert!(tree.expression_nodes().any(|(_, node)| {
+        assign.start <= node.tokens.start && node.tokens.end <= assign.end
+            && matches!(node.kind, ExprKind::Group(inner)
+                if matches!(&tree.expression(inner).kind, ExprKind::Name(name) if name.value() == "f"))
+    }));
 }
 
 /// What follows the name of a covergroup is not the module's to bind: a

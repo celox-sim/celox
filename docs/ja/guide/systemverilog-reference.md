@@ -28,11 +28,11 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 
 以下の構文や節は未実装であり、コンパイル時に拒否します。
 
-- **検証・設計構造ブロック:** 手続き内または入れ子の checker インスタンス、`config`、`specify` ブロック。clocking ブロックは一部に対応します。[clocking ブロック](#clocking-blocks)を参照してください。covergroup は一部に対応します。[カバーグループ](#covergroups)を参照してください。
+- **検証・設計構造ブロック:** `checker`、`config`、`specify` ブロック。clocking ブロックは一部に対応します。[clocking ブロック](#clocking-blocks)を参照してください。covergroup は一部に対応します。[カバーグループ](#covergroups)を参照してください。
 - **union と配列・コンテナの混在型:** `tagged` union、unpacked union、packed union の代入パターン、`chandle` の固定長 unpacked 配列（`chandle a[4]`、typedef 経由を含む）、動的コンテナの固定長 unpacked 配列（`int a[2][$]`、typedef 経由を含む）、多次元固定長 unpacked 配列を要素とする動的コンテナ（`int a[][2][3]`）。
 - **制御フロー:** task や別インスタンス内のブロックを対象とする `disable` 文。宣言初期化子、`final`、`always_comb`、`always_ff` 内の `fork`（これらの文脈にはスケジューラ用のプロセス基盤がありません）。
-- **集合帰属:** 制約以外の `inside` 式・`case inside` 項目の集合に置いた unpacked 配列（`x inside {arr}`。`arr` の要素を表す、11.4.13）。配列の要素（`x inside {arr[0]}`）と、制約内の配列プロパティは対応しています。 整数の範囲では `[$:upper]` と `[lower:$]` を指定できます。端点には `$` または値が `$` のパラメーターを使えます。
-- **時刻・システムタスク:** 未実装の IEEE 1800-2023 / Annex D システムタスク・関数。Celox は標準が定義する全タスク・関数名を認識しており、未対応のものは未使用パラメータや関数本体に書かれた場合も含め名前付きで報告します（例: `$async$and$array`）。
+- **集合帰属:** 制約以外の `inside` 式・`case inside` 項目の集合に置いた unpacked 配列（`x inside {arr}`。`arr` の要素を表す、11.4.13）。配列の要素（`x inside {arr[0]}`）と、制約内の配列プロパティは対応しています。
+- **時刻・システムタスク:** 未実装の IEEE 1800-2023 / Annex D システムタスク・関数。Celox は標準が定義する全タスク・関数名を認識しており、未対応のものは未使用パラメータや関数本体に書かれた場合も含め名前付きで報告します（例: `$q_initialize`）。
 
 ## 部分対応の機能 {#partial-support}
 
@@ -49,7 +49,7 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 | **ゲート・スイッチプリミティブ（Clause 28）** | `and`、`nand`、`or`、`nor`、`xor`、`xnor`、`buf`、`not`、`bufif0`、`bufif1`、`notif0`、`notif1` の駆動強度。既定または明示的な駆動強度を持つ `pullup`・`pulldown`（28.10）。`nmos`・`pmos`・`cmos` と各抵抗型（28.7、28.9）。いずれも単一インスタンスと1次元インスタンス配列に対応。`tran`・`rtran`・`tranif0`・`tranif1`・`rtranif0`・`rtranif1` はローカルな分岐・閉路で駆動強度を解決。抵抗型、X/Z の制御値、スカラの制御遅延、pull・supply 駆動源に対応（28.8–28.12）。 | 入力・inout・インスタンス接続をまたぐ双方向スイッチ。独立遅延ネット、3状態ゲート出力、wired/ユーザー定義ネット、動的選択、手続き的 force との組合せ。複雑な回路にはエラボレーション上限あり。論理ゲートの伝搬遅延、多次元インスタンス配列（[#457](https://github.com/celox-sim/celox/issues/457)）。3状態ゲートまたは MOS スイッチの出力ネットは単一ドライバに限る（28.12.2）。 |
 | **ユーザー定義プリミティブ（第29章）** | 組み合わせ・順序 UDP の単一インスタンスと1次元インスタンス配列（29.8）、初期値、駆動強度、単一の伝搬遅延 | 多次元インスタンス配列 |
 | **`defparam` 代入** | `defparam` 文を含むモジュールの直接の子モジュールインスタンスのパラメータ上書き（generate ブロック内を含む） | 子インスタンス越しのパス（`a.b.P`）、`$root` 起点のパス、インスタンス配列要素、interface インスタンス、文自身のスコープのパラメータ |
-| **`let` 宣言（11.12）** | モジュール・interface・program の項目としての宣言（各呼び出し位置で展開） | package・generate ブロック・手続きブロック内の `let`。本体が使う名前を再宣言するスコープでの呼び出し |
+| **`let` 宣言（11.12）** | モジュール・interface・program・generate ブロック・サブルーチン・順次／並列ブロックでの宣言。型付き引数・名前付き引数・既定の引数値に対応 | コンパイル単位・package・checker・clocking ブロック内の `let`。本体が使う名前を再宣言するスコープでの呼び出し |
 
 ### 階層参照 {#hierarchical-references}
 
@@ -57,7 +57,7 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 | --- | --- | --- |
 | **変数・ネット・継続代入** | 子インスタンス（generate ブロックおよびインスタンス配列要素を含む）・自モジュール名・上位モジュール名・`$root` を起点とするネットと変数の読み取り、手続き的書き込み（unpacked 配列要素、`string` 変数・メソッドを含む）、packed 構造体変数や packed 構造体配列要素のメンバ参照、および他インスタンス変数を駆動する継続代入（対象モジュール自身が継続代入や `always_comb` で駆動していない場合） | 階層名経由でネットを駆動する継続代入、または対象モジュール自身が継続代入や `always_comb` で駆動している変数への階層継続代入。ポート接続内の階層参照。名前付きブロック。packed 構造体・その配列要素以外の別スコープ構造体メンバ。`real` 型およびクラス型の信号。generate ブロック内部から相対的に始まる参照 |
 | **サブルーチン呼び出し（23.8）** | 呼び出し側モジュールの全インスタンスで単一の特殊化に解決される、他モジュールスコープの task・関数呼び出し | 仮引数・戻り値・参照変数が `real`・`shortreal`・クラス・`event` 型のサブルーチン。2つのモジュール間で互いのサブルーチンを呼び合うこと |
-| **パラメータ（23.6）** | 1つ以下の `[N-1:0]` packed 次元を持つ他インスタンスの整数パラメータ/localparam（`u.N`）の実行時値としての読み取り | 非整数または複数 packed 次元の階層パラメータ。展開時定数式（A.8.4 `constant_primary`）としての階層パラメータ使用 |
+| **パラメータ（23.6）** | 1つ以下の `[N-1:0]` packed 次元を持つ他インスタンスの整数パラメータ/localparam（`u.N`）の実行時値としての読み取り（128ビット超の値は X/Z ビット不可） | 非整数または複数 packed 次元の階層パラメータ。X/Z を含む128ビット超の値。展開時定数式（A.8.4 `constant_primary`）としての階層パラメータ使用 |
 | **サブルーチンの static 変数（`f.v`、23.6）** | `f` が単純名で見えるスコープ（そのクラスや基底クラスのメソッド、または同じ設計要素内のサブルーチン）からのアクセス | インスタンス・package・名前付きブロック経由のアクセス。unpacked 構造体型の static 変数 |
 | **interface 本体からの上位参照（23.8）** | interface インスタンス本体内（virtual interface 経由で呼ばれる task/関数を含む）の未宣言名について、interface の全インスタンスで同じ型のオブジェクトを指す場合のインスタンス化側スコープからの解決 | interface ポート越しに到達した場合の上位探索。別 interface 本体内にある interface インスタンス内での上位探索 |
 
@@ -116,8 +116,6 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 インスタンスの入力ポートへの `force` は接続先ネットではなくそのポートを強制し、`force` を行わない別モジュールからの階層書き込みは上書きされません。また `force` された unpacked 配列への実行時添字書き込みは、その要素の強制中ビットを保持します。
 
 ### 遅延 {#continuous-assignment-delays}
-
-Celox は遅延、パラメーターの上書き、通常の実行時の式で `min:typ:max` の中央の値を選びます。評価するのは中央の式だけです（IEEE 1800-2023 11.11）。
 
 | 形式 | 対応 | 未対応 |
 | --- | --- | --- |
@@ -179,9 +177,9 @@ Celox は遅延、パラメーターの上書き、通常の実行時の式で `
 | --- | --- | --- |
 | **コンテナ形状と入れ子** | モジュール変数・ローカル変数・クラスプロパティとしての動的配列（`T a[]`）、キュー（`T q[$]`、有界 `T q[$:N]`）、連想配列（`T m[K]`）、入れ子動的コンテナ（`int m[string][$]`、`T m[C][C][E]`）、および1次元固定長 unpacked 配列を要素とする動的コンテナ（`int a[][2]`、`bit [63:0] m[int][1]`。存在しない連想配列エントリや `new[]` が追加する要素など既定値をとる要素は既定値の要素からなる配列、7.4、7.8.6） | 動的コンテナの固定長 unpacked 配列（`int a[2][$]`、typedef 経由を含む）。多次元固定長 unpacked 配列、または unpacked 配列の固定長配列を要素とする動的コンテナ（`int a[][2][3]`）。コンテナポート。`const` コンテナ |
 | **要素型** | 任意幅の packed 整数、`string`、クラスハンドル、`chandle`、対応 unpacked 構造体（固定長配列メンバ・既定値無し）、入れ子動的コンテナ | `real` / `shortreal` 要素。named `event` 要素 |
-| **連想配列キー型** | 任意幅の整数型（packed 構造体・enum を含む）、符号なしの数値順に並ぶワイルドカード `[*]`（7.8.1）、`string`、クラスハンドル、`process` ハンドル | `real`、unpacked 型、その他の非整数/非ハンドルキー型 |
+| **連想配列キー型** | 任意幅の整数型（packed 構造体・enum を含む）、`string`、クラスハンドル、`process` ハンドル | ワイルドカード `[*]`。`real`、unpacked 型、その他の非整数/非ハンドルキー型 |
 | **リテラル・`new[]`・代入** | 位置指定パターン、`{}` / 要素連結、互換動的配列/キューまたは代入パターン（スカラ/非コンテナ/非構造体要素では `'{default: v}` を含む）を取る `new[n]`、`default:` のみの連想配列リテラル（`'{default: v}`、7.8.6）、ブロッキング要素代入、ビット/部分選択書き込み、複合要素代入（任意の幅の整数要素、かつコンテナ/添字に副作用がない場合） | `new[n](fixed_array)`。`default:` と他キーを混在させた `new[]` パターン、またはコンテナ/unpacked 構造体要素への `new[]` `default:` パターン。明示添字項目や添字項目と `default:` を混在させた連想配列リテラル。スライス。キー付きパターン。連結内の連想配列。ノンブロッキング要素代入。コンテナや添字に副作用がある、または要素が `string`・ハンドル・コンテナの複合要素代入。unpacked 構造体要素のメンバへの直接書き込み（要素全体を代入してください） |
-| **並べ替えと比較（7.12.2）** | `reverse` と `shuffle`（動的配列・キュー、および対応する非構造体要素の1次元固定配列）。`sort` と `rsort`（任意幅の整数要素と `string`。動的配列・キュー・1次元固定配列では、整数・実数・文字列をキーとする `with` 式、名前付きイテレーターとその添字も利用可能）。コンテナの `==`/`!=`/`===`/`!==` 比較（64ビット超要素と unpacked 構造体要素も含む。X/Z ビットは既知ビットが異ならない限り `==` を `x` にする、11.4.5） | `with` 無しでの unpacked 構造体・クラスハンドルの `sort`/`rsort`。多次元の固定長配列または unpacked 構造体を要素とする固定長配列変数の並べ替え。動的配列・キュー・連想配列メンバを持つ unpacked 構造体のコンテナの比較。2値と4値のメンバが混在する、または4値メンバが合計64ビットを超える unpacked 構造体のコンテナの `==`/`!=` 比較 |
+| **並べ替えと比較（7.12.2）** | `reverse` と `shuffle`（動的配列・キュー、および64ビット以下非構造体要素の1次元固定配列）。`sort` と `rsort`（`with` 無しの64ビット以下整数と `string`、および動的配列/キュー上での `with` 式付き unpacked 構造体・クラスハンドル・64ビット超要素）。コンテナの `==`/`!=`/`===`/`!==` 比較（64ビット超要素と unpacked 構造体要素も含む。X/Z ビットは既知ビットが異ならない限り `==` を `x` にする、11.4.5） | `with` 無しでの64ビット超要素・unpacked 構造体・クラスハンドルの `sort`/`rsort`。多次元・unpacked 構造体・64ビット超要素・`with` 式付きの固定長配列の並べ替え。動的配列・キュー・連想配列メンバを持つ unpacked 構造体のコンテナの比較。2値と4値のメンバが混在する、または4値メンバが合計64ビットを超える unpacked 構造体のコンテナの `==`/`!=` 比較 |
 | **縮約メソッド（7.12.3）** | 1次元配列変数または動的コンテナクラスプロパティに対する `sum`、`product`、`and`、`or`、`xor`（固定配列は64ビット超も可、動的コンテナは64ビット以下） | `with` 式およびイテレータ引数。多次元配列。64ビット超要素の動的コンテナ |
 | **ロケータメソッド（7.12.1）** | 動的配列・キュー・連想配列・1次元固定配列に対する `find`、`find_index`、`find_first`、`find_first_index`、`find_last`、`find_last_index`（`with` 必須）、および `min`、`max`、`unique`、`unique_index`（`with` 有無可、64ビット以下整数または `string`）。`item` / 名前付きイテレータと `.index` | 64ビット超整数キーの連想配列に対する添字返却ロケータ。継続代入内、多次元固定配列上、`real` 要素上、または破棄文としてのロケータ呼び出し。この部分集合外の `with` / イテレータ構文 |
 | **照会とサブルーチン仮引数** | 外側次元の `$size`、列の `$left`/`$right`/`$low`/`$high`/`$increment`、`$dimensions`。整数キューの `$bits(q.pop_front)`。要素型・キュー上限が一致する互換コンテナ変数を実引数に取る `input`/`output`/`inout` コンテナ仮引数 | `string` 値やクラス値キューの pop 結果に対する型照会（`$bits` など）。要素次元の照会および連想配列境界の照会。コンテナ型の関数戻り値。`output`/`inout` 実引数としてのクラスプロパティやコンテナ要素。要素型が仮引数と異なる実引数 |
@@ -190,7 +188,7 @@ Celox は遅延、パラメーターの上書き、通常の実行時の式で `
 
 | 観点 | 対応 | 未対応 |
 | --- | --- | --- |
-| **スカラ `string` 変数とメソッド** | 標準 `string` 演算・メソッド（`atoreal`/`realtoa` を除く）、階層参照（generate ブロック内を含む）、文字列上の `inside` / `case inside` 一致比較、`$display`/`$sformatf`、DPI-C の `string` 引数/戻り値、`$value$plusargs` の `%s` による `string` 出力先、およびファイル I/O（`$fopen`、`$fdisplay`/`$fwrite`、`$writememh`/`$writememb`、`$fgets`、`$ferror`、`$sscanf`/`$fscanf` の入力/書式） | `atoreal` / `realtoa`。文字列上の `inside` / `case inside` における値範囲項目（`["a":"z"]`）。`string` 出力先への `%s` 以外の変換。VPI・VCD/FST 出力・TypeScript API における `string` 値 |
+| **スカラ `string` 変数とメソッド** | 標準 `string` 演算・メソッド（`atoreal`/`realtoa` を除く）、階層参照（generate ブロック内を含む）、文字列上の `inside` / `case inside` 一致比較、`$display`/`$sformatf`、DPI-C の `string` 引数/戻り値、`$value$plusargs` の `%s` による `string` 出力先、およびファイル I/O（`$fopen`、`$fdisplay`/`$fwrite`、`$writememh`/`$writememb`、`$fgets`、`$ferror`、`$sscanf`/`$fscanf` の入力/書式） | `atoreal` / `realtoa`。文字列上の `inside` / `case inside` における値範囲項目（`["a":"z"]`）。`$value$plusargs` の書式引数としての `string` 変数（または `string` 出力先への `%s` 以外の変換）。VPI・VCD/FST 出力・TypeScript API における `string` 値 |
 | **`string` の固定長 unpacked 配列** | 代入パターン、配列全体および部分配列のコピー、添字読み書き、非破壊メソッド、完全要素に対するブロッキング文字書き込みと `putc`/`itoa`/`hextoa`/`octtoa`/`bintoa` | ノンブロッキング文字書き込み。配列全体や部分配列に対するメソッド呼び出し。配列値の `string` サブルーチン引数・戻り値 |
 
 ### 参照引数 {#reference-arguments}
@@ -207,13 +205,12 @@ Celox は遅延、パラメーターの上書き、通常の実行時の式で `
 | --- | --- | --- |
 | **遅延即時アサーション（`assert #0`、`assert final` など）** | 単一の表示タスクまたは重大度タスク呼び出しをアクションとする、モジュール項目および手続き内の遅延アサーション | アクションブロック内のユーザーサブルーチン呼び出しまたは複数文 |
 | **アサーション制御タスク（20.11）** | 引数無しの `$asserton` と `$assertoff`（モジュール/デザイン内の全アサーションのチェックを停止・再開） | `$assertkill`、`$assertcontrol`、アクション制御タスク（`$assertpasson` など）、レベル・スコープ・アサーションを引数に取る呼び出し。package や `$unit` 内での呼び出し（package のサブルーチンやクラス内のアサーションは制御外）。`initial` とエッジ制御以外の別の手続きでも呼ばれる場合の `always_comb`/`always_latch` からの呼び出し。複数経路を持つ並行 sequence（`##[m:n]` や `or`）との併用 |
-| **サンプル値関数（16.9.3）** | プロセス・組み合わせ論理・複数クロック sequence およびその呼び出し先における `$sampled`。クロック推論可能なエッジ駆動プロセスおよびその呼び出し先における `$past`、`$rose`、`$fell`、`$stable`、`$changed`。整数要素の固定長配列とその要素のサンプリング | 明示的クロックイベント引数。推論可能なクロックが無い状態での使用。入れ子呼び出し（`$past($past(a))`）。real の固定長配列やヒープハンドルの履歴。複数クロック sequence 内での `$past`/`$rose`/`$fell`/`$stable`/`$changed`、または並行アサーション内の関数呼び出しを伴う被演算子 |
+| **サンプル値関数（16.9.3）** | プロセス・組み合わせ論理・複数クロック sequence およびその呼び出し先における `$sampled`。クロック推論可能なエッジ駆動プロセスおよびその呼び出し先における `$past`、`$rose`、`$fell`、`$stable`、`$changed` | 明示的クロックイベント引数。推論可能なクロックが無い状態での使用。入れ子呼び出し（`$past($past(a))`）。unpacked 配列を読む被演算子。複数クロック sequence 内での `$past`/`$rose`/`$fell`/`$stable`/`$changed`、または並行アサーション内の関数呼び出しを伴う被演算子 |
 
 ### 並行アサーション {#concurrent-assertions}
 
 | 観点 | 対応 | 未対応 |
 | --- | --- | --- |
-| **静的 checker（17.2、17.3、F.4.2）** | モジュールまたはコンパイル単位で宣言し、モジュール直下で位置指定または明示的な名前指定で接続した checker。明示イベント実引数（`posedge clk`・`negedge clk`）、整数型または untyped のデータ入力。明示クロック付きの単一クロック Boolean `assert property`・`assume property`・`cover property`、オーバーラップ含意、`disable iff`。空のアクションまたは単一の表示・重大度タスク。型付き入力は使用前にキャストし、通常のアサーションと同じ規則でサンプリングする | 手続き・generate 内のインスタンス、入れ子、配列。出力・配列・既定値付き・sequence・property 仮引数。暗黙接続とワイルドカード接続。モデリング文、既定クロック、checker 内の名前付き・複数サイクル property、一般のアクションブロック |
 | **指令と配置** | 明示クロック付きのモジュール・generate 項目としての `assert property`、`assume property`、`cover property`。明示クロック付きのプロセス・task 内手続き文としての `expect (property_spec) action_block`（16.17） | 手続き内の並行アサーション（プロセス内の `assert`/`assume`/`cover property`）。暗黙クロックまたは既定クロック |
 | **単一クロック sequence と property** | Boolean property。2つの Boolean 式の `p iff q`（`\|->` の後件も含む。`a \|-> b iff c` は `a \|-> (b iff c)`）。`\|->` または `\|=>` で繋ぐ固定遅延 sequence（`a ##1 b`、最大1024ティック）。有限サイクル遅延範囲（`a ##[1:3] b`、先頭遅延含む）・`or`・`and`・`intersect`・`b throughout s`（最大1024通りのマッチ経路、property 全体または単一経路前件の後件、match 項目無し）。単一/複数サイクル sequence への `disable iff`（16.12）。組み込み整数型のローカル変数と match 項目（固定遅延モジュール/generate アサーション内） | 非有界サイクル遅延範囲（`##[1:$]`）。繰り返し（`[*n]`、`[->n]`、`[=n]`）。sequence 演算子 `within`。1ティックで絶対にマッチしない sequence 同士の `intersect`。含意前件・`expect`・ローカル変数/match 項目付きにおける複数経路 sequence。`expect` または複数クロック sequence 内の `disable iff`。複数サイクルまたは名前付き被演算子を持つ `iff`、連鎖 `a iff b iff c` |
 | **until property（16.12.12）** | Boolean 被演算子の `a until b`・`a s_until b`・`a until_with b`・`a s_until_with b`。property 全体、または Boolean 前件を持つ `\|->`・`\|=>` の後件として。`disable iff` 付きも可。名前付き property の本体としても可。シミュレーション終了時に未決の strong 形の試行はその時点で失敗し、weak 形の試行は成功も失敗もしない（F.5.3.1） | Boolean 式以外の被演算子（sequence、property、名前付き sequence のインスタンス）。他の property 演算子の被演算子としての until property（`(a until b) until c`、`iff`）。`expect` 内の until property。アサーション制御タスク（20.11）を呼ぶ設計での until property |
@@ -242,7 +239,7 @@ covergroup（19 節）は型です。モジュール、interface、program、パ
 | **カバーポイント（19.5）** | 任意のビット幅の整数型のカバーポイント。ラベル、独自の型、`iff` ガードの有無は問いません。スコープの clocking ブロックの入力 clockvar のカバーポイント（`coverpoint cb.x`）。ブロックが直近のクロッキングイベントでサンプルした値を読みます（14.13） | `real` 型のカバーポイント。列挙子に x や z のビットを持つ列挙型のカバーポイント。interface インスタンスや virtual interface を通じた、別のスコープの clocking ブロックの clockvar のカバーポイント（`a.cb.x`、`vif.cb.x`）。他の場所での読み出しと同じく拒否します |
 | **ビン（19.5）** | 19.5.3 の自動ビン（列挙型のものを含む）。値と範囲のビン（`bins b = {0, [1:3], [8:$]};`）。値は、定数、covergroup の引数、それらを引数とする関数呼び出し。ビン配列（`bins b[]`、`bins b[N]`）。オペランドが整数の許容差付きの範囲（`[a +/- b]`、`[a +%- b]`）。`default` と `default[]` のビン。`ignore_bins` と `illegal_bins`。`wildcard` ビン。ビンのガード（`bins b = {1} iff (en);`）。`with` フィルタ（`bins b[] = {[0:255]} with (item % 3 == 0);`、`bins b = cp with (f(item));`）。集合式のビン（`bins b[] = S;`。要素が整数の配列パラメータ、または要素が 64 ビット以下の整数である動的配列・キュー・埋め込み covergroup のクラスの定数配列。括弧で囲んだ `bins b = (S);` も含む）。19.5.2 のすべての形の遷移ビン：値と範囲のステップ、`[* n]`、`[* a:b]`、`[-> n]`、`[-> a:b]`、`[= n]`、`[= a:b]`、`bins t[]`（19.5.2 のとおり goto と非連続の繰り返しなし）、`wildcard` の遷移、遷移の `ignore_bins` と `illegal_bins`（goto と非連続の繰り返しなし。19.5.5、19.5.6）、`default sequence`、ガード、値と回数としての定数・covergroup の引数・それらを引数とする関数呼び出し（[カバレッジ](#coverage)を参照） | 遷移の繰り返し回数 0（`[* 0]`、`[* 0:2]`：`covergroup transition repetition of no sample`）と 65,535 を超える定数の回数（`covergroup transition repetition count above 65535 …`）。遷移ビンに対する `option.detect_overlap`（遷移ビンは見ません）。値の範囲が 65,536 個を超えるワイルドカードの遷移値を持つカバーポイントの、無視または illegal の遷移（`covergroup ignored or illegal transition beside a wildcard transition value …`）。`bins b[N] = default`（値の分配を規格が定めていません）。ビン配列、`ignore_bins`、`illegal_bins` の `with` フィルタで、値が定数かつ 1,048,576 個を超えるもの（`int` のカバーポイントでの `ignore_bins b = cp with (...)` など。配列でない `bins` のビンでは使えます。[カバレッジ](#coverage)を参照）。ビン配列やそのようなフィルタの下にある、値の範囲が 65,536 個を超えるワイルドカード値。上記以外の形の集合式（代入パターン、連接、パラメータでない固定長配列、文字列・ハンドル・64 ビットを超える要素の配列）。`real` のオペランドを持つ許容差付きの範囲。整数型でないビンの値 |
 | **クロス（19.6）** | カバーポイントと整数型の変数やネット（変数には専用のカバーポイントを作ります）のクロス。ラベルと `iff` ガードの有無は問いません。`binsof(cp)` と `binsof(cp.bin)` の選択式による `bins`、`ignore_bins`、`illegal_bins`。`intersect {...}` の値は、定数、covergroup の引数、それらを引数とする関数呼び出し。`!`、`&&`、`\|\|`、括弧、クロスの識別子（`bins all = X;`）。クロスのビンのガード | 選択式の `with` と `matches`（19.6.1.2）。クロスの集合式と、クロス本体で宣言した関数（19.6.1.3、19.6.1.4）。括弧で囲んだ選択の前の `!`（`!(binsof(a) && binsof(b))`）と条件演算子を使うクロスの集合式（どちらも covergroup の宣言位置でエラーになります）。同じ項目を 2 度挙げるクロス。クロスがクロスしないカバーポイントの `binsof`。括弧を通して 32 段を超えて交互に入れ子になる `&&` と `\|\|`。サンプル時にしかビンに振り分けられない値と交わる `intersect` のリスト（[カバレッジ](#coverage)を参照） |
-| **オプション（19.7、19.7.1）** | 定義内での `option` の全メンバ（19.10 が定めるレベル）。定義内で定数を代入する `type_option` のメンバ: `weight`、`goal`、`comment`（文字列リテラル）、`merge_instances`、`distribute_first`、およびクロッキングイベントのない covergroup では効果のない `strobe`（19.3）。手続きからの、インスタンスとその項目の `option` のメンバ、型とその項目の `type_option` のメンバ（`::` 経由またはインスタンス経由）の読み出しと `=` による代入 | `type_option.real_interval`（real のカバーポイントは未対応）。文字列パラメータなど、文字列リテラルでない `type_option.comment`。他の演算子（`+=`、`++`）や `<=` によるメンバへの代入。インクリメントや複合代入が書き込む場所の選択でのメンバの読み出し（`arr[c.cp.option.weight]++`）。構造体全体としての `option` と `type_option`。クロッキングイベントを持つ covergroup の `type_option.strobe = 1`（`covergroup strobe sampling`。Postponed リージョンでのサンプルは行いません） |
+| **オプション（19.7、19.7.1）** | 定義内での `option` の全メンバ（19.10 が定めるレベル）。定義内で定数を代入する `type_option` のメンバ: `weight`、`goal`、`comment`（文字列リテラル）、`merge_instances`、`distribute_first`、およびクロッキングイベントのない covergroup では効果のない `strobe`（19.3）。手続きからの、インスタンスとその項目の `option` のメンバ、型とその項目の `type_option` のメンバ（`::` 経由またはインスタンス経由）の読み出しと `=` による代入 | `type_option.real_interval`（real のカバーポイントは未対応）。手続きからの `type_option.strobe` の読み出し。文字列パラメータなど、文字列リテラルでない `type_option.comment`。他の演算子（`+=`、`++`）や `<=` によるメンバへの代入。インクリメントや複合代入が書き込む場所の選択でのメンバの読み出し（`arr[c.cp.option.weight]++`）。構造体全体としての `option` と `type_option`。クロッキングイベントを持つ covergroup の `type_option.strobe = 1`（`covergroup strobe sampling`。Postponed リージョンでのサンプルは行いません） |
 | **サンプリング（19.3、19.8.1）** | `sample()`。covergroup のクロッキングイベント（`covergroup cg @(posedge clk);`）で、そのインスタンスごとにサンプルします。対象は、モジュール、interface、program の宣言が初期化子 `new` で構築したインスタンス（`cg c = new;`、generate ブロック内も可、ループのものを含む）と、それ以外の `new` が構築したインスタンスです。後者は手続き、task、関数、埋め込み covergroup のクラスの `new` メソッド（19.4）、モジュールや program のその他の宣言初期化子（`C obj = new;`、`cg a[2] = '{new, new};`、クラスの static プロパティ）での構築です。イベントは信号のイベント制御（エッジ、変化、`or` とカンマのリスト、`iff`。9.4.2）、名前付きイベント（オブジェクトのものも可: `@ev`、`@(this.ev)`、ハンドルプロパティ `obj` が保持するオブジェクトの名前付きイベント `ev` の `@(obj.ev)`）、埋め込み covergroup のクラスのプロパティ（`@m_z`、`@(posedge clk_bit)`）、階層名、virtual interface の変数やプロパティが指すインタフェースインスタンスのメンバ（`@(posedge vif.clk)`）、clocking ブロック（`@(cb)`、interface インスタンスの `@(a.cb)`、`@(vif.cb)`。ブロックのクロッキングイベントの Observed リージョンの後に起きます。14.10）です。イベントは covergroup を宣言した場所で解決します。つまりそのスコープ（パッケージやコンパイル単位も可）か、埋め込み covergroup ではそのクラスです。モジュール、interface、program の covergroup のインスタンスは、何が構築したかによらず型のサンプラーがサンプルします（interface のインスタンスのものはそのインスタンスのサンプラー）。1 ビット変数の `posedge` または `negedge` 1 つ（`iff` の有無を問わない）では、そのエッジのフリップフロップと一緒に、そのノンブロッキング代入の前にサンプルします。それ以外のイベントと program では、それを待つプロセスがサンプルします。埋め込み covergroup や、パッケージ・コンパイル単位の covergroup のインスタンスは、構築が開始するプロセスがサンプルします。それぞれの 19.3 との違いは[covergroup のクロッキングイベント](#deviations-standard-code)を参照してください | パッケージやコンパイル単位の宣言が、直接または呼び出すサブルーチンやクラスのコンストラクタを通じて構築するクロッキングイベント付きインスタンス（`covergroup sampling event of an instance that a declaration of a package or the compilation unit constructs`）。クラスに埋め込んだ covergroup や、パッケージ・コンパイル単位の covergroup のインスタンスを、`always_comb`・`always_latch`・`always_ff` 手続き、継続代入、final 手続きで、直接またはサブルーチンやコンストラクタを通じて構築すること（`covergroup sampling event of an instance constructed in an always_comb procedure`、`… in an always_latch procedure`、`… in a continuous assignment`、`… in an always_ff procedure`、`… in a final procedure`）。そこでプロセスを開始することになるためです（モジュール、interface、program の covergroup のインスタンスはどれでも構築できます）。埋め込み covergroup のイベントが、ハンドルプロパティが保持するオブジェクトの値メンバを読むこと（19.4 の `int m_ev` での `@(m_obj.m_ev)` など。`iff` も同じ。`covergroup sampling event on a member of an object that a handle property holds`）。プロセスのイベント制御がこれに対応しないためです。interface のポートを通じて呼んだ関数が構築する、クロッキングイベント付きの interface の covergroup のインスタンス（`covergroup sampling event of an instance of a covergroup declared in an interface constructed by a function called through an interface port`）。サンプラーは interface のインスタンスに属し、ポートのモジュールは持たないためです。covergroup の引数を名指すクロッキングイベント（19.3:「A clocking event may refer to arguments of the covergroup」）。`Simulator` でのクロッキングイベント（[Celox の実行モデル](#celox-execution-model)を参照）。ブロックイベント（`@@(begin f)`）。sequence のマッチ項目内の `sample()` |
 | **引数（19.3、19.8.1）** | covergroup の引数と、`with function sample` 宣言の引数。モジュール、interface、program の宣言が初期化子の `new` でインスタンスを構築する covergroup の `ref` 引数と `const ref` 引数（`cg c = new(bus_a);`、generate ブロック内を含む）。サンプルのたびに実引数が指す変数を読みます（[カバレッジ](#coverage)参照）。sample メソッドの `ref` 引数（呼び出しごとに渡します） | それ以外の `new` が構築する covergroup の `ref` 引数。手続き、サブルーチン、クラス、他の宣言の初期化子での構築、クラスに埋め込んだ covergroup、パッケージやコンパイル単位の covergroup を含みます（`covergroup ref argument outside a declaration with an initializer`）。`ref` 引数を持つインスタンスの、宣言の変数以外を通した `sample()`。ハンドルを保持する別の変数、配列の要素、同名のローカル変数などです（`covergroup ref argument of an instance sampled through a variable other than its declaration`）。初期化子以外によるその変数への書き込み。`output`、`inout`、`ref` 引数の実引数とすることも含みます（`covergroup ref argument of an instance whose variable … is written outside its declaration`）。階層名、unpacked 構造体変数でない構造体のメンバ、static でないクラスのプロパティ、定数でないインデックスの要素、動的配列・キュー・連想配列の要素である `ref` 実引数。デフォルト値に任せた `ref` 引数。整数型でも整数型の固定サイズ配列でもない型（文字列、クラスハンドル、キュー、unpacked 構造体など）の covergroup の `ref` 引数。unpacked 型の input 引数。カバーポイントが読む covergroup の input 引数のうち、整数型、文字列、クラスハンドルのいずれでもないもの（`real` など） |
 | **`let` 宣言（11.12）** | — | covergroup の名前より後では `let` を展開しません。引数の型や既定値、カバーポイントの式、クロスする変数、ガード、ビンの値、`intersect` の値、`with` 式、オプションの値が `let` を参照する covergroup はエラーになります（covergroup または `sample` の引数が同じ名前を持つ場合は、その引数を指します。`with` 式の中の `item` は、同名の宣言があってもビンの値を指します） |
@@ -262,11 +259,10 @@ covergroup（19 節）は型です。モジュール、interface、program、パ
 | **`$fopen`、`$fdisplay`/`$fwrite`、`$writememh`/`$writememb`** | パス・モード・書式引数に対する UTF-8 文字列リテラル、packed 整数文字列、および `string` 変数。static unpacked 配列への `$writememh`/`$writememb` | 非 UTF-8 のファイル名やモード。動的配列や連想配列への `$writememh`/`$writememb` |
 | **`$fgets`（21.3.4.2）** | 書き込み可能な `string` 変数または選択した固定長文字列配列要素 | packed 整数バッファ、クラスプロパティ、または動的コンテナへの出力 |
 | **`$ferror`（21.3.7）** | `string` 変数、選択した固定長文字列配列要素、または640ビット以上の packed バッファ | クラスプロパティまたは動的コンテナへの出力 |
-| **`$sscanf` / `$fscanf`（21.3.4.3）** | 整数変換（`%d`、`%h`/`%x`、`%o`、`%b`、`%c`）、スカラーの信号強度から整数変数への変換（`%v`）、階層名の取得（`%m`、入力を消費せず文字列または packed 整数に代入）、実数変換（`%e`/`%f`/`%g`）、時刻変換（`%t`、現在の `$timeformat` と呼び出し元の時間単位を使用）、文字列、packed 整数、固定長・動的 byte 配列、byte キューへの単語の読み取り（クラスのプロパティも可）（`%s`）、packed 整数へのバイナリ入力（`%u`、`%z`）。入力と書式に文字列リテラル、packed 整数、`string` 変数を使用可能。`$sscanf` は固定長・動的 byte 配列と byte キューの入力を、NUL バイトを含め宣言順に読み取る | — |
-| **バイナリ出力（21.2.1.1）** | `%u` と `%z` は packed 整数を下位ワードから順に、各32ビットをホストのバイト順で出力します。`%u` は X と Z のビットをゼロにし、`%z` は各ワードについて VPI の値、マスクの順に出力します | unpacked 構造体と共用体 |
-| **`$sformat` / `$swrite`（21.3.3）** | `string`、packed 整数、固定長バイト配列とその行、動的バイト配列、バイトキューへの出力。クラスプロパティにも対応します。packed 整数とバイト配列・キューには `%c` が出力した NUL バイトも格納します。固定長配列は左端から文字を格納し、右端でゼロ埋めまたは切り詰めます。動的配列とキューは文字列長に合わせて伸縮し、上限付きキューは容量まで格納します。`$sformat` と `$sformatf` は1次元の unpacked バイト配列やキューを書式文字列としても受け取り、宣言の左端から読みます。`$sformatf` は `string` を返します | — |
+| **`$sscanf` / `$fscanf`（21.3.4.3）** | 整数変換（`%d`、`%h`/`%x`、`%o`、`%b`、`%c`）、実数変換（`%e`/`%f`/`%g`）、文字列または packed 整数への単語の読み取り（`%s`）、packed 整数へのバイナリ入力（`%u`、`%z`）。入力と書式に文字列リテラル、packed 整数、`string` 変数を使用可能。`$sscanf` は固定長・動的 byte 配列と byte キューの入力を、NUL バイトを含め宣言順に読み取る | `%s` の unpacked byte 配列への出力。`%t` 時間スケーリング |
+| **`$sformat` / `$swrite`（21.3.3）** | `string`、packed 整数、固定長バイト配列とその行、動的バイト配列、バイトキューへの出力。クラスプロパティにも対応します。固定長配列は左端から文字を格納し、右端でゼロ埋めまたは切り詰めます。動的配列とキューは文字列長に合わせて伸縮し、上限付きキューは容量まで格納します。`$sformat` と `$sformatf` は1次元の unpacked バイト配列やキューを書式文字列としても受け取り、宣言の左端から読みます。`$sformatf` は `string` を返します | — |
 | **`%p` 書式出力（21.2.1.6）** | 整数、実数、文字列、クラスハンドル、packed 構造体（副作用のある呼び出し無し）、unpacked 構造体変数/メンバ/クラスプロパティ（動的コンテナメンバ無し）、enum、および手続き本体内のスカラ/unpacked 構造体/enum のコンテナ（動的配列・キュー・連想配列。整数要素は64ビット以下、連想キーは整数・`string`・スカラ enum） | 関数呼び出し（または副作用を伴う呼び出し）やキュー pop から得た enum 値。packed union。関数戻り値または副作用呼び出しから得た packed 構造体。enum の packed 配列。固定長 unpacked 配列。`real` や動的コンテナメンバを持つ構造体。集約型の関数戻り値。64ビット超要素・`real` 要素・他集約要素を持つコンテナ、または packed enum・クラスハンドルキーの連想配列 *（実行時書式の `%p` については[標準準拠コードに影響する逸脱](#deviations-standard-code)を参照）* |
-| **`$test$plusargs` / `$value$plusargs`** | packed 整数式または `string` 式による照会。packed 整数・`real`・`shortreal` への数値変換（`%e`・`%f`・`%g` を含む）。packed 整数または文字列への `%s` 変換 | `string` 出力先への `%s` 以外の変換 |
+| **`$test$plusargs` / `$value$plusargs`** | packed 整数または文字列リテラルによる照会。packed 整数への整数変換、および packed 整数または `string` 変数への `%s` 変換 | `real` 変換。照会/書式引数としての `string` 変数。`string` 出力先への `%s` 以外の変換 |
 | **時刻照会・`$timeformat`・`%t`** | `$time`、`$stime`、`$realtime`、`$timeformat`（20.4.3、最大4,096桁/幅。[時刻と精度](#time-and-precision)参照）、数値に対する `%t`。モジュール/インスタンスに対する `$timeunit`、`$timeprecision`、`$printtimescale` | `string` 値への `%t`。選択したインスタンス配列要素や generate パスへの `$timeunit`/`$timeprecision`/`$printtimescale`。デザインの全体時間精度より細かい時間単位を持つスコープ |
 
 ## 個別制約 {#narrow-limitations}
@@ -285,6 +281,7 @@ covergroup（19 節）は型です。モジュール、interface、program、パ
 - **型と式:**
   - ベクタ範囲外に出る定数部分選択の読み取り、および配列要素や内側 packed 次元の宣言範囲を出る定数部分選択の書き込み（[#88](https://github.com/celox-sim/celox/issues/88)）。素の packed ベクタへの一部範囲外定数書き込み（例: `logic [7:0] q` への `q[9:6] = v` で範囲内の `q[7:6]` のみに書く）と全ての実行時選択は標準に従います。
   - packed 構造体のメンバである構造体の packed 配列における、要素メンバへの実行時部分選択および要素選択（`s.regs[i].q[j +: 4]` など）。
+  - パラメータ式中の縮約演算子（[#456](https://github.com/celox-sim/celox/issues/456)）。
   - 型演算子（6.23）: 型参照と値の比較、型に対する `case` の範囲項目、ポートを読む式や generate ブロック内の式への `type(...)` 適用。
   - `$typename` <a id="type-names"></a>（20.6.1）: 一意な綴りを持たない型に対して処理系生成名を作らず拒否します。匿名 enum・構造体・union、soft/tagged union、unpacked 配列メンバを持つ unpacked 構造体、enum や符号付き typedef の packed 配列、整数でない値パラメータを持つクラス、`$typename(a + b)` のような名前やデータ型でない被演算子が該当します。20.6.1 に規則のない virtual interface 型は宣言どおり出力します（`virtual bus_if`、`virtual bus_if.mp`、`virtual bus_if#(8, 4)`）。
   - 展開時定数としての集約型パラメータ: unpacked 配列型のパラメータは開始時から値を持ちます。1次元配列パラメータの要素（および要素型が符号付き名前付き型の packed 配列でない限りその packed 次元の選択）が展開時定数になるのは、要素が127ビット以下かつ X/Z 無しの packed 整数で配列要素数が4,096以下の場合のみです。packed 構造体パラメータのメンバは127ビット超または X/Z を含まない限り展開時定数です。配列全体および上記以外の要素・メンバは展開時に必要な定数としては使えません。
@@ -508,10 +505,6 @@ Clause 4.7 がどちらの順序も許すケースで、Celox は決定的です
   関数を呼ぶ package・モジュール変数初期化子の相対順序も未規定です（6.8、10.5）。
   依存しないでください。
 
-### 確率的キュー {#stochastic-queues}
-
-20.15 の 5 種類のキュー操作は、時間管理付きシミュレーションの全スコープでキュー ID を共有します。`$q_exam` は経過時間を呼び出し元の時間単位に換算し、最も近い整数に丸めます。平均待ち時間には、キュー内に残っているジョブの経過時間も含みます。統計コードが未定義ならステータス 8、計算に必要なサンプルがなければ 10 を返します。初期化済みのキューと統計の保存・復元にはシミュレーションのチェックポイントを使用します。
-
 ### 乱数 {#random-numbers}
 
 - `$urandom` は決定的な32ビット線形合同生成器を使います（18.13.1、18.14）。
@@ -612,11 +605,10 @@ TypeScript のイベントベースの `Simulator` には `coverage()` があり
   インスタンスを構築する `new` の `$warning` レポートで警告します（表 19-1）。
   遷移ビンは見ません。表 19-1 は重なる遷移リストも警告するよう求めています
   （[#4294](https://github.com/celox-sim/celox/issues/4294)）。
-- **`type_option.strobe`** は covergroup の定義で設定する 1 ビットのオプションです（19.7.1）。
-  手続きでは、インスタンスの生成前でも型名やハンドルを通じて値を読み取れます。
-  クロッキングイベントによるサンプリングにだけ影響します（19.3）。
-  クロッキングイベントを持つ covergroup でこのビットを 1 にすると、
-  Celox は `covergroup strobe sampling` エラーを報告します。
+- **`type_option.strobe`** は、クロッキングイベントのない covergroup では効果を
+  持ちません。「only applies to the scheduling of samples triggered by a clocking
+  event」（19.3）だからです。クロッキングイベントを持つ covergroup で 0 以外を
+  指定すると拒否します（`covergroup strobe sampling`）。
 - **サンプルするのはインスタンスで、変数ではありません。** クロッキング
   イベントを持つ covergroup の宣言 `cg c = new;` は、構築したインスタンスを
   イベントのたびにサンプルします。その後 `c` が何を保持しても変わりません。
@@ -1025,7 +1017,6 @@ TypeScript のイベントベースの `Simulator` には `coverage()` があり
   コンテナレイアウトのネイティブイメージと直列化チェックポイントは再生成が必要です。
 - **ループの進行。** 進行しなくなった `always_ff` 内実行時ループは、
   ループ変数名を含む実行時エラーを報告します。
-- **文字列リテラルからのメモリ読み込み（D.14）。** `$sreadmemh(mem, start, finish, ...)` と `$sreadmemb` は、1 個以上の文字列リテラルからそれぞれ 16 進数・2 進数のワードを読み込みます。メモリファイルと同じアドレス指定、コメント、4 状態の桁を使用できます。
 - **メモリファイル。** <a id="memory-files"></a> `$readmemh` と `$readmemb` は
   実行された時にファイルを読み（21.4）、デザインのコンパイル時には読みません。そのため
   コンパイル済みコード、JIT キャッシュ、ネイティブイメージもその時点のファイルを読みます。

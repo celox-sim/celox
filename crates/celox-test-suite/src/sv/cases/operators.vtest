@@ -2474,3 +2474,40 @@ module Top(output logic y);
 endmodule
 "#)
   (top Top) (expect reject))
+(case let_in_subroutines_and_procedural_blocks
+  (source "local_lets.sv" #"
+module Top(output int function_value, nested_value, left_value, right_value, outer_value);
+  let add(v) = 100 + v;
+  function automatic int calculate(input int base);
+    let add(v=2) = base + v;
+    int first;
+    first = add() + add(.v(3));
+    begin : nested
+      int offset;
+      let add(v) = v + offset;
+      offset = 4;
+      return first + add(1);
+    end
+  endfunction
+  initial begin : setup
+    int value;
+    let read_value = value;
+    let plus(v=2) = read_value + v;
+    value = 6;
+    function_value = calculate(5);
+    begin : inner
+      let plus(v) = v * 2;
+      nested_value = plus(3);
+    end
+    fork : pair
+      let captured(v) = read_value - v;
+      left_value = captured(1);
+      right_value = captured(3);
+    join
+    outer_value = plus() + add(1);
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq function_value 20) (assert_eq nested_value 6)
+  (assert_eq left_value 5) (assert_eq right_value 3) (assert_eq outer_value 109))

@@ -214,6 +214,17 @@
     },
     {
       "category": "Operators",
+      "detail": "Icarus build exit status: 15; see <case>/build.log\n<case>/source_0.sv:3: sorry: let declarations (add) are not currently supported.\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: Syntax in assignment statement l-value.\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Malformed statement\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: Syntax in assignment statement l-value.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: Syntax in assignment statement l-value.\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: Syntax in assignment statement l-value.\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: Syntax in assignment statement l-value.\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:26: Syntax in assignment statement l-value.\n",
+      "expectation": "Simulation",
+      "name": "operators::let_in_subroutines_and_procedural_blocks",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "",
       "expectation": "Simulation",
       "name": "operators::negates_wide_systemverilog_values",

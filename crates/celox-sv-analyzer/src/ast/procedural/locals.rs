@@ -125,8 +125,9 @@ impl BodyBuilder<'_, '_, '_> {
                 self.local_type_alias(*id)?;
                 return Ok(Vec::new());
             }
+            celox_sv_syntax::LocalDeclaration::Let(_) => return Ok(Vec::new()),
             celox_sv_syntax::LocalDeclaration::Unconverted(_) => {
-                return Err(unsupported("let declaration inside a procedural block"));
+                return Err(unsupported("unconverted procedural block declaration"));
             }
             celox_sv_syntax::LocalDeclaration::PackageBinding(id) => {
                 let offset = self
