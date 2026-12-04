@@ -236,34 +236,36 @@ impl Ff<'_, '_> {
             // is a heap handle, which the request replaces on a match.
             let string_target = self.m.expr_is_string(expr);
             let (lvalues, captured, guards) = self.capture_system_actual(expr)?;
-            let (id, result, width, value_kind) = if string_target {
-                let value = self.eval(&captured, None)?;
-                let width = celox_design::HANDLE_WIDTH;
-                let (id, name) = self.m.temp("plusargs_value", width, false, false);
-                self.m
-                    .variables
-                    .get_mut(&id)
-                    .expect("plusargs text result")
-                    .value_kind = celox_design::ValueKind::StrRef;
-                self.store(id, SIROffset::Static(0), width, value);
-                (
-                    id,
-                    Expr::Ident(name),
-                    width,
-                    celox_design::ValueKind::StrRef,
-                )
+            let precision = floating::precision(&captured, self.m.variables, self.m.name_to_id);
+            let value_kind = if string_target {
+                celox_design::ValueKind::StrRef
             } else {
-                let width = self
-                    .m
-                    .comparison_width(expr, expr)
-                    .ok_or_else(|| unsupported("integral plusargs destination"))?;
-                let (id, result) =
-                    self.host_hidden("plusargs_value", &captured, width, false, true)?;
-                (id, result, width, celox_design::ValueKind::Bits)
+                celox_design::ValueKind::Bits
             };
+            let width = if string_target {
+                celox_design::HANDLE_WIDTH
+            } else if let Some(precision) = precision {
+                precision.width()
+            } else {
+                self.m
+                    .comparison_width(expr, expr)
+                    .ok_or_else(|| unsupported("numeric plusargs destination"))?
+            };
+            let value = self.eval(&captured, None)?;
+            let (id, name) = self.m.temp(
+                "plusargs_value",
+                width,
+                false,
+                !string_target && precision.is_none(),
+            );
+            let variable = self.m.variables.get_mut(&id).expect("plusargs destination");
+            variable.float = precision;
+            variable.value_kind = value_kind;
+            self.store(id, SIROffset::Static(0), width, value);
+            let result = Expr::Ident(name);
             results.push(HostRequestValue {
                 value_kind,
-                float_precision: None,
+                float_precision: precision,
                 id,
                 width,
                 signed: false,

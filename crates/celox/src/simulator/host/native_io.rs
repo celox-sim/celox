@@ -1300,7 +1300,10 @@ impl Scope<'_> {
                     }
                 } else {
                     let target = site.results[1].id;
-                    match plusargs.value(&query, target.width).map_err(Self::fault)? {
+                    match plusargs
+                        .numeric_value(&query, target.width, site.results[1].float_precision)
+                        .map_err(Self::fault)?
+                    {
                         Some((value, mask)) => {
                             // A two-state run reads the unknown bits as zero,
                             // as the reference loop's `set_wide` does.
