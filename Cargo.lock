@@ -759,6 +759,7 @@ dependencies = [
  "chrono",
  "fxhash",
  "num-bigint",
+ "num-traits",
  "serde",
  "tempfile",
  "thiserror",

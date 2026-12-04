@@ -6,6 +6,10 @@ module Top(output logic ok);
   logic [7:0] value, missing, bad;
   int found;
   string prefix, format;
+  real scale, rounded, whole, missing_real;
+  shortreal gain;
+  logic signed [95:0] wide;
+  logic [7:0] invalid;
   initial begin
     query = "number=%d";
     value = 0; missing = 91; bad = 0;
@@ -15,6 +19,16 @@ module Top(output logic ok);
     ok &= !$value$plusargs("absent=%d", missing) && missing == 91;
     ok &= $value$plusargs("text=%s", text) && text == "hello";
     ok &= $value$plusargs("bad=%d", bad) && $isunknown(bad);
+    missing_real = 9.25;
+    ok &= !$value$plusargs("none=%g", missing_real) && missing_real == 9.25;
+    ok &= $value$plusargs("scale=%0E", scale) && scale == -125.0;
+    ok &= $value$plusargs("gain=%f", gain) && gain == 0.625;
+    ok &= $value$plusargs("twice=%g", rounded) && rounded == 2.5;
+    ok &= $value$plusargs("twice=%f", wide) && wide == 3;
+    ok &= $value$plusargs("wide=%f", wide) && wide == -(96'sd1 << 80);
+    ok &= $value$plusargs("integer=%d", whole) && whole == -37.0;
+    ok &= $value$plusargs("empty=%G", scale) && scale == 0.0;
+    ok &= $value$plusargs("malformed=%e", invalid) && $isunknown(invalid);
     prefix = "HELLO";
     ok &= $test$plusargs(prefix.substr(0, 2));
     prefix = "number";
@@ -40,6 +54,13 @@ macro_rules! run_plusargs {
                         "+number=8",
                         "+text=hello",
                         "+bad=oops",
+                        "+scale=-1.25e+2",
+                        "+gain=.625",
+                        "+twice=2.5",
+                        "+wide=-1208925819614629174706176",
+                        "+integer=-37",
+                        "+empty=",
+                        "+malformed=1e2junk",
                     ])
                     .$backend()
                     .unwrap();
