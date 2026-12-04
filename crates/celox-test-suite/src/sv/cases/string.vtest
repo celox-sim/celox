@@ -626,3 +626,29 @@ endmodule
   "#)
   (four_state) (top Top) (run_until 1)
   (assert_eq valid 1) (assert_eq past 1) (assert_eq unknown 1) (assert_eq calls 3))
+(case runtime_bit_stream_size
+  (source "string_bit_stream_size.sv" #"
+module Top(output int empty_bits, live_bits, char_bits, queue_bits,
+           output int fixed_bits, joined_bits, selected_bits, literal_bits);
+  string text, q[$], cells[2];
+  bit choose;
+  assign live_bits = $bits(text);
+  initial begin
+    empty_bits = $bits(text);
+    text = "ab";
+    q.push_back("abcde");
+    cells[1] = "uvwxyz";
+    char_bits = $bits(text[0]);
+    queue_bits = $bits(q[0]);
+    fixed_bits = $bits(cells[1]);
+    joined_bits = $bits({text, "!"});
+    selected_bits = $bits(choose ? q[0] : cells[1]);
+    literal_bits = $bits("abc");
+    text = {text, "c"};
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq empty_bits 0) (assert_eq live_bits 24) (assert_eq char_bits 8)
+  (assert_eq queue_bits 40) (assert_eq fixed_bits 48) (assert_eq joined_bits 24)
+  (assert_eq selected_bits 48) (assert_eq literal_bits 24))
