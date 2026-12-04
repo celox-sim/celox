@@ -207,7 +207,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 | 観点 | 対応 | 未対応 |
 | --- | --- | --- |
-| **スカラ `string` 変数とメソッド** | 標準 `string` 演算・メソッド（`atoreal`/`realtoa` を除く）、階層参照（generate ブロック内を含む）、文字列上の `inside` / `case inside` 一致比較、`$display`/`$sformatf`、DPI-C の `string` 引数/戻り値、`$value$plusargs` の `%s` による `string` 出力先、およびファイル I/O（`$fopen`、`$fdisplay`/`$fwrite`、`$writememh`/`$writememb`、`$fgets`、`$ferror`、`$sscanf`/`$fscanf` の入力/書式） | `atoreal` / `realtoa`。文字列上の `inside` / `case inside` における値範囲項目（`["a":"z"]`）。`$value$plusargs` の書式引数としての `string` 変数（または `string` 出力先への `%s` 以外の変換）。VPI・VCD/FST 出力・TypeScript API における `string` 値 |
+| **スカラ `string` 変数とメソッド** | 標準 `string` 演算・メソッド（`atoreal`/`realtoa` を除く）、階層参照（generate ブロック内を含む）、`inside` / `case inside` での文字列の一致比較と両端を含む辞書順の範囲（`["a":"z"]`）、`$display`/`$sformatf`、DPI-C の `string` 引数/戻り値、`$value$plusargs` の `%s` による `string` 出力先、およびファイル I/O（`$fopen`、`$fdisplay`/`$fwrite`、`$writememh`/`$writememb`、`$fgets`、`$ferror`、`$sscanf`/`$fscanf` の入力/書式） | `atoreal` / `realtoa`。`$value$plusargs` の書式引数としての `string` 変数（または `string` 出力先への `%s` 以外の変換）。VPI・VCD/FST 出力・TypeScript API における `string` 値 |
 | **`string` の固定長 unpacked 配列** | 代入パターン、配列全体および部分配列のコピー、添字読み書き、非破壊メソッド、完全要素に対するブロッキング文字書き込みと `putc`/`itoa`/`hextoa`/`octtoa`/`bintoa` | ノンブロッキング文字書き込み。配列全体や部分配列に対するメソッド呼び出し。配列値の `string` サブルーチン引数・戻り値 |
 
 ### 参照引数 {#reference-arguments}

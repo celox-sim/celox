@@ -391,6 +391,28 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 22; see <case>/build.log\n<case>/source_0.sv:8: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:9: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:10: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:11: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:12: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:14: error: Malformed statement\n<case>/source_0.sv:14: error: Incomprehensible case expression.\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: Syntax in assignment statement l-value.\n<case>/source_0.sv:15: error: Incomprehensible case expression.\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n<case>/source_0.sv:21: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:24: Syntax in assignment statement l-value.\n<case>/source_0.sv:24: error: Incomprehensible case expression.\n<case>/source_0.sv:25: syntax error\n<case>/source_0.sv:25: error: Malformed statement\n<case>/source_0.sv:25: error: Incomprehensible case expression.\n",
+      "expectation": "Simulation",
+      "name": "string::string_inside_ranges",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:4: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:6: Syntax in assignment statement l-value.\n<case>/source_0.sv:6: error: Incomprehensible case expression.\n",
+      "expectation": "Simulation",
+      "name": "string::string_inside_ranges_combinational",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "string::string_parameters_keep_their_text",

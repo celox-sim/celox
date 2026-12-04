@@ -238,42 +238,44 @@ pub(super) fn finish_value(
                 None => Err(unsupported("replication count"))?,
             }
         }
-        Finish::Inside(ranges, integral) => {
-            // An integral operand of a test on strings becomes a string.
-            if let Some(integral) = integral {
-                operands = operands
-                    .into_iter()
-                    .zip(integral)
-                    .map(|(operand, integral)| {
-                        if integral {
-                            strings::call(StringOp::FromBits, vec![operand])
-                        } else {
-                            operand
-                        }
-                    })
-                    .collect();
-            }
-            let mut operands = operands.into_iter();
-            let operand = operands.next().ok_or_else(disagreement)?;
+        Finish::Inside(members, integral) => {
+            let mut operands = operands.into_iter().enumerate();
+            let convert = |value, index: usize| {
+                if integral.as_ref().is_some_and(|flags| flags[index]) {
+                    strings::call(StringOp::FromBits, vec![value])
+                } else {
+                    value
+                }
+            };
+            let (idx, operand) = operands.next().ok_or_else(disagreement)?;
+            let operand = convert(operand, idx);
             let mut items = Vec::new();
-            for member in ranges {
-                let mut bound = |open| {
-                    if open {
-                        Ok(Expr::Literal("$".into()))
-                    } else {
-                        operands.next().ok_or_else(disagreement)
+            for member in members {
+                match member {
+                    InsideMember::Value => {
+                        let (idx, value) = operands.next().ok_or_else(disagreement)?;
+                        items.push(InsideItem::Value(convert(value, idx)));
                     }
-                };
-                items.push(match member {
-                    InsideMember::Value => InsideItem::Value(bound(false)?),
                     InsideMember::Range {
                         lower_open,
                         upper_open,
-                    } => InsideItem::Range {
-                        low: bound(lower_open)?,
-                        high: bound(upper_open)?,
-                    },
-                });
+                    } => {
+                        let mut bound = |open| -> Converted<Expr> {
+                            if open {
+                                return Ok(Expr::Literal("$".into()));
+                            }
+                            let (idx, value) = operands.next().ok_or_else(disagreement)?;
+                            Ok(match &integral {
+                                Some(flags) => strings::range_bound(value, flags[idx]),
+                                None => value,
+                            })
+                        };
+                        items.push(InsideItem::Range {
+                            low: bound(lower_open)?,
+                            high: bound(upper_open)?,
+                        });
+                    }
+                }
             }
             Expr::Inside {
                 expr: Box::new(operand),
