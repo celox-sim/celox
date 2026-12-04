@@ -1,6 +1,8 @@
-//! Inertial continuous drivers, using cancellable process waits (10.3.3).
+//! Inertial continuous drivers (IEEE 1800-2023 10.3.3), as one static
+//! process that waits for a change of the assigned value or the time the
+//! pending value is due ([`ir::InitialProcess::deadline`]).
 use super::*;
-use crate::procedural::{EventEdge, EventItemBase, LoopKind};
+use crate::procedural::LoopKind;
 
 pub(super) fn ticks(
     delay: &celox_sv_syntax::AssignmentDelay,
@@ -99,21 +101,28 @@ pub(super) fn lower(
             ConstExpr::Literal("0".into()),
         ));
         let mut serial = index;
-        let (driven, sample) = loop {
-            let driven = format!("%continuous_delay{serial}_driven");
-            let sample = format!("%continuous_delay{serial}_sample");
-            if [driven.as_str(), sample.as_str()].iter().all(|name| {
+        let (driven, sample, due) = loop {
+            let name = |part: &str| format!("%continuous_delay{serial}_{part}");
+            let names = [name("driven"), name("sample"), name("due")];
+            if names.iter().all(|name| {
                 dimensions.get(name).is_none()
                     && !signals.iter().any(|signal| signal.name() == *name)
             }) {
-                break (driven, sample);
+                let [driven, sample, due] = names;
+                break (driven, sample, due);
             }
             serial += 1;
         };
-        // Module storage is shared by the parent and its fork children and
-        // survives checkpoints; automatic locals would give each child a copy.
+        // Module storage survives checkpoints.
         signals.push(Signal::new(driven.clone(), storage.clone()));
         signals.push(Signal::new(sample.clone(), storage));
+        // A time in ticks of the global precision, as `now` below reads it,
+        // below the bit that arms it (`ProcessSlots::deadline`).
+        signals.push(Signal::new(
+            due.clone(),
+            classes::unsigned_type(celox_design::PROCESS_DEADLINE_WIDTH),
+        ));
+
         // A value the target has before the first delay ends, such as the
         // initial value of a sequential UDP (29.3.3), starts both.
         if let Some(value) = process.delay_initial.take() {
@@ -134,76 +143,98 @@ pub(super) fn lower(
                 synthetic: true,
                 repeats: false,
                 assertion_actions: false,
+                deadline: None,
             });
         }
         // Freeze the value after assignment conversion: widening uses the
         // RHS signedness before adopting the destination's signedness.
         let value = coerce_procedural_assignment_rhs(tree, rhs.clone(), lhs, dimensions);
-        let different = |left, right| Expr::Binary {
+        let binary = |left, op, right| Expr::Binary {
             left: Box::new(left),
-            op: BinaryOp::NeCase,
+            op,
             right: Box::new(right),
         };
-        // Wait only for a change of the evaluated, sized RHS. Changes to inputs
-        // that leave it unchanged must not move an already scheduled update.
-        let changed = different(value.clone(), Expr::Ident(sample.clone()));
-        let body = vec![
-            Stmt::Assign {
-                lhs: LValue::Ident(sample.clone()),
-                rhs: value.clone(),
-                nonblocking: false,
-            },
-            Stmt::If {
-                condition: different(Expr::Ident(sample.clone()), Expr::Ident(driven.clone())),
-                then_body: vec![
-                    Stmt::Fork {
-                        join: celox_design::ForkJoin::Any,
-                        unseeded: false,
-                        branches: vec![
-                            vec![
-                                Stmt::Delay {
-                                    amount: Expr::Literal(ticks.to_string()),
-                                    ticks_per_unit: 1,
-                                    ticks_per_precision: 1,
-                                    precision_steps_per_tick: 1,
-                                },
-                                Stmt::Assign {
-                                    lhs: LValue::Ident(driven.clone()),
-                                    rhs: Expr::Ident(sample.clone()),
-                                    nonblocking: false,
-                                },
-                            ],
-                            vec![Stmt::Wait(changed)],
-                        ],
-                    },
-                    Stmt::DisableFork,
-                ],
-                else_body: vec![Stmt::WaitEvent(vec![EventItemBase {
-                    edge: EventEdge::Any,
-                    expr: value,
-                    iff: None,
-                }])],
-            },
-        ];
-        initial.push(InitialProcess {
-            creation_order: process.creation_order,
-            site: process.process_site.clone().map(|mut site| {
-                site.construct = "delayed continuous assignment";
-                site
-            }),
-            condition: process.condition.clone(),
-            body: vec![Stmt::Loop {
+        let ident = |name: &String| Expr::Ident(name.clone());
+        let assign = |name: &String, rhs| Stmt::Assign {
+            lhs: LValue::Ident(name.clone()),
+            rhs,
+            nonblocking: false,
+        };
+        let now = Expr::Call {
+            callee: Callee::System(SystemFunction::Time),
+            // In ticks of the global precision.
+            args: vec![Some(Expr::Literal("64'd1".into()))],
+            arg_order: Vec::new(),
+        };
+        let forever = |body| {
+            vec![Stmt::Loop {
                 kind: LoopKind::Forever,
                 init: Vec::new(),
                 condition: None,
                 step: Vec::new(),
                 body,
-            }],
+            }]
+        };
+        let site = process.process_site.clone().map(|mut site| {
+            site.construct = "delayed continuous assignment";
+            site
+        });
+        // `{1'b1, time}`: due at `time`; zero: nothing is due. The 64-bit
+        // sum in a concatenation wraps past the end of simulation time.
+        let never = Expr::Literal(format!("{}'d0", celox_design::PROCESS_DEADLINE_WIDTH));
+        let armed = |time| Expr::Concat(vec![Expr::Literal("1'b1".into()), time]);
+        // A change of the evaluated, sized value (a change of its inputs that
+        // leaves it unchanged moves nothing) is due `ticks` later; one undoing
+        // the pending one before then cancels it, and of several pending the
+        // last is applied (inertial delay, 10.3.3). The process waits for the
+        // next change or the time a value is due, whichever comes first: the
+        // schedulers wake it at `due` too, and a new `due` replaces the time
+        // they wait for, so a cancelled update leaves no event. A `due` past
+        // the end of simulation time wraps to an earlier time, which the
+        // wait does not take as due: the schedulers report the overflow.
+        let body = forever(vec![
+            Stmt::Wait(binary(
+                binary(value.clone(), BinaryOp::NeCase, ident(&sample)),
+                BinaryOp::LogicOr,
+                binary(ident(&due), BinaryOp::Eq, armed(now.clone())),
+            )),
+            Stmt::If {
+                condition: binary(value.clone(), BinaryOp::NeCase, ident(&sample)),
+                then_body: vec![
+                    assign(&sample, value),
+                    assign(
+                        &due,
+                        Expr::Mux {
+                            condition: Box::new(binary(
+                                ident(&sample),
+                                BinaryOp::NeCase,
+                                ident(&driven),
+                            )),
+                            then_expr: Box::new(armed(binary(
+                                now,
+                                BinaryOp::Add,
+                                Expr::Literal(format!("64'd{ticks}")),
+                            ))),
+                            else_expr: Box::new(never.clone()),
+                        },
+                    ),
+                ],
+                else_body: vec![assign(&driven, ident(&sample)), assign(&due, never)],
+            },
+        ]);
+        // `due` starts at zero: the first wait finds it due, applies the
+        // value the target already has and waits with nothing due.
+        initial.push(InitialProcess {
+            creation_order: process.creation_order,
+            site,
+            condition: process.condition.clone(),
+            body,
             kind: celox_design::ProcessKind::Regular,
             validation_body: Vec::new(),
             synthetic: true,
             repeats: true,
             assertion_actions: false,
+            deadline: Some(due),
         });
         let assignment = Assignment::new(lhs.clone(), Expr::Ident(driven));
         process.body = vec![Stmt::Assign {

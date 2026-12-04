@@ -176,6 +176,11 @@ impl InitialProcess {
     /// assertion: the assertion's own, or the final procedure that fails the
     /// pending attempts of a strong until property. A procedure holding an
     /// `expect` does not.
+    /// See [`crate::ir::InitialProcess::deadline`].
+    pub fn deadline(&self) -> Option<&str> {
+        self.deadline.as_deref()
+    }
+
     pub fn runs_assertion_actions(&self) -> bool {
         self.assertion_actions
     }

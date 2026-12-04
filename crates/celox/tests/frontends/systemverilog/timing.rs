@@ -2207,3 +2207,183 @@ fn nested_fork_trees_reuse_their_activations() {
     let activations = sim.scheduler_stats().activations;
     assert!(activations < 16, "{activations} activations held");
 }
+
+/// The display lines of `source` run to its last event and finished, the
+/// time of that event, natively with `mode`, and the scheduler's counters.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn delayed_run(
+    source: &str,
+    four_state: bool,
+    mode: celox::SchedulerMode,
+) -> (Vec<String>, u64, celox::SchedulerStats) {
+    let mut sim = celox::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("delayed.sv"))],
+        "Top",
+    )
+    .four_state(four_state)
+    .scheduler_mode(mode)
+    .build_native()
+    .unwrap();
+    // To the last event, not to a later time: where it ends is compared.
+    sim.run_slots(100_000, || false).unwrap();
+    let end = sim.time();
+    if !sim.is_finished() {
+        sim.finish().unwrap();
+    }
+    let lines = sim
+        .drain_runtime_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            celox::RuntimeEvent::Display { message } => {
+                Some(String::from_utf8_lossy(&message).into_owned())
+            }
+            _ => None,
+        })
+        .collect();
+    (lines, end, sim.scheduler_stats())
+}
+
+/// Delayed continuous assignments (IEEE 1800-2023 10.3.3) run in the
+/// compiled scheduler as the reference scheduler runs them: inertial delay
+/// (the last of several pending changes applies, a change back to the
+/// driven value cancels, a change to the same value moves nothing), unknown
+/// values, part-select targets, delays from parameters, values the NBA region
+/// writes, and a cancelled update at the end of the simulation, which leaves
+/// no event to run to.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn delayed_continuous_assignments_run_compiled_as_the_reference_runs_them() {
+    let inertial = r#"`timescale 1ns/1ns
+module Top;
+  parameter D = 7;
+  logic [7:0] a = 0;
+  wire [7:0] y;
+  assign #10 y = a;
+  logic [7:0] b = 0;
+  wire [15:0] w;
+  assign #(D) w[11:4] = b;
+  logic clk = 0;
+  always #5 clk = ~clk;
+  logic [3:0] q = 0;
+  wire [3:0] qd;
+  always_ff @(posedge clk) q <= q + 4'd3;
+  assign #3 qd = q;
+  initial begin
+    #1 a = 1; #3 a = 2; #3 a = 3;
+    #20 a = 5; #4 a = 3;
+    #2 a = 3;
+    #2 a = 'x; #12 a = 'z; #12 a = 9;
+    #3 b = 8'h5a; #2 b = 8'ha5; #10 b = 8'h0f; #3 b = 8'ha5;
+  end
+  initial begin
+    repeat (90) begin
+      #1 $display("%0t y=%h w=%h qd=%h", $time, y, w, qd);
+    end
+    $finish;
+  end
+endmodule
+"#;
+    let cancelled_last = r#"`timescale 1ns/1ns
+module Top;
+  bit a;
+  wire y;
+  assign #5 y = a;
+  initial begin #6 a = 1; #2 a = 0; end
+  final $display("end %0t y=%0d", $time, y);
+endmodule
+"#;
+    for source in [inertial, cancelled_last] {
+        for four_state in [false, true] {
+            let (reference, reference_end, _) =
+                delayed_run(source, four_state, celox::SchedulerMode::Reference);
+            let (compiled, compiled_end, stats) =
+                delayed_run(source, four_state, celox::SchedulerMode::Compiled);
+            assert!(!reference.is_empty());
+            assert_eq!(compiled, reference, "four_state={four_state}");
+            assert_eq!(compiled_end, reference_end, "four_state={four_state}");
+            assert!(
+                stats.compiled_slots > 0,
+                "the slots of delayed assignments are compiled: {stats:?}"
+            );
+            delayed_run(source, four_state, celox::SchedulerMode::Differential);
+        }
+    }
+}
+
+/// A delayed continuous assignment whose update would be due past the end
+/// of simulation time reports the overflow, as a delay does, instead of
+/// applying the value at once.
+#[test]
+fn delayed_continuous_assignment_past_the_end_of_time_overflows() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output wire y);
+  bit a;
+  assign #100 y = a;
+  initial #(64'hFFFF_FFFF_FFFF_FFF0) a = 1;
+endmodule
+"#;
+    let build = || {
+        celox::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("delayed.sv"))],
+            "Top",
+        )
+    };
+    let overflows = |result: Result<(), celox::RuntimeErrorCode>, what: &str| {
+        let error = result.unwrap_err();
+        assert!(
+            matches!(&error, celox::RuntimeErrorCode::Runtime { message, .. }
+                if message.contains("overflows simulation time")),
+            "{what}: {error:?}"
+        );
+    };
+    let mut interpreter = build().build_interpreter().unwrap();
+    overflows(interpreter.run_until(u64::MAX), "interpreter");
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    for mode in [
+        celox::SchedulerMode::Reference,
+        celox::SchedulerMode::Compiled,
+    ] {
+        let mut native = build().scheduler_mode(mode).build_native().unwrap();
+        overflows(native.run_until(u64::MAX), &format!("{mode:?}"));
+    }
+}
+
+/// An update due at the last representable time is applied then: every time
+/// up to `u64::MAX` is a deadline.
+#[test]
+fn delayed_continuous_assignment_due_at_the_last_time_applies() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output wire y);
+  bit a;
+  assign #1 y = a;
+  initial #(64'hFFFF_FFFF_FFFF_FFFE) a = 1;
+endmodule
+"#;
+    fn check<B: celox::SimBackend>(mut sim: celox::Simulation<B>, what: &str) {
+        sim.run_until(u64::MAX - 1).unwrap();
+        assert_eq!(sim.get(sim.signal("y")), 0u8.into(), "{what}");
+        sim.run_until(u64::MAX).unwrap();
+        assert_eq!(sim.get(sim.signal("y")), 1u8.into(), "{what}");
+    }
+    let build = || {
+        celox::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("delayed.sv"))],
+            "Top",
+        )
+    };
+    check(build().build_interpreter().unwrap(), "interpreter");
+    #[cfg(feature = "cranelift")]
+    check(build().build_cranelift().unwrap(), "cranelift");
+    #[cfg(feature = "wasm-runtime")]
+    check(build().build_wasm().unwrap(), "wasm");
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    for mode in [
+        celox::SchedulerMode::Reference,
+        celox::SchedulerMode::Compiled,
+    ] {
+        check(
+            build().scheduler_mode(mode).build_native().unwrap(),
+            &format!("native {mode:?}"),
+        );
+    }
+}

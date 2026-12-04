@@ -862,6 +862,23 @@ impl<B: SimBackend> SimulationState<B> {
             let time: u64 = backend.get_as(wake);
             self.process_wakeups.push(Reverse((time, process)));
         }
+        // A waiting kernel whose wait ends at a time waits for it too.
+        for (process, wake) in scheduler.wake.iter().enumerate() {
+            let (Some(_), Some(deadline)) = (*wake, self.model.processes[process].deadline) else {
+                continue;
+            };
+            if pending(process)
+                || !matches!(
+                    status(process),
+                    Some(celox_design::ProcessStatus::Wait | celox_design::ProcessStatus::Pending)
+                )
+            {
+                continue;
+            }
+            if let Some(time) = super::process::deadline_time(backend, deadline) {
+                self.process_wakeups.push(Reverse((time, process)));
+            }
+        }
         for (process, slots) in scheduler.waits.iter().enumerate() {
             let Some((waiting, baseline, _)) = *slots else {
                 continue;

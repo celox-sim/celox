@@ -735,7 +735,24 @@ impl Plan {
                 g.b.switch_to_block(block);
                 let flag = g.constant(1, SCHEDULER_FLAG_WIDTH);
                 g.store(slots.waiting[index], SCHEDULER_FLAG_WIDTH, flag);
-                if kernel.delays {
+                if let Some(deadline) = process.deadline {
+                    // It also waits for the time its wait ends at, unless
+                    // there is none. An earlier time is one that overflowed.
+                    let timed = g.load_at(deadline, celox_design::PROCESS_DEADLINE_ARMED_BIT, 1);
+                    let deadline = g.load(deadline, SCHEDULER_TIME_WIDTH);
+                    let earlier = g.binary(1, deadline, BinaryOp::LtU, time);
+                    let overflow = g.binary(1, timed, BinaryOp::And, earlier);
+                    let overflow_exit = g.exit_block(SchedulerExit::DelayOverflow);
+                    let in_range = g.b.new_block();
+                    g.b.seal_block(SIRTerminator::Branch {
+                        cond: overflow,
+                        true_block: (overflow_exit, Vec::new()),
+                        false_block: (in_range, Vec::new()),
+                    });
+                    g.b.switch_to_block(in_range);
+                    g.store(slots.wake[index], SCHEDULER_TIME_WIDTH, deadline);
+                    g.store_at(slots.timed, ordinals[index], 1, timed);
+                } else if kernel.delays {
                     g.set_timed(ordinals[index], false);
                 }
                 g.register_wait(index, process.delay, wait, resumed, internal_exit);

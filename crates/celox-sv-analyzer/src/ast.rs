@@ -970,6 +970,8 @@ pub struct InitialProcess {
     repeats: bool,
     /// See [`InitialProcess::runs_assertion_actions`].
     assertion_actions: bool,
+    /// See [`ir::InitialProcess::deadline`].
+    deadline: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

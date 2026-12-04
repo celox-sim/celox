@@ -490,6 +490,7 @@ fn sampler_of<'a>(
         // simulation runs once at time zero (see `InitialProcess::repeats`).
         repeats: false,
         assertion_actions: false,
+        deadline: None,
     }))
 }
 
