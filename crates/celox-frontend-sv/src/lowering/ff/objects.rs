@@ -199,6 +199,7 @@ impl Ff<'_, '_> {
             // (IEEE 1800-2023 15.5).
             ObjectOp::NewEvent => self.heap_call(ops::EVENT_NEW, &[]),
             ObjectOp::Stream(_) => unreachable!("handled by stream_call"),
+            ObjectOp::ScanFormat { .. } => return Err(unsupported("scan format outside a scan")),
             ObjectOp::ScanByteArray(_) => {
                 return Err(unsupported("scan destination outside a scan"));
             }
@@ -458,6 +459,7 @@ impl Ff<'_, '_> {
             ObjectOp::Pattern(_) => unreachable!("handled by aggregate_pattern"),
             ObjectOp::Concat(_) => unreachable!("handled by container_concat"),
             ObjectOp::Stream(_) => unreachable!("handled by stream_call"),
+            ObjectOp::ScanFormat { .. } => return Err(unsupported("scan format outside a scan")),
             ObjectOp::ScanByteArray(_) => {
                 return Err(unsupported("scan destination outside a scan"));
             }

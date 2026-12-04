@@ -1411,6 +1411,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "containers::element_part_selects") => {
                             ("compile_error", "compile", "Unpacked structs not supported")
                         }
+                        ("icarus" | "xezim", "scan::sscanf_hierarchical_path")
+                        | ("xezim", "scan::sscanf_subroutine_scope") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
+                        ("icarus", "scan::sscanf_subroutine_scope") => (
+                            "compile_error",
+                            "compile",
+                            "modport task/function ports are not yet supported",
+                        ),
+                        ("verilator", "scan::sscanf_hierarchical_path") => {
+                            ("compile_error", "compile", "expecting STRING")
+                        }
+                        ("verilator", "scan::sscanf_subroutine_scope") => {
+                            ("compile_error", "compile", "Unsupported: %m in $fscanf")
+                        }
                         ("icarus", "scan::sscanf_unformatted_four_state_vectors") => {
                             ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0xX")
                         }

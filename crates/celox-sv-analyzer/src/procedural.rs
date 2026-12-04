@@ -949,9 +949,9 @@ pub struct LocalVariableBase<T> {
     pub owned: bool,
 }
 
-/// An expression whose `$sformatf` calls can be visited in place.
+/// An expression whose formatted input and output calls can be visited in place.
 pub trait VisitFormats {
-    /// Visit the options of every `$sformatf` call in this expression in
+    /// Visit the options of every formatted I/O call in this expression in
     /// place, the calls in its operands included.
     fn visit_formats_mut(
         &mut self,

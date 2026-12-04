@@ -865,7 +865,8 @@ pub(super) fn finish_system_call(
             let real_output = matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf)
                 && position >= 2
                 && real_value(arg, dimensions);
-            if (!real_output && expr_static_width(tree, arg, dimensions).is_none())
+            let width = expr_static_width(tree, arg, dimensions);
+            if (!real_output && width.is_none())
                 || args
                     .get(position)
                     .copied()
@@ -876,6 +877,25 @@ pub(super) fn finish_system_call(
                     .is_some()
             {
                 return Err(unsupported(format!("integral argument of `{name}`")));
+            }
+            if position == 1 && matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf)
+            {
+                *arg = classes::object_call(
+                    ObjectOp::ScanFormat {
+                        width: width.expect("validated scan format width"),
+                        options: Box::new(system_functions::FormatOptions {
+                            scope: dimensions
+                                .scope_name
+                                .as_deref()
+                                .map(ScopeName::format_scope),
+                            home: None,
+                            ticks_per_unit: 1,
+                            byte_result: false,
+                        }),
+                    },
+                    vec![arg.clone()],
+                );
+                continue;
             }
             // An output of a scan may be a class property or
             // a container element, a place that the scan
