@@ -2013,6 +2013,20 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("xezim", "covergroup::read_strobe_type_option") => {
                             ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
                         }
+                        (
+                            "icarus",
+                            "file_io::fgets_reports_failure_for_selected_packed_buffers",
+                        ) => (
+                            "runtime_error",
+                            "execute",
+                            "exited without reaching $finish",
+                        ),
+                        ("xezim", "file_io::fgets_reports_failure_for_selected_packed_buffers") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
+                        ("icarus", "file_io::fmonitor_tracks_string_changes") => {
+                            ("runtime_error", "execute", "__vpiStringVar::vpi_get")
+                        }
                         ("icarus", "covergroup::automatic_bins_of_a_coverpoint") => {
                             ("compile_error", "compile", "Invalid module item")
                         }

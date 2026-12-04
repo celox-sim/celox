@@ -466,6 +466,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "events::wait_order_actions",
                 "events::wait_order_persistent_and_aliases",
                 "file_core::string_memory_loads_follow_address_order",
+                "file_io::fmonitor_tracks_string_changes",
                 "fork::compound_event_activations_outlive_parent",
                 "fork::compound_event_four_state_lsb_edges",
                 "fork::compound_event_function_scratch_isolated",

@@ -257,7 +257,7 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
 | Feature | Supported | Not supported |
 | --- | --- | --- |
 | **`$strobe` / `$fstrobe` (21.2.2, 21.3.2)** | Module/static expressions in scheduled processes (including `b`/`o`/`h` forms) | Calls in subroutines; procedural locals, unrolled loop variables, updates, or effectful calls in arguments |
-| **`$monitor` / `$fmonitor` (21.2.3, 21.3.2)** | Whole static scalar variables, console `string` variables (`$monitor`), constants, and direct time queries in scheduled processes | Array elements, slices, general expressions, `string` variables in `$fmonitor`, and the `$strobe` call-context restrictions above |
+| **`$monitor` / `$fmonitor` (21.2.3, 21.3.2)** | Whole static scalar variables, static `string` variables, constants, and direct time queries in scheduled processes | Array elements, slices, general expressions, and the `$strobe` call-context restrictions above |
 | **`$fopen`, `$fdisplay`/`$fwrite`, `$writememh`/`$writememb`** | UTF-8 string literals, packed integral strings, and `string` variables for paths, modes, and formatted arguments; `$writememh`/`$writememb` on static unpacked arrays | Non-UTF-8 file names or modes; `$writememh`/`$writememb` on dynamic or associative arrays |
 | **`$fgets` (21.3.4.2)** | Writable `string` variable or selected fixed string-array element destinations | Packed integral buffers, class properties, or dynamic containers as destinations |
 | **`$ferror` (21.3.7)** | `string` variable, selected fixed string-array element, or packed buffer ≥ 640 bits | Class properties or dynamic containers as destinations |
