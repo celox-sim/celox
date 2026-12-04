@@ -947,20 +947,25 @@ impl BodyBuilder<'_, '_, '_> {
                         &place, &self.tree, &self.dims,
                     )?));
                 }
-                // Filenames use the normal packed-string expression binder,
-                // including octal/hex escapes and multiline literal delimiters.
-                if !matches!(
-                    task,
-                    SystemTask::Vcd(system_functions::VcdTask::File)
-                        | SystemTask::Queue(_)
-                        | SystemTask::Sreadmem(_)
-                ) && let celox_sv_syntax::ExprKind::Literal(text) =
-                    &declarations.expression(id).kind
-                    && let Some(text) = text
-                        .strip_prefix('"')
-                        .and_then(|text| text.strip_suffix('"'))
+                if let celox_sv_syntax::ExprKind::Literal(text) = &declarations.expression(id).kind
                 {
-                    return Ok(SystemTaskArg::Str(text.to_string()));
+                    let raw = match task {
+                        // Only the filename is text. A quoted address is a
+                        // packed integral expression (IEEE 1800-2023 5.9, 21.4, 21.5).
+                        SystemTask::Readmem(_) | SystemTask::Writemem(_) if index == 0 => {
+                            expression_binding::string_literal_content(text)
+                        }
+                        SystemTask::Readmem(_)
+                        | SystemTask::Writemem(_)
+                        | SystemTask::Sreadmem(_)
+                        | SystemTask::Vcd(system_functions::VcdTask::File) => None,
+                        _ => text
+                            .strip_prefix('"')
+                            .and_then(|text| text.strip_suffix('"')),
+                    };
+                    if let Some(raw) = raw {
+                        return Ok(SystemTaskArg::Str(raw.to_owned()));
+                    }
                 }
                 // An associative array is loaded by the stores of its
                 // elements (21.4.1).
