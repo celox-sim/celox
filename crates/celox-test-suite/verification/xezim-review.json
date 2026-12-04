@@ -27,6 +27,10 @@
       "title": "Formatting into an unpacked byte array does not store the characters in declared order",
       "standard": "IEEE 1800-2023 21.3.3, 5.9"
     },
+    "sv_inside_unbounded_localparam": {
+      "title": "An open inside range in a child module's local parameter disagrees with the same expression at run time",
+      "standard": "IEEE 1800-2023 6.20.2, 11.4.13"
+    },
     "sv_qualified_module_port_in_function": {
       "title": "A module-qualified input port reads X in a function whose formal hides the port name",
       "standard": "IEEE 1800-2023 23.6, 23.8, 13.4.1"
@@ -1408,6 +1412,14 @@
       "classification": "xezim_bug",
       "bug": "sv_format_to_unpacked_byte_array",
       "note": "The first two elements of a four-byte array must hold A and 1 after $sformat formats \"%s%0d\" with those values. xezim 0.11.3 reads zero from all four elements."
+    },
+    {
+      "suite": "sv",
+      "name": "operators::unbounded_inside_ranges",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_inside_unbounded_localparam",
+      "note": "The signed value -8 is within [$:-2]. In a child module with localparam Test = (-8 inside {[$:-2]}), xezim 0.11.3 drives Test as 0, while it evaluates the same expression in an initial block as 1. The shared case also observes a signed input formal connected to the harness's unsigned actual (bug E): at x = 8'h80 it reports result = 3 instead of 5."
     },
     {
       "suite": "sv",

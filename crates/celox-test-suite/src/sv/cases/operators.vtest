@@ -2411,6 +2411,25 @@ endmodule
 "#)
   (top Top) (run_until 2) (assert_eq checks 255))
 
+; 11.4.13. The open end uses the selector's type, including its sign.
+(case unbounded_inside_ranges
+  (source "unbounded.sv" #"module Top(input logic signed [7:0] x, output logic [2:0] result, output logic selected);
+    localparam LIMIT = $;
+    function automatic bit negative(input int n);
+      return n inside {[$:-1]};
+    endfunction
+    localparam OK = (-8 inside {[$:-2]}) && negative(-4) && !(1 inside {[$:-1]});
+    assign result = {OK, x inside {[2:LIMIT]}, x inside {[$:-2]}};
+    always_comb case (x) inside
+      [$:-2], [2:$]: selected=1;
+      default: selected=0;
+    endcase
+  endmodule"#)
+  (top Top)
+  (set x 0x80) (assert_eq result 5) (assert_eq selected 1)
+  (set x 0) (assert_eq result 4) (assert_eq selected 0)
+  (set x 127) (assert_eq result 6) (assert_eq selected 1))
+
 ; The reduction operand is self-determined. The declaration's width and
 ; signedness, the value of an override and the known bits all affect the result.
 (case parameter_reduction_width

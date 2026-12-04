@@ -504,6 +504,9 @@ impl Comb<'_, '_> {
                         None => return Ok(none),
                     },
                     sv::ir::CaseLabel::Range { low, high } => {
+                        if low.is_unbounded_endpoint() || high.is_unbounded_endpoint() {
+                            return Ok(none);
+                        }
                         match (constant(self, low)?, constant(self, high)?) {
                             (Some(low), Some(high)) if low.1.is_zero() && high.1.is_zero() => {
                                 labels.push(Label::Range(low.0, high.0))
