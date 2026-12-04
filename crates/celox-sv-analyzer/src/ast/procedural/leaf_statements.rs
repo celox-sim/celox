@@ -416,10 +416,17 @@ impl BodyBuilder<'_, '_, '_> {
                 if let Some(stmts) = self.update_statement(*id)? {
                     return Ok(stmts);
                 }
-                if let Some(stmts) = self.ordering_with_statement(*id)? {
-                    let mut effects = self.effects(&[*id])?;
-                    effects.extend(stmts);
-                    return Ok(effects);
+                if let celox_sv_syntax::ExprKind::ArrayMethodWith { predicate, .. } =
+                    self.syntax().declarations().expression(*id).kind
+                    && let Some(stmts) = self.ordering_statement(*id)?
+                {
+                    // The ordering receiver already captured its own effects.
+                    // A key runs once per element, so an update in it cannot
+                    // be hoisted outside the generated loop.
+                    if !self.effects(&[predicate])?.is_empty() {
+                        return Err(unsupported("update operator in an ordering key"));
+                    }
+                    return Ok(stmts);
                 }
                 let mut stmts = self.effects(&[*id])?;
                 // A pattern predicate in an argument runs here, after
