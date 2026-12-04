@@ -1,38 +1,39 @@
 //! Shared semantic runtime lookup table for native array-bound queries.
 use super::*;
 
-pub(super) fn bound_query(
+fn integer_word(value: Option<i128>) -> Expr {
+    value
+        .map(|number| Expr::Literal(format_typed_parameter_literal(number, 32, true)))
+        .unwrap_or_else(|| Expr::Literal("32'bx".into()))
+}
+
+/// Select a signed integer result by its one-based dimension number (20.7).
+pub(super) fn dimension_query(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
-    query: ArrayQuery,
-    bounds: &[(i128, i128)],
+    values: &[Option<i128>],
     dimension: Option<Expr>,
     context: &PackedDimensions,
 ) -> Option<Expr> {
     let functions = &tree.functions;
-    let integer = |value| Expr::Literal(format_typed_parameter_literal(value, 32, true));
     let env = &context.const_env;
-    let dimensions = Some(context);
-    let value = |&(left, right): &(i128, i128)| integer(query.at_bounds(left, right));
-    let dimension = dimension.unwrap_or_else(|| integer(1));
+    let dimension = dimension.unwrap_or_else(|| integer_word(Some(1)));
     if let Some(index) = expr_to_const(session, dimension.clone())
         .and_then(|expr| eval_ast_const_expr(functions, &expr, env))
     {
-        return Some(
-            usize::try_from(index)
-                .ok()
-                .and_then(|index| index.checked_sub(1))
-                .and_then(|index| bounds.get(index))
-                .map(value)
-                .unwrap_or_else(|| Expr::Literal("32'bx".to_string())),
-        );
+        let value = usize::try_from(index)
+            .ok()
+            .and_then(|index| index.checked_sub(1))
+            .and_then(|index| values.get(index))
+            .copied()
+            .flatten();
+        return Some(integer_word(value));
     }
     // Arithmetic-shift a signed constant table whose top word is X, then
     // take its low integer. Out-of-range or unknown shifts return X through
     // the sign bit. The dimension appears once, preserving function effects.
     // Widen the index so a large dimension cannot wrap into a valid slot.
-    let index_width = dimensions
-        .and_then(|context| expr_static_width(tree, &dimension, context))
+    let index_width = expr_static_width(tree, &dimension, context)
         .unwrap_or(32)
         .max(32)
         .checked_add(6)?;
@@ -49,16 +50,16 @@ pub(super) fn bound_query(
         op: BinaryOp::Mul,
         right: Box::new(Expr::Literal(format!("{index_width}'d32"))),
     };
-    let table_width = bounds
+    let table_width = values
         .len()
         .checked_add(1)?
         .checked_mul(32)?
         .checked_next_multiple_of(64)?;
-    let padding = table_width.checked_sub(bounds.len().checked_mul(32)?)?;
+    let padding = table_width.checked_sub(values.len().checked_mul(32)?)?;
     let table = Expr::Resize {
         expr: Box::new(Expr::Concat(
             std::iter::once(Expr::Literal(format!("{padding}'bx")))
-                .chain(bounds.iter().rev().map(value))
+                .chain(values.iter().rev().copied().map(integer_word))
                 .collect(),
         )),
         width: table_width,

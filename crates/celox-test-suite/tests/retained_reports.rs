@@ -289,6 +289,19 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                 }
                 "compile_error" | "mismatch" | "runtime_error" => {
                     let (expected_status, phase, diagnostic) = match (tool, name) {
+                        (
+                            "icarus",
+                            "system_functions::size_returns_unknown_for_runtime_dimension_outside_range",
+                        ) => (
+                            "runtime_error",
+                            "execute",
+                            "native testbench exited without reaching $finish",
+                        ),
+                        ("icarus", "system_functions::size_selects_runtime_dimension") => (
+                            "compile_error",
+                            "compile",
+                            "Type names are not valid expressions here.",
+                        ),
                         ("icarus", "containers::inner_dimension_out_of_range") => (
                             "compile_error",
                             "compile",

@@ -572,6 +572,8 @@ test("every retained baseline accepts only its existing failures", () => {
                 "system_functions::casts_to_enumerated_types_size_sources_by_themselves",
                 "system_functions::coverage_selectors_and_database_names",
                 "system_functions::coverage_without_instrumentation",
+                "system_functions::size_returns_unknown_for_runtime_dimension_outside_range",
+                "system_functions::size_selects_runtime_dimension",
                 "system_functions::wide_enumerated_types",
                 "tagged_unions::casts_ports_and_registers",
                 "tagged_unions::conditional_struct_payload",

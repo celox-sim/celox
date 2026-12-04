@@ -134,9 +134,14 @@ fn native_size_dimension_operand_controls_the_result() {
         }
     }
     let source = Source::from_syntax(&tree).unwrap();
-    assert!(
-        matches!(source.modules()[0].assignments()[0].rhs(), Expr::Literal(value) if value == "2")
-    );
+    let Expr::Literal(value) = source.modules()[0].assignments()[0].rhs() else {
+        panic!("constant dimension must fold to an integer");
+    };
+    let value = crate::typecheck::parse_integral_literal(value).unwrap();
+    assert_eq!(value.value, 2u32.into());
+    assert_eq!(value.mask, 0u32.into());
+    assert_eq!(value.width, 32);
+    assert!(value.signed);
 }
 
 #[test]

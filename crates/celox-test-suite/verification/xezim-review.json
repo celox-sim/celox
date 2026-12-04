@@ -1342,6 +1342,10 @@
     "sv_scan_byte_sequence_outputs": {
       "title": "Scanning a word into a bounded byte queue exceeds its capacity",
       "standard": "IEEE 1800-2023 21.3.4.3, 7.10.5"
+    },
+    "sv_size_runtime_dimension": {
+      "title": "$size with a run-time selector returns the wrong dimension or a known size for an invalid selector",
+      "standard": "IEEE 1800-2023 20.7"
     }
   },
   "cases": [
@@ -6756,6 +6760,22 @@
       "classification": "xezim_bug",
       "bug": "sv_scan_byte_sequence_outputs",
       "note": "The scan into a queue declared [$:1] stores all four bytes of beta. A separate probe also found that the three assignments to class properties were counted but the fixed, dynamic and queue properties retained their default contents."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::size_returns_unknown_for_runtime_dimension_outside_range",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_size_runtime_dimension",
+      "note": "A two-dimensional array has an unknown size for selectors 0, -1, a 72-bit value larger than the rank, and X. In the isolated case xezim returns 2, 8, 2, and 2 respectively."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::size_selects_runtime_dimension",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_size_runtime_dimension",
+      "note": "With selector 1 the size of the unpacked range [3:2] is 2. xezim returns 8, the width of the packed element."
     }
   ]
 }
