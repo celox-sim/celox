@@ -46,6 +46,7 @@ workflows:
         - 'github/codeql-action@915412ff23e8b7659517e607487dbeae018f2934'
     '.github/workflows/codspeed.yml':
         - 'actions/checkout@v7'
+        - 'actions/setup-python@v7'
         - 'codspeedhq/action@v5'
         - 'dtolnay/rust-toolchain@master'
         - 'swatinem/rust-cache@v2'
