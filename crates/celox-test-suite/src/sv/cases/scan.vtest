@@ -399,3 +399,54 @@ module Top(output bit default_units, format_rounds, integer_rounds);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq default_units 1) (assert_eq format_rounds 1) (assert_eq integer_rounds 1))
+(case sscanf_hierarchical_path
+  (source "scan_scope.sv" #"
+module Child(output bit ok);
+    string root, path, fmt; logic [23:0] tail; int n, ch;
+    initial root=$sformatf("%m");
+    initial begin : blk
+        #1;
+        fmt="%m%c%*m%m";
+        n=$sscanf("!",fmt,path,ch,tail);
+        ok=n==3 && path=={root,".blk"} && ch==33 && tail=="blk";
+        n=$sscanf("","%m%d",path,ch);
+        ok &= n==1 && path=={root,".blk"} && ch==33;
+    end
+endmodule
+module Top(output bit ok);
+    bit a,b; Child left(a); Child right(b);
+    assign ok=a && b;
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq ok 1))
+
+(case sscanf_subroutine_scope
+  (source "scan_subroutine_scope.sv" #"
+package pkg;
+    function automatic string path();
+        string s; int n;
+        n=$sscanf("","%m",s);
+        return n==1 ? s : "";
+    endfunction
+endpackage
+interface Bus;
+    function automatic string identify();
+        string s; int n;
+        n=$sscanf("","%m",s);
+        return n==1 ? s : "";
+    endfunction
+    modport reader(import identify);
+endinterface
+module Reader(Bus.reader p, output string path);
+    initial path=p.identify();
+endmodule
+module Top(output bit ok);
+    Bus bus(); string actual,root;
+    Reader reader(bus,actual);
+    initial begin
+        root=$sformatf("%m");
+        #1; ok=actual=={root,".bus.identify"} && pkg::path()=="pkg::path";
+    end
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq ok 1))

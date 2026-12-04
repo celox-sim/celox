@@ -21,11 +21,30 @@ impl Ff<'_, '_> {
             sv::ir::SystemFunction::ScopedScan { file, unit_power } => (file, unit_power),
             _ => unreachable!("scan function"),
         };
+        let mut options = None;
         let mut inputs = Vec::new();
         for (position, argument) in args.iter().take(2).enumerate() {
             let argument = argument
                 .as_ref()
                 .ok_or_else(|| unsupported("omitted scan source/format"))?;
+            let argument = match argument {
+                Expr::Call {
+                    callee: sv::ir::Callee::Object(op),
+                    args,
+                    ..
+                } if position == 1
+                    && let sv::ir::ObjectOp::ScanFormat {
+                        options: context, ..
+                    } = op.as_ref() =>
+                {
+                    let [Some(format)] = args.as_slice() else {
+                        return Err(unsupported("scan format operand"));
+                    };
+                    options = Some(context);
+                    format
+                }
+                argument => argument,
+            };
             let byte_source = position == 0
                 && !file
                 && matches!(argument,
@@ -182,8 +201,10 @@ impl Ff<'_, '_> {
             args: inputs,
             results,
             strings: vec![unit_power.to_string()],
-            scope: None,
-            home: None,
+            scope: options.and_then(|options| options.scope.clone()),
+            home: options
+                .and_then(|options| options.home.clone())
+                .or_else(|| self.m.site_home.clone()),
         });
         self.request_host(HostRequestKind::Scan, site)?;
         // A failed or ignored output must not overwrite a previously assigned

@@ -1026,9 +1026,7 @@ impl crate::procedural::VisitFormats for Expr {
                 else_expr.visit_formats_mut(f);
             }
             Expr::Call { callee, args, .. } => {
-                if let Callee::String(crate::system_functions::StringOp::Format { options }) =
-                    callee
-                {
+                if let Some(options) = callee.format_options_mut() {
                     f(options);
                 }
                 for arg in args.iter_mut().flatten() {

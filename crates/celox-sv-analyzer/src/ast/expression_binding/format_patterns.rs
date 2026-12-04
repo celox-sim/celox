@@ -1024,6 +1024,13 @@ pub(in crate::ast) enum ScopeName {
 }
 
 impl ScopeName {
+    pub(in crate::ast) fn format_scope(&self) -> crate::system_functions::FormatScope {
+        match self {
+            Self::Absolute(name) => crate::system_functions::FormatScope::Absolute(name.clone()),
+            Self::Relative(path) => crate::system_functions::FormatScope::Relative(path.clone()),
+        }
+    }
+
     /// The name of the scope `segment` that this one holds: a named block
     /// or generate block in it (IEEE 1800-2023 21.2.1.5).
     pub(in crate::ast) fn nested(outer: Option<&Self>, segment: &str) -> Self {
@@ -1135,14 +1142,7 @@ pub(in crate::ast) fn format(
     let scope = (!literal)
         .then_some(dimensions.scope_name.as_deref())
         .flatten()
-        .map(|scope| match scope {
-            ScopeName::Absolute(name) => {
-                crate::system_functions::FormatScope::Absolute(name.clone())
-            }
-            ScopeName::Relative(path) => {
-                crate::system_functions::FormatScope::Relative(path.clone())
-            }
-        });
+        .map(ScopeName::format_scope);
     Ok(strings::call(
         StringOp::format(ticks_per_unit, scope),
         operands,

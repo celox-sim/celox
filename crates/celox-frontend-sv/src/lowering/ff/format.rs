@@ -121,14 +121,7 @@ impl Ff<'_, '_> {
                 )
                 .collect(),
             // The scope a run-time format's `%m` names.
-            scope: options.scope.as_ref().map(|scope| match scope {
-                sv::system_functions::FormatScope::Absolute(name) => {
-                    celox_design::FormatScope::Absolute(name.clone())
-                }
-                sv::system_functions::FormatScope::Relative(path) => {
-                    celox_design::FormatScope::Relative(path.clone())
-                }
-            }),
+            scope: options.scope.clone(),
             // The call's home, or that of the statement holding it.
             home: options.home.clone().or_else(|| self.m.site_home.clone()),
         });

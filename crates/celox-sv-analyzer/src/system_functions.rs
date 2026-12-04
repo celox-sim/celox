@@ -949,17 +949,7 @@ impl StringOp {
     }
 }
 
-/// The scope `%m` names in a format read at run time (IEEE 1800-2023
-/// 21.2.1.5).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum FormatScope {
-    /// A scope of a package or the compilation unit, the same wherever the
-    /// format is.
-    Absolute(String),
-    /// A scope under the instance that runs the format: a named block,
-    /// generate block or subroutine of it.
-    Relative(String),
-}
+pub use celox_design::FormatScope;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum StringOp {
@@ -1609,6 +1599,11 @@ pub enum ObjectOp {
     NewEvent,
     /// A streaming concatenation of dynamically sized data, see [`StreamOp`].
     Stream(StreamOp),
+    /// A scan's format operand carries the lexical scope in which its directives execute.
+    ScanFormat {
+        width: usize,
+        options: Box<FormatOptions>,
+    },
     /// Writable byte array of a formatted scan. Its sole argument is the lvalue.
     ScanByteArray(ScanByteArray),
     /// The `%p` text of a container of unpacked structures, see
@@ -2011,6 +2006,7 @@ impl ObjectOp {
             Self::Load(field) => (field.width as usize, field.signed),
             Self::Unbox(record) => (record.width(), false),
             Self::Stream(op) => op.result_type(),
+            Self::ScanFormat { width, .. } => (*width, false),
             Self::ScanByteArray(ScanByteArray::Fixed { width }) => (*width, false),
             Self::ScanByteArray(ScanByteArray::Sequence { .. }) => (32, false),
             Self::Coverage(op) => op.result_type(),
@@ -2035,6 +2031,7 @@ impl fmt::Display for ObjectOp {
             Self::Pattern(_) => "assignment pattern text",
             Self::Concat(_) => "unpacked array concatenation",
             Self::Stream(_) => "streaming concatenation",
+            Self::ScanFormat { .. } => "scan format",
             Self::ScanByteArray(_) => "scan byte array destination",
             Self::New { .. } => "new",
             Self::Load(_) => "property read",
@@ -2150,6 +2147,20 @@ pub enum Callee {
     Object(Box<ObjectOp>),
     /// A streaming concatenation of fixed-size data, see [`Stream`].
     Stream(Box<Stream>),
+}
+
+impl Callee {
+    /// Formatting sites keep the instance of a copied subroutine for `%m`.
+    pub(crate) fn format_options_mut(&mut self) -> Option<&mut FormatOptions> {
+        match self {
+            Self::String(StringOp::Format { options }) => Some(options),
+            Self::Object(op) => match op.as_mut() {
+                ObjectOp::ScanFormat { options, .. } => Some(options),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 /// A streaming concatenation of fixed-size data (IEEE 1800-2023 11.4.14),
