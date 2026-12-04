@@ -394,7 +394,33 @@ pub(in crate::ast) fn query_value(
     {
         return Ok(Some(value));
     }
+    // Declaration discovery may have supplied the container type after the
+    // first lookup. Its current bit-stream size is a value, even when its
+    // storage happens to have the same width as an integer.
+    if function == SystemFunction::Bits
+        && let Some(value) = containers::query(root, native, tree, session, &context)?
+    {
+        return Ok(Some(value));
+    }
+    if function == SystemFunction::Bits
+        && expression_binding::native_string(tree, session, argument, native, &context)
+    {
+        let value = expression_binding::bind(argument, tree, session, &context)?;
+        return expression_binding::string_bit_size(argument, value, tree, session, &context)
+            .map(Some);
+    }
     let mut shape = shape(argument, tree, session, &context)?;
+    if function == SystemFunction::Bits
+        && shape.as_ref().is_some_and(|shape| {
+            shape.container().is_some_and(|c| c.fixed.is_none())
+                || shape.string && shape.unpacked.is_empty()
+        })
+    {
+        return Err(AnalyzerError::InvalidSystemTfCall {
+            name: "$bits".into(),
+            detail: "a dynamically sized type identifier has no bit-stream size".into(),
+        });
+    }
     // A value whose shape is rebuilt from its bits, such as a conditional
     // choosing between chandles, is still a chandle.
     if let Some(shape) = &mut shape

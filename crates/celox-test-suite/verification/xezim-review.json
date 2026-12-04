@@ -1370,6 +1370,10 @@
     "sv_string_container_dimension_counts": {
       "title": "The dimension count of a container omits its terminal string type",
       "standard": "IEEE 1800-2023 20.7"
+    },
+    "sv_string_variable_bit_stream_size": {
+      "title": "$bits of a string variable uses a fixed width for every length",
+      "standard": "IEEE 1800-2023 6.16, 20.6.2"
     }
   },
   "cases": [
@@ -6895,6 +6899,14 @@
       "classification": "xezim_bug",
       "bug": "sv_scan_byte_sequence_outputs",
       "note": "Scanning AB and EFGH into successive three-byte rows must yield AB followed by a zero byte in the first row and EFG in the second. xezim 0.11.3 fails the fixed-row result check."
+    },
+    {
+      "suite": "sv",
+      "name": "string::runtime_bit_stream_size",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_string_variable_bit_stream_size",
+      "note": "An empty string variable has zero bits and a three-byte value has 24. xezim 0.11.3 reports 1024 at both lengths. Verilator 5.052 agrees with both expected values."
     }
   ]
 }

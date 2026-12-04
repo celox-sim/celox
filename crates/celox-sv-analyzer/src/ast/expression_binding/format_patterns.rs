@@ -845,7 +845,7 @@ fn handle_value(
 
 /// Whether evaluating bound `value` again has no effects: its calls only
 /// read strings, properties or container elements, or have no effects.
-fn rereadable(value: &Expr) -> bool {
+pub(super) fn rereadable(value: &Expr) -> bool {
     let mut effects = false;
     lifetimes::visit_calls(value, &mut |callee, _| {
         effects |= match callee {

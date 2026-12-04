@@ -2223,7 +2223,7 @@ pub(super) fn value(
     }
 }
 
-fn query(
+pub(super) fn query(
     id: ExprId,
     native: &celox_sv_syntax::Declarations,
     tree: &AnalysisContext<'_>,
