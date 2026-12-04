@@ -1424,6 +1424,10 @@ pub enum ContainerOp {
     PopFront,
     PopBack,
     Exists,
+    /// The lowest or highest allocated integral index, or an unknown
+    /// integer for an empty associative array (IEEE 1800-2023 20.7).
+    LowestKey,
+    HighestKey,
     First,
     Last,
     Next,
@@ -1471,9 +1475,14 @@ impl ContainerOp {
             | Self::LegacyReduceAnd
             | Self::ReduceOr
             | Self::ReduceXor => (layout.width as usize, layout.signed),
-            Self::Size | Self::Exists | Self::First | Self::Last | Self::Next | Self::Prev => {
-                (32, true)
-            }
+            Self::Size
+            | Self::Exists
+            | Self::LowestKey
+            | Self::HighestKey
+            | Self::First
+            | Self::Last
+            | Self::Next
+            | Self::Prev => (32, true),
             _ => (32, false),
         }
     }
