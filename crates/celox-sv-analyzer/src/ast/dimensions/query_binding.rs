@@ -461,6 +461,48 @@ pub(in crate::ast) fn query_value(
     } else {
         None
     };
+    // Real and shortreal have no packed dimension. The declared array
+    // type keeps the unpacked bounds even when a call result is flattened
+    // for storage, or a literal has no variable shape (20.7).
+    let real_ty = operand_ty.or_else(|| {
+        shape
+            .as_ref()
+            .filter(|shape| shape.real && function != SystemFunction::Bits)
+            .and_then(|shape| {
+                shape.type_id(&mut session.types, &tree.functions, &context.const_env)
+            })
+    });
+    if let Some(ty) = real_ty.filter(|ty| {
+        matches!(
+            session.types.data(session.types.fixed_element(*ty)),
+            semantic_types::TyData::Real | semantic_types::TyData::Shortreal
+        )
+    }) {
+        let bounds = session.types.array_dimensions(ty);
+        let query = match function {
+            SystemFunction::Dimensions | SystemFunction::UnpackedDimensions => {
+                Some(integer(bounds.count() as i128))
+            }
+            SystemFunction::Size | SystemFunction::ArrayQuery(_) => {
+                let values = bounds
+                    .map(|kind| {
+                        let semantic_types::ArrayKind::Fixed(range) = kind else {
+                            unreachable!("fixed dimensions around a real element")
+                        };
+                        Some(match function {
+                            SystemFunction::ArrayQuery(query) => {
+                                query.at_bounds(range.left, range.right)
+                            }
+                            _ => range.size() as i128,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                super::queries::dimension_query(tree, session, &values, dimension, &context)
+            }
+            _ => unreachable!("real array bounds are queried separately from $bits"),
+        };
+        return Ok(query);
+    }
     if matches!(
         function,
         SystemFunction::Size | SystemFunction::ArrayQuery(_)

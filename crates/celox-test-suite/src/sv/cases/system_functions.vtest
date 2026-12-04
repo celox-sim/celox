@@ -3986,3 +3986,50 @@ endmodule
     endmodule
   "#)
   (four_state) (top Top) (run_until 1) (assert_eq ok 1))
+
+(case real_array_query_dimensions
+  (source "real_dimension.sv" #"
+    module Top(output bit scalar_ok, array_ok, types_ok, expression_ok, output int calls, selectors);
+      typedef shortreal sample_t;
+      realtime elapsed;
+      real samples[-1:1][7:4];
+      int n;
+      function automatic real sample(); calls++; return 1.5; endfunction
+      function automatic int dim(); selectors++; return n; endfunction
+      initial begin
+        n = 1;
+        scalar_ok = $dimensions(elapsed) == 0 && $left(elapsed) === 32'bx
+                 && $right(elapsed) === 32'bx && $low(elapsed) === 32'bx
+                 && $high(elapsed) === 32'bx && $increment(elapsed) === 32'bx;
+        types_ok = $size(real) === 32'bx && $left(sample_t) === 32'bx
+                && $bits(real) == 64 && $bits(shortreal) == 32;
+        expression_ok = $size(sample(), dim()) === 32'bx && $size(0.5) === 32'bx
+                     && $right(0.5 + 1.0) === 32'bx && $size(real'(1)) === 32'bx;
+        n = 3;
+        array_ok = $dimensions(samples) == 2 && $unpacked_dimensions(samples) == 2
+                && $size(samples) == 3 && $left(samples, 2) == 7
+                && $high(samples, dim()) === 32'bx && $size(samples[0][6]) === 32'bx;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 1)
+  (assert_eq scalar_ok 1) (assert_eq types_ok 1) (assert_eq expression_ok 1)
+  (assert_eq array_ok 1) (assert_eq calls 0) (assert_eq selectors 2))
+
+(case real_array_function_bounds
+  (source "real_row.sv" #"
+    module Top(output int rank, unpacked_rank, size, left_bound, selected_rank, reads);
+      typedef real row_t[3:1];
+      function automatic row_t row();
+        reads++;
+        return '{1.0, 2.0, 3.0};
+      endfunction
+      initial begin
+        rank = $dimensions(row()); unpacked_rank = $unpacked_dimensions(row());
+        size = $size(row()); left_bound = $left(row()); selected_rank = $dimensions(row()[2]);
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 1)
+  (assert_eq rank 1) (assert_eq unpacked_rank 1) (assert_eq size 3) (assert_eq left_bound 3)
+  (assert_eq selected_rank 0) (assert_eq reads 0))

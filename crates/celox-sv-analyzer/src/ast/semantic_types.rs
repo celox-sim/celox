@@ -974,6 +974,26 @@ impl TyTable {
         }
     }
 
+    pub(super) fn array_dimensions(&self, mut id: TyId) -> impl Iterator<Item = ArrayKind> + '_ {
+        let mut terminal_index = 0;
+        std::iter::from_fn(move || match self.data(id) {
+            TyData::Array { kind, element } => {
+                id = *element;
+                Some(kind.clone())
+            }
+            TyData::Packed(packed) => {
+                let range = *packed.dims.get(terminal_index)?;
+                terminal_index += 1;
+                Some(ArrayKind::Fixed(range))
+            }
+            TyData::String if terminal_index == 0 => {
+                terminal_index += 1;
+                Some(ArrayKind::Dynamic)
+            }
+            _ => None,
+        })
+    }
+
     /// Total and unpacked dimension counts of a declared type (20.7).
     pub(super) fn dimension_counts(&self, mut id: TyId) -> (usize, usize) {
         let mut unpacked = 0;
