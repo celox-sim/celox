@@ -35,6 +35,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "fork_deferred::program_exit_flushes_killed_processes_only at 160:2: expect_output: expected [102, 105, 110, 105, 115, 104, 101, 100, 32, 111, 98, 115, 101, 114, 118, 101, 100, 10, 102, 105, 110, 105, 115, 104, 101, 100, 32, 102, 105, 110, 97, 108, 10], got []",
+      "expectation": "Simulation",
+      "name": "fork_deferred::program_exit_flushes_killed_processes_only",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "fork_deferred::reactive_wakeup_preserves_mature_observed_only at 138:2: expect_output: expected [111, 98, 115, 101, 114, 118, 101, 100, 10], got []",
       "expectation": "Simulation",
       "name": "fork_deferred::reactive_wakeup_preserves_mature_observed_only",

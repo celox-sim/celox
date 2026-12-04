@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Operators",
+      "detail": "floating_point::case_statements_compare_real_values at 477:26: assert_eq integral: expected 0x2, got 0x3",
+      "expectation": "Simulation",
+      "name": "floating_point::case_statements_compare_real_values",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "floating_point::ranged_and_signed_parameters_take_their_declared_type",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "floating_point::real_arithmetic_and_rounding at 27:34: assert_eq quotient: expected 0xfffffffc, got 0x7ffffffd",
       "expectation": "Simulation",
       "name": "floating_point::real_arithmetic_and_rounding",
@@ -136,6 +158,17 @@
       "category": "Operators",
       "detail": "",
       "expectation": "Simulation",
+      "name": "floating_point::real_to_wide_integral_results",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "floating_point::real_truth_and_unknown_integer_conversion",
       "phase": "execute",
       "status": "passed",
@@ -170,6 +203,17 @@
       "detail": "floating_point::shortreal_storage_precision at 78:3: assert_eq narrow: expected 0x1000000, got 0x1000001",
       "expectation": "Simulation",
       "name": "floating_point::shortreal_storage_precision",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "floating_point::unpacked_real_array_elements_are_reals at 438:3: assert_eq short_sum: expected 0x2, got 0x3",
+      "expectation": "Simulation",
+      "name": "floating_point::unpacked_real_array_elements_are_reals",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,

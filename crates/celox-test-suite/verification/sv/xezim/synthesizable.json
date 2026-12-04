@@ -81,6 +81,17 @@
       "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
+      "name": "synthesizable::continuous_assignment_targets_declare_implicit_nets",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "synthesizable::enum_members_without_values_follow_their_predecessor",
       "phase": "execute",
       "status": "passed",

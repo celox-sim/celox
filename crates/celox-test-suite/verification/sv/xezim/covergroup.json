@@ -24,7 +24,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::automatic_bins_of_a_coverpoint at 162:2: expect_output: expected [118, 97, 108, 117, 101, 115, 32, 50, 53, 46, 48, 48, 10, 104, 97, 108, 118, 101, 115, 32, 53, 48, 46, 48, 48, 10, 104, 97, 108, 118, 101, 115, 32, 49, 48, 48, 46, 48, 48, 10, 99, 111, 108, 111, 114, 115, 32, 54, 54, 46, 54, 55, 10, 99, 111, 108, 111, 114, 115, 32, 49, 48, 48, 46, 48, 48, 10], got [118, 97, 108, 117, 101, 115, 32, 50, 53, 46, 48, 48, 10, 104, 97, 108, 118, 101, 115, 32, 53, 48, 46, 48, 48, 10, 104, 97, 108, 118, 101, 115, 32, 49, 48, 48, 46, 48, 48, 10, 99, 111, 108, 111, 114, 115, 32, 53, 48, 46, 48, 48, 10, 99, 111, 108, 111, 114, 115, 32, 55, 53, 46, 48, 48, 10]",
+      "detail": "covergroup::automatic_bins_of_a_coverpoint at 193:2: expect_output: expected [118, 97, 108, 117, 101, 115, 32, 50, 53, 46, 48, 48, 10, 104, 97, 108, 118, 101, 115, 32, 53, 48, 46, 48, 48, 10, 104, 97, 108, 118, 101, 115, 32, 49, 48, 48, 46, 48, 48, 10, 99, 111, 108, 111, 114, 115, 32, 54, 54, 46, 54, 55, 10, 99, 111, 108, 111, 114, 115, 32, 49, 48, 48, 46, 48, 48, 10], got [118, 97, 108, 117, 101, 115, 32, 50, 53, 46, 48, 48, 10, 104, 97, 108, 118, 101, 115, 32, 53, 48, 46, 48, 48, 10, 104, 97, 108, 118, 101, 115, 32, 49, 48, 48, 46, 48, 48, 10, 99, 111, 108, 111, 114, 115, 32, 53, 48, 46, 48, 48, 10, 99, 111, 108, 111, 114, 115, 32, 55, 53, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::automatic_bins_of_a_coverpoint",
       "phase": "execute",
@@ -57,7 +57,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::bus_transitions_through_a_reference at 1515:2: expect_output: expected [50, 32, 49, 50, 48, 10], got [50, 32, 52, 10]",
+      "detail": "covergroup::bus_transitions_through_a_reference at 1584:2: expect_output: expected [50, 32, 49, 50, 48, 10], got [50, 32, 52, 10]",
       "expectation": "Simulation",
       "name": "covergroup::bus_transitions_through_a_reference",
       "phase": "execute",
@@ -112,7 +112,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::constructed_instances_of_a_divided_clock_sample_before_the_updates at 1257:2: expect_output: expected [51, 32, 51, 32, 51, 32, 51, 32, 51, 32, 51, 32, 51, 55, 46, 53, 48, 10], got [48, 32, 48, 32, 48, 32, 48, 32, 48, 32, 48, 32, 48, 46, 48, 48, 10]",
+      "detail": "covergroup::constructed_instances_of_a_divided_clock_sample_before_the_updates at 1326:2: expect_output: expected [51, 32, 51, 32, 51, 32, 51, 32, 51, 32, 51, 32, 51, 55, 46, 53, 48, 10], got [48, 32, 48, 32, 48, 32, 48, 32, 48, 32, 48, 32, 48, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::constructed_instances_of_a_divided_clock_sample_before_the_updates",
       "phase": "execute",
@@ -167,7 +167,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::covergroups_at_clocking_block_events at 1469:2: expect_output: expected [49, 48, 48, 46, 48, 48, 32, 55, 53, 46, 48, 48, 32, 55, 53, 46, 48, 48, 10], got [55, 53, 46, 48, 48, 32, 53, 48, 46, 48, 48, 32, 55, 53, 46, 48, 48, 10]",
+      "detail": "covergroup::covergroups_at_clocking_block_events at 1738:2: expect_output: expected [49, 48, 48, 46, 48, 48, 32, 55, 53, 46, 48, 48, 32, 55, 53, 46, 48, 48, 10], got [55, 53, 46, 48, 48, 32, 53, 48, 46, 48, 48, 32, 55, 53, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::covergroups_at_clocking_block_events",
       "phase": "execute",
@@ -233,7 +233,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::cross_retain_auto_bins_removes_the_automatic_bins at 692:2: expect_output: expected [57, 49, 46, 54, 55, 10], got [55, 54, 46, 54, 55, 10]",
+      "detail": "covergroup::cross_retain_auto_bins_removes_the_automatic_bins at 723:2: expect_output: expected [57, 49, 46, 54, 55, 10], got [55, 54, 46, 54, 55, 10]",
       "expectation": "Simulation",
       "name": "covergroup::cross_retain_auto_bins_removes_the_automatic_bins",
       "phase": "execute",
@@ -299,7 +299,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::embedded_covergroups_sample_at_events_of_their_class at 1141:2: expect_output: expected [49, 56, 46, 55, 53, 32, 49, 56, 46, 55, 53, 32, 49, 56, 46, 55, 53, 32, 49, 56, 46, 55, 53, 10], got [48, 46, 48, 48, 32, 48, 46, 48, 48, 32, 48, 46, 48, 48, 32, 49, 56, 46, 55, 53, 10]",
+      "detail": "covergroup::embedded_covergroups_sample_at_events_of_their_class at 1210:2: expect_output: expected [49, 56, 46, 55, 53, 32, 49, 56, 46, 55, 53, 32, 49, 56, 46, 55, 53, 32, 49, 56, 46, 55, 53, 10], got [48, 46, 48, 48, 32, 48, 46, 48, 48, 32, 48, 46, 48, 48, 32, 49, 56, 46, 55, 53, 10]",
       "expectation": "Simulation",
       "name": "covergroup::embedded_covergroups_sample_at_events_of_their_class",
       "phase": "execute",
@@ -332,7 +332,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::ignored_values_are_values_of_no_bin at 392:2: expect_output: expected [99, 116, 32, 48, 46, 48, 48, 10, 99, 116, 32, 51, 51, 46, 51, 51, 10, 99, 116, 32, 54, 54, 46, 54, 55, 10, 99, 116, 32, 49, 48, 48, 46, 48, 48, 10, 112, 97, 114, 116, 115, 32, 48, 46, 48, 48, 10, 112, 97, 114, 116, 115, 32, 54, 54, 46, 54, 55, 10, 112, 97, 114, 116, 115, 32, 49, 48, 48, 46, 48, 48, 10], got [99, 116, 32, 48, 46, 48, 48, 10, 99, 116, 32, 50, 53, 46, 48, 48, 10, 99, 116, 32, 53, 48, 46, 48, 48, 10, 99, 116, 32, 55, 53, 46, 48, 48, 10, 112, 97, 114, 116, 115, 32, 48, 46, 48, 48, 10, 112, 97, 114, 116, 115, 32, 54, 54, 46, 54, 55, 10, 112, 97, 114, 116, 115, 32, 49, 48, 48, 46, 48, 48, 10]",
+      "detail": "covergroup::ignored_values_are_values_of_no_bin at 423:2: expect_output: expected [99, 116, 32, 48, 46, 48, 48, 10, 99, 116, 32, 51, 51, 46, 51, 51, 10, 99, 116, 32, 54, 54, 46, 54, 55, 10, 99, 116, 32, 49, 48, 48, 46, 48, 48, 10, 112, 97, 114, 116, 115, 32, 48, 46, 48, 48, 10, 112, 97, 114, 116, 115, 32, 54, 54, 46, 54, 55, 10, 112, 97, 114, 116, 115, 32, 49, 48, 48, 46, 48, 48, 10], got [99, 116, 32, 48, 46, 48, 48, 10, 99, 116, 32, 50, 53, 46, 48, 48, 10, 99, 116, 32, 53, 48, 46, 48, 48, 10, 99, 116, 32, 55, 53, 46, 48, 48, 10, 112, 97, 114, 116, 115, 32, 48, 46, 48, 48, 10, 112, 97, 114, 116, 115, 32, 54, 54, 46, 54, 55, 10, 112, 97, 114, 116, 115, 32, 49, 48, 48, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::ignored_values_are_values_of_no_bin",
       "phase": "execute",
@@ -365,7 +365,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::interface_covergroups_bound_into_each_instance at 1438:2: expect_output: expected [117, 49, 32, 54, 46, 50, 53, 32, 54, 46, 50, 53, 32, 54, 46, 50, 53, 10, 117, 50, 32, 50, 53, 46, 48, 48, 32, 50, 53, 46, 48, 48, 32, 50, 53, 46, 48, 48, 10], got [117, 48, 32, 48, 46, 48, 48, 32, 48, 46, 48, 48, 32, 48, 46, 48, 48, 10]",
+      "detail": "covergroup::interface_covergroups_bound_into_each_instance at 1707:2: expect_output: expected [117, 49, 32, 54, 46, 50, 53, 32, 54, 46, 50, 53, 32, 54, 46, 50, 53, 10, 117, 50, 32, 50, 53, 46, 48, 48, 32, 50, 53, 46, 48, 48, 32, 50, 53, 46, 48, 48, 10], got [117, 48, 32, 48, 46, 48, 48, 32, 48, 46, 48, 48, 32, 48, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::interface_covergroups_bound_into_each_instance",
       "phase": "execute",
@@ -387,7 +387,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::interface_covergroups_sample_their_instance at 1366:2: expect_output: expected [54, 32, 56, 32, 53, 48, 46, 48, 48, 10, 53, 32, 56, 32, 53, 48, 46, 48, 48, 10, 56, 32, 56, 32, 49, 48, 48, 46, 48, 48, 10, 56, 32, 56, 32, 49, 48, 48, 46, 48, 48, 10], got [48, 32, 48, 32, 48, 46, 48, 48, 10, 48, 32, 48, 32, 48, 46, 48, 48, 10, 48, 32, 48, 32, 48, 46, 48, 48, 10, 48, 32, 48, 32, 48, 46, 48, 48, 10]",
+      "detail": "covergroup::interface_covergroups_sample_their_instance at 1635:2: expect_output: expected [54, 32, 56, 32, 53, 48, 46, 48, 48, 10, 53, 32, 56, 32, 53, 48, 46, 48, 48, 10, 56, 32, 56, 32, 49, 48, 48, 46, 48, 48, 10, 56, 32, 56, 32, 49, 48, 48, 46, 48, 48, 10], got [48, 32, 48, 32, 48, 46, 48, 48, 10, 48, 32, 48, 32, 48, 46, 48, 48, 10, 48, 32, 48, 32, 48, 46, 48, 48, 10, 48, 32, 48, 32, 48, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::interface_covergroups_sample_their_instance",
       "phase": "execute",
@@ -398,7 +398,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::merged_instances_unite_bins_by_name at 825:2: expect_output: expected [54, 54, 46, 54, 55, 32, 49, 48, 48, 46, 48, 48, 32, 53, 48, 46, 48, 48, 10], got [49, 48, 48, 46, 48, 48, 32, 49, 48, 48, 46, 48, 48, 32, 49, 48, 48, 46, 48, 48, 10]",
+      "detail": "covergroup::merged_instances_unite_bins_by_name at 894:2: expect_output: expected [54, 54, 46, 54, 55, 32, 49, 48, 48, 46, 48, 48, 32, 53, 48, 46, 48, 48, 10], got [49, 48, 48, 46, 48, 48, 32, 49, 48, 48, 46, 48, 48, 32, 49, 48, 48, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::merged_instances_unite_bins_by_name",
       "phase": "execute",
@@ -420,7 +420,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::option_members_read_back_what_is_assigned at 773:2: expect_output: expected [102, 105, 114, 115, 116, 32, 111, 102, 32, 116, 104, 101, 32, 105, 110, 115, 116, 97, 110, 99, 101, 32, 52, 32, 56, 48, 32, 51, 10], got [102, 105, 114, 115, 116, 32, 111, 102, 32, 116, 104, 101, 32, 105, 110, 115, 116, 97, 110, 99, 101, 32, 120, 32, 120, 32, 51, 10]",
+      "detail": "covergroup::option_members_read_back_what_is_assigned at 804:2: expect_output: expected [102, 105, 114, 115, 116, 32, 111, 102, 32, 116, 104, 101, 32, 105, 110, 115, 116, 97, 110, 99, 101, 32, 52, 32, 56, 48, 32, 51, 10], got [102, 105, 114, 115, 116, 32, 111, 102, 32, 116, 104, 101, 32, 105, 110, 115, 116, 97, 110, 99, 101, 32, 120, 32, 120, 32, 51, 10]",
       "expectation": "Simulation",
       "name": "covergroup::option_members_read_back_what_is_assigned",
       "phase": "execute",
@@ -431,7 +431,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::options_assigned_after_construction_change_the_coverage at 752:2: expect_output: expected [53, 56, 46, 51, 51, 10, 54, 50, 46, 53, 48, 10, 53, 54, 46, 50, 53, 10], got [53, 56, 46, 51, 51, 10, 53, 56, 46, 51, 51, 10, 53, 56, 46, 51, 51, 10]",
+      "detail": "covergroup::options_assigned_after_construction_change_the_coverage at 783:2: expect_output: expected [53, 56, 46, 51, 51, 10, 54, 50, 46, 53, 48, 10, 53, 54, 46, 50, 53, 10], got [53, 56, 46, 51, 51, 10, 53, 56, 46, 51, 51, 10, 53, 56, 46, 51, 51, 10]",
       "expectation": "Simulation",
       "name": "covergroup::options_assigned_after_construction_change_the_coverage",
       "phase": "execute",
@@ -530,7 +530,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::set_expression_is_the_values_of_a_bin at 516:2: expect_output: expected [51, 51, 46, 51, 51, 10, 49, 48, 48, 46, 48, 48, 10], got [48, 46, 48, 48, 10, 48, 46, 48, 48, 10]",
+      "detail": "covergroup::set_expression_is_the_values_of_a_bin at 547:2: expect_output: expected [51, 51, 46, 51, 51, 10, 49, 48, 48, 46, 48, 48, 10], got [48, 46, 48, 48, 10, 48, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::set_expression_is_the_values_of_a_bin",
       "phase": "execute",
@@ -552,7 +552,18 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::stop_and_start_control_collection at 900:2: expect_output: expected [51, 32, 52, 10, 50, 32, 52, 10], got [50, 32, 52, 10, 50, 32, 52, 10]",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "covergroup::shared_sampler_processes_sample_pre_edge_values",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "covergroup::stop_and_start_control_collection at 969:2: expect_output: expected [51, 32, 52, 10, 50, 32, 52, 10], got [50, 32, 52, 10, 50, 32, 52, 10]",
       "expectation": "Simulation",
       "name": "covergroup::stop_and_start_control_collection",
       "phase": "execute",
@@ -607,7 +618,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::type_options_weigh_the_merged_items at 802:2: expect_output: expected [53, 57, 46, 51, 56, 32, 55, 53, 46, 48, 48, 32, 53, 10], got [54, 50, 46, 53, 48, 32, 55, 53, 46, 48, 48, 32, 53, 10]",
+      "detail": "covergroup::type_options_weigh_the_merged_items at 871:2: expect_output: expected [53, 57, 46, 51, 56, 32, 55, 53, 46, 48, 48, 32, 53, 10], got [54, 50, 46, 53, 48, 32, 55, 53, 46, 48, 48, 32, 53, 10]",
       "expectation": "Simulation",
       "name": "covergroup::type_options_weigh_the_merged_items",
       "phase": "execute",
@@ -629,7 +640,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::wildcard_bins_stand_for_both_values_of_a_bit at 440:2: expect_output: expected [48, 46, 48, 48, 10, 52, 48, 46, 48, 48, 10, 56, 48, 46, 48, 48, 10, 49, 48, 48, 46, 48, 48, 10], got [48, 46, 48, 48, 10, 53, 48, 46, 48, 48, 10, 53, 48, 46, 48, 48, 10, 53, 48, 46, 48, 48, 10]",
+      "detail": "covergroup::wildcard_bins_stand_for_both_values_of_a_bit at 471:2: expect_output: expected [48, 46, 48, 48, 10, 52, 48, 46, 48, 48, 10, 56, 48, 46, 48, 48, 10, 49, 48, 48, 46, 48, 48, 10], got [48, 46, 48, 48, 10, 53, 48, 46, 48, 48, 10, 53, 48, 46, 48, 48, 10, 53, 48, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::wildcard_bins_stand_for_both_values_of_a_bit",
       "phase": "execute",
@@ -640,7 +651,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "covergroup::with_expression_keeps_the_values_of_a_bin at 497:2: expect_output: expected [116, 104, 105, 114, 100, 115, 32, 50, 46, 51, 51, 10, 107, 101, 112, 116, 32, 50, 53, 46, 48, 48, 10, 107, 101, 112, 116, 32, 49, 48, 48, 46, 48, 48, 10], got [116, 104, 105, 114, 100, 115, 32, 50, 46, 51, 51, 10, 107, 101, 112, 116, 32, 48, 46, 48, 48, 10, 107, 101, 112, 116, 32, 48, 46, 48, 48, 10]",
+      "detail": "covergroup::with_expression_keeps_the_values_of_a_bin at 528:2: expect_output: expected [116, 104, 105, 114, 100, 115, 32, 50, 46, 51, 51, 10, 107, 101, 112, 116, 32, 50, 53, 46, 48, 48, 10, 107, 101, 112, 116, 32, 49, 48, 48, 46, 48, 48, 10], got [116, 104, 105, 114, 100, 115, 32, 50, 46, 51, 51, 10, 107, 101, 112, 116, 32, 48, 46, 48, 48, 10, 107, 101, 112, 116, 32, 48, 46, 48, 48, 10]",
       "expectation": "Simulation",
       "name": "covergroup::with_expression_keeps_the_values_of_a_bin",
       "phase": "execute",

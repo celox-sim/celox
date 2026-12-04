@@ -4,6 +4,39 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::always_ff_event_order",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::always_ff_falling_clock_reset_first",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::always_ff_reset_first_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::always_star_timed_task_calls_assign_nonblocking",
       "phase": "execute",
       "status": "passed",
@@ -24,7 +57,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::always_star_timed_task_calls_wait_on_folded_branch_reads at 1309:17: assert_eq y: expected 0x1, got 0x0 (a change of what a folded call's default reads wakes the process)",
+      "detail": "timing::always_star_timed_task_calls_wait_on_folded_branch_reads at 1833:17: assert_eq y: expected 0x1, got 0x0 (a change of what a folded call's default reads wakes the process)",
       "expectation": "Simulation",
       "name": "timing::always_star_timed_task_calls_wait_on_folded_branch_reads",
       "phase": "execute",
@@ -35,7 +68,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::always_star_timed_task_calls_wait_on_nested_call_defaults at 1288:17: assert_eq y: expected 0x5, got 0x0 (a change of what pick's default reads wakes the process)",
+      "detail": "timing::always_star_timed_task_calls_wait_on_nested_call_defaults at 1812:17: assert_eq y: expected 0x5, got 0x0 (a change of what pick's default reads wakes the process)",
       "expectation": "Simulation",
       "name": "timing::always_star_timed_task_calls_wait_on_nested_call_defaults",
       "phase": "execute",
@@ -68,7 +101,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::any_change_waits_wake_on_every_value_change at 116:3: expect_output: expected [100, 97, 116, 97, 61, 55, 10, 101, 105, 116, 104, 101, 114, 10, 100, 97, 116, 97, 61, 57, 10, 101, 105, 116, 104, 101, 114, 10, 111, 116, 104, 101, 114, 61, 49, 32, 102, 108, 97, 103, 61, 48, 10, 111, 116, 104, 101, 114, 61, 49, 32, 102, 108, 97, 103, 61, 49, 10, 101, 105, 116, 104, 101, 114, 10], got [101, 105, 116, 104, 101, 114, 10, 100, 97, 116, 97, 61, 55, 10, 100, 97, 116, 97, 61, 57, 10, 101, 105, 116, 104, 101, 114, 10, 111, 116, 104, 101, 114, 61, 49, 32, 102, 108, 97, 103, 61, 48, 10, 111, 116, 104, 101, 114, 61, 49, 32, 102, 108, 97, 103, 61, 49, 10, 101, 105, 116, 104, 101, 114, 10]",
+      "detail": "timing::any_change_waits_wake_on_every_value_change at 452:3: expect_output: expected [100, 97, 116, 97, 61, 55, 10, 101, 105, 116, 104, 101, 114, 10, 100, 97, 116, 97, 61, 57, 10, 101, 105, 116, 104, 101, 114, 10, 111, 116, 104, 101, 114, 61, 49, 32, 102, 108, 97, 103, 61, 48, 10, 111, 116, 104, 101, 114, 61, 49, 32, 102, 108, 97, 103, 61, 49, 10, 101, 105, 116, 104, 101, 114, 10], got [101, 105, 116, 104, 101, 114, 10, 100, 97, 116, 97, 61, 55, 10, 100, 97, 116, 97, 61, 57, 10, 101, 105, 116, 104, 101, 114, 10, 111, 116, 104, 101, 114, 61, 49, 32, 102, 108, 97, 103, 61, 48, 10, 111, 116, 104, 101, 114, 61, 49, 32, 102, 108, 97, 103, 61, 49, 10, 101, 105, 116, 104, 101, 114, 10]",
       "expectation": "Simulation",
       "name": "timing::any_change_waits_wake_on_every_value_change",
       "phase": "execute",
@@ -134,11 +167,154 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::blocking_ff_woken_waiters_sample_before_continuations at 882:24: assert_eq a: expected 0x1, got 0x0",
+      "detail": "timing::blocking_ff_woken_waiters_sample_before_continuations at 1253:24: assert_eq a: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "timing::blocking_ff_woken_waiters_sample_before_continuations",
       "phase": "execute",
       "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_automatic_tasks",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::blocking_intra_assignment_delays at 3823:17: assert_eq sum: expected 0x100, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_delays",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_events",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::blocking_intra_assignment_four_state at 3909:3: assert_eq clean: expected 0x89, got 0xX9",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_four_state",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_late_target",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 3 descriptions, 0 errors, 0 warnings\nerror: net 'w' is the target of a procedural assignment (LRM 1800-2017 §6.5 — nets need a continuous assignment)\n",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_net_shadow_is_variable",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim 0.11.4 does not complete intra-assignment repeat event controls whose count is 0, a negative signed value, or unknown or high impedance (a = repeat(n) @(posedge clk) value++ with no clock edge): its memory grows until its memory watchdog kills it (more than 12 GiB on a 16 GiB runner), so the result is neither stable nor finished. IEEE 1800-2023 9.4.5 makes such an assignment occur as if there is no repeat construct.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_runtime_limitation",
+        "evidence": [
+          "src/sv/cases/timing.vtest"
+        ],
+        "id": "sv_xezim_repeat_event_control_without_count",
+        "observed_version": "xezim version 0.11.4",
+        "phase": "execute",
+        "reason": "xezim 0.11.4 does not complete intra-assignment repeat event controls whose count is 0, a negative signed value, or unknown or high impedance (a = repeat(n) @(posedge clk) value++ with no clock edge): its memory grows until its memory watchdog kills it (more than 12 GiB on a 16 GiB runner), so the result is neither stable nor finished. IEEE 1800-2023 9.4.5 makes such an assignment occur as if there is no repeat construct.",
+        "upstream": []
+      },
+      "name": "timing::blocking_intra_assignment_nonpositive_unknown_repeat",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 1 file(s): 1 descriptions, 0 errors, 0 warnings\nerror: net 'w' is the target of a procedural assignment (LRM 1800-2017 §6.5 — nets need a continuous assignment)\n",
+      "expectation": "CompilationError",
+      "name": "timing::blocking_intra_assignment_rejects_net",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 1 file(s): 1 descriptions, 0 errors, 0 warnings\nerror: net 'w' is the target of a procedural assignment (LRM 1800-2017 §6.5 — nets need a continuous assignment)\n",
+      "expectation": "CompilationError",
+      "name": "timing::blocking_intra_assignment_rejects_net_port_select",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: timing::blocking_intra_assignment_rejects_task_net_write",
+      "expectation": "CompilationError",
+      "name": "timing::blocking_intra_assignment_rejects_task_net_write",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_repeat_events",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:9:30: error: expected Semicolon, found IntegerLiteral '8'ha5'\n    9 |     source_value=tagged Full 8'ha5;\n      |                              ^~~~~\n<case>/source_0.sv:14:29: error: expected Semicolon, found IntegerLiteral '16'd0'\n    14 |     nested_item=tagged Word 16'd0;\n       |                             ^~~~~\n<case>/source_0.sv:19:25: error: expected Semicolon, found IntegerLiteral '8'd0'\n    19 |     #2 item=tagged Full 8'd0;\n       |                         ^~~~\n<case>/source_0.sv:21:44: error: expected RParen, found IntegerLiteral '8'd0'\n    21 |     nested_item=tagged Nested (tagged Full 8'd0);\n       |                                            ^~~~\n<case>/source_0.sv:21:44: error: expected Semicolon, found IntegerLiteral '8'd0'\n    21 |     nested_item=tagged Nested (tagged Full 8'd0);\n       |                                            ^~~~\n<case>/source_0.sv:21:48: error: expected Semicolon, found RParen ')'\n    21 |     nested_item=tagged Nested (tagged Full 8'd0);\n       |                                                ^\n<case>/source_0.sv:21:48: error: expected expression, found RParen ')'\n    21 |     nested_item=tagged Nested (tagged Full 8'd0);\n       |                                                ^\nParsed 3 file(s): 3 descriptions, 8 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_tag_checks",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -156,7 +332,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::blocking_write_waiters_rearm_before_nonblocking_updates at 2211:3: expect_output: expected [110, 61, 51, 32, 114, 61, 51, 10], got [110, 61, 49, 32, 114, 61, 49, 10]",
+      "detail": "timing::blocking_write_waiters_rearm_before_nonblocking_updates at 2735:3: expect_output: expected [110, 61, 51, 32, 114, 61, 51, 10], got [110, 61, 49, 32, 114, 61, 49, 10]",
       "expectation": "Simulation",
       "name": "timing::blocking_write_waiters_rearm_before_nonblocking_updates",
       "phase": "execute",
@@ -192,6 +368,28 @@
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::child_port_pulses_reach_waiters_settled",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::comb_startup_ignores_final_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::comb_startup_ignores_final_two_state",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -288,7 +486,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::constant_variable_initializers_do_not_invent_clock_edges at 902:78: assert_eq function_seen: expected 0x0, got 0x1\nrun_to_finish was not reached or the design did not finish",
+      "detail": "timing::constant_variable_initializers_do_not_invent_clock_edges at 1273:78: assert_eq function_seen: expected 0x0, got 0x1\nrun_to_finish was not reached or the design did not finish",
       "expectation": "Simulation",
       "name": "timing::constant_variable_initializers_do_not_invent_clock_edges",
       "phase": "execute",
@@ -299,7 +497,255 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::cross_file_package_initializers_keep_static_clock_baseline at 981:27: assert_eq qualified: expected 0x0, got 0x1\nrun_to_finish was not reached or the design did not finish",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Xezim 0.11.4 propagates both selected continuous drivers at the shorter delay: y becomes 1111 instead of 0011, and generated g becomes 11 instead of 01. IEEE 1800-2023 10.3.3 attaches each delay to its assignment. The standalone probe prints y=1111 g=11 at 6.5 ns where Icarus and Celox preserve the later selected updates; Verilator also passes both shared cases.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/continuous-delays-xezim.json",
+          "verification/repros/sv_continuous_delay_selects.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_xezim_continuous_delay_selects",
+        "observed_version": "xezim version 0.11.4",
+        "phase": "execute",
+        "reason": "Xezim 0.11.4 propagates both selected continuous drivers at the shorter delay: y becomes 1111 instead of 0011, and generated g becomes 11 instead of 01. IEEE 1800-2023 10.3.3 attaches each delay to its assignment. The standalone probe prints y=1111 g=11 at 6.5 ns where Icarus and Celox preserve the later selected updates; Verilator also passes both shared cases.",
+        "upstream": []
+      },
+      "name": "timing::continuous_delay_generate_parameters",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_inertial",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::continuous_delay_last_pending_change reads y with unknown bits in a two-state run",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_last_pending_change",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_gate_driver",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_independent",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_initializer",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_initializer_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_initializer_generate",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_mixed_generate",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Xezim 0.11.4 initializes undriven bits of a partially driven delayed vector to X until the net delay elapses: the standalone probe prints xxxx at 1 ns, then zz00 at 4 ns. IEEE 1800-2023 6.7.1 requires bits without drivers to default to Z, so the first value must be zzxx. The wholly undriven scalar net and the other six independent-delay cases pass.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/independent-net-delays-xezim.json",
+          "verification/repros/sv_independent_net_delay_partial.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_xezim_independent_net_undriven_bits",
+        "observed_version": "xezim version 0.11.4",
+        "phase": "execute",
+        "reason": "Xezim 0.11.4 initializes undriven bits of a partially driven delayed vector to X until the net delay elapses: the standalone probe prints xxxx at 1 ns, then zz00 at 4 ns. IEEE 1800-2023 6.7.1 requires bits without drivers to default to Z, so the first value must be zzxx. The wholly undriven scalar net and the other six independent-delay cases pass.",
+        "upstream": []
+      },
+      "name": "timing::continuous_delay_net_partially_undriven",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_per_bit",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_selected_drivers",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Xezim 0.11.4 propagates both selected continuous drivers at the shorter delay: y becomes 1111 instead of 0011, and generated g becomes 11 instead of 01. IEEE 1800-2023 10.3.3 attaches each delay to its assignment. The standalone probe prints y=1111 g=11 at 6.5 ns where Icarus and Celox preserve the later selected updates; Verilator also passes both shared cases.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/continuous-delays-xezim.json",
+          "verification/repros/sv_continuous_delay_selects.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_xezim_continuous_delay_selects",
+        "observed_version": "xezim version 0.11.4",
+        "phase": "execute",
+        "reason": "Xezim 0.11.4 propagates both selected continuous drivers at the shorter delay: y becomes 1111 instead of 0011, and generated g becomes 11 instead of 01. IEEE 1800-2023 10.3.3 attaches each delay to its assignment. The standalone probe prints y=1111 g=11 at 6.5 ns where Icarus and Celox preserve the later selected updates; Verilator also passes both shared cases.",
+        "upstream": []
+      },
+      "name": "timing::continuous_delay_selected_drivers",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_sized_vector",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_unchanged_rhs",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_wide_context",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_zero",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::cross_file_package_initializers_keep_static_clock_baseline at 1352:27: assert_eq qualified: expected 0x0, got 0x1\nrun_to_finish was not reached or the design did not finish",
       "expectation": "Simulation",
       "name": "timing::cross_file_package_initializers_keep_static_clock_baseline",
       "phase": "execute",
@@ -313,6 +759,17 @@
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::delay_process_nonblocking_updates_reach_later_edges",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::delayed_nonblocking_assignments_of_recursive_functions",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -354,7 +811,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::derived_clocks_follow_superseded_publications at 2665:3: expect_output: expected [99, 110, 116, 61, 48, 32, 110, 61, 49, 32, 113, 61, 48, 10], got [99, 110, 116, 61, 49, 32, 110, 61, 50, 32, 113, 61, 48, 10]",
+      "detail": "timing::derived_clocks_follow_superseded_publications at 3230:3: expect_output: expected [99, 110, 116, 61, 48, 32, 110, 61, 49, 32, 113, 61, 48, 10], got [99, 110, 116, 61, 49, 32, 110, 61, 50, 32, 113, 61, 48, 10]",
       "expectation": "Simulation",
       "name": "timing::derived_clocks_follow_superseded_publications",
       "phase": "execute",
@@ -376,7 +833,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::direct_reads_settle_waiting_processes at 480:3: assert_eq seen: expected 0x2, got 0x1",
+      "detail": "timing::direct_reads_settle_waiting_processes at 821:3: assert_eq seen: expected 0x2, got 0x1",
       "expectation": "Simulation",
       "name": "timing::direct_reads_settle_waiting_processes",
       "phase": "execute",
@@ -409,7 +866,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::edge_nonblocking_updates_keep_later_writes_of_other_bits at 2538:3: assert_eq m0: expected 0x4422, got 0x4400",
+      "detail": "timing::edge_nonblocking_updates_keep_later_writes_of_other_bits at 3103:3: assert_eq m0: expected 0x4422, got 0x4400",
       "expectation": "Simulation",
       "name": "timing::edge_nonblocking_updates_keep_later_writes_of_other_bits",
       "phase": "execute",
@@ -423,6 +880,28 @@
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::edge_waits_count_generated_clock_edges_in_any_declaration_order",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::edge_waits_on_nba_toggled_clock_read_pre_edge_values",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::edge_waits_on_nba_updated_divided_clock_read_pre_edge_values",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -532,6 +1011,28 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::final_procedure_output_survives_finish",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "the design did not finish after run_to_finish\nrun_to_finish was not reached or the design did not finish",
+      "expectation": "Simulation",
+      "name": "timing::final_procedure_output_survives_program_completion",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::finish_from_a_delay_process_between_clock_edges",
       "phase": "execute",
       "status": "passed",
@@ -555,6 +1056,17 @@
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::finite_active_feedback_preserves_convergence",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::finite_feedback_through_one_interconnect_instance_converges",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -629,7 +1141,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::iff_automatic_clock_preserves_enabled_pulses at 2999:25: assert_eq rejected: expected 0x0, got 0x1",
+      "detail": "timing::iff_automatic_clock_preserves_enabled_pulses at 3559:25: assert_eq rejected: expected 0x0, got 0x1",
       "expectation": "Simulation",
       "name": "timing::iff_automatic_clock_preserves_enabled_pulses",
       "phase": "execute",
@@ -640,7 +1152,18 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::iff_conditions_are_judged_at_the_write at 2864:3: expect_output: expected [110, 61, 49, 10], got [110, 61, 48, 10]",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::iff_conditions_apply_to_their_own_items",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::iff_conditions_are_judged_at_the_write at 3424:3: expect_output: expected [110, 61, 49, 10], got [110, 61, 48, 10]",
       "expectation": "Simulation",
       "name": "timing::iff_conditions_are_judged_at_the_write",
       "phase": "execute",
@@ -651,7 +1174,29 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::iff_conditions_follow_combinational_process_order at 2932:3: expect_output: expected [110, 61, 49, 10], got [110, 61, 48, 10]",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::iff_conditions_are_judged_before_edge_processes_run",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::iff_conditions_consume_occurrences_while_false",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::iff_conditions_follow_combinational_process_order at 3492:3: expect_output: expected [110, 61, 49, 10], got [110, 61, 48, 10]",
       "expectation": "Simulation",
       "name": "timing::iff_conditions_follow_combinational_process_order",
       "phase": "execute",
@@ -662,7 +1207,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::iff_conditions_follow_nonblocking_update_order at 2888:3: expect_output: expected [110, 61, 50, 10], got [110, 61, 49, 10]",
+      "detail": "timing::iff_conditions_follow_nonblocking_update_order at 3448:3: expect_output: expected [110, 61, 50, 10], got [110, 61, 49, 10]",
       "expectation": "Simulation",
       "name": "timing::iff_conditions_follow_nonblocking_update_order",
       "phase": "execute",
@@ -673,7 +1218,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::iff_conditions_preserve_cross_module_combinational_order at 2953:2: assert_eq rejected: expected 0x0, got 0x2",
+      "detail": "timing::iff_conditions_preserve_cross_module_combinational_order at 3513:2: assert_eq rejected: expected 0x0, got 0x2",
       "expectation": "Simulation",
       "name": "timing::iff_conditions_preserve_cross_module_combinational_order",
       "phase": "execute",
@@ -684,7 +1229,51 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::iff_shared_automatic_gate_uses_edge_time_value at 2982:25: assert_eq rejected: expected 0x0, got 0x1",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::iff_conditions_read_automatic_task_arguments",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::iff_conditions_see_writes_before_the_event",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::iff_events_occur_only_while_the_condition_holds",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::iff_forked_automatic_gates_are_separate",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::iff_shared_automatic_gate_uses_edge_time_value at 3542:25: assert_eq rejected: expected 0x0, got 0x1",
       "expectation": "Simulation",
       "name": "timing::iff_shared_automatic_gate_uses_edge_time_value",
       "phase": "execute",
@@ -728,7 +1317,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::intermediate_combinational_writes_keep_other_drivers at 2025:3: expect_output: expected [121, 61, 97, 49, 32, 122, 61, 102, 49, 32, 110, 61, 50, 32, 109, 61, 51, 10], got [121, 61, 97, 49, 32, 122, 61, 102, 49, 32, 110, 61, 49, 32, 109, 61, 50, 10]",
+      "detail": "timing::intermediate_combinational_writes_keep_other_drivers at 2549:3: expect_output: expected [121, 61, 97, 49, 32, 122, 61, 102, 49, 32, 110, 61, 50, 32, 109, 61, 51, 10], got [121, 61, 97, 49, 32, 122, 61, 102, 49, 32, 110, 61, 49, 32, 109, 61, 50, 10]",
       "expectation": "Simulation",
       "name": "timing::intermediate_combinational_writes_keep_other_drivers",
       "phase": "execute",
@@ -772,7 +1361,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::intermediate_combinational_writes_wake_waiters at 1901:3: expect_output: expected [99, 111, 109, 98, 61, 51, 32, 115, 116, 97, 114, 61, 51, 10], got [99, 111, 109, 98, 61, 49, 32, 115, 116, 97, 114, 61, 49, 10]",
+      "detail": "timing::intermediate_combinational_writes_wake_waiters at 2425:3: expect_output: expected [99, 111, 109, 98, 61, 51, 32, 115, 116, 97, 114, 61, 51, 10], got [99, 111, 109, 98, 61, 49, 32, 115, 116, 97, 114, 61, 49, 10]",
       "expectation": "Simulation",
       "name": "timing::intermediate_combinational_writes_wake_waiters",
       "phase": "execute",
@@ -783,7 +1372,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::intermediate_edge_process_writes_wake_waiters at 1934:3: expect_output: expected [98, 108, 107, 61, 51, 32, 110, 98, 97, 61, 51, 32, 99, 111, 110, 115, 116, 61, 51, 32, 114, 105, 115, 101, 61, 51, 32, 102, 97, 108, 108, 61, 50, 10], got [98, 108, 107, 61, 49, 32, 110, 98, 97, 61, 49, 32, 99, 111, 110, 115, 116, 61, 49, 32, 114, 105, 115, 101, 61, 49, 32, 102, 97, 108, 108, 61, 48, 10]",
+      "detail": "timing::intermediate_edge_process_writes_wake_waiters at 2458:3: expect_output: expected [98, 108, 107, 61, 51, 32, 110, 98, 97, 61, 51, 32, 99, 111, 110, 115, 116, 61, 51, 32, 114, 105, 115, 101, 61, 51, 32, 102, 97, 108, 108, 61, 50, 10], got [98, 108, 107, 61, 49, 32, 110, 98, 97, 61, 49, 32, 99, 111, 110, 115, 116, 61, 49, 32, 114, 105, 115, 101, 61, 49, 32, 102, 97, 108, 108, 61, 48, 10]",
       "expectation": "Simulation",
       "name": "timing::intermediate_edge_process_writes_wake_waiters",
       "phase": "execute",
@@ -895,6 +1484,17 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::monitor_reports_changes_of_expression_arguments",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::narrow_nonblocking_updates_keep_the_other_bits",
       "phase": "execute",
       "status": "passed",
@@ -915,7 +1515,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::negative_real_delays_wait_their_twos_complement at 1439:3: assert_eq woke: expected 0x0, got 0x1",
+      "detail": "timing::negative_real_delays_wait_their_twos_complement at 1963:3: assert_eq woke: expected 0x0, got 0x1",
       "expectation": "Simulation",
       "name": "timing::negative_real_delays_wait_their_twos_complement",
       "phase": "execute",
@@ -926,7 +1526,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::negative_repeat_counts_do_not_run_the_body at 875:3: assert_eq dynamic_count: expected 0x0, got 0x3",
+      "detail": "timing::negative_repeat_counts_do_not_run_the_body at 1246:3: assert_eq dynamic_count: expected 0x0, got 0x3",
       "expectation": "Simulation",
       "name": "timing::negative_repeat_counts_do_not_run_the_body",
       "phase": "execute",
@@ -959,7 +1559,95 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::nonblocking_variable_delay_unknown at 4304:17: assert_eq q: expected 0x1, got 0x0",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_delays",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_flip_flop",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_fractional",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_outlives_caller",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_positions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_variable_delay",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_variable_delay_task",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::nonblocking_variable_delay_unknown at 4328:17: assert_eq q: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "timing::nonblocking_variable_delay_unknown",
       "phase": "execute",
@@ -992,7 +1680,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::parallel_flip_flop_parts_keep_pulses at 2059:3: expect_output: expected [121, 61, 48, 48, 49, 32, 110, 61, 50, 32, 102, 61, 50, 10], got [121, 61, 48, 48, 49, 32, 110, 61, 48, 32, 102, 61, 48, 10]",
+      "detail": "timing::parallel_flip_flop_parts_keep_pulses at 2583:3: expect_output: expected [121, 61, 48, 48, 49, 32, 110, 61, 50, 32, 102, 61, 50, 10], got [121, 61, 48, 48, 49, 32, 110, 61, 48, 32, 102, 61, 48, 10]",
       "expectation": "Simulation",
       "name": "timing::parallel_flip_flop_parts_keep_pulses",
       "phase": "execute",
@@ -1038,7 +1726,29 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::plain_always_iff_events_run_as_processes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::plain_always_multi_bit_edges_follow_the_lsb",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::port_waits_wake_in_the_slot_of_the_write",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -1060,6 +1770,28 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::process_dynamic_writes_preserve_xz",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::process_dynamic_writes_preserve_xz_at_unknown_positions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::process_nonblocking_assignments_at_run_time_positions",
       "phase": "execute",
       "status": "passed",
@@ -1069,7 +1801,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::process_nonblocking_assignments_at_unknown_positions at 2490:3: assert_eq q: expected 0x0, got 0x6",
+      "detail": "timing::process_nonblocking_assignments_at_unknown_positions at 3055:3: assert_eq q: expected 0x0, got 0x6",
       "expectation": "Simulation",
       "name": "timing::process_nonblocking_assignments_at_unknown_positions",
       "phase": "execute",
@@ -1113,7 +1845,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::pure_function_events_change_with_the_result at 1542:17: assert_eq count: expected 0x1, got 0x0",
+      "detail": "timing::pure_function_events_change_with_the_result at 2066:17: assert_eq count: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "timing::pure_function_events_change_with_the_result",
       "phase": "execute",
@@ -1256,7 +1988,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::staged_nonblocking_writes_follow_later_blocking_writes at 2084:3: expect_output: expected [121, 61, 48, 49, 32, 114, 61, 50, 10], got [121, 61, 48, 49, 32, 114, 61, 49, 10]",
+      "detail": "timing::staged_nonblocking_writes_follow_later_blocking_writes at 2608:3: expect_output: expected [121, 61, 48, 49, 32, 114, 61, 50, 10], got [121, 61, 48, 49, 32, 114, 61, 49, 10]",
       "expectation": "Simulation",
       "name": "timing::staged_nonblocking_writes_follow_later_blocking_writes",
       "phase": "execute",
@@ -1267,7 +1999,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::staged_nonblocking_writes_wake_waiters at 1969:3: expect_output: expected [121, 61, 51, 32, 122, 61, 51, 10], got [121, 61, 48, 32, 122, 61, 48, 10]",
+      "detail": "timing::staged_nonblocking_writes_wake_waiters at 2493:3: expect_output: expected [121, 61, 51, 32, 122, 61, 51, 10], got [121, 61, 48, 32, 122, 61, 48, 10]",
       "expectation": "Simulation",
       "name": "timing::staged_nonblocking_writes_wake_waiters",
       "phase": "execute",
@@ -1278,7 +2010,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::static_formals_of_package_tasks at 3771:47: assert_eq first: expected 0x3, got 0x2",
+      "detail": "timing::static_formals_of_package_tasks at 4029:47: assert_eq first: expected 0x3, got 0x2",
       "expectation": "Simulation",
       "name": "timing::static_formals_of_package_tasks",
       "phase": "execute",
@@ -1333,7 +2065,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::time_calls_in_child_port_actuals at 1093:3: assert_eq t: expected 0x7, got 0xbbc",
+      "detail": "timing::time_calls_in_child_port_actuals at 1464:3: assert_eq t: expected 0x7, got 0xbbc",
       "expectation": "Simulation",
       "name": "timing::time_calls_in_child_port_actuals",
       "phase": "execute",
@@ -1344,11 +2076,11 @@
     },
     {
       "category": "Sequential",
-      "detail": "",
+      "detail": "timing::time_calls_in_child_port_subroutines at 1496:3: assert_eq t: expected 0x7, got 0xbbc",
       "expectation": "Simulation",
       "name": "timing::time_calls_in_child_port_subroutines",
       "phase": "execute",
-      "status": "passed",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1401,6 +2133,17 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::timed_task_declared_static_locals_are_shared",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::timed_task_four_state_storage_survives_suspension",
       "phase": "execute",
       "status": "passed",
@@ -1432,7 +2175,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::timed_task_static_formals_remain_shared at 1195:17: assert_eq a: expected 0x14, got 0xa",
+      "detail": "timing::timed_task_static_formals_remain_shared at 1566:17: assert_eq a: expected 0x14, got 0xa",
       "expectation": "Simulation",
       "name": "timing::timed_task_static_formals_remain_shared",
       "phase": "execute",
@@ -1443,7 +2186,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::timed_task_static_locals_are_shared at 1222:17: assert_eq a: expected 0x2, got 0x1",
+      "detail": "timing::timed_task_static_locals_are_shared at 1588:17: assert_eq a: expected 0x2, got 0x1",
       "expectation": "Simulation",
       "name": "timing::timed_task_static_locals_are_shared",
       "phase": "execute",
@@ -1456,7 +2199,51 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::timed_task_static_locals_follow_their_scope",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::timed_task_static_locals_in_forked_children",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::timed_task_static_locals_take_nonblocking_updates_and_waits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::unknown_delays_and_conditions_count_as_zero_and_false",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::unknown_iff_conditions_are_false",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -1533,6 +2320,28 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::wildcard_blocks_in_a_converging_feedback_loop",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::wildcard_blocks_with_crossing_output_dependencies",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::zero_delay_process_ends_a_pulse_after_its_edge_triggers",
       "phase": "execute",
       "status": "passed",
@@ -1550,89 +2359,6 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
-    },
-    {
-      "category": "Sequential",
-      "detail": "the design did not finish after run_to_finish\nrun_to_finish was not reached or the design did not finish",
-      "expectation": "Simulation",
-      "name": "timing::final_procedure_output_survives_program_completion",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Sequential",
-      "detail": "Xezim 0.11.4 propagates both selected continuous drivers at the shorter delay: y becomes 1111 instead of 0011, and generated g becomes 11 instead of 01. IEEE 1800-2023 10.3.3 attaches each delay to its assignment. The standalone probe prints y=1111 g=11 at 6.5 ns where Icarus and Celox preserve the later selected updates; Verilator also passes both shared cases.",
-      "expectation": "Simulation",
-      "name": "timing::continuous_delay_generate_parameters",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_xezim_continuous_delay_selects",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "xezim version 0.11.4",
-        "reason": "Xezim 0.11.4 propagates both selected continuous drivers at the shorter delay: y becomes 1111 instead of 0011, and generated g becomes 11 instead of 01. IEEE 1800-2023 10.3.3 attaches each delay to its assignment. The standalone probe prints y=1111 g=11 at 6.5 ns where Icarus and Celox preserve the later selected updates; Verilator also passes both shared cases.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/continuous-delays-xezim.json",
-          "verification/repros/sv_continuous_delay_selects.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Sequential",
-      "detail": "Xezim 0.11.4 propagates both selected continuous drivers at the shorter delay: y becomes 1111 instead of 0011, and generated g becomes 11 instead of 01. IEEE 1800-2023 10.3.3 attaches each delay to its assignment. The standalone probe prints y=1111 g=11 at 6.5 ns where Icarus and Celox preserve the later selected updates; Verilator also passes both shared cases.",
-      "expectation": "Simulation",
-      "name": "timing::continuous_delay_selected_drivers",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_xezim_continuous_delay_selects",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "xezim version 0.11.4",
-        "reason": "Xezim 0.11.4 propagates both selected continuous drivers at the shorter delay: y becomes 1111 instead of 0011, and generated g becomes 11 instead of 01. IEEE 1800-2023 10.3.3 attaches each delay to its assignment. The standalone probe prints y=1111 g=11 at 6.5 ns where Icarus and Celox preserve the later selected updates; Verilator also passes both shared cases.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/continuous-delays-xezim.json",
-          "verification/repros/sv_continuous_delay_selects.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Sequential",
-      "detail": "Xezim 0.11.4 initializes undriven bits of a partially driven delayed vector to X until the net delay elapses: the standalone probe prints xxxx at 1 ns, then zz00 at 4 ns. IEEE 1800-2023 6.7.1 requires bits without drivers to default to Z, so the first value must be zzxx. The wholly undriven scalar net and the other six independent-delay cases pass.",
-      "expectation": "Simulation",
-      "name": "timing::continuous_delay_net_partially_undriven",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_xezim_independent_net_undriven_bits",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "xezim version 0.11.4",
-        "reason": "Xezim 0.11.4 initializes undriven bits of a partially driven delayed vector to X until the net delay elapses: the standalone probe prints xxxx at 1 ns, then zz00 at 4 ns. IEEE 1800-2023 6.7.1 requires bits without drivers to default to Z, so the first value must be zzxx. The wholly undriven scalar net and the other six independent-delay cases pass.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/independent-net-delays-xezim.json",
-          "verification/repros/sv_independent_net_delay_partial.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
     }
   ]
 }

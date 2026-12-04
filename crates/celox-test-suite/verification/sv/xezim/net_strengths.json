@@ -2,9 +2,31 @@
   "cases": [
     {
       "category": "Combinational",
+      "detail": "net_strengths::drivers_of_different_strengths at 96:5: assert_eq w: expected 0xX8, got 0xff",
+      "expectation": "Simulation",
+      "name": "net_strengths::drivers_of_different_strengths",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
       "detail": "net_strengths::implicit_pull_and_supply_drivers at 151:5: assert_eq y: expected 0xa, got 0xZ",
       "expectation": "Simulation",
       "name": "net_strengths::implicit_pull_and_supply_drivers",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "net_strengths::two_state_drivers_of_different_strengths reads o with unknown bits in a two-state run",
+      "expectation": "Simulation",
+      "name": "net_strengths::two_state_drivers_of_different_strengths",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,

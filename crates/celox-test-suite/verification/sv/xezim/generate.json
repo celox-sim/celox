@@ -156,6 +156,17 @@
     },
     {
       "category": "ControlFlow",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "generate::genvar_compound_updates",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
       "detail": "generate::genvar_shadows_inherited_parameter_shapes at 123:3: assert_eq unpacked_dimensions: expected 0x0, got 0x1",
       "expectation": "Simulation",
       "name": "generate::genvar_shadows_inherited_parameter_shapes",
