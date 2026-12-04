@@ -1346,6 +1346,10 @@
     "sv_size_runtime_dimension": {
       "title": "$size with a run-time selector returns the wrong dimension or a known size for an invalid selector",
       "standard": "IEEE 1800-2023 20.7"
+    },
+    "sv_scan_strength_fields": {
+      "title": "A %v scan leaves the destination unchanged for valid scalar net strengths",
+      "standard": "IEEE 1800-2023 21.3.4.3 Table 21-7 and 21.2.1.4"
     }
   },
   "cases": [
@@ -6783,6 +6787,22 @@
       "status": "mismatch",
       "classification": "optional_annex_d_task",
       "note": "xezim 0.11.3 reports that it ignores both $sreadmemh and $sreadmemb. The five prefilled hexadecimal words remain ee and the three binary words remain unknown. Annex D.1 makes availability of these tasks optional."
+    },
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_strength_fields",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_strength_fields",
+      "note": "A standalone scan of St1 returns zero assignments and leaves the initialized destination unchanged."
+    },
+    {
+      "suite": "sv",
+      "name": "scan::sscanf_four_state_strength_fields",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_strength_fields",
+      "note": "Individual scans of HiZ, PuH and 65X also return zero assignments instead of storing the corresponding four-state values."
     }
   ]
 }

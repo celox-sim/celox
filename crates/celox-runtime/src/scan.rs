@@ -5,7 +5,8 @@
 //! byte without skipping whitespace. Numeric assignments retain the low bits
 //! of the destination; radix X/Z digits retain their four-state representation.
 //! Raw `%u` and `%z` fields consume native-endian 32-bit words, least-significant
-//! word first. Real conversions accept real and shortreal destinations.
+//! word first. `%v` reads the scalar logic value of a strength triplet.
+//! Real conversions accept real and shortreal destinations.
 use celox_design::FloatPrecision;
 use num_bigint::BigUint;
 use std::io;
@@ -125,7 +126,8 @@ fn format_directives(format: &[u8]) -> Result<Vec<Directive>, String> {
             .to_ascii_lowercase();
         position += 1;
         match code {
-            b'd' | b'h' | b'x' | b'o' | b'b' | b'c' | b'e' | b'f' | b'g' | b's' | b'u' | b'z' => {}
+            b'd' | b'h' | b'x' | b'o' | b'b' | b'c' | b'e' | b'f' | b'g' | b's' | b'u' | b'z'
+            | b'v' => {}
             b't' => return Err("scan %t requires unsupported $timeformat scaling".into()),
             _ => return Err(format!("unsupported scan conversion %{}", code as char)),
         }
@@ -244,6 +246,61 @@ fn word_field(
         mask: BigUint::default(),
     }))
 }
+/// Decode the strength triplet of a scalar net (21.2.1.4, Tables 21-3
+/// through 21-5). A variable stores only the logic value of the net.
+fn strength_field(
+    input: &mut impl Input,
+    width: Option<usize>,
+    nul_is_space: bool,
+) -> io::Result<Field> {
+    const NAMES: [&[u8; 2]; 8] = [b"Su", b"St", b"Pu", b"La", b"We", b"Me", b"Sm", b"Hi"];
+    skip_space(input, nul_is_space)?;
+    let mut strength = [0; 2];
+    let limit = width.unwrap_or(3);
+    for index in 0..2 {
+        if index == limit {
+            return Ok(Field::Mismatch);
+        }
+        let Some(byte) = input.read_byte()? else {
+            return Ok(if index == 0 {
+                Field::Eof
+            } else {
+                Field::Mismatch
+            });
+        };
+        strength[index] = byte;
+        let prefix = &strength[..=index];
+        if !NAMES.iter().any(|name| name.starts_with(prefix))
+            && !prefix.iter().all(|digit| (b'0'..=b'7').contains(digit))
+        {
+            input.unread_byte(byte)?;
+            return Ok(Field::Mismatch);
+        }
+    }
+    if limit < 3 {
+        return Ok(Field::Mismatch);
+    }
+    let Some(logic) = input.read_byte()? else {
+        return Ok(Field::Mismatch);
+    };
+    let numeric = strength[0].is_ascii_digit();
+    let driven = &strength != b"Hi";
+    let (value, mask) = match logic {
+        b'0' | b'1' if driven && (!numeric || strength[0] > strength[1]) => (logic - b'0', 0u8),
+        b'X' if driven && (!numeric || strength[0] != strength[1]) => (1, 1),
+        b'L' | b'H' if driven && !numeric => (1, 1),
+        b'Z' if &strength == b"Hi" => (0, 1),
+        _ => {
+            input.unread_byte(logic)?;
+            return Ok(Field::Mismatch);
+        }
+    };
+    Ok(Field::bits(Value {
+        value: value.into(),
+        mask: mask.into(),
+    }))
+}
+
 /// A binary input record consists of native-endian 32-bit words, starting
 /// with the least significant. Each %z value word has a following VPI mask
 /// word (IEEE 1800-2023 21.3.4.3, 21.2.1.1, Figure 38-8).
@@ -646,6 +703,7 @@ pub fn scan_fields(
                 let bits = numeric.map(|d| d.width);
                 let result = match code {
                     b's' => word_field(input, width, destination, nul_is_space),
+                    b'v' => strength_field(input, width, nul_is_space),
                     b'u' | b'z' => binary_field(
                         input,
                         code == b'z',
@@ -735,6 +793,24 @@ mod tests {
         );
         assert_eq!(result.values[1].as_ref().unwrap().value, 16u8.into());
         assert_eq!(result.values[1].as_ref().unwrap().mask, 15u8.into());
+    }
+    #[test]
+    fn strength_mismatches_leave_the_next_byte_for_the_file_reader() {
+        for (input, format, count, next) in [
+            ("St0!", "%v", 1, Some(b'!')),
+            ("St1", "%2v", 0, Some(b'1')),
+            ("SuZ", "%v", 0, Some(b'Z')),
+            ("Hi1", "%v", 0, Some(b'1')),
+            ("8aX", "%v", 0, Some(b'8')),
+            ("6xX", "%v", 0, Some(b'x')),
+            ("S", "%v", 0, None),
+            ("   ", "%v", -1, None),
+        ] {
+            let mut input = SliceInput::new(input.as_bytes());
+            let result = scan(&mut input, format.as_bytes(), &[4], false).unwrap();
+            assert_eq!(result.count, count);
+            assert_eq!(input.read_byte().unwrap(), next);
+        }
     }
     #[test]
     fn unformatted_widths_and_suppression_consume_whole_native_words() {

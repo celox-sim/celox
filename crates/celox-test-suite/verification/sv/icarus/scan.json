@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_strength_fields",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
+      "expectation": "Simulation",
+      "name": "scan::sscanf_four_state_strength_fields",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:4: sorry: Queues inside classes are not yet supported.\n<case>/source_0.sv:16: error: Got 0 indices, expecting 1 to index the property fixed_bytes.\n<case>/source_0.sv:18: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:18:      : method path: words.size\n<case>/source_0.sv:18: error: Object celox_suite_tb.dut.h has no method \"words.size(...)\".\n<case>/source_0.sv:18: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:18:      : method path: queue_bytes.size\n<case>/source_0.sv:18: error: Object celox_suite_tb.dut.h has no method \"queue_bytes.size(...)\".\n4 error(s) during elaboration.\n",
       "expectation": "Simulation",
       "name": "scan::sscanf_byte_sequences_and_properties",
