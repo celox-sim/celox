@@ -115,10 +115,13 @@ pub(super) enum Job {
         arguments: Vec<Argument>,
     },
     Dimension,
+    ValueRange,
     DimensionLeft {
+        value_range: bool,
         start: usize,
     },
     DimensionRight {
+        value_range: bool,
         start: usize,
         left: ExprId,
         operator: String,
@@ -487,6 +490,9 @@ impl Parser<'_> {
     }
     pub(super) fn dimension(&mut self) -> Result<Dimension> {
         Ok(self.expression_machine(Job::Dimension)?.dimension())
+    }
+    pub(super) fn value_range(&mut self) -> Result<Dimension> {
+        Ok(self.expression_machine(Job::ValueRange)?.dimension())
     }
     pub(super) fn dimensions(&mut self) -> Result<Vec<Dimension>> {
         let mut dimensions = Vec::new();
@@ -1380,7 +1386,8 @@ impl Parser<'_> {
                         jobs.push(Job::Argument { arguments });
                     }
                 }
-                Job::Dimension => {
+                Job::Dimension | Job::ValueRange => {
+                    let value_range = matches!(job, Job::ValueRange);
                     let start = self.at;
                     self.expect("[")?;
                     if self.eat("]") {
@@ -1395,11 +1402,11 @@ impl Parser<'_> {
                             tokens: self.range(start),
                         }));
                     } else {
-                        jobs.push(Job::DimensionLeft { start });
+                        jobs.push(Job::DimensionLeft { start, value_range });
                         jobs.push(Job::Expression(0));
                     }
                 }
-                Job::DimensionLeft { start } => {
+                Job::DimensionLeft { start, value_range } => {
                     let left = values.pop().unwrap().expression();
                     if matches!(self.peek(), "+/-" | "+%-") {
                         return Err(self.unsupported("tolerance range (IEEE 1800-2023 11.4.13)"));
@@ -1408,6 +1415,7 @@ impl Parser<'_> {
                         let operator = self.peek().to_owned();
                         self.at += 1;
                         jobs.push(Job::DimensionRight {
+                            value_range,
                             start,
                             left,
                             operator,
@@ -1427,6 +1435,7 @@ impl Parser<'_> {
                     }
                 }
                 Job::DimensionRight {
+                    value_range,
                     start,
                     left,
                     operator,
@@ -1434,7 +1443,7 @@ impl Parser<'_> {
                     let right = values.pop().unwrap().expression();
                     self.expect("]")?;
                     let kind = if operator == ":" {
-                        if self.unbounded(left) {
+                        if !value_range && self.unbounded(left) {
                             DimensionKind::Queue(Some(right))
                         } else {
                             DimensionKind::Range { left, right }
@@ -1807,7 +1816,7 @@ impl Parser<'_> {
                         value_start: self.at,
                     });
                     jobs.push(if dimension {
-                        Job::Dimension
+                        Job::ValueRange
                     } else {
                         Job::Expression(0)
                     });

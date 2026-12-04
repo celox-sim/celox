@@ -16,6 +16,26 @@ pub(super) const MAX_CONSTANT_CONCAT_BITS: usize = 65_536;
 /// before it is materialized.
 pub(crate) const MAX_CONSTANT_VALUE_BITS: usize = 1 << 20;
 
+/// Membership in a constant range (11.4.13). Missing endpoints are open.
+pub(super) fn inside_range(
+    selector: &ConstExpr,
+    low: Option<ConstExpr>,
+    high: Option<ConstExpr>,
+) -> ConstExpr {
+    let binary = |left, op, right| ConstExpr::Binary {
+        left: Box::new(left),
+        op,
+        right: Box::new(right),
+    };
+    let low = low.map(|bound| binary(selector.clone(), BinaryOp::Ge, bound));
+    let high = high.map(|bound| binary(selector.clone(), BinaryOp::Le, bound));
+    match (low, high) {
+        (Some(low), Some(high)) => binary(low, BinaryOp::LogicAnd, high),
+        (Some(test), None) | (None, Some(test)) => test,
+        (None, None) => binary(selector.clone(), BinaryOp::Eq, selector.clone()),
+    }
+}
+
 pub(super) fn simplify_constant_mux_conditions(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
