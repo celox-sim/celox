@@ -62,12 +62,11 @@ sv_backends! {
 }
 
 #[test]
-fn monitor_rejects_effects_and_file_strings() {
+fn monitor_rejects_side_effects_and_mixed_time_expressions() {
     for body in [
         "int value; initial $monitor(value++);",
         // Whether `$time + value` changed apart from time has no exact answer.
         "int value; initial $monitor($time + value);",
-        "string value; initial $fmonitor(1,value);",
     ] {
         let source = format!("module Top; {body} endmodule");
         let result = celox::Simulation::from_sv_sources(
@@ -87,23 +86,24 @@ sv_backends! {
             let c=dir.path().join("c"); let d=dir.path().join("d");
             let source=format!(r#"module Top;
                 timeunit 1ps; timeprecision 1ps;
-                int a,b,c,d,fd,value;
+                int a,b,c,d,fd,value; string label_text;
                 initial begin
                     a=$fopen("{}","w"); b=$fopen("{}","w");
                     c=$fopen("{}"); d=$fopen("{}");
-                    fd=a; $fmonitor(fd,"value=%0d",value); fd=b;
+                    fd=a; $fmonitor(fd,"value=%0d[%s]",value,label_text); fd=b;
                     $fmonitor(b,"cancelled"); $fclose(b); b=$fopen("{}","a");
                     $fmonitor(c|d,"channels=%0d",value); $fclose(c);
                     value=7;
-                    #1 value=8;
+                    #1 value=8; label_text="ready";
+                    #1 label_text="done";
                     #1 $fclose(a); $fclose(b); $fclose(d);
                     value=9;
                 end
             endmodule"#,a.display(),b.display(),c.display(),d.display(),b.display());
         }
         @build celox::Simulation::from_sv_sources(vec![(&source,Path::new("fmonitor_files.sv"))],"Top");
-        sim.run_until(2).unwrap();
-        assert_eq!(std::fs::read(&a).unwrap(),b"value=7\nvalue=8\n");
+        sim.run_until(3).unwrap();
+        assert_eq!(std::fs::read(&a).unwrap(),b"value=7[]\nvalue=8[ready]\nvalue=8[done]\n");
         assert_eq!(std::fs::read(&b).unwrap(),b"");
         assert_eq!(std::fs::read(&c).unwrap(),b"");
         assert_eq!(std::fs::read(&d).unwrap(),b"channels=7\nchannels=8\n");
