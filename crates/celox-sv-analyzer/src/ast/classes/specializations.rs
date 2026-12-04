@@ -1922,7 +1922,7 @@ fn spelled(ty: &Type, id: Option<semantic_types::TyId>, table: &semantic_types::
             Some(semantic_types::TyData::Array { kind, element }) => (
                 Some(*element),
                 match kind {
-                    semantic_types::ArrayKind::Associative { key } => Some(*key),
+                    semantic_types::ArrayKind::Associative { key } => *key,
                     _ => None,
                 },
             ),

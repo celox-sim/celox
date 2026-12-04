@@ -79,7 +79,7 @@ pub const PATTERN: u64 = 100;
 /// A [`PATTERN`] parameter bit: integral elements print as signed values.
 pub const SIGNED_ELEMENTS: u64 = 1 << 47;
 /// A parameter bit of a string-keyed associative array whose keys are
-/// integral indices wider than 64 bits: each key is the [`crate::ops::KEY`]
+/// integral indices wider than 64 bits or wildcard indices: each key is the [`crate::ops::KEY`]
 /// of the index in big-endian bytes, extended to whole bytes, with the top
 /// bit flipped when the index type is signed, so the keys order numerically
 /// (IEEE 1800-2023 7.8.4). [`PATTERN`] prints them in decimal.
@@ -260,8 +260,46 @@ pub(crate) fn key_string(bytes: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+// Fixed-width key digits all have their high bit set. A wildcard key starts
+// with this tag, followed by five base-128 digits of significant bit count.
+// Comparing the count before the digits gives unsigned numerical order even
+// when the keys have different widths (IEEE 1800-2023 7.8.1).
+const WILDCARD_TAG: u8 = 1;
+const WIDTH_DIGITS: usize = 5;
+
+pub(crate) fn wildcard_key_string(bytes: &[u8]) -> Vec<u8> {
+    let first = bytes
+        .iter()
+        .position(|&byte| byte != 0)
+        .unwrap_or(bytes.len());
+    let bytes = &bytes[first..];
+    let bits = bytes
+        .first()
+        .map_or(0, |byte| bytes.len() * 8 - byte.leading_zeros() as usize);
+    let mut key = vec![WILDCARD_TAG];
+    for digit in (0..WIDTH_DIGITS).rev() {
+        key.push(0x80 | ((bits as u64 >> (7 * digit)) & 0x7f) as u8);
+    }
+    key.extend(key_string(bytes));
+    key
+}
+
+fn wildcard_key_width(key: &[u8]) -> Option<u64> {
+    let width = key.strip_prefix(&[WILDCARD_TAG])?.get(..WIDTH_DIGITS)?;
+    Some(
+        width
+            .iter()
+            .fold(0, |bits, digit| bits << 7 | u64::from(digit & 0x7f)),
+    )
+}
+
 /// The bytes that the [`crate::ops::KEY`] string `key` holds.
 pub(crate) fn key_bytes(key: &[u8]) -> Vec<u8> {
+    let key = if key.first() == Some(&WILDCARD_TAG) {
+        key.get(1 + WIDTH_DIGITS..).unwrap_or_default()
+    } else {
+        key
+    };
     let bits = key.len() * 7;
     let bytes = bits / 8;
     let bit = |i: usize| key[i / 7] >> (6 - i % 7) & 1;
@@ -275,7 +313,7 @@ pub(crate) fn key_bytes(key: &[u8]) -> Vec<u8> {
 }
 
 /// The [`WIDE_KEY`] key `bytes` in decimal.
-fn wide_decimal(bytes: &[u8], signed: bool) -> String {
+pub(crate) fn wide_decimal(bytes: &[u8], signed: bool) -> String {
     let mut magnitude = bytes.to_vec();
     let negative = signed && magnitude.first().is_some_and(|top| top & 0x80 == 0);
     if let Some(top) = magnitude.first_mut().filter(|_| signed) {
@@ -1281,7 +1319,7 @@ impl Heap {
                 return self.publish_container(result, true) as u64;
             }
             FIRST | LAST | NEXT | PREV | ITER_VALID => {
-                let traversal = if op == ITER_VALID { c } else { op };
+                let traversal = if op == ITER_VALID { c & 0xff } else { op };
                 let found = existing.and_then(|entry| {
                     let Contents::Associative(v) = &entry.contents else {
                         return None;
@@ -1305,6 +1343,12 @@ impl Heap {
                     .map(|(k, _)| k.clone())
                 });
                 if op == ITER_VALID {
+                    if let Some(Key::String(key)) = &found
+                        && c >> 8 != 0
+                        && wildcard_key_width(key).is_some_and(|bits| bits > c >> 8)
+                    {
+                        return u64::MAX;
+                    }
                     return found.is_some() as u64;
                 }
                 return match found {
@@ -2541,6 +2585,32 @@ mod tests {
         assert!(!heap.contains(z as Handle));
         assert!(!heap.contains(a as Handle));
     }
+    #[test]
+    fn wildcard_keys_canonicalize_leading_zeros_and_order_by_significant_bits() {
+        let cases: &[(&[u8], u64)] = &[
+            (&[], 0),
+            (&[1], 1),
+            (&[127], 7),
+            (&[128], 8),
+            (&[255], 8),
+            (&[1, 0], 9),
+            (&[0xff; 8], 64),
+            (&[1, 0, 0, 0, 0, 0, 0, 0, 0], 65),
+            (&[0xff; 9], 72),
+            (&[0x80; 16], 128),
+            (&[1; 17], 129),
+        ];
+        let mut prev = None;
+        for &(bytes, width) in cases {
+            let key = wildcard_key_string(bytes);
+            assert_eq!(wildcard_key_width(&key), Some(width));
+            assert_eq!(key_bytes(&key), bytes);
+            assert_eq!(wildcard_key_string(&[&[0; 17][..], bytes].concat()), key);
+            assert!(prev.as_ref().is_none_or(|previous| previous < &key));
+            prev = Some(key);
+        }
+    }
+
     #[test]
     fn wide_keys_order_numerically_and_print_in_decimal() {
         let mut heap = Heap::new();

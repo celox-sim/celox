@@ -991,3 +991,28 @@ sv_backends! {
         assert_eq!(sim.get(sim.signal("sum")), BigUint::from(113u8));
     }
 }
+
+sv_backends! {
+    fn formats_wildcard_associative_keys(sim) {
+        @setup {
+            let source = r#"module Top(output bit scalar, aggregate);
+                typedef struct { int n; } row_t;
+                int a[*];
+                row_t rows[*];
+                initial begin
+                    a[8'd255] = 9;
+                    a[137'd0] = 1;
+                    a[65'h10000000000000005] = 7;
+                    rows[137'd0] = '{n:1};
+                    rows[65'h10000000000000005] = '{n:7};
+                    scalar = $sformatf("%p", a) == "'{0:1, 255:9, 18446744073709551621:7}";
+                    aggregate = $sformatf("%p", rows) == "'{0:'{n:1}, 18446744073709551621:'{n:7}}";
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("wildcard_format.sv"))], "Top");
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get(sim.signal("scalar")), BigUint::from(1u8));
+        assert_eq!(sim.get(sim.signal("aggregate")), BigUint::from(1u8));
+    }
+}

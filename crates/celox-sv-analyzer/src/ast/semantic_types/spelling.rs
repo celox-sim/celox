@@ -18,7 +18,8 @@ impl TyTable {
                 ArrayKind::Queue { bound: Some(bound) } => {
                     dims.push_str(&format!("[$:{bound}]"));
                 }
-                ArrayKind::Associative { key } => {
+                ArrayKind::Associative { key: None } => dims.push_str("[*]"),
+                ArrayKind::Associative { key: Some(key) } => {
                     dims.push_str(&format!("[{}]", self.spell(*key)));
                 }
             }

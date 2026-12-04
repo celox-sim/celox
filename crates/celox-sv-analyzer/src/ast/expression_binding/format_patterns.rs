@@ -539,7 +539,11 @@ fn container_text(
     let index = sink.declare(
         &site,
         "index",
-        key.cloned().unwrap_or_else(procedural::int_type),
+        if container.layout.kind.wildcard_index() {
+            string()
+        } else {
+            key.cloned().unwrap_or_else(procedural::int_type)
+        },
         tree,
         session,
         dimensions,
@@ -574,6 +578,13 @@ fn container_text(
         text_so_far.args.push(Expr::Ident(text.clone()));
         text_so_far.template.extend_from_slice(separator);
         match key {
+            None if container.layout.kind.wildcard_index() => {
+                text_so_far.template.extend_from_slice(b"%s:");
+                text_so_far.args.push(strings::call(
+                    StringOp::WildcardKeyText,
+                    vec![Expr::Ident(index.clone())],
+                ));
+            }
             Some(key) if key.kind() == TypeKind::String => {
                 text_so_far.template.extend_from_slice(b"\"%s\":");
                 text_so_far.args.push(Expr::Ident(index.clone()));

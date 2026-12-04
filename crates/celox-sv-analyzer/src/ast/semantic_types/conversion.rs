@@ -298,7 +298,10 @@ impl Parts<'_> {
                     bound: capacity.checked_sub(1),
                 },
                 ContainerKind::Associative { .. } => ArrayKind::Associative {
-                    key: nested_type(table, functions, container.key.as_ref()?, env)?,
+                    key: match container.key.as_ref() {
+                        Some(key) => Some(nested_type(table, functions, key, env)?),
+                        None => None,
+                    },
                 },
             };
             return Some(TyData::Array {

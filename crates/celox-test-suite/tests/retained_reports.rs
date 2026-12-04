@@ -2207,6 +2207,17 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "types::chandles_hold_null_and_copies") => {
                             ("compile_error", "compile", "Invalid class item")
                         }
+                        ("icarus", "containers::wildcard_wide_keys") => {
+                            ("compile_error", "compile", "source_0.sv:3: syntax error")
+                        }
+                        ("icarus", "containers::wildcard_wide_unknown_key") => {
+                            ("compile_error", "compile", "source_0.sv:3: syntax error")
+                        }
+                        ("verilator", "containers::wildcard_wide_keys") => (
+                            "compile_error",
+                            "compile",
+                            "Under node VARREF 'a' has no expected width",
+                        ),
                         _ => panic!("unreviewed failure: {tool} {name}: {status}"),
                     };
                     assert_eq!(status, expected_status, "{name}");
