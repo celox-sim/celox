@@ -26,7 +26,8 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // Version 17 keeps the containers that a store changed in place as the element
 // it replaced, and no longer the heap's container lookup, which a restored heap
 // fills again; earlier heaps do not decode as one of version 17.
-const VERSION: u32 = 17;
+// Version 18 also keeps pending controlled named-event triggers in scheduler state.
+const VERSION: u32 = 18;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {

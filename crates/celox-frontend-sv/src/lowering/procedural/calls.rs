@@ -10,6 +10,7 @@ impl ProcModule<'_> {
     /// such as `$urandom` or `$time`.
     pub fn is_callee(&self, callee: &sv::ir::Callee) -> bool {
         match callee {
+            sv::ir::Callee::System(sv::ir::SystemFunction::DelayTicks { .. }) => true,
             sv::ir::Callee::System(function) => function.reads_simulation_state(),
             sv::ir::Callee::Lookup { .. } | sv::ir::Callee::Stream(_) => false,
             sv::ir::Callee::String(_)

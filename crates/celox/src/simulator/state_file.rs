@@ -602,6 +602,8 @@ impl<B: SimBackend> Simulator<B> {
         // could not resume, with a process waiting for an event, a pending
         // `->>`, or a trigger that `triggered` still sees.
         if !state.nba_events.is_empty()
+            || !state.delayed_events.is_empty()
+            || !state.armed_triggers.is_empty()
             || state
                 .events
                 .values()
@@ -1219,6 +1221,9 @@ impl<B: SimBackend> Simulator<B> {
                 // Like process control, named events stay out of state files.
                 events: Default::default(),
                 nba_events: Vec::new(),
+                delayed_events: Default::default(),
+                armed_triggers: Default::default(),
+                next_trigger_id: 0,
                 event_time: 0,
                 semaphores: Default::default(),
                 semaphore_limit: 0,

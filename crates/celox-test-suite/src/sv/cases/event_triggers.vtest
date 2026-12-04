@@ -1,0 +1,78 @@
+(group event_triggers (category sequential))
+
+; Timing controls on ->> capture the target and schedule a one-shot NBA
+; trigger without suspending the issuer (15.5.1).
+(case controlled_nba_triggers
+ (source "scheduled.sv" #"module Top(output bit issued, timed, chained, duplicate);
+ event a, b, c, dest;
+ real delay_value;
+ initial begin
+   dest=a; delay_value=7.75;
+   ->> @(b) c;
+   ->> @a b;
+   ->> #(delay_value) dest;
+   delay_value=0; dest=c; issued=1;
+ end
+ initial begin @a; timed=1; end
+ initial begin @c; chained=1; @c; duplicate=1; end
+ initial #20 ->a;
+endmodule"#)
+ (top Top) (run_until 0) (assert_eq issued 1)
+ (run_until 7) (assert_eq timed 0) (assert_eq chained 0)
+ (run_until 8) (assert_eq timed 1) (assert_eq chained 1)
+ (run_until 20) (assert_eq duplicate 0))
+
+(case controlled_nba_trigger_wide_delay
+ (source "wide.sv" #"module Top(output bit done);
+ event e;
+ initial ->> #(64'd4294967300) e;
+ initial begin @e; done=1; end
+endmodule"#)
+ (top Top) (run_until 4) (assert_eq done 0)
+ (run_until 4294967300) (assert_eq done 1))
+
+(case controlled_nba_trigger_event_lists
+ (source "lists.sv" #"module Top(output int n, second_count);
+    event a,b,c,first,second;
+    initial begin
+      ->> @(a or b or a) first;
+      ->> @(c or b) second;
+      #1 ->b; ->a; ->c;
+      #1 ->a; ->b;
+    end
+    always @second second_count++;
+    always @first n++;
+ endmodule"#)
+ (top Top) (run_until 2) (assert_eq n 1) (assert_eq second_count 1))
+
+(case controlled_nba_trigger_repeat
+ (source "counted.sv" #"module Top(output bit counted, immediate, huge_done, output int calls);
+    event a,b,c,d,huge;
+    int n = 3;
+    function automatic int count();
+      calls++;
+      return n;
+    endfunction
+    initial begin
+      ->> repeat(count()) @(a or b) c;
+      ->> repeat(-1) @a d;
+      ->> repeat(100'h100000000000000000001) @a huge;
+      n=1;
+      #1 ->a; ->b;
+      #1 ->b;
+    end
+    initial begin @c; counted=1; end
+    initial begin @d; immediate=1; end
+    initial begin @huge; huge_done=1; end
+ endmodule"#)
+ (top Top) (run_until 0) (assert_eq immediate 1) (assert_eq calls 1)
+ (run_until 1) (assert_eq counted 0) (assert_eq huge_done 0)
+ (run_until 2) (assert_eq counted 1) (assert_eq huge_done 0))
+
+(case controlled_nba_trigger_repeat_unknown
+ (source "unknown.sv" #"module Top(output bit done);
+    event a,b;
+    initial ->> repeat(3'b1x1) @a b;
+    initial begin @b; done=1; end
+ endmodule"#)
+ (four_state) (top Top) (run_until 0) (assert_eq done 1))

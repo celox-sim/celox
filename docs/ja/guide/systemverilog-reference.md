@@ -165,7 +165,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 | 機能 | 対応 | 未対応 |
 | --- | --- | --- |
-| **named `event`（15.5）** | スカラ `event` 変数、クラスプロパティ、サブルーチン引数。`-> e`、`->> e`、`@e` / `@(e1 or e2)`（`obj.e` や virtual interface の `v.e` を含む）、`wait (e.triggered)`、`e1 = e2`、`null`、等値比較、成功・失敗アクションを持つ順序付きイベント待機（`wait_order`） | event の配列。event ポート。unpacked 構造体の event メンバ。event を返す関数。`always_comb`/`always_latch` 内のトリガ。遅延やイベント制御付き `->>`。信号変化やエッジと混ぜたイベント制御（`@(e or posedge clk)`）。他被演算子と混ぜた `triggered` の `wait` や関数越し読み取り |
+| **named `event`（15.5）** | スカラ `event` 変数、クラスプロパティ、サブルーチン引数。`-> e`、`->> e`、遅延または名前付きイベントを指定する `->>`（`repeat` 回数付きも可）、`@e` / `@(e1 or e2)`（`obj.e` や virtual interface の `v.e` を含む）、`wait (e.triggered)`、`e1 = e2`、`null`、等値比較、成功・失敗アクションを持つ順序付きイベント待機（`wait_order`） | event の配列。event ポート。unpacked 構造体の event メンバ。event を返す関数。`always_comb`/`always_latch` 内のトリガ。信号変化・エッジ・`iff` を待つ `->>`。信号変化やエッジと混ぜたイベント制御（`@(e or posedge clk)`）。他被演算子と混ぜた `triggered` の `wait` や関数越し読み取り |
 | **mailbox（15.4）** | 型パラメータ付き `mailbox #(T)` / `std::mailbox #(T)`（`T` は64ビットまでの整数型、`string`、またはクラス・`mailbox`・`semaphore`・`process`・`event` ハンドル） | 型パラメータ無しの `mailbox`。64ビットを超える整数や上記以外の要素型 |
 
 ### クラス {#classes}

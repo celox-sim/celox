@@ -415,9 +415,9 @@ endmodule
                 *corrupt.last_mut().unwrap() ^= 1;
                 assert!(unsafe { restored.checkpoint_from_bytes(&corrupt) }.is_err());
                 // The version is the first payload field, a one-byte varint.
-                // A file of version 16, whose heap kept the container lookup,
-                // is refused, with its checksum recomputed.
-                assert_eq!(bytes[24], 17);
+                // A file of an older version, whose heap kept the container
+                // lookup, is refused, with its checksum recomputed.
+                assert_eq!(bytes[24], 18);
                 let mut older = bytes.clone();
                 older[24] = 16;
                 let hash = older[24..]

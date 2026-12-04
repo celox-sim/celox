@@ -5,6 +5,104 @@ use celox_sv_syntax::{
 };
 
 impl BodyBuilder<'_, '_, '_> {
+    /// A controlled ->> schedules work independent of the issuing activation (15.5.1).
+    pub(super) fn controlled_event_trigger(
+        &mut self,
+        target: Expr,
+        control: TimingControlId,
+        repeat_count: Option<ExprId>,
+    ) -> Converted<Vec<Stmt>> {
+        use celox_design::ProcessOp;
+        let native = self.syntax().declarations();
+        let mut statements = Vec::new();
+        let (op, arguments) = match &native.timing_control(control).kind {
+            TimingControlKind::Delay { .. } => {
+                self.delayed_nonblocking = true;
+                let delay = self.native_timing_control(control);
+                self.delayed_nonblocking = false;
+                let Stmt::Delay {
+                    amount,
+                    ticks_per_unit,
+                    ticks_per_precision,
+                    precision_steps_per_tick,
+                } = delay?
+                else {
+                    return Err(crate::ast::timing::disagreement());
+                };
+                let ticks = Expr::Call {
+                    callee: system_functions::Callee::System(
+                        system_functions::SystemFunction::DelayTicks {
+                            unit_exponent: ticks_per_unit.ilog10() as u8,
+                            precision_exponent: ticks_per_precision.ilog10() as u8,
+                            subtick_exponent: precision_steps_per_tick.ilog10() as u8,
+                        },
+                    ),
+                    args: vec![Some(amount)],
+                    arg_order: Vec::new(),
+                };
+                (ProcessOp::TriggerNonblocking, vec![target, ticks])
+            }
+            TimingControlKind::Event(event) => {
+                let mut named =
+                    |id| events::is_handle(&self.tree, self.session, id, native, &self.dims);
+                let handles = match event {
+                    EventControl::Named(id) if named(*id) => Some(vec![*id]),
+                    EventControl::Items(items)
+                        if items.iter().all(|item| {
+                            item.edge == TimingEdge::Any
+                                && item.iff.is_none()
+                                && named(item.expression)
+                        }) =>
+                    {
+                        Some(items.iter().map(|item| item.expression).collect())
+                    }
+                    EventControl::Wildcard => {
+                        return Err(unsupported("implicit nonblocking event trigger control"));
+                    }
+                    _ => None,
+                };
+                let Some(handles) = handles else {
+                    return Err(unsupported(
+                        "nonblocking trigger controlled by an edge or signal",
+                    ));
+                };
+                let count = if let Some(id) = repeat_count {
+                    self.control_repeat_count(id, &mut statements)?
+                } else {
+                    Expr::Literal("1'b1".into())
+                };
+                let mut arguments = vec![count, target];
+                for handle in handles {
+                    arguments.push(self.native_value(handle)?);
+                }
+                (ProcessOp::TriggerOnEvent, arguments)
+            }
+        };
+        statements.push(Stmt::Eval(events::call(op, arguments)));
+        Ok(statements)
+    }
+
+    fn control_repeat_count(&mut self, count: ExprId, output: &mut Vec<Stmt>) -> Converted<Expr> {
+        output.extend(self.effects(&[count])?);
+        let value = self.native_value(count)?;
+        output.append(&mut self.pattern_prelude);
+        let count_shape = dimensions::operand_shape(count, &self.tree, self.session, &self.dims)?
+            .ok_or_else(|| unsupported("intra-assignment repeat count type"))?;
+        if !count_shape
+            .type_id(
+                &mut self.session.types,
+                &self.tree.functions,
+                &self.dims.const_env,
+            )
+            .is_some_and(|ty| self.session.types.is_integral(ty))
+            || type_names::declared_type(&count_shape)
+                .is_some_and(|ty| matches!(ty.kind, TypeKind::Process | TypeKind::Event))
+        {
+            return Err(unsupported("nonintegral intra-assignment repeat count"));
+        }
+        Ok(value)
+    }
+
     pub(super) fn native_timing_control(
         &mut self,
         id: TimingControlId,

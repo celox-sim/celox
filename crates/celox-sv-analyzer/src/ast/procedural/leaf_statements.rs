@@ -443,12 +443,10 @@ impl BodyBuilder<'_, '_, '_> {
             }
             StatementKind::EventTrigger {
                 nonblocking,
+                repeat_count,
                 control,
                 target,
             } => {
-                if control.is_some() {
-                    return Err(unsupported("delayed nonblocking event trigger"));
-                }
                 clocking::reject_block_use(
                     *target,
                     self.syntax().declarations(),
@@ -468,6 +466,9 @@ impl BodyBuilder<'_, '_, '_> {
                     ));
                 }
                 let event = self.native_value(*target)?;
+                if let Some(control) = control {
+                    return self.controlled_event_trigger(event, *control, *repeat_count);
+                }
                 let op = if *nonblocking {
                     celox_design::ProcessOp::TriggerNonblocking
                 } else {
