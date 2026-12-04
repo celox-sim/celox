@@ -1378,6 +1378,10 @@
     "sv_real_array_query_dimensions": {
       "title": "Queries of real variables report the bounds of their bit representation",
       "standard": "IEEE 1800-2023 20.7"
+    },
+    "sv_runtime_container_dimension": {
+      "title": "Runtime dimension selectors on dynamic containers give incorrect bounds",
+      "standard": "IEEE 1800-2023 20.7"
     }
   },
   "cases": [
@@ -6927,6 +6931,22 @@
       "classification": "xezim_bug",
       "bug": "sv_real_array_query_dimensions",
       "note": "xezim reports one dimension and bounds [63:0] for a scalar real variable. The scalar has zero dimensions and its bound queries must return an unknown integer."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::runtime_container_dimension",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_runtime_container_dimension",
+      "note": "Dimension 1 of the queue function result contains two words. xezim fails the comparison with 2 when the selector is a function call returning 1."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::runtime_container_dimension_out_of_range",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_runtime_container_dimension",
+      "note": "A 72-bit dimension number equal to 2^64 + 1 is outside the declared dimensions. xezim fails the case-equality comparison with the unknown integer."
     }
   ]
 }

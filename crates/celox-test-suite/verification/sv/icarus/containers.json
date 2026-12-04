@@ -887,6 +887,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:7: error: Type names are not valid expressions here.\n<case>/source_0.sv:7: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:7:               : Expression is: <type>\n<case>/source_0.sv:7:               : Expression type: 10PETypename\n<case>/source_0.sv:7: error: Dimensions must be constant.\n<case>/source_0.sv:7       : This size expression violates the rule: <type>\n<case>/source_0.sv:18: warning: ignoring out of bounds l-value array access m[-8].\n<case>/source_0.sv:18: warning: ignoring out of bounds l-value array access m[13].\n3 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::runtime_container_dimension",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:3: sorry: array of dynamic array type is not yet supported.\n1 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::runtime_container_dimension_out_of_range",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

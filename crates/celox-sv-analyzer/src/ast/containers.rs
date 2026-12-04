@@ -2261,6 +2261,12 @@ pub(super) fn query(
     if target.fixed.is_some() {
         return Ok(None);
     }
+    if function != SystemFunction::Bits && session.constant_query == Some(id) {
+        return Err(AnalyzerError::InvalidSystemTfCall {
+            name: function.name().into(),
+            detail: "a constant array query requires a fixed-size operand type".into(),
+        });
+    }
     if matches!(
         name.spelling.as_str(),
         "$dimensions" | "$unpacked_dimensions"
@@ -2311,42 +2317,84 @@ pub(super) fn query(
     if arguments.len() > 2 {
         return Err(unsupported("dynamic array query arguments"));
     }
-    let dimension = match arguments.get(1).and_then(|a| a.value) {
-        None => 1,
-        Some(id) => constant_binding::bind(id, tree, session, dims)?
-            .and_then(|v| eval_ast_const_expr(&tree.functions, &v, &dims.const_env))
-            .ok_or_else(|| unsupported("nonconstant dynamic array query dimension"))?,
+    let literal = |v| Expr::Literal(format_typed_parameter_literal(v, 32, true));
+    let selector = if let Some(id) = arguments.get(1).and_then(|a| a.value) {
+        if let Ok(ty) = expression_types::type_of(tree, session, id, native, dims)
+            && !matches!(session.types.data(ty), semantic_types::TyData::Packed(_))
+        {
+            return Err(AnalyzerError::InvalidSystemTfCall {
+                name: function.name().into(),
+                detail: "the dimension selector must be integral".into(),
+            });
+        }
+        expression_binding::value(id, native, tree, session, dims)?
+    } else {
+        literal(1)
     };
-    if dimension != 1 {
-        // An inner fixed dimension depends only on the element type, even
-        // when the outer array is empty or the operand is a function call.
-        // An inner variable-sized dimension is an error (20.7.1).
-        let element = target
-            .element_id(&session.types)
-            .ok_or_else(|| unsupported("query of a dynamic container element type"))?;
+    let dimension = expr_to_index_const(tree, session, selector.clone(), dims)
+        .and_then(|value| eval_ast_const_expr(&tree.functions, &value, &dims.const_env));
+    let inner_value = |bounds: semantic_types::Range| match function {
+        SystemFunction::ArrayQuery(query) => literal(query.at_bounds(bounds.left, bounds.right)),
+        SystemFunction::Size => literal(bounds.size() as i128),
+        _ => unreachable!(),
+    };
+    let element = target.element_id(&session.types);
+    if let Some(dimension) = dimension.filter(|d| *d != 1) {
+        let element =
+            element.ok_or_else(|| unsupported("query of a dynamic container element type"))?;
         let inner = dimension
             .checked_sub(2)
             .and_then(|index| usize::try_from(index).ok())
-            .and_then(|index| session.types.array_dimension(element, index));
-        let bounds = match inner {
-            Some(semantic_types::ArrayKind::Fixed(bounds)) => bounds,
-            Some(_) => {
-                return Err(AnalyzerError::InvalidSystemTfCall {
-                    name: name.spelling.clone(),
-                    detail: "an inner variable-sized dimension cannot be queried".into(),
-                });
-            }
-            None => return Ok(Some(Expr::Literal("32'bx".into()))),
+            .and_then(|index| session.types.array_dimensions(element).nth(index));
+        return match inner {
+            Some(semantic_types::ArrayKind::Fixed(bounds)) => Ok(Some(inner_value(bounds))),
+            Some(_) => Err(AnalyzerError::InvalidSystemTfCall {
+                name: name.spelling.clone(),
+                detail: "an inner variable-sized dimension cannot be queried".into(),
+            }),
+            None => Ok(Some(Expr::Literal("32'sbx".into()))),
         };
-        let value = match function {
-            SystemFunction::ArrayQuery(query) => query.at_bounds(bounds.left, bounds.right),
-            SystemFunction::Size => bounds.size() as i128,
-            _ => unreachable!(),
-        };
-        return Ok(Some(Expr::Literal(format_typed_parameter_literal(
-            value, 32, true,
-        ))));
     }
+    if dimension == Some(1) {
+        let outer = outer_query(function, base, &target, tree, session, dims)?;
+        return outer
+            .map(Some)
+            .ok_or_else(|| AnalyzerError::InvalidSystemTfCall {
+                name: function.name().into(),
+                detail: "an associative dimension requires an integral index for an array query"
+                    .into(),
+            });
+    }
+    let element =
+        element.ok_or_else(|| unsupported("query of a dynamic container element type"))?;
+    let outer = outer_query(function, base, &target, tree, session, dims)?;
+    // Only the selected dimension supplies a value. A missing slot signals
+    // a runtime error if the selector names that dimension (20.7.1).
+    let mut args = vec![Some(selector), outer];
+    for kind in session.types.array_dimensions(element) {
+        args.push(match kind {
+            semantic_types::ArrayKind::Fixed(bounds) => Some(inner_value(bounds)),
+            _ => None,
+        });
+    }
+    Ok(Some(Expr::Call {
+        callee: Callee::Object(Box::new(ObjectOp::Container {
+            op: ContainerOp::Dimension,
+            layout: target.layout.clone(),
+        })),
+        args,
+        arg_order: Vec::new(),
+    }))
+}
+
+fn outer_query(
+    function: SystemFunction,
+    base: ExprId,
+    target: &ContainerType,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Option<Expr>> {
     let largest_index = if let ContainerKind::Associative {
         key_width, signed, ..
     } = target.layout.kind
@@ -2362,11 +2410,7 @@ pub(super) fn query(
         if !key
             .is_some_and(|key| matches!(session.types.data(key), semantic_types::TyData::Packed(_)))
         {
-            return Err(AnalyzerError::InvalidSystemTfCall {
-                name: name.spelling.clone(),
-                detail: "an associative dimension requires an integral index for an array query"
-                    .into(),
-            });
+            return Ok(None);
         }
         // The greatest possible index is independent of allocation. Only
         // its low 32 bits contribute to the signed integer result (20.7).
@@ -2380,7 +2424,11 @@ pub(super) fn query(
             op,
             target.layout.clone(),
             vec![expression_binding::value(
-                base, native, tree, session, dims,
+                base,
+                tree.declarations(),
+                tree,
+                session,
+                dims,
             )?],
         ))
     };

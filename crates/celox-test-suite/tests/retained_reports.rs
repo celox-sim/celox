@@ -328,6 +328,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Type names are not valid expressions here.",
                         ),
+                        ("icarus", "containers::runtime_container_dimension") => (
+                            "compile_error",
+                            "compile",
+                            "Type names are not valid expressions here.",
+                        ),
+                        ("icarus", "containers::runtime_container_dimension_out_of_range") => (
+                            "compile_error",
+                            "compile",
+                            "array of dynamic array type is not yet supported",
+                        ),
+                        ("verilator", "containers::runtime_container_dimension") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq outer_ok: expected 0x1, got 0x0",
+                        ),
                         ("verilator", "containers::integral_associative_bounds") => (
                             "mismatch",
                             "execute",

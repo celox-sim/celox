@@ -95,6 +95,9 @@ impl Ff<'_, '_> {
         args: &[Option<sv::ir::Expr>],
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
         use ContainerOp::*;
+        if op == Dimension {
+            return self.container_dimension(args);
+        }
         if op == Conditional {
             return self.container_conditional(layout, args);
         }
@@ -599,6 +602,56 @@ impl Ff<'_, '_> {
             self.b.emit(SIRInstruction::Slice(narrow, result, 0, width));
             self.store(temp, SIROffset::Static(0), width, narrow);
         }
+        Ok(sv::ir::Expr::Ident(name))
+    }
+
+    /// Evaluate the selector once at its full width. Only an outer dimension
+    /// that needs the current container evaluates its operand (20.7).
+    fn container_dimension(
+        &mut self,
+        args: &[Option<sv::ir::Expr>],
+    ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
+        let [Some(selector), values @ ..] = args else {
+            return Err(unsupported("array dimension selector"));
+        };
+        let selector = self.heap_operand(selector, None, None)?;
+        let (result, name) = self.m.temp("array_query", 32, true, self.m.four_state);
+        let done = self.b.new_block();
+        for (index, value) in values.iter().enumerate() {
+            let matches = sv::ir::Expr::Binary {
+                left: Box::new(selector.clone()),
+                op: sv::ir::BinaryOp::EqCase,
+                right: Box::new(sv::ir::Expr::Literal((index + 1).to_string())),
+            };
+            let cond = self.eval_truth(&matches)?.0;
+            let selected = self.b.new_block();
+            let next = self.b.new_block();
+            self.b.seal_block(SIRTerminator::Branch {
+                cond,
+                true_block: (selected, vec![]),
+                false_block: (next, vec![]),
+            });
+            self.b.switch_to_block(selected);
+            if let Some(value) = value {
+                let value = self.hoist(value)?;
+                let word = self.eval(&value, Some((32, true)))?;
+                self.store(result, SIROffset::Static(0), 32, word);
+                self.b.seal_block(SIRTerminator::Jump(done, vec![]));
+            } else {
+                let message = if index == 0 {
+                    "an associative dimension requires an integral index for an array query"
+                } else {
+                    "an inner variable-sized dimension cannot be queried"
+                };
+                let code = self.m.runtime_error(message.into());
+                self.b.seal_block(SIRTerminator::Error(code));
+            }
+            self.b.switch_to_block(next);
+        }
+        let unknown = self.eval(&sv::ir::Expr::Literal("32'sbx".into()), Some((32, true)))?;
+        self.store(result, SIROffset::Static(0), 32, unknown);
+        self.b.seal_block(SIRTerminator::Jump(done, vec![]));
+        self.b.switch_to_block(done);
         Ok(sv::ir::Expr::Ident(name))
     }
 
@@ -1215,6 +1268,7 @@ fn operand(op: ContainerOp, index: usize, count: usize) -> Operand {
                 Operand::Key
             }
         }
+        Dimension => Operand::Bound,
         Merge
         | Conditional
         | Convert

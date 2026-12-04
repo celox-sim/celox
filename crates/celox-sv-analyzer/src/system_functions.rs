@@ -1433,6 +1433,9 @@ pub enum ContainerOp {
     /// integer for an empty associative array (IEEE 1800-2023 20.7).
     LowestKey,
     HighestKey,
+    /// One-based runtime dimension selector and its possible integer results.
+    /// A missing result denotes a dimension that is illegal to query (20.7).
+    Dimension,
     First,
     Last,
     Next,
@@ -1484,6 +1487,7 @@ impl ContainerOp {
             | Self::Exists
             | Self::LowestKey
             | Self::HighestKey
+            | Self::Dimension
             | Self::First
             | Self::Last
             | Self::Next
