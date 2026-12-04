@@ -24,6 +24,7 @@ impl Ff<'_, '_> {
                     | ProcessOp::SetRandstate
                     | ProcessOp::SemaphoreNew
                     | ProcessOp::Trigger
+                    | ProcessOp::TriggerOnEvent
                     | ProcessOp::TriggerNonblocking
                     | ProcessOp::Triggered
                     | ProcessOp::Kill
@@ -79,7 +80,22 @@ impl Ff<'_, '_> {
             } else {
                 arg
             };
-            let (id, _) = self.host_hidden("process_argument", &arg, 32, false, !string)?;
+            let count = op == ProcessOp::TriggerOnEvent && index == 0;
+            let signed = count && self.expr_signed(&arg);
+            let context = if count {
+                None
+            } else {
+                let width = if op == ProcessOp::TriggerNonblocking && index == 1 {
+                    64
+                } else {
+                    32
+                };
+                Some((width, false))
+            };
+            let value = self.eval(&arg, context)?;
+            let width = self.b.register(&value).width();
+            let (id, _) = self.m.temp("process_argument", width, signed, !string);
+            self.store(id, SIROffset::Static(0), width, value);
             // The receiver of a process method is a process handle, which a
             // process blocked in `await` holds while it waits.
             let process = index == 0 && is_process_method(op);
@@ -93,8 +109,8 @@ impl Ff<'_, '_> {
             self.m.variables.get_mut(&id).unwrap().value_kind = value_kind;
             values.push(HostRequestValue {
                 id,
-                width: 32,
-                signed: false,
+                width,
+                signed,
                 is_string: false,
                 value_kind,
                 float_precision: None,

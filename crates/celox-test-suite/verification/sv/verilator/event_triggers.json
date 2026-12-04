@@ -1,0 +1,48 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "event_triggers::controlled_nba_trigger_event_lists at 46:26: assert_eq n: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "event_triggers::controlled_nba_trigger_event_lists",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:9:11: Unsupported: repeat event control\n    9 |       ->> repeat(count()) @(a or b) c;\n      |           ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:10:11: Unsupported: repeat event control\n   10 |       ->> repeat(-1) @a d;\n      |           ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:11:11: Unsupported: repeat event control\n   11 |       ->> repeat(100'h100000000000000000001) @a huge;\n      |           ^~~~~~\n%Error: Exiting due to 3 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_triggers::controlled_nba_trigger_repeat",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "event_triggers::controlled_nba_trigger_wide_delay at 32:25: assert_eq done: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "event_triggers::controlled_nba_trigger_wide_delay",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:5:8: Assignment to and from event in statically scheduled context.\n                                          : ... note: In instance 'celox_suite_tb.dut'\n                                          : Static event scheduling won't be able to handle this.\n                                          : ... Suggest move the event into a completely dynamic context, eg. a class,  and reference it only from such context.\n    5 |    dest=a; delay_value=7.75;\n      |        ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:9:23: Assignment to and from event in statically scheduled context.\n                                           : ... note: In instance 'celox_suite_tb.dut'\n                                           : Static event scheduling won't be able to handle this.\n                                           : ... Suggest move the event into a completely dynamic context, eg. a class,  and reference it only from such context.\n    9 |    delay_value=0; dest=c; issued=1;\n      |                       ^\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_triggers::controlled_nba_triggers",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

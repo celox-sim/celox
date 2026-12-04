@@ -150,6 +150,9 @@ impl<B: SimBackend> SimulationState<B> {
         self.host_pending = false;
         self.slot_passes = 0;
         self.slot_resumed.clear();
+        if let Some(mut due) = self.process_state.delayed_events.remove(&current_time) {
+            self.process_state.nba_events.append(&mut due);
+        }
         if let Some(updates) = self.process_state.delayed_nba.remove(&current_time) {
             for (program, update) in updates {
                 if program {
@@ -204,7 +207,10 @@ impl<B: SimBackend> SimulationState<B> {
         // edges have been handled.
         loop {
             let ready = self.take_ready_processes(current_time);
-            if ready.is_empty() && self.process_state.ready.is_empty() {
+            if ready.is_empty()
+                && self.process_state.ready.is_empty()
+                && self.process_state.nba_events.is_empty()
+            {
                 executor.try_observed_deferred_assertions(current_time)?;
                 let observed = !self.process_state.observed.is_empty();
                 self.run_observed_assertions(executor, current_time)?;
@@ -376,6 +382,7 @@ impl<B: SimBackend> SimulationState<B> {
             || !self.process_state.reactive.is_empty()
             || !self.process_state.inactive.is_empty()
             || !self.process_state.nba_queue.is_empty()
+            || !self.process_state.nba_events.is_empty()
             || !self.process_state.re_inactive.is_empty()
             || !self.process_state.re_nba_queue.is_empty()
         {
@@ -387,14 +394,20 @@ impl<B: SimBackend> SimulationState<B> {
             .delayed_nba
             .first_key_value()
             .map(|(&time, _)| time);
-        let process = match (process, delayed_nba) {
-            (Some(process), Some(nba)) => Some(process.min(nba)),
-            (process, nba) => process.or(nba),
-        };
-        let time = match (self.scheduler.next_event_time(), process) {
-            (Some(event), Some(process)) => Some(event.min(process)),
-            (event, process) => event.or(process),
-        };
+        let delayed_event = self
+            .process_state
+            .delayed_events
+            .first_key_value()
+            .map(|(&time, _)| time);
+        let time = [
+            process,
+            delayed_nba,
+            delayed_event,
+            self.scheduler.next_event_time(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         match &self.native {
             None => time,
             Some(native) => Self::with_native(time, native.next),

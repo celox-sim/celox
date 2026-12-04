@@ -24,6 +24,13 @@ pub enum SystemFunction {
     PassStrength {
         resistive: bool,
     },
+    /// Internal conversion of a delay expression to scheduler ticks (9.4.1).
+    /// Scale factors are powers of ten relative to the global precision.
+    DelayTicks {
+        unit_exponent: u8,
+        precision_exponent: u8,
+        subtick_exponent: u8,
+    },
     /// Built-in process methods (IEEE 1800-2023 9.7).
     Process(celox_design::ProcessOp),
     Ln,
@@ -284,6 +291,7 @@ impl SystemFunction {
     /// The built-in name (`$` functions or `std::randomize`).
     pub const fn name(self) -> &'static str {
         match self {
+            Self::DelayTicks { .. } => "delay in scheduler ticks",
             Self::Process(op) => match op {
                 celox_design::ProcessOp::SelfHandle => "process::self",
                 celox_design::ProcessOp::SelfHandleInternal => "compiler process handle",
@@ -297,6 +305,7 @@ impl SystemFunction {
                 celox_design::ProcessOp::SetRandstate => "process.set_randstate",
                 celox_design::ProcessOp::Observe => "process observation",
                 celox_design::ProcessOp::Trigger => "->",
+                celox_design::ProcessOp::TriggerOnEvent => "controlled nonblocking event trigger",
                 celox_design::ProcessOp::TriggerNonblocking => "->>",
                 celox_design::ProcessOp::WaitOrder => "wait_order",
                 celox_design::ProcessOp::WaitOrderSucceeded => "wait_order result",
@@ -571,6 +580,7 @@ impl SystemFunction {
             ) => Some((32, true)),
             Self::Process(_) => Some((32, false)),
             Self::ResolveStrength | Self::PassStrength { .. } => Some((8, false)),
+            Self::DelayTicks { .. } => Some((64, false)),
             Self::Ln
             | Self::Log10
             | Self::Exp
