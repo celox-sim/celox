@@ -160,6 +160,34 @@ fn fscanf_reads_word_bytes_in_declaration_order_including_file_nuls() {
 }
 
 #[test]
+fn fscanf_resizes_byte_sequences_without_losing_file_nuls() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("sequence.bin");
+    std::fs::write(&path, b"\0A\0\xff B\0 \0").unwrap();
+    let rtl = format!(
+        r#"module Top(output bit ok);
+        int fd,n; byte bytes[], queue_bytes[$];
+        initial begin
+            fd=$fopen("{}", "rb");
+            n=$fscanf(fd,"%s %s",bytes,queue_bytes);
+            ok=n==2 && bytes.size()==4 && {{bytes[0],bytes[1],bytes[2],bytes[3]}}==32'h004100ff
+                    && queue_bytes.size()==2 && {{queue_bytes[0],queue_bytes[1]}}==16'h4200;
+            n=$fscanf(fd,"%s",bytes);
+            ok &= n==1 && bytes.size()==1 && bytes[0]==0;
+            n=$fscanf(fd,"%s",bytes);
+            ok &= n==-1 && bytes.size()==1 && bytes[0]==0;
+            $fclose(fd);
+        end endmodule"#,
+        path.display()
+    );
+    let mut sim = Simulation::from_sv_sources(vec![(&rtl, Path::new("sequence.sv"))], "Top")
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("ok")), 1u8.into());
+}
+
+#[test]
 fn fscanf_reads_native_binary_words_and_interleaved_vpi_masks() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("records.bin");

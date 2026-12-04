@@ -791,6 +791,46 @@ pub(super) fn finish_system_call(
             if matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf)
                 && position >= 2
                 && let Some(id) = args.get(position).copied().flatten()
+                && let Some(sequence) =
+                    containers::native_type(id, native, tree, session, dimensions)?
+            {
+                if !matches!(
+                    sequence.layout.kind,
+                    system_functions::ContainerKind::Dynamic
+                        | system_functions::ContainerKind::Queue { .. }
+                ) || sequence.element.keyword.get() != Some("byte")
+                    || sequence.layout.width != 8
+                {
+                    return Err(unsupported(
+                        "scan output requires a one-dimensional byte sequence",
+                    ));
+                }
+                let target = if let Some((property, receiver)) =
+                    objects::property(tree, session, id, native, dimensions)?
+                {
+                    property_place(property, receiver, native, tree, session, dimensions)?.load()
+                } else {
+                    containers::check_written_storage(id, tree, session, dimensions)?;
+                    let place =
+                        lvalues::variable_lvalue(id, native, tree, session, dimensions, false)?;
+                    let target = text_output_variable(place).ok_or_else(|| {
+                        unsupported("scan output requires a byte sequence variable")
+                    })?;
+                    if !expressions::query_actual_is_writable(&target, dimensions) {
+                        return Err(unsupported("scan output must be a writable byte sequence"));
+                    }
+                    target
+                };
+                let kind = system_functions::ScanByteArray::Sequence {
+                    size: sequence.fixed_size(),
+                    layout: sequence.layout.clone(),
+                };
+                *arg = classes::object_call(ObjectOp::ScanByteArray(kind), vec![target]);
+                continue;
+            }
+            if matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf)
+                && position >= 2
+                && let Some(id) = args.get(position).copied().flatten()
                 && let Ok(ty) = expression_types::type_of(tree, session, id, native, dimensions)
                 && let semantic_types::TyData::Array {
                     kind: semantic_types::ArrayKind::Fixed(range),
@@ -815,7 +855,10 @@ pub(super) fn finish_system_call(
                 if !expressions::query_actual_is_writable(&target, dimensions) {
                     return Err(unsupported("scan output must be a writable byte array"));
                 }
-                *arg = classes::object_call(ObjectOp::ScanByteArray { width }, vec![target]);
+                *arg = classes::object_call(
+                    ObjectOp::ScanByteArray(system_functions::ScanByteArray::Fixed { width }),
+                    vec![target],
+                );
                 continue;
             }
             let real_output = matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf)

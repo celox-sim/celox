@@ -31,6 +31,8 @@ pub enum Target {
     String,
     /// A fixed unpacked byte array, in declared element order.
     FixedBytes(usize),
+    /// A byte array or queue that resizes to the word.
+    ByteSequence,
 }
 
 pub struct SliceInput<'a> {
@@ -67,9 +69,9 @@ pub struct Value {
     pub mask: BigUint,
 }
 #[derive(Debug, PartialEq, Eq)]
-pub struct Outcome {
+pub struct Outcome<T = Value> {
     pub count: i32,
-    pub values: Vec<Option<Value>>,
+    pub values: Vec<Option<T>>,
 }
 #[derive(Debug)]
 enum Directive {
@@ -168,10 +170,21 @@ fn skip_space(input: &mut impl Input, nul_is_space: bool) -> io::Result<()> {
     }
     Ok(())
 }
+/// A converted field. Character sequences retain their original bytes, including NUL.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ScannedValue {
+    Bits(Value),
+    Bytes(Vec<u8>),
+}
 enum Field {
-    Matched(Value),
+    Matched(ScannedValue),
     Mismatch,
     Eof,
+}
+impl Field {
+    fn bits(value: Value) -> Self {
+        Self::Matched(ScannedValue::Bits(value))
+    }
 }
 /// Read a word, leaving its delimiter in the input. An integral receives
 /// its low bits; an assignment-suppressed field retains no bytes.
@@ -186,7 +199,7 @@ fn word_field(
     let (packed_bits, fixed_bytes) = match target {
         Some(Target::Numeric(d)) => (Some(d.width), None),
         Some(Target::FixedBytes(len)) => (None, Some(len)),
-        Some(Target::String) => (None, None),
+        Some(Target::String | Target::ByteSequence) => (None, None),
         None => (Some(0), None),
     };
     let capacity = packed_bits.map(|bits| bits.div_ceil(8));
@@ -210,6 +223,9 @@ fn word_field(
     if consumed == 0 {
         return Ok(Field::Eof);
     }
+    if matches!(target, Some(Target::String | Target::ByteSequence)) {
+        return Ok(Field::Matched(ScannedValue::Bytes(bytes.into())));
+    }
     // A fixed unpacked array stores the word from its left bound, which is
     // the least significant byte in the flattened destination (5.9).
     let mut value = if fixed_bytes.is_some() {
@@ -223,7 +239,7 @@ fn word_field(
     {
         value &= (BigUint::from(1u8) << bits) - 1u8;
     }
-    Ok(Field::Matched(Value {
+    Ok(Field::bits(Value {
         value,
         mask: BigUint::default(),
     }))
@@ -271,7 +287,7 @@ fn binary_field(
             }
         }
     }
-    Ok(Field::Matched(Value {
+    Ok(Field::bits(Value {
         value: BigUint::new(values),
         mask: BigUint::new(masks),
     }))
@@ -291,7 +307,7 @@ fn field(
         return Ok(Field::Eof);
     };
     if code == b'c' {
-        return Ok(Field::Matched(Value {
+        return Ok(Field::bits(Value {
             value: BigUint::from(first) & ((BigUint::from(1u8) << bits) - BigUint::from(1u8)),
             mask: BigUint::default(),
         }));
@@ -402,7 +418,7 @@ fn field(
         value &= &width_mask;
         mask &= &width_mask;
     }
-    Ok(Field::Matched(Value { value, mask }))
+    Ok(Field::bits(Value { value, mask }))
 }
 
 // A field consumes the longest floating-point prefix, retaining at most one
@@ -467,7 +483,7 @@ fn real_field(
         FloatPrecision::F64 => text.parse::<f64>().map(f64::to_bits),
     };
     match payload {
-        Ok(bits) => Ok(Field::Matched(Value {
+        Ok(bits) => Ok(Field::bits(Value {
             value: bits.into(),
             mask: BigUint::default(),
         })),
@@ -515,6 +531,32 @@ pub fn scan_targets(
     destinations: &[Target],
     nul_is_space: bool,
 ) -> Result<Outcome, String> {
+    let fields = scan_fields(input, format, destinations, nul_is_space)?;
+    Ok(Outcome {
+        count: fields.count,
+        values: fields
+            .values
+            .into_iter()
+            .map(|field| {
+                field.map(|value| match value {
+                    ScannedValue::Bits(bits) => bits,
+                    ScannedValue::Bytes(bytes) => Value {
+                        value: BigUint::from_bytes_be(&bytes),
+                        mask: BigUint::default(),
+                    },
+                })
+            })
+            .collect(),
+    })
+}
+
+/// Read the fields without packing string or byte-sequence results into integers.
+pub fn scan_fields(
+    input: &mut impl Input,
+    format: &[u8],
+    destinations: &[Target],
+    nul_is_space: bool,
+) -> Result<Outcome<ScannedValue>, String> {
     validate_format(format, destinations.len())?;
     let directives = format_directives(format)?;
     let mut assigned = 0;
@@ -526,8 +568,8 @@ pub fn scan_targets(
         } = directive
         {
             match (code, destinations[assigned]) {
-                (b's', Target::String | Target::FixedBytes(_)) => {}
-                (_, Target::FixedBytes(_)) => {
+                (b's', Target::String | Target::FixedBytes(_) | Target::ByteSequence) => {}
+                (_, Target::FixedBytes(_) | Target::ByteSequence) => {
                     return Err("scan byte array destination requires %s".into());
                 }
                 (_, Target::String) => return Err("scan string destination requires %s".into()),
@@ -546,7 +588,7 @@ pub fn scan_targets(
             assigned += 1;
         }
     }
-    let mut values = vec![None; destinations.len()];
+    let mut values: Vec<_> = (0..destinations.len()).map(|_| None).collect();
     let mut count = 0i32;
     let mut converted = false;
     let mut target = 0;
