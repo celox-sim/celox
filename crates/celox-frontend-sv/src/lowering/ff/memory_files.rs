@@ -124,6 +124,7 @@ impl Ff<'_, '_> {
         else {
             unreachable!("the load is of an associative array");
         };
+        let key_width = key_width.unwrap_or(64);
         let mut addresses = [None, None];
         let mut unknown = None;
         for (slot, arg) in addresses.iter_mut().zip(args.iter().skip(2)) {

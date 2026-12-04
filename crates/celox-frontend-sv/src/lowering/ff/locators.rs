@@ -229,7 +229,7 @@ impl Ff<'_, '_> {
                     };
                     let seen_layout = ContainerLayout {
                         kind: ContainerKind::Associative {
-                            key_width,
+                            key_width: Some(key_width),
                             signed,
                             string,
                             object: false,
@@ -316,6 +316,17 @@ impl Ff<'_, '_> {
                     name
                 };
                 stmts.push(local(&source, Some(array.clone())));
+                // A value locator (and aggregate %p) traverses wildcard keys
+                // without converting them to any fixed-width SV index.
+                let mut layout = layout.clone();
+                if layout.kind.wildcard_index() {
+                    layout.kind = ContainerKind::Associative {
+                        key_width: Some(celox_design::HANDLE_WIDTH as u32),
+                        signed: false,
+                        string: true,
+                        object: false,
+                    };
+                }
                 let element = container(
                     ContainerOp::Get,
                     layout.clone(),

@@ -75,7 +75,7 @@ pub(super) fn result(
             if let Some(locator) = locator {
                 let element = if locator.returns_index() {
                     match kind {
-                        ArrayKind::Associative { key } => key,
+                        ArrayKind::Associative { key } => key?,
                         _ => int(tree, session)?,
                     }
                 } else {

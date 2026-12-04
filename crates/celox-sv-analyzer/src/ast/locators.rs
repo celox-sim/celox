@@ -126,6 +126,7 @@ pub(super) struct Iterator {
     method: Option<String>,
     /// The local holding the index.
     index: String,
+    wildcard_index: bool,
     /// For elements of unpacked structure type kept as records, the
     /// container and the local holding the record of the element.
     record: Option<(Arc<ContainerType>, String)>,
@@ -142,6 +143,7 @@ impl Iterator {
             source,
             method: None,
             index: String::new(),
+            wildcard_index: false,
             record: Some((container, handle)),
         }
     }
@@ -170,8 +172,17 @@ impl Array {
         }
     }
 
+    fn wildcard_index(&self) -> bool {
+        matches!(self, Self::Container(container) if container.layout.kind.wildcard_index())
+    }
+
     fn index(&self) -> Type {
         match self {
+            // A wildcard locator iterates opaque heap keys internally. Its
+            // caller can observe the elements, but cannot query their indices.
+            _ if self.wildcard_index() => {
+                type_binding::builtin_type("string", None).expect("string is a builtin type")
+            }
             Self::Container(container) => {
                 container.key.clone().unwrap_or_else(procedural::int_type)
             }
@@ -195,7 +206,7 @@ impl Array {
         match self {
             Self::Container(container) if method.returns_index() => match container.layout.kind {
                 ContainerKind::Associative {
-                    key_width,
+                    key_width: Some(key_width),
                     signed,
                     string,
                     object,
@@ -280,12 +291,17 @@ fn parse(
     let Some(array) = array(*base, native, tree, session, dims)? else {
         return Ok(None);
     };
+    if method.returns_index() && array.wildcard_index() {
+        return Err(unsupported(
+            "array locator returning a wildcard associative index (IEEE 1800-2023 7.8.1)",
+        ));
+    }
     // A queue of indices wider than 64 bits would hold them in records, as
     // a queue of such elements does, which the indices are not built as.
     if method.returns_index()
         && let Array::Container(container) = &array
         && let ContainerKind::Associative {
-            key_width,
+            key_width: Some(key_width),
             string: false,
             object: false,
             ..
@@ -357,11 +373,6 @@ fn array(
     dims: &PackedDimensions,
 ) -> Converted<Option<Array>> {
     if let Some(container) = containers::native_type(base, native, tree, session, dims)? {
-        if matches!(container.layout.kind, ContainerKind::Associative { .. })
-            && container.key.is_none()
-        {
-            return Err(unsupported("array locator method on a wildcard index"));
-        }
         // A fixed-size array property whose range does not run from 0 up
         // is searched by its indices, which `item.index` and the index
         // methods return (7.12.4).
@@ -576,6 +587,7 @@ pub(super) fn bind(
                 source: call.iterator.clone(),
                 method: Some(call.index_method.clone()),
                 index: index.clone(),
+                wildcard_index: call.array.wildcard_index(),
                 record: record
                     .clone()
                     .map(|container| (container, iterator.clone())),
@@ -799,6 +811,11 @@ pub(super) fn index(
     };
     if separator != "." || iterator.method.as_deref() != Some(name.spelling.as_str()) {
         return Ok(None);
+    }
+    if iterator.wildcard_index {
+        return Err(unsupported(
+            "iterator index query on a wildcard associative array (IEEE 1800-2023 7.12.4)",
+        ));
     }
     let arguments = match arguments {
         [argument] if argument.name.is_none() && argument.value.is_none() => &[],

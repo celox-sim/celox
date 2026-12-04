@@ -503,7 +503,8 @@ fn name_of(
             ArrayKind::Queue { bound: Some(bound) } => {
                 dimensions.push_str(&format!("[$:{bound}]"));
             }
-            ArrayKind::Associative { key } => {
+            ArrayKind::Associative { key: None } => dimensions.push_str("[*]"),
+            ArrayKind::Associative { key: Some(key) } => {
                 dimensions.push_str(&format!("[{}]", name_of(key, tree, session, env)?));
             }
         }

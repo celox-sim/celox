@@ -259,6 +259,17 @@
         "reason": "Verilator 5.054 reports \"Unsupported: Cannot detect changes on expression of complex type 'int$[$]'\" for an event control on a queue, @(q). IEEE 1800-2023 9.4.2 permits an event control on any expression whose value can change, and 7.10 defines the value of a queue; Icarus 13.0 passes the case.",
         "upstream": []
       }
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: Internal Error: <case>/source_0.sv:25:12: ../V3Width.cpp:8818: Under node VARREF 'a' has no expected width?? Missing Visitor func?\n                                                : ... note: In instance 'celox_suite_tb.dut'\n   25 |     copy = a;\n      |            ^\n                        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n",
+      "expectation": "Simulation",
+      "name": "containers::wildcard_wide_keys",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

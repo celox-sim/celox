@@ -6,6 +6,7 @@ use sv::ir::{ContainerKind, ContainerLayout, ContainerOp, HandleProperty};
 impl Ff<'_, '_> {
     /// The heap's parameter for a container of `layout`.
     pub(super) fn container_parameter(&self, layout: &ContainerLayout) -> u64 {
+        let encoded_key = layout.kind.wildcard_index() || wide_key(layout).is_some();
         let (kind, capacity, signed_key, string_key, object_key) = match layout.kind {
             ContainerKind::Dynamic => (0, 0, false, false, false),
             ContainerKind::Queue { capacity } => (1, capacity, false, false, false),
@@ -14,13 +15,9 @@ impl Ff<'_, '_> {
                 string,
                 object,
                 ..
-            } => (2, 0, signed, string || wide_key(layout).is_some(), object),
+            } => (2, 0, signed, string || encoded_key, object),
         };
-        let wide = if wide_key(layout).is_some() {
-            heap::WIDE_KEY
-        } else {
-            0
-        };
+        let wide = if encoded_key { heap::WIDE_KEY } else { 0 };
         wide | heap::parameter(
             layout.width,
             layout.two_state || !self.m.four_state,
@@ -177,7 +174,7 @@ impl Ff<'_, '_> {
                         }
                         ContainerKind::Associative {
                             key_width, signed, ..
-                        } => (Some((key_width as usize, signed)), None),
+                        } => (key_width.map(|width| (width as usize, signed)), None),
                         _ if matches!(op, Get | Set) => (Some((64, true)), None),
                         _ => (Some((32, true)), None),
                     },
@@ -406,7 +403,17 @@ impl Ff<'_, '_> {
                         Next => heap::NEXT,
                         _ => heap::PREV,
                     };
-                    let traversal_reg = self.constant64(traversal);
+                    // A wildcard key has the width of the selected numerical value.
+                    let wildcard_width =
+                        if layout.kind.wildcard_index() {
+                            Some(original_key_width.ok_or_else(|| {
+                                unsupported("width of a wildcard traversal output")
+                            })?)
+                        } else {
+                            None
+                        };
+                    let traversal_reg =
+                        self.constant64(traversal | (wildcard_width.unwrap_or(0) as u64) << 8);
                     let exists =
                         self.heap_call(code(heap::ITER_VALID), &[handle, index, traversal_reg]);
                     let exists = if matches!(op, Next | Prev) {
@@ -428,8 +435,11 @@ impl Ff<'_, '_> {
                         let mut key = this.heap_call(code(traversal), &[handle, index]);
                         let key_width = if string_key {
                             celox_design::HANDLE_WIDTH
+                        } else if let Some(width) = wildcard_width {
+                            key = this.wide_key_value(key, width, false, true);
+                            width
                         } else if let Some((width, signed)) = wide {
-                            key = this.wide_key_value(key, width, signed);
+                            key = this.wide_key_value(key, width, signed, false);
                             width
                         } else {
                             64
@@ -453,7 +463,7 @@ impl Ff<'_, '_> {
                     })?;
                     let narrow = match layout.kind {
                         ContainerKind::Associative {
-                            key_width,
+                            key_width: Some(key_width),
                             string: false,
                             ..
                         } => original_key_width.is_some_and(|width| width < key_width as usize),
@@ -803,9 +813,6 @@ impl Ff<'_, '_> {
         Ok(sv::ir::Expr::Ident(name))
     }
 
-    /// The [`heap::WIDE_KEY`] key of index `expr` of a `width`-bit index
-    /// type, and whether it has unknown bits, which make it invalid (IEEE
-    /// 1800-2023 7.8.4).
     /// A conditional operator of container operands, [`ContainerOp::Conditional`]:
     /// a known condition selects the operand it evaluates; an ambiguous one
     /// evaluates both and takes their merge (IEEE 1800-2023 11.4.11).
@@ -877,13 +884,19 @@ impl Ff<'_, '_> {
         if let ContainerKind::Associative { string: true, .. } = layout.kind {
             return Ok((self.handle(key)?, zero));
         }
-        if let Some((width, signed)) = wide_key(layout) {
-            return self.wide_key(key, width, signed);
+        if layout.kind.wildcard_index() {
+            return self.wide_key(key, None);
+        }
+        if let Some(index_type) = wide_key(layout) {
+            return self.wide_key(key, Some(index_type));
         }
         let (width, signed) = match layout.kind {
             ContainerKind::Associative {
                 key_width, signed, ..
-            } => (key_width as usize, signed),
+            } => (
+                key_width.expect("a typed associative index") as usize,
+                signed,
+            ),
             _ if matches!(op, Get | Set) => (64, true),
             _ => (32, true),
         };
@@ -912,14 +925,17 @@ impl Ff<'_, '_> {
         Ok((index, mask))
     }
 
+    /// Encode the integral index, checking all four-state bits. A declared key
+    /// supplies the evaluation context. A wildcard index evaluates at its own
+    /// width and signedness before its bits become unsigned (7.8.1).
     fn wide_key(
         &mut self,
         expr: &sv::ir::Expr,
-        width: usize,
-        signed: bool,
+        index_type: Option<(usize, bool)>,
     ) -> Result<(RegisterId, RegisterId), sv::AnalyzerError> {
         let expr = self.hoist(expr)?;
-        let reg = self.eval(&expr, Some((width, signed)))?;
+        let reg = self.eval(&expr, index_type)?;
+        let (width, signed) = index_type.unwrap_or_else(|| (self.b.register(&reg).width(), false));
         let logic = matches!(self.b.register(&reg), celox_sir::RegisterType::Logic { .. });
         let index = if logic {
             self.b.alloc_logic(width)
@@ -971,18 +987,28 @@ impl Ff<'_, '_> {
             let count = self.constant64(bytes as u64);
             buffer = self.heap_call(celox_heap::ops::APPEND_BYTES, &[buffer, word, count]);
         }
-        Ok((self.heap_call(celox_heap::ops::KEY, &[buffer]), unknown))
+        let code = encode(celox_heap::ops::KEY, u64::from(index_type.is_none()));
+        Ok((self.heap_call(code, &[buffer]), unknown))
     }
 
     /// The `width`-bit index that [`heap::WIDE_KEY`] key `key` holds.
-    fn wide_key_value(&mut self, key: RegisterId, width: usize, signed: bool) -> RegisterId {
+    fn wide_key_value(
+        &mut self,
+        key: RegisterId,
+        width: usize,
+        signed: bool,
+        wildcard: bool,
+    ) -> RegisterId {
         let mut offset = 0;
         let mut parts = Vec::new();
         for (low, high, bytes) in wide_key_chunks(width) {
-            let start = self.constant64(offset);
+            let start = self.constant64(if wildcard { (low / 8) as u64 } else { offset });
             let count = self.constant64(bytes as u64);
             offset += bytes as u64;
-            let mut word = self.heap_call(celox_heap::ops::KEY_BYTES, &[key, start, count]);
+            let mut word = self.heap_call(
+                encode(celox_heap::ops::KEY_BYTES, u64::from(wildcard)),
+                &[key, start, count],
+            );
             if signed && high == width {
                 let top = self.constant64(1 << (bytes * 8 - 1));
                 let unflipped = self.b.alloc_bit(64, false);
@@ -1115,8 +1141,6 @@ impl Ff<'_, '_> {
     }
 }
 
-/// The index type of an associative array of `layout` that is integral and
-/// wider than 64 bits: its width and signedness.
 /// How a container operation reads its operand `index` of `count`, for the
 /// hoisting of calls in its operands: every operation is classified here, so
 /// that a new one states how it reads each operand.
@@ -1240,10 +1264,12 @@ fn replace_expr(expr: &sv::ir::Expr, from: &sv::ir::Expr, to: &sv::ir::Expr) -> 
     }
 }
 
+/// The index type of an associative array of `layout` that is integral and
+/// wider than 64 bits: its width and signedness.
 fn wide_key(layout: &ContainerLayout) -> Option<(usize, bool)> {
     match layout.kind {
         ContainerKind::Associative {
-            key_width,
+            key_width: Some(key_width),
             signed,
             string: false,
             object: false,
