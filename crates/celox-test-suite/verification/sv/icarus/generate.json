@@ -194,6 +194,17 @@
     },
     {
       "category": "ControlFlow",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:3: sorry: let declarations (combine) are not currently supported.\n<case>/source_0.sv:6: sorry: let declarations (combine) are not currently supported.\n<case>/source_0.sv:7: sorry: let declarations (scaled) are not currently supported.\n<case>/source_0.sv:13: sorry: let declarations (combine) are not currently supported.\n",
+      "expectation": "Simulation",
+      "name": "generate::let_scopes_in_generate_blocks",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "ControlFlow",
       "detail": "",
       "expectation": "Simulation",
       "name": "generate::permits_functions_in_escaped_conditional_generate_labels",
