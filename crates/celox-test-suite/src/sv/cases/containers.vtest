@@ -3103,3 +3103,31 @@ endmodule
   "#)
   (four_state) (top Top) (run_until 1)
   (assert_eq initially_unknown 1) (assert_eq known_zero 1) (assert_eq deleted_unknown 1))
+
+(case string_container_dimension_counts
+  (source "string_rank.sv" #"
+    module Top(output int map_rank, map_unpacked, nested_rank, nested_unpacked,
+               row_rank, row_unpacked, class_rank, packed_rank, output int calls);
+      typedef string row_t[3];
+      typedef string queue_t[$];
+      class C; endclass
+      string names[int], nested[$][$];
+      row_t rows[$];
+      C objects[$];
+      bit [3:0][2:1] packed_words[];
+      function automatic queue_t snapshot(); calls++; return {}; endfunction
+      initial begin
+        map_rank = $dimensions(names); map_unpacked = $unpacked_dimensions(names);
+        nested_rank = $dimensions(nested); nested_unpacked = $unpacked_dimensions(nested);
+        row_rank = $dimensions(rows); row_unpacked = $unpacked_dimensions(rows);
+        class_rank = $dimensions(objects);
+        packed_rank = $dimensions(packed_words);
+        if ($dimensions(snapshot()) != 2) calls = -1;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 1)
+  (assert_eq map_rank 2) (assert_eq map_unpacked 1)
+  (assert_eq nested_rank 3) (assert_eq nested_unpacked 2)
+  (assert_eq row_rank 3) (assert_eq row_unpacked 2)
+  (assert_eq class_rank 1) (assert_eq packed_rank 3) (assert_eq calls 0))

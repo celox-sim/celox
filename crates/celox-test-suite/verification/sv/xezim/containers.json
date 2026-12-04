@@ -475,6 +475,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::string_container_dimension_counts at 2835:3: assert_eq map_rank: expected 0x2, got 0x1",
+      "expectation": "Simulation",
+      "name": "containers::string_container_dimension_counts",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

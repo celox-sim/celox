@@ -974,6 +974,22 @@ impl TyTable {
         }
     }
 
+    /// Total and unpacked dimension counts of a declared type (20.7).
+    pub(super) fn dimension_counts(&self, mut id: TyId) -> (usize, usize) {
+        let mut unpacked = 0;
+        loop {
+            match self.data(id) {
+                TyData::Array { element, .. } => {
+                    unpacked += 1;
+                    id = *element;
+                }
+                TyData::Packed(packed) => return (unpacked + packed.dims.len(), unpacked),
+                TyData::String => return (unpacked + 1, unpacked),
+                _ => return (unpacked, unpacked),
+            }
+        }
+    }
+
     /// The number of array dimensions around an unpacked structure.
     /// Its members and its flattened storage add no dimensions (20.7).
     pub(super) fn unpacked_struct_dimensions(&self, mut id: TyId) -> Option<usize> {

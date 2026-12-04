@@ -876,6 +876,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:7: error: Type names are not valid expressions here.\n<case>/source_0.sv:7: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:7:               : Expression is: <type>\n<case>/source_0.sv:7:               : Expression type: 10PETypename\n<case>/source_0.sv:7: error: Dimensions must be constant.\n<case>/source_0.sv:7       : This size expression violates the rule: <type>\n<case>/source_0.sv:7: Sorry: Queue of type `queue of string` is not yet supported.\n<case>/source_0.sv:9: Sorry: Queue of type `class C{}` is not yet supported.\n<case>/source_0.sv:8: Sorry: Queue of type `11netuarray_t` is not yet supported.\n6 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::string_container_dimension_counts",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

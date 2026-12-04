@@ -2268,11 +2268,14 @@ fn query(
         if arguments.len() != 1 {
             return Err(unsupported("dynamic array query arguments"));
         }
-        if let Some(count) = target
-            .element_id(&session.types)
-            .and_then(|ty| session.types.unpacked_struct_dimensions(ty))
-        {
-            return Ok(Some(Expr::Literal((count + 1).to_string())));
+        if let Some(element) = target.element_id(&session.types) {
+            let (total, unpacked) = session.types.dimension_counts(element);
+            let inner = if function == SystemFunction::Dimensions {
+                total
+            } else {
+                unpacked
+            };
+            return Ok(Some(Expr::Literal((inner + 1).to_string())));
         }
         // A container of containers has one unpacked dimension per level.
         let mut innermost = target.clone();
