@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796395204485,
+  "lastUpdate": 1796400130573,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -477911,6 +477911,37 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-veryl-tiered-x86_64/heliodor_suite_66_smp_linux_boot_2hart_end_to_end",
             "unit": "ms",
             "value": 506901.410475
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "a32915e12d335ff8cb0230d8d083424dd6955036",
+          "message": "feat(sv): scan word fields into byte queues and dynamic arrays (#5115)",
+          "timestamp": "2026-12-04T03:30:32Z",
+          "url": "https://github.com/celox-sim/celox/commit/a32915e12d335ff8cb0230d8d083424dd6955036"
+        },
+        "date": 1796400130573,
+        "cpu": "AMD EPYC 7763",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-native-parallel-x86_64/heliodor_suite_66_smp_linux_boot_4hart_compilation",
+            "unit": "ms",
+            "value": 279737.906904
+          },
+          {
+            "name": "heliodor-native-parallel-x86_64/heliodor_suite_66_smp_linux_boot_4hart_execution",
+            "unit": "ms",
+            "value": 3365878.467247
           }
         ]
       }
