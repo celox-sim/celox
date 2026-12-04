@@ -185,9 +185,9 @@ overrides:
   '@celox-sim/celox': workspace:*
   '@celox-sim/celox-napi': workspace:*
   '@celox-sim/vite-plugin': workspace:*
-  '@emnapi/core': 2.0.0-beta.4
-  '@emnapi/runtime': 2.0.0-beta.4
-  emnapi: 2.0.0-beta.4
+  '@emnapi/core': 2.0.0-beta.5
+  '@emnapi/runtime': 2.0.0-beta.5
+  emnapi: 2.0.0-beta.5
 
 importers:
 
@@ -197,14 +197,14 @@ importers:
         specifier: ^2.4.5
         version: 2.6.9
       '@emnapi/core':
-        specifier: 2.0.0-beta.4
-        version: 2.0.0-beta.4
+        specifier: 2.0.0-beta.5
+        version: 2.0.0-beta.5
       '@emnapi/runtime':
-        specifier: 2.0.0-beta.4
-        version: 2.0.0-beta.4
+        specifier: 2.0.0-beta.5
+        version: 2.0.0-beta.5
       '@napi-rs/wasm-runtime':
         specifier: 1.2.7
-        version: 1.2.7(@emnapi/core@2.0.0-beta.4)(@emnapi/runtime@2.0.0-beta.4)
+        version: 1.2.7(@emnapi/core@2.0.0-beta.5)(@emnapi/runtime@2.0.0-beta.5)
       '@tybys/wasm-util':
         specifier: ^0.10.1
         version: 0.10.5
@@ -212,8 +212,8 @@ importers:
         specifier: ^4.4.0
         version: 4.6.2
       emnapi:
-        specifier: 2.0.0-beta.4
-        version: 2.0.0-beta.4
+        specifier: 2.0.0-beta.5
+        version: 2.0.0-beta.5
       lefthook:
         specifier: ^2.1.2
         version: 2.2.4
@@ -240,7 +240,7 @@ importers:
     devDependencies:
       '@napi-rs/cli':
         specifier: 3.11.1
-        version: 3.11.1(@emnapi/core@2.0.0-beta.4)(@emnapi/runtime@2.0.0-beta.4)(@types/node@26.6.11)(emnapi@2.0.0-beta.4)
+        version: 3.11.1(@emnapi/core@2.0.0-beta.5)(@emnapi/runtime@2.0.0-beta.5)(@types/node@26.6.11)(emnapi@2.0.0-beta.5)
 
   packages/celox:
     dependencies:
@@ -507,14 +507,14 @@ packages:
       search-insights:
         optional: true
 
-  '@emnapi/core@2.0.0-beta.4':
-    resolution: {integrity: sha512-AhU/vMMXtGgLCrWsL3PjZGSpCWXlGETabnyyB2pBUd6h7AMy2toffJO2T7yXOYXtw8FyD6dYK/5b3u5eRK3yhw==}
+  '@emnapi/core@2.0.0-beta.5':
+    resolution: {integrity: sha512-j/U3gt61ObgCsoGDK9A6BhfgSjQJXXliyUrwha3IS79Sx3RmH4f2vUR88L/YlPc9GoIr8CAL3hZUFEHCaNrt4w==}
 
-  '@emnapi/runtime@2.0.0-beta.4':
-    resolution: {integrity: sha512-UKxc3beuftD67T1mPCVf0mnwRKOBsq9XrhLCDGGQKsbG9jx6osvGyjIbJm9DsucyUtFSMTV2ZxsjiuTMjEqWkA==}
+  '@emnapi/runtime@2.0.0-beta.5':
+    resolution: {integrity: sha512-XqbnvERLB4xoVhldgwBW/PE6e0xJ0Kao4ZyauYBl11hTli0oefMnM+pb4nlo0XaEbSyMVcFhYDynTDunQVobnQ==}
 
-  '@emnapi/wasi-threads@2.2.0':
-    resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
+  '@emnapi/wasi-threads@2.3.0':
+    resolution: {integrity: sha512-fROxOJj+d7zgWn3oX53EV7ivZoHXQh6JxmtKKp5WmbiymusFC9aZSEujS1LjHHgxxCwxLhGn2Mtb+KknBq1ICw==}
 
   '@esbuild/aix-ppc64@0.21.5':
     resolution: {integrity: sha512-1SDgH6ZSPTlggy1yI6+Dbkiz8xzpHJEVAlF/AM1tHPLsf5STom9rwtjE4hKAF20FfXXNTFqEYXyJNWh1GiZedQ==}
@@ -821,9 +821,9 @@ packages:
     engines: {node: ^20.17.0 || ^22.13.0 || >= 23.5.0}
     hasBin: true
     peerDependencies:
-      '@emnapi/core': 2.0.0-beta.4
-      '@emnapi/runtime': 2.0.0-beta.4
-      emnapi: 2.0.0-beta.4
+      '@emnapi/core': 2.0.0-beta.5
+      '@emnapi/runtime': 2.0.0-beta.5
+      emnapi: 2.0.0-beta.5
     peerDependenciesMeta:
       '@emnapi/core':
         optional: true
@@ -1088,8 +1088,8 @@ packages:
     resolution: {integrity: sha512-zJccwplOAbgfZju95IUHazLnx9RAPtPN2YGJXI6UbrgeaR9QfPjGrQL6ERkSAtnVCA4Q+83ApGyaX5zdpCaKkQ==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=23.5.0}
     peerDependencies:
-      '@emnapi/core': 2.0.0-beta.4
-      '@emnapi/runtime': 2.0.0-beta.4
+      '@emnapi/core': 2.0.0-beta.5
+      '@emnapi/runtime': 2.0.0-beta.5
 
   '@napi-rs/wasm-tools-android-arm-eabi@1.1.2':
     resolution: {integrity: sha512-a+SYoe8acnmJsBCeJ23V9Gxp0rKHY7tm+mDCouOxaf4ELQuoVLPMso8t4ofIK3PpVLIEKY98YdS1cqJ5wLabNQ==}
@@ -1923,8 +1923,8 @@ packages:
   dompurify@3.4.17:
     resolution: {integrity: sha512-B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w==}
 
-  emnapi@2.0.0-beta.4:
-    resolution: {integrity: sha512-DaGmoJjKarl6JugyxpJXfqDlYtSNiQFM2jN7Nu/IaBRvaaptD+r8wrbzAPQryWyc8mxQy+Wbm1vnep0jQhYGRg==}
+  emnapi@2.0.0-beta.5:
+    resolution: {integrity: sha512-ur3XijK1GgkdDGWLBtbVzZa029/hZ6Vy8JGUzrl/PpsmZ6GsCHiqZmRjC5pycQ+D77w/ut5f7O5XVaduf7rj3Q==}
     peerDependencies:
       node-addon-api: '>= 6.1.0'
     peerDependenciesMeta:
@@ -2817,16 +2817,16 @@ snapshots:
     transitivePeerDependencies:
       - '@algolia/client-search'
 
-  '@emnapi/core@2.0.0-beta.4':
+  '@emnapi/core@2.0.0-beta.5':
     dependencies:
-      '@emnapi/wasi-threads': 2.2.0
+      '@emnapi/wasi-threads': 2.3.0
       tslib: 2.8.1
 
-  '@emnapi/runtime@2.0.0-beta.4':
+  '@emnapi/runtime@2.0.0-beta.5':
     dependencies:
       tslib: 2.8.1
 
-  '@emnapi/wasi-threads@2.2.0':
+  '@emnapi/wasi-threads@2.3.0':
     dependencies:
       tslib: 2.8.1
 
@@ -3051,7 +3051,7 @@ snapshots:
 
   '@kurkle/color@0.6.6': {}
 
-  '@napi-rs/cli@3.11.1(@emnapi/core@2.0.0-beta.4)(@emnapi/runtime@2.0.0-beta.4)(@types/node@26.6.11)(emnapi@2.0.0-beta.4)':
+  '@napi-rs/cli@3.11.1(@emnapi/core@2.0.0-beta.5)(@emnapi/runtime@2.0.0-beta.5)(@types/node@26.6.11)(emnapi@2.0.0-beta.5)':
     dependencies:
       '@inquirer/prompts': 8.8.1(@types/node@26.6.11)
       '@napi-rs/cross-toolchain': 1.0.5
@@ -3066,9 +3066,9 @@ snapshots:
       typanion: 3.14.0
       typescript: 6.0.3
     optionalDependencies:
-      '@emnapi/core': 2.0.0-beta.4
-      '@emnapi/runtime': 2.0.0-beta.4
-      emnapi: 2.0.0-beta.4
+      '@emnapi/core': 2.0.0-beta.5
+      '@emnapi/runtime': 2.0.0-beta.5
+      emnapi: 2.0.0-beta.5
     transitivePeerDependencies:
       - '@napi-rs/cross-toolchain-arm64-target-aarch64'
       - '@napi-rs/cross-toolchain-arm64-target-armv7'
@@ -3132,9 +3132,9 @@ snapshots:
 
   '@napi-rs/lzma-wasm32-wasi@1.5.3':
     dependencies:
-      '@emnapi/core': 2.0.0-beta.4
-      '@emnapi/runtime': 2.0.0-beta.4
-      '@napi-rs/wasm-runtime': 1.2.7(@emnapi/core@2.0.0-beta.4)(@emnapi/runtime@2.0.0-beta.4)
+      '@emnapi/core': 2.0.0-beta.5
+      '@emnapi/runtime': 2.0.0-beta.5
+      '@napi-rs/wasm-runtime': 1.2.7(@emnapi/core@2.0.0-beta.5)(@emnapi/runtime@2.0.0-beta.5)
     optional: true
 
   '@napi-rs/lzma-win32-arm64-msvc@1.5.3':
@@ -3204,9 +3204,9 @@ snapshots:
 
   '@napi-rs/tar-wasm32-wasi@1.1.3':
     dependencies:
-      '@emnapi/core': 2.0.0-beta.4
-      '@emnapi/runtime': 2.0.0-beta.4
-      '@napi-rs/wasm-runtime': 1.2.7(@emnapi/core@2.0.0-beta.4)(@emnapi/runtime@2.0.0-beta.4)
+      '@emnapi/core': 2.0.0-beta.5
+      '@emnapi/runtime': 2.0.0-beta.5
+      '@napi-rs/wasm-runtime': 1.2.7(@emnapi/core@2.0.0-beta.5)(@emnapi/runtime@2.0.0-beta.5)
     optional: true
 
   '@napi-rs/tar-win32-arm64-msvc@1.1.3':
@@ -3237,10 +3237,10 @@ snapshots:
       '@napi-rs/tar-win32-ia32-msvc': 1.1.3
       '@napi-rs/tar-win32-x64-msvc': 1.1.3
 
-  '@napi-rs/wasm-runtime@1.2.7(@emnapi/core@2.0.0-beta.4)(@emnapi/runtime@2.0.0-beta.4)':
+  '@napi-rs/wasm-runtime@1.2.7(@emnapi/core@2.0.0-beta.5)(@emnapi/runtime@2.0.0-beta.5)':
     dependencies:
-      '@emnapi/core': 2.0.0-beta.4
-      '@emnapi/runtime': 2.0.0-beta.4
+      '@emnapi/core': 2.0.0-beta.5
+      '@emnapi/runtime': 2.0.0-beta.5
       '@tybys/wasm-util': 0.10.5
 
   '@napi-rs/wasm-tools-android-arm-eabi@1.1.2':
@@ -3272,9 +3272,9 @@ snapshots:
 
   '@napi-rs/wasm-tools-wasm32-wasi@1.1.2':
     dependencies:
-      '@emnapi/core': 2.0.0-beta.4
-      '@emnapi/runtime': 2.0.0-beta.4
-      '@napi-rs/wasm-runtime': 1.2.7(@emnapi/core@2.0.0-beta.4)(@emnapi/runtime@2.0.0-beta.4)
+      '@emnapi/core': 2.0.0-beta.5
+      '@emnapi/runtime': 2.0.0-beta.5
+      '@napi-rs/wasm-runtime': 1.2.7(@emnapi/core@2.0.0-beta.5)(@emnapi/runtime@2.0.0-beta.5)
     optional: true
 
   '@napi-rs/wasm-tools-win32-arm64-msvc@1.1.2':
@@ -3903,7 +3903,7 @@ snapshots:
     optionalDependencies:
       '@types/trusted-types': 2.0.7
 
-  emnapi@2.0.0-beta.4: {}
+  emnapi@2.0.0-beta.5: {}
 
   emoji-regex-xs@1.0.0: {}
 
