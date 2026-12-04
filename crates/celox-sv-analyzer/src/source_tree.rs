@@ -6,6 +6,7 @@ use crate::AnalyzerError;
 mod scopes;
 pub(crate) use scopes::ScopeHandle;
 mod binds;
+pub(crate) use binds::visible_nested_unit;
 mod spans;
 pub(crate) use spans::{CovergroupInteriors, Ranges, SourceText, Spans, Starts};
 

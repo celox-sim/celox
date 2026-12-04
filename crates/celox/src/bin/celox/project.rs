@@ -99,9 +99,10 @@ pub(super) struct DesignArgs {
         value_name = "NAME=VALUE"
     )]
     parameters: Vec<String>,
-    /// Top-level module; overrides the selected target. Repeat it to
-    /// simulate several SystemVerilog top-level modules together, each an
-    /// instance of its own name (IEEE 1800-2023 23.3.1).
+    /// Top-level module or SystemVerilog configuration (e.g. Run:config),
+    /// overriding the selected project's top.
+    /// Repeat for several top-level modules, each an instance of its own name
+    /// (IEEE 1800-2023 23.3.1, 33.5.4).
     #[arg(long)]
     top: Vec<String>,
     #[arg(skip)]

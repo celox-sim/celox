@@ -38,6 +38,16 @@ fn parse_sources(
         .collect()
 }
 
+/// Resolve the configuration requested as the root of a pure SystemVerilog design.
+pub fn configuration_plan(
+    sources: &[(&str, &std::path::Path)],
+    name: &str,
+    first_modules: bool,
+) -> Result<celox_sv_analyzer::ConfigurationPlan, AnalyzerError> {
+    let parsed = parse_sources(sources, first_modules)?;
+    celox_sv_analyzer::ConfigurationPlan::resolve(&parsed, name)
+}
+
 pub fn module_interfaces(
     sources: &[(&str, &std::path::Path)],
     first_modules: bool,

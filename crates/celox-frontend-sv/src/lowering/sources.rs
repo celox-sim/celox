@@ -92,15 +92,28 @@ pub(super) fn analyze_sources_with_requests(
         tracing::debug!("[analysis] {label}: {:?}", checkpoint.elapsed());
         checkpoint = std::time::Instant::now();
     };
+    // The wrapper's instances represent the explicitly named design tops,
+    // not authored instances to which cell selection applies (33.4.1.1).
+    let generated_root = if analysis_options.generated_root {
+        roots.and_then(|names| names.first().copied())
+    } else {
+        None
+    };
     let mut declared_modules = HashSet::default();
     let sources: Vec<_> = sources
         .iter()
         .map(|(code, path)| {
-            let parsed = if analysis_options.first_duplicate_module {
+            let mut parsed = if analysis_options.first_duplicate_module {
                 sv::ParsedSource::parse_with_first_modules(code, path, &mut declared_modules)?
             } else {
                 sv::ParsedSource::parse(code, path)?
             };
+            if let Some(plan) = &analysis_options.configuration
+                && !generated_root
+                    .is_some_and(|root| parsed.module_names().iter().any(|name| name == root))
+            {
+                parsed.bind_configuration(plan)?;
+            }
             Ok((std::sync::Arc::new(parsed), *code, *path))
         })
         .collect::<Result<_, sv::AnalyzerError>>()?;
