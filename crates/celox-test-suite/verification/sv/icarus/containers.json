@@ -854,6 +854,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 15; see <case>/build.log\n<case>/source_0.sv:4: error: Type names are not valid expressions here.\n<case>/source_0.sv:4: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:4:               : Expression is: <type>\n<case>/source_0.sv:4:               : Expression type: 10PETypename\n<case>/source_0.sv:4: error: Dimensions must be constant.\n<case>/source_0.sv:4       : This size expression violates the rule: <type>\n<case>/source_0.sv:6: error: Type names are not valid expressions here.\n<case>/source_0.sv:6: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:6:               : Expression is: <type>\n<case>/source_0.sv:6:               : Expression type: 10PETypename\n<case>/source_0.sv:6: error: Dimensions must be constant.\n<case>/source_0.sv:6       : This size expression violates the rule: <type>\n<case>/source_0.sv:6: error: Type names are not valid expressions here.\n<case>/source_0.sv:6: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:6:               : Expression is: <type>\n<case>/source_0.sv:6:               : Expression type: 10PETypename\n<case>/source_0.sv:6: error: Dimensions must be constant.\n<case>/source_0.sv:6       : This size expression violates the rule: <type>\n<case>/source_0.sv:6: error: Type names are not valid expressions here.\n<case>/source_0.sv:6: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:6:               : Expression is: <type>\n<case>/source_0.sv:6:               : Expression type: 10PETypename\n<case>/source_0.sv:6: error: Dimensions must be constant.\n<case>/source_0.sv:6       : This size expression violates the rule: <type>\n<case>/source_0.sv:7: error: the type of the variable 'm' doesn't match the context type.\n<case>/source_0.sv:7:      : variable type=netvector_t:bool signed[31:0]\n<case>/source_0.sv:7:      : context type=11netuarray_t\n<case>/source_0.sv:11: warning: ignoring out of bounds l-value array access m[-7].\n<case>/source_0.sv:11: warning: ignoring out of bounds l-value array access m[3].\n<case>/source_0.sv:11: warning: ignoring out of bounds l-value array access m[21].\n<case>/source_0.sv:13: error: Enable of unknown task ``m.delete''.\n<case>/source_0.sv:13: error: Enable of unknown task ``m.delete''.\nwarning: verinum::as_long() truncated 96 bits to 63, returns -9223372032559808513\n<case>/source_0.sv:15: warning: ignoring out of bounds l-value array access wide[-9223372032559808513].\nwarning: verinum::as_long() truncated 96 bits to 63, returns 2\n<case>/source_0.sv:16: warning: ignoring out of bounds l-value array access wide[2].\n<case>/source_0.sv:17: warning: ignoring out of bounds l-value array access wide[15].\n15 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::integral_associative_bounds",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:3: error: Type names are not valid expressions here.\n<case>/source_0.sv:3: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:3:               : Expression is: <type>\n<case>/source_0.sv:3:               : Expression type: 10PETypename\n<case>/source_0.sv:3: error: Dimensions must be constant.\n<case>/source_0.sv:3       : This size expression violates the rule: <type>\n<case>/source_0.sv:8: error: Enable of unknown task ``m.delete''.\n4 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::integral_associative_bounds_when_empty",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

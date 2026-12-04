@@ -1350,6 +1350,10 @@
     "sv_scan_strength_fields": {
       "title": "A %v scan leaves the destination unchanged for valid scalar net strengths",
       "standard": "IEEE 1800-2023 21.3.4.3 Table 21-7 and 21.2.1.4"
+    },
+    "sv_integral_associative_bounds": {
+      "title": "Array queries use incorrect bounds for integral associative dimensions",
+      "standard": "IEEE 1800-2023 20.7"
     }
   },
   "cases": [
@@ -6803,6 +6807,22 @@
       "classification": "xezim_bug",
       "bug": "sv_scan_strength_fields",
       "note": "Individual scans of HiZ, PuH and 65X also return zero assignments instead of storing the corresponding four-state values."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::integral_associative_bounds",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_integral_associative_bounds",
+      "note": "The associative dimension indexed by byte has $left 0, $right 127, and $increment -1. In the instantiated Top xezim returns 31, 0, and 1 respectively."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::integral_associative_bounds_when_empty",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_integral_associative_bounds",
+      "note": "On an empty associative array with a 73-bit integral key both $low and $high return the unknown integer. xezim fails the case-equality check."
     }
   ]
 }

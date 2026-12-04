@@ -3062,3 +3062,44 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1))
+(case integral_associative_bounds
+  (source "map_bounds.sv" #"
+    module Top(output bit declared_ok, allocated_ok, updated_ok, wide_ok,
+               output int calls);
+      typedef int map_t[byte];
+      map_t m;
+      int u[bit [5:0]], single[bit signed], wide[bit signed [95:0]];
+      function automatic map_t snapshot(); calls++; return m; endfunction
+      initial begin
+        declared_ok = $left(m) == 0 && $right(m) == 127 && $right(u) == 63
+                   && $right(single) == 0 && $right(wide) == -1 && $increment(m) == -1;
+        m[-7] = 0; m[3] = 0; m[21] = 0;
+        allocated_ok = $low(snapshot()) == -7 && $high(snapshot()) == 21;
+        m.delete(-7); m.delete(21);
+        updated_ok = $low(m) == 3 && $high(m) == 3 && $size(m) == 1;
+        wide[96'sh8000000000000000ffffffff] = 1;
+        wide[96'sh000000010000000000000002] = 2;
+        wide[96'sh00000000000000000000000f] = 3;
+        wide_ok = $low(wide) == -1 && $high(wide) == 2;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 1)
+  (assert_eq declared_ok 1) (assert_eq allocated_ok 1) (assert_eq calls 2)
+  (assert_eq updated_ok 1) (assert_eq wide_ok 1))
+
+(case integral_associative_bounds_when_empty
+  (source "empty_map_bounds.sv" #"
+    module Top(output bit initially_unknown, known_zero, deleted_unknown);
+      int m[bit [72:0]];
+      initial begin
+        initially_unknown = $low(m) === 32'bx && $high(m) === 32'bx;
+        m[0] = 7;
+        known_zero = $low(m) === 32'd0 && $high(m) === 32'd0;
+        m.delete();
+        deleted_unknown = $low(m) === 32'bx && $high(m) === 32'bx;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 1)
+  (assert_eq initially_unknown 1) (assert_eq known_zero 1) (assert_eq deleted_unknown 1))

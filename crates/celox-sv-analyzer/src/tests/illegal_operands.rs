@@ -155,3 +155,24 @@ fn array_queries_distinguish_type_identifiers_from_variables() {
     "#;
     analyze_source(source, Path::new("array_query_variables.sv")).unwrap();
 }
+
+#[test]
+fn bound_queries_require_integral_associative_indices() {
+    for (index, function) in [
+        ("string", "$right"),
+        ("C", "$low"),
+        ("C", "$size"),
+        ("chandle", "$high"),
+    ] {
+        let source = format!(
+            "module Top; class C; endclass int m[{index}];
+             initial $display(\"%d\", {function}(m)); endmodule"
+        );
+        let error = analyze_source(&source, Path::new("associative_bound.sv")).unwrap_err();
+        assert!(
+            matches!(&error, AnalyzerError::InvalidSystemTfCall { name, detail }
+                if name == function && detail.contains("integral index")),
+            "{function}: {error}"
+        );
+    }
+}

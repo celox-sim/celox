@@ -197,6 +197,8 @@ impl Ff<'_, '_> {
         let property = if !matches!(
             op,
             New | Literal
+                | LowestKey
+                | HighestKey
                 | WithDefault
                 | Convert
                 | Concat
@@ -223,7 +225,8 @@ impl Ff<'_, '_> {
         let element_result = matches!(op, Get | PopFront | PopBack);
         // Elements that are handles may be inner containers, whose own
         // elements can make an equality unknown (IEEE 1800-2023 11.4.5).
-        let four_state = (element_result && !layout.two_state
+        let four_state = (matches!(op, LowestKey | HighestKey)
+            || element_result && !layout.two_state
             || op == Equal && (!layout.two_state || layout.handle == Some(HandleProperty::Object)))
             && self.m.four_state;
         let (temp, name) = self.m.temp("container", width, signed, four_state);
@@ -244,6 +247,45 @@ impl Ff<'_, '_> {
             self.m.variables.get_mut(&temp).unwrap().value_kind = celox_design::ValueKind::StrRef;
         }
         let result = match op {
+            LowestKey | HighestKey => {
+                let handle = self.handle(&args[0])?;
+                let traversal = if op == LowestKey {
+                    heap::FIRST
+                } else {
+                    heap::LAST
+                };
+                let mut key = self.heap_call(code(traversal), &[handle, zero]);
+                if let Some((key_width, _)) = wide {
+                    // Wide keys are stored most significant byte first. The
+                    // integer query takes their last four bytes, beneath
+                    // the sign-ordering bit even for a signed index.
+                    let offset = self.constant64((key_width.div_ceil(8) - 4) as u64);
+                    let bytes = self.constant64(4);
+                    key = self.heap_call(celox_heap::ops::KEY_BYTES, &[key, offset, bytes]);
+                }
+                let word = self.b.alloc_bit(width, signed);
+                self.b.emit(SIRInstruction::Slice(word, key, 0, width));
+                let value = if four_state {
+                    let len = self.heap_call(code(heap::LEN), &[handle]);
+                    let exists = self.b.alloc_bit(1, false);
+                    self.b
+                        .emit(SIRInstruction::Binary(exists, len, BinaryOp::Ne, zero));
+                    let unknown = self.b.alloc_logic(width);
+                    let ones = BigUint::from(u32::MAX);
+                    self.b.emit(SIRInstruction::Imm(
+                        unknown,
+                        SIRValue::new_four_state(ones.clone(), ones),
+                    ));
+                    let selected = self.b.alloc_logic(width);
+                    self.b
+                        .emit(SIRInstruction::Mux(selected, exists, word, unknown));
+                    selected
+                } else {
+                    word
+                };
+                self.store(temp, SIROffset::Static(0), width, value);
+                return Ok(sv::ir::Expr::Ident(name));
+            }
             Equal | CaseEqual => {
                 let left = self.handle(&args[0])?;
                 let right = self.handle(&args[1])?;
@@ -1180,7 +1222,9 @@ fn operand(op: ContainerOp, index: usize, count: usize) -> Operand {
         | Bound { .. }
         | Equal
         | CaseEqual
-        | Fixed { .. } => Operand::Container,
+        | Fixed { .. }
+        | LowestKey
+        | HighestKey => Operand::Container,
         New if index == 0 => Operand::Size,
         New => Operand::Container,
         Slice if index == 0 => Operand::Container,
