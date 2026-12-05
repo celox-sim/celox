@@ -7,6 +7,49 @@ fn integer_word(value: Option<i128>) -> Expr {
         .unwrap_or_else(|| Expr::Literal("32'bx".into()))
 }
 
+/// A fixed outer array can end in a variable-size character dimension. A
+/// query of that inner dimension is an error only when selected (20.7.1).
+pub(super) fn declared_dimension_query(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    function: SystemFunction,
+    values: &[Option<i128>],
+    dimension: Option<Expr>,
+    context: &PackedDimensions,
+) -> Converted<Option<Expr>> {
+    if values.iter().all(Option::is_some) {
+        return Ok(dimension_query(tree, session, values, dimension, context));
+    }
+    let selector = dimension.unwrap_or_else(|| integer_word(Some(1)));
+    if let Some(index) = expr_to_index_const(tree, session, selector.clone(), context)
+        .and_then(|expr| eval_ast_const_expr(&tree.functions, &expr, &context.const_env))
+    {
+        let slot = usize::try_from(index)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| values.get(i));
+        return match slot {
+            Some(None) => Err(AnalyzerError::InvalidSystemTfCall {
+                name: function.name().into(),
+                detail: "an inner variable-sized dimension cannot be queried".into(),
+            }),
+            _ => Ok(Some(integer_word(slot.copied().flatten()))),
+        };
+    }
+    let args = std::iter::once(Some(selector))
+        .chain(
+            values
+                .iter()
+                .map(|slot| slot.map(|value| integer_word(Some(value)))),
+        )
+        .collect();
+    Ok(Some(Expr::Call {
+        callee: Callee::Object(Box::new(ObjectOp::ArrayDimension)),
+        args,
+        arg_order: Vec::new(),
+    }))
+}
+
 /// Select a signed integer result by its one-based dimension number (20.7).
 pub(super) fn dimension_query(
     tree: &AnalysisContext<'_>,

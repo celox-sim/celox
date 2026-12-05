@@ -95,9 +95,6 @@ impl Ff<'_, '_> {
         args: &[Option<sv::ir::Expr>],
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
         use ContainerOp::*;
-        if op == Dimension {
-            return self.container_dimension(args);
-        }
         if op == Conditional {
             return self.container_conditional(layout, args);
         }
@@ -617,7 +614,7 @@ impl Ff<'_, '_> {
 
     /// Evaluate the selector once at its full width. Only an outer dimension
     /// that needs the current container evaluates its operand (20.7).
-    fn container_dimension(
+    pub(super) fn array_dimension(
         &mut self,
         args: &[Option<sv::ir::Expr>],
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
@@ -1278,7 +1275,6 @@ fn operand(op: ContainerOp, index: usize, count: usize) -> Operand {
                 Operand::Key
             }
         }
-        Dimension => Operand::Bound,
         Merge
         | Conditional
         | Convert

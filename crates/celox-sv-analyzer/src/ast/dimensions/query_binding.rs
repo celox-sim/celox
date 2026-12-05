@@ -486,49 +486,53 @@ pub(in crate::ast) fn query_value(
     } else {
         None
     };
-    // Reals and class handles have no packed dimension (6.4, 20.7). Use
-    // the declared unpacked bounds, independent of the storage width.
+    // Reals and class handles have no packed dimension. A string adds
+    // one character dimension of variable length (6.4, 6.16, 20.7).
     let declared_ty = operand_ty.or_else(|| {
         shape
             .as_ref()
-            .filter(|shape| shape.real && function != SystemFunction::Bits)
+            .filter(|shape| (shape.real || shape.string) && function != SystemFunction::Bits)
             .and_then(|shape| {
                 shape.type_id(&mut session.types, &tree.functions, &context.const_env)
             })
     });
     if let Some(ty) = declared_ty.filter(|ty| {
-        matches!(
-            session.types.data(session.types.fixed_element(*ty)),
-            semantic_types::TyData::Real | semantic_types::TyData::Shortreal
-        ) || session
-            .types
-            .handle_class(*ty)
-            .is_some_and(|class| !classes::builtin(class))
+        let element = session.types.fixed_element(*ty);
+        match session.types.data(element) {
+            semantic_types::TyData::Real | semantic_types::TyData::Shortreal => true,
+            semantic_types::TyData::String => element != *ty,
+            semantic_types::TyData::Class(_) => session
+                .types
+                .handle_class(element)
+                .is_some_and(|class| !classes::builtin(class)),
+            _ => false,
+        }
     }) {
-        let bounds = session.types.array_dimensions(ty);
-        let query = match function {
-            SystemFunction::Dimensions | SystemFunction::UnpackedDimensions => {
-                Some(integer(bounds.count() as i128))
-            }
+        let (total, unpacked) = session.types.dimension_counts(ty);
+        return match function {
+            SystemFunction::Dimensions => Ok(Some(integer(total as i128))),
+            SystemFunction::UnpackedDimensions => Ok(Some(integer(unpacked as i128))),
             SystemFunction::Size | SystemFunction::ArrayQuery(_) => {
-                let values = bounds
-                    .map(|kind| {
-                        let semantic_types::ArrayKind::Fixed(range) = kind else {
-                            unreachable!("fixed dimensions around a singular element")
-                        };
-                        Some(match function {
+                let values = session
+                    .types
+                    .array_dimensions(ty)
+                    .map(|kind| match kind {
+                        semantic_types::ArrayKind::Fixed(range) => Some(match function {
                             SystemFunction::ArrayQuery(query) => {
                                 query.at_bounds(range.left, range.right)
                             }
                             _ => range.size() as i128,
-                        })
+                        }),
+                        // The terminal character dimension of a string (6.16).
+                        _ => None,
                     })
                     .collect::<Vec<_>>();
-                super::queries::dimension_query(tree, session, &values, dimension, &context)
+                super::queries::declared_dimension_query(
+                    tree, session, function, &values, dimension, &context,
+                )
             }
-            _ => unreachable!("array bounds are queried separately from $bits"),
+            _ => Ok(None),
         };
-        return Ok(query);
     }
     if matches!(
         function,
