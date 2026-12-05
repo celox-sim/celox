@@ -596,13 +596,16 @@ fn bind_in_context(
                         Err(AnalyzerError::Unsupported(_)) => return Ok(None),
                         Err(error) => return Err(error),
                     };
-                    if matches!(
-                        &value,
-                        Expr::Call {
-                            callee: Callee::String(StringOp::BitSize),
-                            ..
-                        }
-                    ) {
+                    if matches!(&value, Expr::Call { callee: Callee::Object(op), .. }
+                        if matches!(**op, system_functions::ObjectOp::Container { op: system_functions::ContainerOp::BitSize { .. }, .. }))
+                        || matches!(
+                            &value,
+                            Expr::Call {
+                                callee: Callee::String(StringOp::BitSize),
+                                ..
+                            }
+                        )
+                    {
                         return Err(AnalyzerError::InvalidSystemTfCall {
                             name: "$bits".into(),
                             detail:
