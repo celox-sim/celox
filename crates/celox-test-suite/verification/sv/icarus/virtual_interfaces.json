@@ -25,6 +25,39 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:12: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::calls_find_hierarchical_names_from_each_instance",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Invalid module item.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::calls_find_names_of_ancestors_and_generate_blocks",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Invalid module item.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::calls_of_interfaces_without_instances",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Icarus 13.0 does not parse virtual interface declarations (\"syntax error\", \"Invalid module item\" or \"Invalid class item\" at `virtual bus_if v;`), which IEEE 1800-2023 25.9 defines. Verilator 5.052 and xezim 0.11.3 run the simulation cases.",
       "expectation": "Simulation",
       "known_issue": {
@@ -42,6 +75,28 @@
       "name": "virtual_interfaces::class_call_arguments_and_package_results",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Invalid class item.\n<case>/source_0.sv:10: syntax error\n<case>/testbench.sv:11: error: Syntax error in task/function port declaration.\n<case>/testbench.sv:11: error: ';' is an invalid port declaration separator.\n<case>/testbench.sv:17: syntax error\n<case>/source_0.sv:1: error: I give up on this class constructor declaration.\nivl: parse.y:1606: int VLparse(): Assertion `current_function == 0' failed.\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::class_property_member_pulse_within_one_step_is_an_occurrence",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Invalid class item.\n<case>/source_0.sv:10: syntax error\n<case>/testbench.sv:11: error: Syntax error in task/function port declaration.\n<case>/testbench.sv:11: error: ';' is an invalid port declaration separator.\n<case>/testbench.sv:17: syntax error\n<case>/source_0.sv:1: error: I give up on this class constructor declaration.\nivl: parse.y:1606: int VLparse(): Assertion `current_function == 0' failed.\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::class_property_mixed_event_control_with_a_compound_item",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -209,6 +264,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:24: syntax error\n<case>/source_0.sv:24: error: Invalid class item.\n<case>/source_0.sv:25: syntax error\n<case>/source_0.sv:25: error: Invalid class item.\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:26: error: Invalid class item.\n<case>/source_0.sv:33: warning: Static variable initialization requires explicit lifetime in this context.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::members_sized_by_imported_constants",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Icarus 13.0 does not parse virtual interface declarations (\"syntax error\", \"Invalid module item\" or \"Invalid class item\" at `virtual bus_if v;`), which IEEE 1800-2023 25.9 defines. Verilator 5.052 and xezim 0.11.3 run the simulation cases.",
       "expectation": "Simulation",
       "known_issue": {
@@ -278,6 +344,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Invalid class item.\n<case>/testbench.sv:50: syntax error\n<case>/testbench.sv:50: error: Syntax error in task/function port declaration.\n<case>/testbench.sv:51: syntax error\n<case>/testbench.sv:51: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::named_event_triggers_reach_the_instance",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Icarus 13.0 does not parse virtual interface declarations (\"syntax error\", \"Invalid module item\" or \"Invalid class item\" at `virtual bus_if v;`), which IEEE 1800-2023 25.9 defines. Verilator 5.052 and xezim 0.11.3 run the simulation cases.",
       "expectation": "Simulation",
       "known_issue": {
@@ -341,6 +418,28 @@
       "name": "virtual_interfaces::package_generic_member_reads",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: error: Syntax error in typedef clause.\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Invalid module item.\n<case>/source_0.sv:22: warning: Static variable initialization requires explicit lifetime in this context.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::package_types_of_interfaces_with_class_formals",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Syntax error in typedef clause.\n<case>/source_0.sv:15: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::package_types_of_parameterized_interfaces",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -431,6 +530,29 @@
         "upstream": []
       },
       "name": "virtual_interfaces::rejects_call_results_of_other_types",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus 13.0 does not parse virtual interface declarations (\"syntax error\", \"Invalid module item\" or \"Invalid class item\" at `virtual bus_if v;`), which IEEE 1800-2023 25.9 defines. Verilator 5.052 and xezim 0.11.3 run the simulation cases.",
+      "expectation": "CompilationError",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/repros/sv_virtual_interfaces_icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_virtual_interfaces",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 does not parse virtual interface declarations (\"syntax error\", \"Invalid module item\" or \"Invalid class item\" at `virtual bus_if v;`), which IEEE 1800-2023 25.9 defines. Verilator 5.052 and xezim 0.11.3 run the simulation cases.",
+        "upstream": []
+      },
+      "name": "virtual_interfaces::rejects_instances_of_other_specializations",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
@@ -623,6 +745,28 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "Icarus build exit status: 74; see <case>/build.log\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Invalid class item.\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Invalid class item.\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: cp doesn't name a type.\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:16: error: Invalid class item.\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:16: error: vif doesn't name a type.\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:16: error: cg doesn't name a type.\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:18: error: Invalid class item.\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:21: error: Invalid class item.\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Invalid class item.\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Invalid class item.\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Invalid class item.\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Invalid class item.\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:23: error: Invalid class item.\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:23: error: Invalid class item.\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:23: error: Invalid class item.\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:23: error: Invalid class item.\n<case>/source_0.sv:24: syntax error\n<case>/source_0.sv:24: error: Invalid class item.\n<case>/source_0.sv:24: syntax error\n<case>/source_0.sv:24: error: Invalid class item.\n<case>/source_0.sv:24: syntax error\n<case>/source_0.sv:24: error: Invalid class item.\n<case>/source_0.sv:25: syntax error\n<case>/source_0.sv:25: error: Invalid class item.\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:26: error: Invalid class item.\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Invalid class item.\n<case>/source_0.sv:28: syntax error\n<case>/testbench.sv:3: error: Invalid class item.\n<case>/testbench.sv:4: syntax error\n<case>/testbench.sv:4: error: Invalid class item.\n<case>/testbench.sv:5: syntax error\n<case>/testbench.sv:5: error: Invalid class item.\n<case>/testbench.sv:6: syntax error\n<case>/testbench.sv:6: error: Top doesn't name a type.\n<case>/testbench.sv:78: syntax error\n<case>/testbench.sv:81: error: Invalid class item.\n<case>/testbench.sv:82: syntax error\n<case>/testbench.sv:82: error: suite_reached_finish doesn't name a type.\n<case>/testbench.sv:83: syntax error\n<case>/testbench.sv:83: error: Invalid class item.\n<case>/testbench.sv:84: syntax error\n<case>/testbench.sv:84: error: suite_timed_out doesn't name a type.\n<case>/testbench.sv:85: syntax error\n<case>/testbench.sv:85: error: Invalid class item.\n<case>/testbench.sv:86: syntax error\n<case>/testbench.sv:86: error: Invalid class item.\n<case>/testbench.sv:87: syntax error\n<case>/testbench.sv:91: error: Invalid class item.\n<case>/testbench.sv:92: syntax error\n<case>/testbench.sv:94: error: Invalid class item.\n<case>/testbench.sv:95: syntax error\n<case>/testbench.sv:96: error: Invalid class item.\n<case>/testbench.sv:98: syntax error\n<case>/testbench.sv:98: error: Invalid class item.\n<case>/testbench.sv:100: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::retargeted_class_property_covergroup_sampler_follows_new_interface",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Invalid class item.\n<case>/source_0.sv:12: syntax error\n<case>/testbench.sv:11: error: Syntax error in task/function port declaration.\n<case>/testbench.sv:11: error: ';' is an invalid port declaration separator.\n<case>/testbench.sv:17: syntax error\n<case>/source_0.sv:1: error: I give up on this class constructor declaration.\nivl: parse.y:1606: int VLparse(): Assertion `current_function == 0' failed.\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::retargeted_class_property_wait_follows_new_interface",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Icarus 13.0 does not parse virtual interface declarations (\"syntax error\", \"Invalid module item\" or \"Invalid class item\" at `virtual bus_if v;`), which IEEE 1800-2023 25.9 defines. Verilator 5.052 and xezim 0.11.3 run the simulation cases.",
       "expectation": "Simulation",
       "known_issue": {
@@ -640,6 +784,61 @@
       "name": "virtual_interfaces::retargets_with_ordinary_events",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:16: error: Invalid module item.\n<case>/source_0.sv:19: warning: Static variable initialization requires explicit lifetime in this context.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::specializations_of_interfaces_with_class_formals",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:9: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::specializations_of_parameterized_interfaces",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Invalid class item.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::string_members",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Invalid class item.\n<case>/testbench.sv:50: syntax error\n<case>/testbench.sv:50: error: Syntax error in task/function port declaration.\n<case>/testbench.sv:51: syntax error\n<case>/testbench.sv:51: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::subroutine_select_bounds_read_instance_members",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: error: Malformed statement\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: Errors in port declarations.\n<case>/source_0.sv:24: syntax error\n<case>/source_0.sv:24: error: Invalid class item.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::subroutines_read_imported_package_items",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -672,6 +871,17 @@
       "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Invalid class item.\n<case>/testbench.sv:50: syntax error\n<case>/testbench.sv:50: error: Syntax error in task/function port declaration.\n<case>/testbench.sv:51: syntax error\n<case>/testbench.sv:51: error: Malformed statement\n",
       "expectation": "Simulation",
       "name": "virtual_interfaces::unit_import_package_variables",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Invalid class item.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::unpacked_array_members",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
@@ -720,6 +930,39 @@
       "name": "virtual_interfaces::waits_on_member_levels",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Invalid class item.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::waits_on_member_levels_through_class_properties",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 8; see <case>/build.log\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Invalid class item.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Invalid module item.\n<case>/testbench.sv:50: syntax error\n<case>/testbench.sv:50: error: Syntax error in task/function port declaration.\n<case>/testbench.sv:51: syntax error\n<case>/testbench.sv:51: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::waits_on_named_events_through_virtual_interfaces",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Invalid class item.\n",
+      "expectation": "Simulation",
+      "name": "virtual_interfaces::waits_on_unknown_member_levels_through_class_properties",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

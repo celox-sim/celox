@@ -4,6 +4,39 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::always_ff_event_order",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::always_ff_falling_clock_reset_first",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::always_ff_reset_first_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::always_star_timed_task_calls_assign_nonblocking",
       "phase": "execute",
       "status": "passed",
@@ -157,6 +190,177 @@
     },
     {
       "category": "Sequential",
+      "detail": "Icarus 13.0 rejects the automatic task reference port: Reference ports not supported yet. IEEE 1800-2023 13.5.2 permits this ref formal, and 9.4.5 permits the blocking delay in the task. The standalone REFERENCE_PORT probe reproduces the rejection. Verilator 5.052, pinned xezim 0.11.4 and Celox pass the unchanged shared case.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "verification/repros/sv_blocking_intra_assignment.sv",
+          "verification/repros/sv_blocking_intra_assignment.json",
+          "LIMITATIONS.md#blocking-intra-assignment-controls"
+        ],
+        "id": "sv_icarus_intra_assignment_ref_task",
+        "observed_version": "Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects the automatic task reference port: Reference ports not supported yet. IEEE 1800-2023 13.5.2 permits this ref formal, and 9.4.5 permits the blocking delay in the task. The standalone REFERENCE_PORT probe reproduces the rejection. Verilator 5.052, pinned xezim 0.11.4 and Celox pass the unchanged shared case.",
+        "upstream": []
+      },
+      "name": "timing::blocking_intra_assignment_automatic_tasks",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_delays",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_events",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_late_target",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_net_shadow_is_variable",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus 13.0 waits for an event when the repeat count contains X/Z. IEEE 1800-2023 9.4.5 requires the assignment to occur as if the repeat construct were absent. The standalone UNKNOWN_REPEAT, HIGH_Z and MIXED_UNKNOWN probes leave result=0 and done=0 instead of result=9 and done=1. Celox passes the unchanged shared assertions; xezim has a separate negative-count timeout.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/repros/sv_blocking_intra_assignment.sv",
+          "verification/repros/sv_blocking_intra_assignment.json",
+          "LIMITATIONS.md#blocking-intra-assignment-controls"
+        ],
+        "id": "sv_icarus_intra_assignment_unknown_repeat",
+        "observed_version": "Icarus 13.0",
+        "phase": "execute",
+        "reason": "Icarus 13.0 waits for an event when the repeat count contains X/Z. IEEE 1800-2023 9.4.5 requires the assignment to occur as if the repeat construct were absent. The standalone UNKNOWN_REPEAT, HIGH_Z and MIXED_UNKNOWN probes leave result=0 and done=0 instead of result=9 and done=1. Celox passes the unchanged shared assertions; xezim has a separate negative-count timeout.",
+        "upstream": []
+      },
+      "name": "timing::blocking_intra_assignment_nonpositive_unknown_repeat",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:4: error: 'w' is not a valid l-value for a procedural assignment.\n<case>/source_0.sv:3:      : 'w' is declared here as a wire.\nElaboration failed\n",
+      "expectation": "CompilationError",
+      "name": "timing::blocking_intra_assignment_rejects_net",
+      "phase": "compile",
+      "status": "rejected",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:3: error: 'w['sd3:'sd0]' is not a valid l-value for a procedural assignment.\n<case>/source_0.sv:2:      : 'w['sd3:'sd0]' is declared here as a wire.\nElaboration failed\n",
+      "expectation": "CompilationError",
+      "name": "timing::blocking_intra_assignment_rejects_net_port_select",
+      "phase": "compile",
+      "status": "rejected",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:4: error: 'w' is not a valid l-value for a procedural assignment.\n<case>/source_0.sv:3:      : 'w' is declared here as a wire.\n<case>/source_0.sv:4: Unable to elaborate statement in task Top.write_value at <case>/source_0.sv:4.\n1 error(s) during elaboration.\n",
+      "expectation": "CompilationError",
+      "name": "timing::blocking_intra_assignment_rejects_task_net_write",
+      "phase": "compile",
+      "status": "rejected",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_repeat_events",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus 13.0 rejects the packed tagged-union typedef and constructors before the timing behavior is elaborated (syntax errors). IEEE 1800-2023 7.3.2 permits the declarations and constructors; 10.4.1 evaluates destination tag checks at the delayed write. The TAGGED standalone probe reproduces the syntax rejection; Celox passes the unchanged shared case on all supported backend/image configurations.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_unsupported",
+        "evidence": [
+          "verification/repros/sv_intra_assignment_review.sv",
+          "verification/repros/sv_intra_assignment_review.json",
+          "LIMITATIONS.md#blocking-intra-assignment-controls"
+        ],
+        "id": "sv_icarus_intra_assignment_tagged_union",
+        "observed_version": "Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects the packed tagged-union typedef and constructors before the timing behavior is elaborated (syntax errors). IEEE 1800-2023 7.3.2 permits the declarations and constructors; 10.4.1 evaluates destination tag checks at the delayed write. The TAGGED standalone probe reproduces the syntax rejection; Celox passes the unchanged shared case on all supported backend/image configurations.",
+        "upstream": []
+      },
+      "name": "timing::blocking_intra_assignment_tag_checks",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::blocking_write_edges_read_values_before_nonblocking_updates",
@@ -218,6 +422,28 @@
       "name": "timing::child_port_pulses_reach_waiters_settled",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::comb_startup_ignores_final_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::comb_startup_ignores_final_two_state",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -325,6 +551,306 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::continuous_delay_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_generate_parameters",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_inertial",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::continuous_delay_last_pending_change at 233:18: assert_eq y: expected 0x0, got 0xxx",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_last_pending_change",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/independent-net-delays-icarus.json",
+          "verification/repros/sv_independent_net_delay.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_independent_net_delays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
+        "upstream": []
+      },
+      "name": "timing::continuous_delay_net_four_state",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/independent-net-delays-icarus.json",
+          "verification/repros/sv_independent_net_delay.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_independent_net_delays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
+        "upstream": []
+      },
+      "name": "timing::continuous_delay_net_gate_driver",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/independent-net-delays-icarus.json",
+          "verification/repros/sv_independent_net_delay.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_independent_net_delays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
+        "upstream": []
+      },
+      "name": "timing::continuous_delay_net_independent",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_initializer",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_initializer_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_net_initializer_generate",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/independent-net-delays-icarus.json",
+          "verification/repros/sv_independent_net_delay.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_independent_net_delays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
+        "upstream": []
+      },
+      "name": "timing::continuous_delay_net_mixed_generate",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/independent-net-delays-icarus.json",
+          "verification/repros/sv_independent_net_delay.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_independent_net_delays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
+        "upstream": []
+      },
+      "name": "timing::continuous_delay_net_partially_undriven",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/independent-net-delays-icarus.json",
+          "verification/repros/sv_independent_net_delay.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_independent_net_delays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
+        "upstream": []
+      },
+      "name": "timing::continuous_delay_net_per_bit",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/independent-net-delays-icarus.json",
+          "verification/repros/sv_independent_net_delay.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_independent_net_delays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
+        "upstream": []
+      },
+      "name": "timing::continuous_delay_net_selected_drivers",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_selected_drivers",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_sized_vector",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_unchanged_rhs",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_wide_context",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::continuous_delay_zero",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::cross_file_package_initializers_keep_static_clock_baseline",
       "phase": "execute",
       "status": "passed",
@@ -345,9 +871,53 @@
     },
     {
       "category": "Sequential",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:12: error: Functions cannot enable/call tasks.\n1 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "timing::delayed_nonblocking_assignments_of_recursive_functions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::delays_resume_initial_blocks_at_later_times",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::derived_clocks_follow_active_region_commits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::derived_clocks_follow_several_nonblocking_updates",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::derived_clocks_follow_superseded_publications",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -380,7 +950,62 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::edge_blocking_results_precede_later_process_writes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::edge_nonblocking_updates_follow_writes_their_blocking_results_wake",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::edge_nonblocking_updates_keep_later_writes_of_other_bits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::edge_waits_count_generated_clock_edges_in_any_declaration_order",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::edge_waits_on_nba_toggled_clock_read_pre_edge_values",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::edge_waits_on_nba_updated_divided_clock_read_pre_edge_values",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -502,6 +1127,28 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::final_procedure_output_survives_finish",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "the design did not finish after run_to_finish\nrun_to_finish was not reached or the design did not finish",
+      "expectation": "Simulation",
+      "name": "timing::final_procedure_output_survives_program_completion",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::finish_from_a_delay_process_between_clock_edges",
       "phase": "execute",
       "status": "passed",
@@ -527,6 +1174,17 @@
       "name": "timing::finite_active_feedback_preserves_convergence",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:1: Errors in port declarations.\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Invalid module item.\n",
+      "expectation": "Simulation",
+      "name": "timing::finite_feedback_through_one_interconnect_instance_converges",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -968,6 +1626,17 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::intermediate_combinational_writes_reach_part_select_waiters_settled",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::intermediate_combinational_writes_replace_split_definitions",
       "phase": "execute",
       "status": "passed",
@@ -1098,6 +1767,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
+      "expectation": "Simulation",
+      "name": "timing::monitor_reports_changes_of_expression_arguments",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::narrow_nonblocking_updates_keep_the_other_bits",
@@ -1164,7 +1844,95 @@
     },
     {
       "category": "Sequential",
-      "detail": "timing::nonblocking_variable_delay_unknown at 4304:17: assert_eq q: expected 0x1, got 0x0",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_delays",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_flip_flop",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_fractional",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_outlives_caller",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_intra_assignment_positions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_variable_delay",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::nonblocking_variable_delay_task",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::nonblocking_variable_delay_unknown at 4328:17: assert_eq q: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "timing::nonblocking_variable_delay_unknown",
       "phase": "execute",
@@ -1288,9 +2056,42 @@
     },
     {
       "category": "Sequential",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:23: error: Invalid class item.\n<case>/source_0.sv:24: syntax error\n<case>/source_0.sv:24: error: Invalid class item.\n<case>/source_0.sv:28: warning: Static variable initialization requires explicit lifetime in this context.\n",
+      "expectation": "Simulation",
+      "name": "timing::port_waits_wake_in_the_slot_of_the_write",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::printed_finish_notice_is_design_output",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::process_dynamic_writes_preserve_xz",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::process_dynamic_writes_preserve_xz_at_unknown_positions",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -1532,6 +2333,28 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::static_function_readonly_initializer_calls_execute_once",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::static_function_storage_is_shared_between_processes",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::statically_satisfied_waits_preserve_distinct_activation_times",
       "phase": "execute",
       "status": "passed",
@@ -1699,6 +2522,50 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::timed_task_static_locals_are_shared",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::timed_task_static_locals_follow_their_scope",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::timed_task_static_locals_in_forked_children",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::timed_task_static_locals_take_nonblocking_updates_and_waits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::unknown_delays_and_conditions_count_as_zero_and_false",
       "phase": "execute",
       "status": "passed",
@@ -1800,6 +2667,28 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "timing::wildcard_blocks_in_a_converging_feedback_loop",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "timing::wildcard_blocks_with_crossing_output_dependencies",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "timing::zero_delay_process_ends_a_pulse_after_its_edge_triggers",
       "phase": "execute",
       "status": "passed",
@@ -1814,268 +2703,6 @@
       "name": "timing::zero_trip_child_dependencies_ignore_body_and_step",
       "phase": "execute",
       "status": "passed",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Sequential",
-      "detail": "the design did not finish after run_to_finish\nrun_to_finish was not reached or the design did not finish",
-      "expectation": "Simulation",
-      "name": "timing::final_procedure_output_survives_program_completion",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Sequential",
-      "detail": "Icarus 13.0 rejects the automatic task reference port: Reference ports not supported yet. IEEE 1800-2023 13.5.2 permits this ref formal, and 9.4.5 permits the blocking delay in the task. The standalone REFERENCE_PORT probe reproduces the rejection. Verilator 5.052, pinned xezim 0.11.4 and Celox pass the unchanged shared case.",
-      "expectation": "Simulation",
-      "known_issue": {
-        "id": "sv_icarus_intra_assignment_ref_task",
-        "category": "simulator_unsupported",
-        "phase": "compile",
-        "observed_version": "Icarus 13.0",
-        "reason": "Icarus 13.0 rejects the automatic task reference port: Reference ports not supported yet. IEEE 1800-2023 13.5.2 permits this ref formal, and 9.4.5 permits the blocking delay in the task. The standalone REFERENCE_PORT probe reproduces the rejection. Verilator 5.052, pinned xezim 0.11.4 and Celox pass the unchanged shared case.",
-        "upstream": [],
-        "evidence": [
-          "verification/repros/sv_blocking_intra_assignment.sv",
-          "verification/repros/sv_blocking_intra_assignment.json",
-          "LIMITATIONS.md#blocking-intra-assignment-controls"
-        ]
-      },
-      "name": "timing::blocking_intra_assignment_automatic_tasks",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Sequential",
-      "detail": "Icarus 13.0 waits for an event when the repeat count contains X/Z. IEEE 1800-2023 9.4.5 requires the assignment to occur as if the repeat construct were absent. The standalone UNKNOWN_REPEAT, HIGH_Z and MIXED_UNKNOWN probes leave result=0 and done=0 instead of result=9 and done=1. Celox passes the unchanged shared assertions; xezim has a separate negative-count timeout.",
-      "expectation": "Simulation",
-      "known_issue": {
-        "id": "sv_icarus_intra_assignment_unknown_repeat",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "Icarus 13.0",
-        "reason": "Icarus 13.0 waits for an event when the repeat count contains X/Z. IEEE 1800-2023 9.4.5 requires the assignment to occur as if the repeat construct were absent. The standalone UNKNOWN_REPEAT, HIGH_Z and MIXED_UNKNOWN probes leave result=0 and done=0 instead of result=9 and done=1. Celox passes the unchanged shared assertions; xezim has a separate negative-count timeout.",
-        "upstream": [],
-        "evidence": [
-          "verification/repros/sv_blocking_intra_assignment.sv",
-          "verification/repros/sv_blocking_intra_assignment.json",
-          "LIMITATIONS.md#blocking-intra-assignment-controls"
-        ]
-      },
-      "name": "timing::blocking_intra_assignment_nonpositive_unknown_repeat",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Sequential",
-      "detail": "Icarus 13.0 rejects the packed tagged-union typedef and constructors before the timing behavior is elaborated (syntax errors). IEEE 1800-2023 7.3.2 permits the declarations and constructors; 10.4.1 evaluates destination tag checks at the delayed write. The TAGGED standalone probe reproduces the syntax rejection; Celox passes the unchanged shared case on all supported backend/image configurations.",
-      "expectation": "Simulation",
-      "known_issue": {
-        "id": "sv_icarus_intra_assignment_tagged_union",
-        "category": "simulator_unsupported",
-        "phase": "compile",
-        "observed_version": "Icarus 13.0",
-        "reason": "Icarus 13.0 rejects the packed tagged-union typedef and constructors before the timing behavior is elaborated (syntax errors). IEEE 1800-2023 7.3.2 permits the declarations and constructors; 10.4.1 evaluates destination tag checks at the delayed write. The TAGGED standalone probe reproduces the syntax rejection; Celox passes the unchanged shared case on all supported backend/image configurations.",
-        "upstream": [],
-        "evidence": [
-          "verification/repros/sv_intra_assignment_review.sv",
-          "verification/repros/sv_intra_assignment_review.json",
-          "LIMITATIONS.md#blocking-intra-assignment-controls"
-        ]
-      },
-      "name": "timing::blocking_intra_assignment_tag_checks",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Sequential",
-      "detail": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
-      "expectation": "Simulation",
-      "name": "timing::continuous_delay_net_four_state",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_independent_net_delays",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/independent-net-delays-icarus.json",
-          "verification/repros/sv_independent_net_delay.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Sequential",
-      "detail": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
-      "expectation": "Simulation",
-      "name": "timing::continuous_delay_net_gate_driver",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_independent_net_delays",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/independent-net-delays-icarus.json",
-          "verification/repros/sv_independent_net_delay.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Sequential",
-      "detail": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
-      "expectation": "Simulation",
-      "name": "timing::continuous_delay_net_independent",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_independent_net_delays",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/independent-net-delays-icarus.json",
-          "verification/repros/sv_independent_net_delay.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Sequential",
-      "detail": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
-      "expectation": "Simulation",
-      "name": "timing::continuous_delay_net_mixed_generate",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_independent_net_delays",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/independent-net-delays-icarus.json",
-          "verification/repros/sv_independent_net_delay.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Sequential",
-      "detail": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
-      "expectation": "Simulation",
-      "name": "timing::continuous_delay_net_partially_undriven",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_independent_net_delays",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/independent-net-delays-icarus.json",
-          "verification/repros/sv_independent_net_delay.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Sequential",
-      "detail": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
-      "expectation": "Simulation",
-      "name": "timing::continuous_delay_net_per_bit",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_independent_net_delays",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/independent-net-delays-icarus.json",
-          "verification/repros/sv_independent_net_delay.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Sequential",
-      "detail": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
-      "expectation": "Simulation",
-      "name": "timing::continuous_delay_net_selected_drivers",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_independent_net_delays",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects independent net delays with Net delays not supported in all seven focused cases. IEEE 1800-2023 10.3.3 and 28.16 specify this form separately from net-declaration continuous initializers, which pass. The standalone probe reproduces the compilation diagnostic.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/independent-net-delays-icarus.json",
-          "verification/repros/sv_independent_net_delay.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
-    },
-    {
-      "category": "Sequential",
-      "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
-      "expectation": "Simulation",
-      "name": "timing::monitor_reports_changes_of_expression_arguments",
-      "phase": "execute",
-      "status": "runtime_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

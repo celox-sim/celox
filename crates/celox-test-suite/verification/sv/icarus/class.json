@@ -25,6 +25,17 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 8; see <case>/build.log\n<case>/source_0.sv:5: sorry: Constraint declarations not supported.\n<case>/source_0.sv:12: sorry: Constraint declarations not supported.\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Malformed statement\n<case>/testbench.sv:50: syntax error\n<case>/testbench.sv:50: error: Syntax error in task/function port declaration.\n<case>/testbench.sv:51: syntax error\n<case>/testbench.sv:51: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::base_handles_randomize_objects_of_classes_other_packages_derive",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:10: sorry: External methods are not yet supported.\n<case>/source_0.sv:17: syntax error\nI give up.\n",
       "expectation": "Simulation",
       "name": "class::body_parameters_are_local",
@@ -76,6 +87,17 @@
       "name": "class::casts_of_class_handles",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Invalid class item.\n<case>/source_0.sv:18: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::casts_of_specializations_reached_from_other_packages",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -247,7 +269,18 @@
     },
     {
       "category": "Types",
-      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:15: sorry: Constraint declarations not supported.\n<case>/source_0.sv:19: sorry: Constraint declarations not supported.\n<case>/source_0.sv:30: sorry: Constraint declarations not supported.\n",
+      "detail": "Icarus build exit status: 18; see <case>/build.log\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Errors in the constraint block item list.\n<case>/source_0.sv:17: sorry: Constraint declarations not supported.\n<case>/source_0.sv:18: sorry: Constraint declarations not supported.\n<case>/source_0.sv:19: sorry: Constraint declarations not supported.\n<case>/source_0.sv:26: sorry: Constraint declarations not supported.\n<case>/source_0.sv:41: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:41: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:41: sorry: Constraint declarations not supported.\n<case>/source_0.sv:51: sorry: Constraint declarations not supported.\n<case>/source_0.sv:63: sorry: Constraint declarations not supported.\n<case>/source_0.sv:70: sorry: Constraint declarations not supported.\n<case>/source_0.sv:74: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:74: sorry: Constraint declarations not supported.\n<case>/source_0.sv:78: sorry: Constraint declarations not supported.\n<case>/source_0.sv:109: syntax error\n<case>/source_0.sv:111: error: Malformed statement\n<case>/source_0.sv:109: error: Malformed conditional expression.\n",
+      "expectation": "Simulation",
+      "name": "class::constrained_randomize_constant_elements",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:15: sorry: Constraint declarations not supported.\n<case>/source_0.sv:19: sorry: Constraint declarations not supported.\n<case>/source_0.sv:31: sorry: Constraint declarations not supported.\n",
       "expectation": "Simulation",
       "name": "class::constrained_randomize_foreach",
       "phase": "compile",
@@ -616,6 +649,17 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:14: sorry: Constraint declarations not supported.\n<case>/source_0.sv:47: syntax error\n<case>/source_0.sv:47: error: Malformed conditional expression.\n",
+      "expectation": "Simulation",
+      "name": "class::constrained_randomize_selects",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:7: sorry: Constraint declarations not supported.\n",
       "expectation": "Simulation",
       "name": "class::constrained_randomize_selects_of_packed_elements",
@@ -627,9 +671,20 @@
     },
     {
       "category": "Types",
-      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:6: sorry: Constraint declarations not supported.\n<case>/source_0.sv:12: sorry: Constraint declarations not supported.\n",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:6: sorry: Constraint declarations not supported.\n<case>/source_0.sv:13: sorry: Constraint declarations not supported.\n",
       "expectation": "Simulation",
       "name": "class::constrained_randomize_shifts",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 28; see <case>/build.log\n<case>/source_0.sv:7: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:7: sorry: Constraint declarations not supported.\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:8: error: Errors in the constraint block item list.\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Errors in the constraint block item list.\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Errors in the constraint block item list.\n<case>/source_0.sv:30: syntax error\n<case>/source_0.sv:29: error: Errors in the constraint block item list.\n<case>/source_0.sv:45: syntax error\n<case>/source_0.sv:44: error: Errors in the constraint block item list.\n<case>/source_0.sv:64: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:68: syntax error\n<case>/source_0.sv:68: error: Malformed conditional expression.\n<case>/source_0.sv:75: syntax error\n<case>/source_0.sv:75: error: Malformed conditional expression.\n<case>/source_0.sv:78: syntax error\n<case>/source_0.sv:78: error: Malformed statement\n<case>/source_0.sv:78: error: Malformed conditional expression.\n<case>/source_0.sv:78: syntax error\n<case>/source_0.sv:78: error: Malformed statement\n<case>/source_0.sv:78: syntax error\n<case>/source_0.sv:78: error: Malformed statement\n<case>/source_0.sv:78: syntax error\n<case>/source_0.sv:80: error: Malformed statement\n<case>/source_0.sv:81: syntax error\n<case>/source_0.sv:81: error: Malformed conditional expression.\n",
+      "expectation": "Simulation",
+      "name": "class::constrained_randomize_solve_before",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
@@ -677,18 +732,106 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 13; see <case>/build.log\n<case>/source_0.sv:9: sorry: Constraint declarations not supported.\n<case>/source_0.sv:10: sorry: Constraint declarations not supported.\n<case>/source_0.sv:11: sorry: Constraint declarations not supported.\n<case>/source_0.sv:12: sorry: Constraint declarations not supported.\n<case>/source_0.sv:13: sorry: Constraint declarations not supported.\n<case>/source_0.sv:17: sorry: Constraint declarations not supported.\n<case>/source_0.sv:28: syntax error\n<case>/source_0.sv:29: error: Malformed statement\n<case>/source_0.sv:38: syntax error\n<case>/source_0.sv:38: error: Malformed statement\n<case>/source_0.sv:38: error: Malformed conditional expression.\n<case>/source_0.sv:38: syntax error\n<case>/source_0.sv:39: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::constraint_bit_vector_functions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 192; see <case>/build.log\n<case>/source_0.sv:6: sorry: Constraint declarations not supported.\n<case>/source_0.sv:7: sorry: Constraint declarations not supported.\n<case>/source_0.sv:10: sorry: Constraint declarations not supported.\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: error: Errors in the constraint block item list.\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:16: error: Errors in the constraint block item list.\n<case>/source_0.sv:18: error: Invalid class item.\n<case>/source_0.sv:22: sorry: Constraint declarations not supported.\n<case>/source_0.sv:28: sorry: Constraint declarations not supported.\n<case>/source_0.sv:34: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:34: sorry: Constraint declarations not supported.\n<case>/source_0.sv:39: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:39: sorry: Constraint declarations not supported.\n<case>/source_0.sv:46: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:46: sorry: Constraint declarations not supported.\n<case>/source_0.sv:52: sorry: Constraint declarations not supported.\n<case>/source_0.sv:63: sorry: Constraint declarations not supported.\n<case>/source_0.sv:70: sorry: Constraint declarations not supported.\n<case>/source_0.sv:78: sorry: Constraint declarations not supported.\n<case>/source_0.sv:84: syntax error\n<case>/source_0.sv:84: error: Errors in the constraint block item list.\n<case>/source_0.sv:94: syntax error\n<case>/source_0.sv:94: error: Errors in the constraint block item list.\n<case>/source_0.sv:94: syntax error\n<case>/source_0.sv:94: error: y doesn't name a type.\n<case>/source_0.sv:94: syntax error\n<case>/source_0.sv:96: error: Invalid class item.\n<case>/source_0.sv:100: sorry: Constraint declarations not supported.\n<case>/source_0.sv:106: sorry: Constraint declarations not supported.\n<case>/source_0.sv:107: sorry: Constraint declarations not supported.\n<case>/source_0.sv:120: sorry: Constraint declarations not supported.\n<case>/source_0.sv:137: sorry: Constraint declarations not supported.\n<case>/source_0.sv:146: sorry: Constraint declarations not supported.\n<case>/source_0.sv:152: sorry: Constraint declarations not supported.\n<case>/source_0.sv:158: syntax error\n<case>/source_0.sv:158: error: Errors in the constraint block item list.\n<case>/source_0.sv:161: error: Invalid class item.\n<case>/source_0.sv:163: syntax error\n<case>/source_0.sv:163: error: Z doesn't name a type.\n<case>/source_0.sv:181: syntax error\n<case>/source_0.sv:181: error: C doesn't name a type.\n<case>/source_0.sv:188: syntax error\n<case>/source_0.sv:188: error: checks doesn't name a type.\n<case>/source_0.sv:189: syntax error\n<case>/source_0.sv:189: error: m doesn't name a type.\n<case>/source_0.sv:190: syntax error\n<case>/source_0.sv:190: error: checks doesn't name a type.\n<case>/source_0.sv:191: syntax error\n<case>/source_0.sv:191: error: checks doesn't name a type.\n<case>/source_0.sv:192: syntax error\n<case>/source_0.sv:192: error: checks doesn't name a type.\n<case>/source_0.sv:193: syntax error\n<case>/source_0.sv:193: error: seen doesn't name a type.\n<case>/source_0.sv:194: syntax error\n<case>/source_0.sv:194: error: Invalid class item.\n<case>/source_0.sv:195: syntax error\n<case>/source_0.sv:195: error: checks doesn't name a type.\n<case>/source_0.sv:196: syntax error\n<case>/source_0.sv:196: error: sized doesn't name a type.\n<case>/source_0.sv:197: syntax error\n<case>/source_0.sv:197: error: Invalid class item.\n<case>/source_0.sv:198: syntax error\n<case>/source_0.sv:198: error: checks doesn't name a type.\n<case>/source_0.sv:199: syntax error\n<case>/source_0.sv:199: error: checks doesn't name a type.\n<case>/source_0.sv:200: syntax error\n<case>/source_0.sv:200: error: pinned doesn't name a type.\n<case>/source_0.sv:201: syntax error\n<case>/source_0.sv:201: error: Invalid class item.\n<case>/source_0.sv:202: syntax error\n<case>/source_0.sv:202: error: checks doesn't name a type.\n<case>/source_0.sv:203: syntax error\n<case>/source_0.sv:203: error: checks doesn't name a type.\n<case>/source_0.sv:204: syntax error\n<case>/source_0.sv:204: error: bounded doesn't name a type.\n<case>/source_0.sv:205: syntax error\n<case>/source_0.sv:205: error: Invalid class item.\n<case>/source_0.sv:206: syntax error\n<case>/source_0.sv:206: error: checks doesn't name a type.\n<case>/source_0.sv:207: syntax error\n<case>/source_0.sv:207: error: off doesn't name a type.\n<case>/source_0.sv:208: syntax error\n<case>/source_0.sv:208: error: checks doesn't name a type.\n<case>/source_0.sv:209: syntax error\n<case>/source_0.sv:209: error: summed doesn't name a type.\n<case>/source_0.sv:210: syntax error\n<case>/source_0.sv:210: error: Invalid class item.\n<case>/source_0.sv:211: syntax error\n<case>/source_0.sv:211: error: checks doesn't name a type.\n<case>/source_0.sv:212: syntax error\n<case>/source_0.sv:212: error: checks doesn't name a type.\n<case>/source_0.sv:213: syntax error\n<case>/source_0.sv:213: error: ones doesn't name a type.\n<case>/source_0.sv:214: syntax error\n<case>/source_0.sv:214: error: Invalid class item.\n<case>/source_0.sv:215: syntax error\n<case>/source_0.sv:215: error: checks doesn't name a type.\n<case>/source_0.sv:216: syntax error\n<case>/source_0.sv:216: error: oversized doesn't name a type.\n<case>/source_0.sv:217: syntax error\n<case>/source_0.sv:217: error: Invalid class item.\n<case>/source_0.sv:218: syntax error\n<case>/source_0.sv:218: error: checks doesn't name a type.\n<case>/source_0.sv:221: syntax error\n<case>/source_0.sv:221: error: r doesn't name a type.\n<case>/source_0.sv:222: syntax error\n<case>/source_0.sv:222: error: Invalid class item.\n<case>/source_0.sv:222: syntax error\n<case>/source_0.sv:222: error: b doesn't name a type.\n<case>/source_0.sv:222: syntax error\n<case>/source_0.sv:222: error: Invalid class item.\n<case>/source_0.sv:223: syntax error\n<case>/source_0.sv:223: error: r doesn't name a type.\n<case>/source_0.sv:224: syntax error\n<case>/source_0.sv:224: error: checks doesn't name a type.\n<case>/source_0.sv",
+      "expectation": "Simulation",
+      "name": "class::constraint_function_phases",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:11: sorry: Constraint declarations not supported.\n<case>/source_0.sv:21: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:22: warning: Static variable initialization requires explicit lifetime in this context.\n",
+      "expectation": "Simulation",
+      "name": "class::constraint_function_pick_sequence",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 5; see <case>/build.log\n<case>/source_0.sv:12: sorry: Constraint declarations not supported.\n<case>/source_0.sv:15: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::constraint_function_random_guard",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 10; see <case>/build.log\n<case>/source_0.sv:12: sorry: Constraint declarations not supported.\n<case>/source_0.sv:13: sorry: Constraint declarations not supported.\n<case>/source_0.sv:14: sorry: Constraint declarations not supported.\n<case>/source_0.sv:19: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Errors in the constraint block item list.\n<case>/source_0.sv:20: sorry: Constraint declarations not supported.\n<case>/source_0.sv:25: sorry: Constraint declarations not supported.\n<case>/source_0.sv:38: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:38: sorry: Constraint declarations not supported.\n<case>/source_0.sv:42: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:43: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:44: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:45: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:46: warning: Static variable initialization requires explicit lifetime in this context.\n",
+      "expectation": "Simulation",
+      "name": "class::constraint_functions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 11; see <case>/build.log\n<case>/source_0.sv:9: sorry: Constraint declarations not supported.\n<case>/source_0.sv:10: sorry: Constraint declarations not supported.\n<case>/source_0.sv:16: sorry: Constraint declarations not supported.\n<case>/source_0.sv:19: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:20: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Malformed statement\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Malformed statement\n<case>/source_0.sv:29: syntax error\n<case>/source_0.sv:29: error: Malformed statement\n<case>/source_0.sv:31: syntax error\n<case>/source_0.sv:31: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::constraint_handle_guards",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 19; see <case>/build.log\n<case>/source_0.sv:15: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:13: sorry: Constraint declarations not supported.\n<case>/source_0.sv:17: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:17: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:17: sorry: Constraint declarations not supported.\n<case>/source_0.sv:18: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:18: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:18: sorry: Constraint declarations not supported.\n<case>/source_0.sv:21: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:22: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:23: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:19: sorry: Constraint declarations not supported.\n<case>/source_0.sv:29: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:29: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:29: sorry: Constraint declarations not supported.\n<case>/source_0.sv:44: syntax error\n<case>/source_0.sv:44: Syntax in assignment statement l-value.\n<case>/source_0.sv:49: syntax error\n<case>/source_0.sv:49: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::constraint_inside_array_sets",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 37; see <case>/build.log\n<case>/source_0.sv:28: syntax error\n<case>/source_0.sv:20: error: Errors in the constraint block item list.\n<case>/source_0.sv:29: error: Invalid class item.\n<case>/source_0.sv:30: syntax error\n<case>/source_0.sv:30: error: Invalid class item.\n<case>/source_0.sv:31: syntax error\n<case>/source_0.sv:31: error: Invalid class item.\n<case>/source_0.sv:32: syntax error\n<case>/source_0.sv:32: error: Invalid class item.\n<case>/source_0.sv:33: syntax error\n<case>/source_0.sv:35: error: Invalid class item.\n<case>/source_0.sv:37: error: 'new' has already been declared in this scope.\n<case>/source_0.sv:18:      : It was declared here as a function.\n<case>/source_0.sv:38: syntax error\n<case>/source_0.sv:38: error: Errors in the constraint block item list.\n<case>/source_0.sv:39: syntax error\n<case>/source_0.sv:39: error: Errors in the constraint block item list.\n<case>/source_0.sv:46: syntax error\n<case>/source_0.sv:46: error: Errors in the constraint block item list.\n<case>/source_0.sv:49: error: Invalid class item.\n<case>/source_0.sv:53: sorry: Constraint declarations not supported.\n<case>/source_0.sv:61: syntax error\n<case>/source_0.sv:61: error: Malformed statement\n<case>/source_0.sv:61: syntax error\n<case>/source_0.sv:61: error: Malformed statement\n<case>/source_0.sv:64: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:65: syntax error\n<case>/source_0.sv:65: error: Malformed statement\n<case>/source_0.sv:66: syntax error\n<case>/source_0.sv:66: error: Malformed statement\n<case>/source_0.sv:67: syntax error\n<case>/source_0.sv:67: error: Malformed statement\n<case>/source_0.sv:68: syntax error\n<case>/source_0.sv:68: error: Malformed statement\n<case>/source_0.sv:69: syntax error\n<case>/source_0.sv:69: error: Malformed statement\n<case>/source_0.sv:77: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:90: syntax error\n<case>/source_0.sv:90: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::constraint_member_path_selects",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_constraint_modes",
         "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (devel)",
-        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_constraint_modes.json"
-        ]
+        ],
+        "id": "sv_icarus_constraint_modes",
+        "observed_version": "Icarus Verilog version 13.0 (devel)",
+        "phase": "compile",
+        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+        "upstream": []
       },
       "name": "class::constraint_mode_base_dispatch",
       "phase": "skip",
@@ -702,15 +845,15 @@
       "detail": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_constraint_modes",
         "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (devel)",
-        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_constraint_modes.json"
-        ]
+        ],
+        "id": "sv_icarus_constraint_modes",
+        "observed_version": "Icarus Verilog version 13.0 (devel)",
+        "phase": "compile",
+        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+        "upstream": []
       },
       "name": "class::constraint_mode_basic",
       "phase": "skip",
@@ -724,15 +867,15 @@
       "detail": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_constraint_modes",
         "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (devel)",
-        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_constraint_modes.json"
-        ]
+        ],
+        "id": "sv_icarus_constraint_modes",
+        "observed_version": "Icarus Verilog version 13.0 (devel)",
+        "phase": "compile",
+        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+        "upstream": []
       },
       "name": "class::constraint_mode_hooks",
       "phase": "skip",
@@ -746,19 +889,52 @@
       "detail": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_constraint_modes",
         "category": "simulator_compile_limitation",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (devel)",
-        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_constraint_modes.json"
-        ]
+        ],
+        "id": "sv_icarus_constraint_modes",
+        "observed_version": "Icarus Verilog version 13.0 (devel)",
+        "phase": "compile",
+        "reason": "Icarus rejects constraint declarations and inline randomize with blocks before elaboration. IEEE 1800-2023 18.5 and 18.7 define these constructs. Celox retains all assertions.",
+        "upstream": []
       },
       "name": "class::constraint_mode_inheritance",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "class::constraint_mode_ordinary_struct_members",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 17; see <case>/build.log\n<case>/source_0.sv:16: sorry: Constraint declarations not supported.\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:17: error: Errors in the constraint block item list.\n<case>/source_0.sv:23: sorry: Constraint declarations not supported.\n<case>/source_0.sv:26: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:24: sorry: Constraint declarations not supported.\n<case>/source_0.sv:28: sorry: Constraint declarations not supported.\n<case>/source_0.sv:29: sorry: Constraint declarations not supported.\n<case>/source_0.sv:46: syntax error\n<case>/source_0.sv:47: Syntax in assignment statement l-value.\n<case>/source_0.sv:51: syntax error\n<case>/source_0.sv:51: error: Malformed statement\n<case>/source_0.sv:62: syntax error\n<case>/source_0.sv:62: error: Invalid module instantiation\n<case>/testbench.sv:11: error: Invalid module item.\n<case>/testbench.sv:12: error: Repeat timeunit found and the initial timeunit for this scope is missing.\n<case>/testbench.sv:13: error: Repeat timeprecision found and the initial timeprecision for this scope is missing.\n",
+      "expectation": "Simulation",
+      "name": "class::constraint_powers_and_element_positions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 82; see <case>/build.log\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:7: error: Errors in the constraint block item list.\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: x doesn't name a type.\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:14: error: Invalid class item.\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: error: Invalid class item.\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: error: n doesn't name a type.\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: error: n doesn't name a type.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Invalid class item.\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:19: error: Invalid class item.\n<case>/source_0.sv:20: syntax error\n<case>/testbench.sv:11: error: Invalid class item.\n<case>/testbench.sv:12: syntax error\n<case>/testbench.sv:12: error: Invalid class item.\n<case>/testbench.sv:13: syntax error\n<case>/testbench.sv:13: error: Invalid class item.\n<case>/testbench.sv:14: syntax error\n<case>/testbench.sv:14: error: Top doesn't name a type.\n<case>/testbench.sv:85: syntax error\n<case>/testbench.sv:88: error: Invalid class item.\n<case>/testbench.sv:89: syntax error\n<case>/testbench.sv:89: error: Invalid class item.\n<case>/testbench.sv:90: syntax error\n<case>/testbench.sv:91: error: Invalid class item.\n<case>/testbench.sv:92: syntax error\n<case>/testbench.sv:93: error: Invalid class item.\n<case>/testbench.sv:94: syntax error\n<case>/testbench.sv:94: error: Invalid class item.\n<case>/testbench.sv:95: syntax error\n<case>/testbench.sv:97: error: Invalid class item.\n<case>/testbench.sv:98: syntax error\n<case>/testbench.sv:98: error: t1 doesn't name a type.\n<case>/testbench.sv:99: syntax error\n<case>/testbench.sv:100: error: Invalid class item.\n<case>/testbench.sv:101: syntax error\n<case>/testbench.sv:101: error: Invalid class item.\n<case>/testbench.sv:102: syntax error\n<case>/testbench.sv:103: error: Invalid class item.\n<case>/testbench.sv:104: syntax error\n<case>/testbench.sv:104: error: settle_now doesn't name a type.\n<case>/testbench.sv:105: syntax error\n<case>/testbench.sv:106: error: Invalid class item.\n<case>/testbench.sv:107: syntax error\n<case>/testbench.sv:107: error: expected doesn't name a type.\n<case>/testbench.sv:108: syntax error\n<case>/testbench.sv:108: error: actual doesn't name a type.\n<case>/testbench.sv:109: syntax error\n<case>/testbench.sv:110: error: Invalid class item.\n<case>/testbench.sv:111: syntax error\n<case>/testbench.sv:111: error: Invalid class item.\n<case>/testbench.sv:112: syntax error\n<case>/testbench.sv:114: error: Invalid class item.\n<case>/testbench.sv:115: syntax error\n<case>/testbench.sv:115: error: Invalid class item.\n<case>/testbench.sv:116: syntax error\n<case>/testbench.sv:117: error: Invalid class item.\n<case>/testbench.sv:118: syntax error\n<case>/testbench.sv:118: error: expected doesn't name a type.\n<case>/testbench.sv:119: syntax error\n<case>/testbench.sv:119: error: actual doesn't name a type.\n<case>/testbench.sv:120: syntax error\n<case>/testbench.sv:121: error: Invalid class item.\n<case>/testbench.sv:122: syntax error\n<case>/testbench.sv:122: error: Invalid class item.\n<case>/testbench.sv:123: syntax error\n<case>/testbench.sv:125: error: Invalid class item.\n<case>/testbench.sv:126: syntax error\n<case>/testbench.sv:126: error: Invalid class item.\n<case>/testbench.sv:127: syntax error\n<case>/testbench.sv:129: error: Invalid class item.\n<case>/testbench.sv:131: syntax error\n<case>/testbench.sv:131: error: Invalid class item.\n<case>/testbench.sv:133: syntax error\n<case>/testbench.sv:133: error: Invalid class item.\n<case>/testbench.sv:134: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::constraint_solve_before_state_positions",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -849,6 +1025,28 @@
       "name": "class::extern_methods_and_tasks",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 5; see <case>/build.log\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: error: Invalid class item.\n<case>/source_0.sv:5: sorry: Constraint prototypes not supported.\n<case>/source_0.sv:7: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::external_constraints",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:5: sorry: Constraint prototypes not supported.\n<case>/source_0.sv:11: sorry: Constraint prototypes not supported.\n<case>/source_0.sv:14: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::external_constraints_in_packages",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -987,11 +1185,66 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:6: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::foreign_specializations_call_package_constant_functions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:6: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::foreign_specializations_extend_specializations_of_later_packages",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:5: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::foreign_specializations_use_package_parameters_and_typedefs",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:11: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::foreign_specializations_use_what_their_package_imports",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "native testbench failed: exit status: 1; see runtime.log and protocol.log\nnative testbench exited without reaching $finish\n",
       "expectation": "Simulation",
       "name": "class::formatting_task_place_outputs",
       "phase": "execute",
       "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "class::four_state_properties",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1094,6 +1347,83 @@
       "name": "class::inherited_properties_and_methods",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 14; see <case>/build.log\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n<case>/source_0.sv:24: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:25: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:26: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:27: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:30: syntax error\n<case>/source_0.sv:30: error: Malformed statement\n<case>/source_0.sv:30: syntax error\n<case>/source_0.sv:30: error: Malformed statement\n<case>/source_0.sv:30: syntax error\n<case>/source_0.sv:31: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::inline_constraint_caller_elements",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 20; see <case>/build.log\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: Syntax in assignment statement l-value.\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Malformed statement\n<case>/source_0.sv:31: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:32: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:33: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:34: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:43: syntax error\n<case>/source_0.sv:43: error: Malformed statement\n<case>/source_0.sv:43: syntax error\n<case>/source_0.sv:43: error: Malformed statement\n<case>/source_0.sv:44: syntax error\n<case>/source_0.sv:44: error: Malformed statement\n<case>/source_0.sv:44: syntax error\n<case>/source_0.sv:45: error: Malformed statement\n<case>/source_0.sv:46: syntax error\n<case>/source_0.sv:46: error: Malformed statement\n<case>/source_0.sv:46: syntax error\n<case>/source_0.sv:46: error: Malformed statement\n<case>/source_0.sv:48: syntax error\n<case>/source_0.sv:48: error: Malformed statement\n<case>/source_0.sv:48: syntax error\n<case>/source_0.sv:48: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::inline_constraint_caller_expressions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 16; see <case>/build.log\n<case>/source_0.sv:24: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:25: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:26: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:35: syntax error\n<case>/source_0.sv:35: error: Malformed statement\n<case>/source_0.sv:35: syntax error\n<case>/source_0.sv:35: error: Malformed statement\n<case>/source_0.sv:42: syntax error\n<case>/source_0.sv:42: error: Malformed statement\n<case>/source_0.sv:42: syntax error\n<case>/source_0.sv:42: error: Malformed statement\n<case>/source_0.sv:49: syntax error\n<case>/source_0.sv:49: error: Malformed statement\n<case>/source_0.sv:49: syntax error\n<case>/source_0.sv:49: error: Malformed statement\n<case>/source_0.sv:59: syntax error\n<case>/source_0.sv:59: error: Malformed statement\n<case>/source_0.sv:59: syntax error\n<case>/source_0.sv:59: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::inline_constraint_caller_expressions_after_pre_randomize",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 26; see <case>/build.log\n<case>/source_0.sv:12: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:13: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:14: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:15: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Malformed statement\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Malformed statement\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:25: syntax error\n<case>/source_0.sv:25: error: Malformed statement\n<case>/source_0.sv:25: syntax error\n<case>/source_0.sv:25: error: Malformed statement\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Malformed statement\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::inline_constraint_caller_inputs_follow_guards",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 59; see <case>/build.log\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:24: syntax error\n<case>/source_0.sv:24: error: Malformed statement\n<case>/source_0.sv:24: syntax error\n<case>/source_0.sv:24: error: Malformed statement\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Malformed statement\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Malformed statement\n<case>/source_0.sv:30: syntax error\n<case>/source_0.sv:30: error: Malformed statement\n<case>/source_0.sv:30: syntax error\n<case>/source_0.sv:30: error: Malformed statement\n<case>/source_0.sv:33: syntax error\n<case>/source_0.sv:33: error: Malformed statement\n<case>/source_0.sv:33: syntax error\n<case>/source_0.sv:33: error: Malformed statement\n<case>/source_0.sv:40: syntax error\n<case>/source_0.sv:40: error: Malformed statement\n<case>/source_0.sv:40: syntax error\n<case>/source_0.sv:40: error: Malformed statement\n<case>/source_0.sv:49: syntax error\n<case>/source_0.sv:49: error: Malformed statement\n<case>/source_0.sv:49: syntax error\n<case>/source_0.sv:49: error: Malformed statement\n<case>/source_0.sv:52: syntax error\n<case>/source_0.sv:53: error: Malformed statement\n<case>/source_0.sv:54: syntax error\n<case>/source_0.sv:54: error: Malformed statement\n<case>/source_0.sv:55: syntax error\n<case>/source_0.sv:55: error: Malformed statement\n<case>/source_0.sv:56: syntax error\n<case>/source_0.sv:56: error: Malformed statement\n<case>/source_0.sv:57: syntax error\n<case>/source_0.sv:57: error: Malformed statement\n<case>/source_0.sv:63: syntax error\n<case>/source_0.sv:63: error: Malformed statement\n<case>/source_0.sv:63: syntax error\n<case>/source_0.sv:63: error: Malformed statement\n<case>/source_0.sv:69: syntax error\n<case>/source_0.sv:1: error: Syntax error in variable list.\n<case>/source_0.sv:74: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:75: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:76: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:83: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:90: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:90: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:96: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:97: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:100: syntax error\n<case>/source_0.sv:100: Syntax in assignment statement l-value.\n<case>/source_0.sv:101: syntax error\n<case>/source_0.sv:101: error: Malformed statement\n<case>/source_0.sv:102: syntax error\n<case>/source_0.sv:103: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::inline_constraint_caller_names",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::inline_constraint_four_state_inputs",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 12; see <case>/build.log\n<case>/source_0.sv:12: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:13: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:14: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:15: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Malformed statement\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::inline_constraint_guards_count_caller_bits",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1213,6 +1543,52 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus 13.0 does not parse a parameter port list of a class (class Box #(int N = 4); is a syntax error), which IEEE 1800-2023 8.25 defines; each case declares a parameterized class. Verilator passes all but two cases, see sv_verilator_class_specialization_identity and sv_verilator_untyped_class_parameters.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_parameterized_classes",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 does not parse a parameter port list of a class (class Box #(int N = 4); is a syntax error), which IEEE 1800-2023 8.25 defines; each case declares a parameterized class. Verilator passes all but two cases, see sv_verilator_class_specialization_identity and sv_verilator_untyped_class_parameters.",
+        "upstream": []
+      },
+      "name": "class::module_class_bases_per_specialization",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus 13.0 rejects pure virtual method declarations and interface classes with syntax errors (\"Invalid class item\", \"Invalid module item\") and fails code generation without a diagnostic (\"Code generation had 2 error(s)\") for a method called on an element of an array of class handles. IEEE 1800-2023 8.21 and 8.26 define pure virtual methods and interface classes, and 7.4 and 8.4 permit arrays of class handles. Verilator passes all but two cases; see sv_verilator_interface_class_casts and sv_verilator_extended_interface_class_methods.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "verification/sv/limitations/icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_abstract_and_interface_classes",
+        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects pure virtual method declarations and interface classes with syntax errors (\"Invalid class item\", \"Invalid module item\") and fails code generation without a diagnostic (\"Code generation had 2 error(s)\") for a method called on an element of an array of class handles. IEEE 1800-2023 8.21 and 8.26 define pure virtual methods and interface classes, and 7.4 and 8.4 permit arrays of class handles. Verilator passes all but two cases; see sv_verilator_interface_class_casts and sv_verilator_extended_interface_class_methods.",
+        "upstream": []
+      },
+      "name": "class::module_class_overrides_across_base_layouts",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:8: syntax error\nI give up.\n",
       "expectation": "Simulation",
       "name": "class::named_aggregate_type_arguments",
@@ -1270,9 +1646,31 @@
     },
     {
       "category": "Types",
-      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:18: error: Index expressions don't apply to this type of property.\n<case>/source_0.sv:20: error: the number of indices (2) is greater than the number of dimensions (1).\n<case>/source_0.sv:20: assert: elab_lval.cc:757: failed assertion rc\nAborted (core dumped)\n",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:19: error: Index expressions don't apply to this type of property.\n<case>/source_0.sv:21: error: the number of indices (2) is greater than the number of dimensions (1).\n<case>/source_0.sv:21: assert: elab_lval.cc:757: failed assertion rc\nAborted (core dumped)\n",
       "expectation": "Simulation",
       "name": "class::nested_value_selects",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "class::new_initializers_of_scoped_and_alias_types",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 24; see <case>/build.log\n<case>/source_0.sv:9: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:9: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:9: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:10: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:10: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:5: error: Can't find task srandom in class Item\n<case>/source_0.sv:5: error: Enable of unknown task ``this.srandom''.\n<case>/source_0.sv:6: Error: get_randstate is not a method of class Item.\n<case>/source_0.sv:6: error: Object celox_suite_tb.dut.Item.state.this has no method \"get_randstate(...)\".\n<case>/source_0.sv:13: Error: get_randstate is not a method of class Item.\n<case>/source_0.sv:13: error: Object celox_suite_tb.dut.$unm_blk_1.a has no method \"get_randstate(...)\".\n<case>/source_0.sv:14: Error: get_randstate is not a method of class Item.\n<case>/source_0.sv:14: error: Object celox_suite_tb.dut.$unm_blk_1.c has no method \"get_randstate(...)\".\n<case>/source_0.sv:16: Error: get_randstate is not a method of class Item.\n<case>/source_0.sv:16: error: Object celox_suite_tb.dut.$unm_blk_1.b has no method \"get_randstate(...)\".\n<case>/source_0.sv:18: Error: get_randstate is not a method of class Item.\n<case>/source_0.sv:18: error: Object celox_suite_tb.dut.$unm_blk_1.d has no method \"get_randstate(...)\".\n<case>/source_0.sv:18: Error: get_randstate is not a method of class Item.\n<case>/source_0.sv:18: error: Object celox_suite_tb.dut.$unm_blk_1.e has no method \"get_randstate(...)\".\n<case>/source_0.sv:19: error: Can't find task randomize in class Item\n<case>/source_0.sv:19: error: Enable of unknown task ``a.randomize''.\n<case>/source_0.sv:21: error: Can't find task set_randstate in class Item\n<case>/source_0.sv:21: error: Enable of unknown task ``a.set_randstate''.\n<case>/source_0.sv:22: error: Can't find task randomize in class Item\n<case>/source_0.sv:22: error: Enable of unknown task ``a.randomize''.\n<case>/source_0.sv:24: error: Can't find task randomize in class Item\n<case>/source_0.sv:24: error: Enable of unknown task ``b.randomize''.\n<case>/source_0.sv:26: Error: get_randstate is not a method of class Item.\n<case>/source_0.sv:26: error: Object celox_suite_tb.dut.$unm_blk_1.a has no method \"get_randstate(...)\".\n24 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "class::object_random_state",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
@@ -1338,9 +1736,31 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:3: sorry: External constructors are not yet supported.\n<case>/source_0.sv:4: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::out_of_block_methods_declare_no_package_items",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:4: syntax error\nI give up.\n",
       "expectation": "Simulation",
       "name": "class::output_arguments_write_class_properties",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: error: Invalid class item.\n<case>/source_0.sv:7: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::package_class_specializations_across_packages",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
@@ -1372,6 +1792,39 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:3: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::package_classes_name_the_specializations_they_wait_for",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:3: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::package_classes_named_like_randomization_methods_randomize_derived_classes",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:6: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::package_code_randomizes_objects_of_classes_other_packages_derive",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:4: syntax error\nI give up.\n",
       "expectation": "Simulation",
       "name": "class::package_constant_class_defaults",
@@ -1386,6 +1839,72 @@
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:5: syntax error\nI give up.\n",
       "expectation": "Simulation",
       "name": "class::package_constant_type_arguments",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:3: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::package_random_handles_call_the_hooks_of_classes_later_packages_derive",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:7: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::package_specializations_extending_a_class_of_their_scope",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:7: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::package_specializations_extending_a_class_that_hides_a_qualified_name",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:3: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::package_specializations_extending_their_type_parameter_inherit_its_parameters",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: error: Invalid class item.\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Invalid class item.\n<case>/source_0.sv:10: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::package_states_reach_specializations_for_other_packages",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:8: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::package_typedefs_specialize_classes_with_package_constants",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
@@ -1472,7 +1991,7 @@
     },
     {
       "category": "Types",
-      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:17: sorry: I do not know how to elaborate assignment patterns using old method.\n<case>/source_0.sv:17:      : Expression is: '{1'd1, 1'd0, 1'd1, 1'd0}\n<case>/source_0.sv:17: assert: elab_expr.cc:461: failed assertion 0\nAborted (core dumped)\n",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:21: sorry: I do not know how to elaborate assignment patterns using old method.\n<case>/source_0.sv:21:      : Expression is: '{1'd1, 1'd0, 1'd1, 1'd0}\n<case>/source_0.sv:21: assert: elab_expr.cc:461: failed assertion 0\nAborted (core dumped)\n",
       "expectation": "Simulation",
       "name": "class::property_member_place_addresses",
       "phase": "compile",
@@ -1758,6 +2277,28 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:8: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:8: sorry: Constraint declarations not supported.\n<case>/source_0.sv:11: sorry: Constraint declarations not supported.\n<case>/source_0.sv:14: sorry: Constraint declarations not supported.\n",
+      "expectation": "Simulation",
+      "name": "class::randomize_four_state_properties",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:7: sorry: Constraint declarations not supported.\n",
+      "expectation": "Simulation",
+      "name": "class::randomize_four_state_properties_two_state",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus 13.0 rejects the built-in class randomize and srandom methods during elaboration. IEEE 1800-2023 18.6 and 18.13.3 define these methods. Verilator executes both shared cases successfully, including hooks and independent object random streams.",
       "expectation": "Simulation",
       "known_issue": {
@@ -1786,6 +2327,72 @@
       "name": "class::real_properties",
       "phase": "execute",
       "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "class::real_values_round_into_integral_properties",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 52; see <case>/build.log\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Malformed statement\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Malformed statement\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Malformed statement\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Malformed statement\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Malformed statement\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:26: error: Malformed statement\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:26: error: Malformed statement\n<case>/source_0.sv:38: syntax error\n<case>/source_0.sv:38: error: Malformed statement\n<case>/source_0.sv:38: syntax error\n<case>/source_0.sv:38: error: Malformed statement\n<case>/source_0.sv:45: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:52: syntax error\n<case>/source_0.sv:52: error: Malformed statement\n<case>/source_0.sv:52: syntax error\n<case>/source_0.sv:52: error: Malformed statement\n<case>/source_0.sv:52: syntax error\n<case>/source_0.sv:52: error: Malformed statement\n<case>/source_0.sv:52: syntax error\n<case>/source_0.sv:52: error: Malformed statement\n<case>/source_0.sv:52: syntax error\n<case>/source_0.sv:52: error: Malformed statement\n<case>/source_0.sv:53: syntax error\n<case>/source_0.sv:53: error: Malformed statement\n<case>/source_0.sv:53: syntax error\n<case>/source_0.sv:53: error: Malformed statement\n<case>/source_0.sv:53: syntax error\n<case>/source_0.sv:53: error: Malformed statement\n<case>/source_0.sv:53: syntax error\n<case>/source_0.sv:53: error: Malformed statement\n<case>/source_0.sv:55: syntax error\n<case>/source_0.sv:55: error: Malformed statement\n<case>/source_0.sv:55: syntax error\n<case>/source_0.sv:55: error: Malformed statement\n<case>/source_0.sv:55: syntax error\n<case>/source_0.sv:55: error: Malformed statement\n<case>/source_0.sv:56: syntax error\n<case>/source_0.sv:56: error: Malformed statement\n<case>/source_0.sv:56: syntax error\n<case>/source_0.sv:56: error: Malformed statement\n<case>/source_0.sv:56: syntax error\n<case>/source_0.sv:56: error: Malformed statement\n<case>/source_0.sv:58: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:59: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:61: syntax error\n<case>/source_0.sv:61: error: Malformed statement\n<case>/source_0.sv:61: syntax error\n<case>/source_0.sv:61: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::scope_randomize_caller_names",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 22; see <case>/build.log\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Malformed statement\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Malformed statement\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Malformed statement\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Malformed statement\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Malformed statement\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Malformed statement\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Malformed statement\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Malformed statement\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::scope_randomize_check_only_and_result",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 28; see <case>/build.log\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Malformed statement\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Malformed statement\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:16: error: Malformed statement\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:16: error: Malformed statement\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:1: error: Syntax error in variable list.\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:23: error: Malformed statement\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:23: error: Malformed statement\n<case>/source_0.sv:29: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:34: syntax error\n<case>/source_0.sv:34: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::scope_randomize_class_properties",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 24; see <case>/build.log\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: error: Invalid module instantiation\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Malformed statement\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Malformed statement\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Malformed statement\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Malformed statement\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:16: error: Malformed statement\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Malformed statement\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::scope_randomize_process_rng",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 36; see <case>/build.log\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Malformed statement\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Malformed statement\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Malformed statement\n<case>/source_0.sv:14: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Malformed statement\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Malformed statement\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Malformed statement\n<case>/source_0.sv:24: syntax error\n<case>/source_0.sv:24: error: Malformed statement\n<case>/source_0.sv:24: syntax error\n<case>/source_0.sv:25: error: Malformed statement\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:26: error: Malformed statement\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:26: error: Malformed statement\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:27: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::scope_randomize_with",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1826,6 +2433,50 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 14; see <case>/build.log\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Errors in the constraint block item list.\n<case>/source_0.sv:10: sorry: Constraint declarations not supported.\n<case>/source_0.sv:11: sorry: Constraint declarations not supported.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: error: Errors in the constraint block item list.\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: error: Errors in the constraint block item list.\n<case>/source_0.sv:20: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:20: sorry: Constraint declarations not supported.\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Errors in the constraint block item list.\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Errors in the constraint block item list.\n<case>/source_0.sv:25: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:26: warning: Static variable initialization requires explicit lifetime in this context.\n",
+      "expectation": "Simulation",
+      "name": "class::soft_constraint_classes_and_guarded_disables",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 78; see <case>/build.log\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Errors in the constraint block item list.\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Errors in the constraint block item list.\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Errors in the constraint block item list.\n<case>/source_0.sv:12: sorry: Constraint prototypes not supported.\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Invalid module item.\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:15: error: Invalid module item.\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:16: error: Invalid module item.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Invalid module item.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Invalid module item.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:18: error: Invalid module item.\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:19: error: Invalid module item.\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:21: error: Invalid module item.\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Invalid module item.\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:23: error: Invalid module item.\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:24: error: Invalid module item.\n<case>/source_0.sv:24: syntax error\n<case>/source_0.sv:26: error: Invalid module item.\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Invalid module item.\n<case>/source_0.sv:28: syntax error\n<case>/source_0.sv:28: error: Invalid module item.\n<case>/source_0.sv:29: syntax error\n<case>/source_0.sv:29: error: Invalid module item.\n<case>/source_0.sv:29: syntax error\n<case>/source_0.sv:29: error: Invalid module instantiation\n<case>/source_0.sv:29: syntax error\n<case>/source_0.sv:29: error: Invalid module item.\n<case>/source_0.sv:29: syntax error\n<case>/source_0.sv:31: error: Invalid module item.\n<case>/source_0.sv:32: syntax error\n<case>/source_0.sv:32: error: Invalid module item.\n<case>/source_0.sv:33: syntax error\n<case>/source_0.sv:33: error: Invalid module item.\n<case>/source_0.sv:33: syntax error\n<case>/source_0.sv:34: error: Invalid module item.\n<case>/source_0.sv:34: syntax error\n<case>/source_0.sv:37: error: Invalid module item.\n<case>/source_0.sv:40: syntax error\n<case>/source_0.sv:40: error: Invalid module instantiation\n<case>/source_0.sv:41: syntax error\n<case>/source_0.sv:41: error: Invalid module instantiation\n<case>/source_0.sv:42: syntax error\n<case>/source_0.sv:42: error: Invalid module instantiation\n<case>/source_0.sv:43: syntax error\n<case>/source_0.sv:43: error: Invalid module instantiation\n<case>/source_0.sv:44: error: Invalid module instantiation\n<case>/source_0.sv:45: error: Invalid module instantiation\n<case>/source_0.sv:46: error: Invalid module instantiation\n<case>/source_0.sv:47: error: Invalid module instantiation\n<case>/source_0.sv:48: error: Invalid module instantiation\n<case>/source_0.sv:48: error: Invalid module item.\n<case>/source_0.sv:49: syntax error\n<case>/source_0.sv:49: error: Invalid module instantiation\n<case>/source_0.sv:50: error: Invalid module instantiation\n<case>/source_0.sv:51: error: Invalid module instantiation\n<case>/source_0.sv:52: error: Invalid module instantiation\n<case>/source_0.sv:53: error: Invalid module instantiation\n<case>/source_0.sv:54: error: Invalid module instantiation\n<case>/source_0.sv:55: error: Invalid module instantiation\n<case>/source_0.sv:55: error: Invalid module item.\n<case>/source_0.sv:56: syntax error\n<case>/testbench.sv:11: error: Invalid module item.\n<case>/testbench.sv:12: error: Repeat timeunit found and the initial timeunit for this scope is missing.\n<case>/testbench.sv:13: error: Repeat timeprecision found and the initial timeprecision for this scope is missing.\n",
+      "expectation": "Simulation",
+      "name": "class::soft_constraints",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Errors in the constraint block item list.\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Errors in the constraint block item list.\n<case>/source_0.sv:17: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:18: warning: Static variable initialization requires explicit lifetime in this context.\n",
+      "expectation": "Simulation",
+      "name": "class::soft_constraints_disabled_through_rand_handles",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 107; see <case>/build.log\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Errors in the constraint block item list.\n<case>/source_0.sv:7: error: Invalid class item.\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:9: error: Invalid class item.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: error: Errors in the constraint block item list.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: error: b doesn't name a type.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:15: error: Invalid class item.\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:16: error: F doesn't name a type.\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: checks doesn't name a type.\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: ones doesn't name a type.\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: others doesn't name a type.\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:22: error: Invalid class item.\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:23: error: Invalid class item.\n<case>/source_0.sv:24: syntax error\n<case>/source_0.sv:25: error: Invalid class item.\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:26: error: checks doesn't name a type.\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:26: error: Invalid class item.\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: highs doesn't name a type.\n<case>/source_0.sv:28: syntax error\n<case>/source_0.sv:28: error: Invalid class item.\n<case>/source_0.sv:28: syntax error\n<case>/source_0.sv:28: error: Invalid class item.\n<case>/source_0.sv:29: syntax error\n<case>/source_0.sv:29: error: checks doesn't name a type.\n<case>/source_0.sv:30: syntax error\n<case>/source_0.sv:30: error: d doesn't name a type.\n<case>/source_0.sv:31: syntax error\n<case>/source_0.sv:31: error: others doesn't name a type.\n<case>/source_0.sv:32: syntax error\n<case>/source_0.sv:32: error: Invalid class item.\n<case>/source_0.sv:33: syntax error\n<case>/source_0.sv:33: error: checks doesn't name a type.\n<case>/source_0.sv:36: syntax error\n<case>/source_0.sv:36: error: elevens doesn't name a type.\n<case>/source_0.sv:37: syntax error\n<case>/source_0.sv:37: error: mismatched doesn't name a type.\n<case>/source_0.sv:38: syntax error\n<case>/source_0.sv:39: error: Invalid class item.\n<case>/source_0.sv:40: syntax error\n<case>/source_0.sv:40: error: Invalid class item.\n<case>/source_0.sv:41: syntax error\n<case>/source_0.sv:42: error: Invalid class item.\n<case>/source_0.sv:43: syntax error\n<case>/testbench.sv:11: error: Invalid class item.\n<case>/testbench.sv:12: syntax error\n<case>/testbench.sv:12: error: Invalid class item.\n<case>/testbench.sv:13: syntax error\n<case>/testbench.sv:13: error: Invalid class item.\n<case>/testbench.sv:14: syntax error\n<case>/testbench.sv:14: error: Top doesn't name a type.\n<case>/testbench.sv:85: syntax error\n<case>/testbench.sv:88: error: Invalid class item.\n<case>/testbench.sv:89: syntax error\n<case>/testbench.sv:89: error: Invalid class item.\n<case>/testbench.sv:90: syntax error\n<case>/testbench.sv:91: error: Invalid class item.\n<case>/testbench.sv:92: syntax error\n<case>/testbench.sv:93: error: Invalid class item.\n<case>/testbench.sv:94: syntax error\n<case>/testbench.sv:94: error: Invalid class item.\n<case>/testbench.sv:95: syntax error\n<case>/testbench.sv:97: error: Invalid class item.\n<case>/testbench.sv:98: syntax error\n<case>/testbench.sv:98: error: t1 doesn't name a type.\n<case>/testbench.sv:99: syntax error\n<case>/testbench.sv:100: error: Invalid class item.\n<case>/testbench.sv:101: syntax error\n<case>/testbench.sv:101: error: Invalid class item.\n<case>/testbench.sv:102: syntax error\n<case>/testbench.sv:103: error: Invalid class item.\n<case>/testbench.sv:104: syntax error\n<case>/testbench.sv:104: error: settle_now doesn't name a type.\n<case>/testbench.sv:105: syntax error\n<case>/testbench.sv:106: error: Invalid class item.\n<case>/testbench.sv:107: syntax error\n<case>/testbench.sv:107: error: expected doesn't name a type.\n<case>/testbench.sv:108: syntax error\n<case>/testbench.sv:108: error: actual doesn't name a type.\n<case>/testbench.sv:109: syntax error\n<case>/testbench.sv:110: error: Invalid class item.\n<case>/testbench.sv:111: syntax error\n<case>/testbench.sv:111: error: Invalid class item.\n<case>/testbench.sv:112: syntax error\n<case>/testbench.sv:114: error: Invalid class item.\n<case>/testbench.sv:115: syntax error\n<case>/testbench.sv:115: error: Invalid class item.\n<case>/testbench.sv:116: syntax error\n<case>/testbench.sv:118: error: Invalid class item.\n<case>/testbench.sv:120: syntax error\n<case>/testbench.sv:120: error: Invalid class item.\n<case>/testbench.sv:122: syntax error\n<case>/testbench.sv:122: error: Invalid class item.\n<case>/testbench.sv:123: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::soft_distributions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus 13.0 does not parse a parameter port list of a class (class Box #(int N = 4); is a syntax error), which IEEE 1800-2023 8.25 defines; each case declares a parameterized class. Verilator passes all but two cases, see sv_verilator_class_specialization_identity and sv_verilator_untyped_class_parameters.",
       "expectation": "Simulation",
       "known_issue": {
@@ -1843,6 +2494,17 @@
       "name": "class::specialization_keys_follow_the_bound_parameters",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:8: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "class::specialization_static_members_initialize_before_procedures",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -2023,6 +2685,17 @@
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:3: syntax error\nI give up.\n",
       "expectation": "Simulation",
       "name": "class::specialized_scope_typedef_properties",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 54; see <case>/build.log\n<case>/source_0.sv:5: sorry: Constraint declarations not supported.\n<case>/source_0.sv:6: sorry: Constraint declarations not supported.\n<case>/source_0.sv:7: sorry: Constraint declarations not supported.\n<case>/source_0.sv:10: sorry: Constraint declarations not supported.\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Invalid class item.\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: error: Errors in the constraint block item list.\n<case>/source_0.sv:17: error: Invalid module item.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:18: error: Invalid module item.\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Invalid module item.\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Invalid module item.\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:22: error: Invalid module item.\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:23: error: Invalid module item.\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:25: error: Invalid module item.\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:26: error: Invalid module item.\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: I give up on this function definition.\n<case>/source_0.sv:28: syntax error\n<case>/source_0.sv:30: error: Invalid module item.\n<case>/source_0.sv:33: syntax error\n<case>/source_0.sv:33: error: Invalid module instantiation\n<case>/source_0.sv:34: syntax error\n<case>/source_0.sv:34: error: Invalid module instantiation\n<case>/source_0.sv:35: syntax error\n<case>/source_0.sv:35: error: Invalid module instantiation\n<case>/source_0.sv:36: error: Invalid module instantiation\n<case>/source_0.sv:37: error: Invalid module instantiation\n<case>/source_0.sv:38: error: Invalid module instantiation\n<case>/source_0.sv:39: error: Invalid module instantiation\n<case>/source_0.sv:40: error: Invalid module instantiation\n<case>/source_0.sv:41: error: Invalid module instantiation\n<case>/source_0.sv:42: error: Invalid module instantiation\n<case>/source_0.sv:43: error: Invalid module instantiation\n<case>/source_0.sv:44: error: Invalid module instantiation\n<case>/source_0.sv:45: error: Invalid module instantiation\n<case>/source_0.sv:48: error: Invalid module instantiation\n<case>/source_0.sv:49: error: Invalid module instantiation\n<case>/source_0.sv:51: error: Invalid module instantiation\n<case>/source_0.sv:52: error: Invalid module instantiation\n<case>/source_0.sv:54: error: Invalid module instantiation\n<case>/source_0.sv:55: error: Invalid module instantiation\n<case>/source_0.sv:57: error: Invalid module instantiation\n<case>/source_0.sv:58: error: Invalid module instantiation\n<case>/testbench.sv:11: error: Invalid module item.\n<case>/testbench.sv:12: error: Repeat timeunit found and the initial timeunit for this scope is missing.\n<case>/testbench.sv:13: error: Repeat timeprecision found and the initial timeprecision for this scope is missing.\n",
+      "expectation": "Simulation",
+      "name": "class::static_constraint_blocks",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
@@ -2283,77 +2956,20 @@
       "detail": "Icarus 13.0 compiles a `wait` on a static class property in a class task but vvp cannot load the result (\"unresolved vvp_net reference\", \"Program not runnable\"). IEEE 1800-2023 8.9 and 9.4.3 make the property one variable that the wait watches. Verilator 5.052 and xezim 0.11.3 pass the case.",
       "expectation": "Simulation",
       "known_issue": {
-        "id": "sv_icarus_static_property_wait",
         "category": "simulator_runtime_limitation",
-        "phase": "execute",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 compiles a `wait` on a static class property in a class task but vvp cannot load the result (\"unresolved vvp_net reference\", \"Program not runnable\"). IEEE 1800-2023 8.9 and 9.4.3 make the property one variable that the wait watches. Verilator 5.052 and xezim 0.11.3 pass the case.",
-        "upstream": [],
         "evidence": [
           "verification/repros/sv_static_property_wait_icarus.json",
           "LIMITATIONS.md#systemverilog-suite"
-        ]
+        ],
+        "id": "sv_icarus_static_property_wait",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "execute",
+        "reason": "Icarus 13.0 compiles a `wait` on a static class property in a class task but vvp cannot load the result (\"unresolved vvp_net reference\", \"Program not runnable\"). IEEE 1800-2023 8.9 and 9.4.3 make the property one variable that the wait watches. Verilator 5.052 and xezim 0.11.3 pass the case.",
+        "upstream": []
       },
       "name": "class::waits_on_static_properties",
       "phase": "skip",
       "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus 13.0 rejects pure virtual method declarations and interface classes with syntax errors (\"Invalid class item\", \"Invalid module item\") and fails code generation without a diagnostic (\"Code generation had 2 error(s)\") for a method called on an element of an array of class handles. IEEE 1800-2023 8.21 and 8.26 define pure virtual methods and interface classes, and 7.4 and 8.4 permit arrays of class handles. Verilator passes all but two cases; see sv_verilator_interface_class_casts and sv_verilator_extended_interface_class_methods.",
-      "expectation": "Simulation",
-      "name": "class::module_class_overrides_across_base_layouts",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "category": "simulator_compile_limitation",
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ],
-        "id": "sv_icarus_abstract_and_interface_classes",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "phase": "compile",
-        "reason": "Icarus 13.0 rejects pure virtual method declarations and interface classes with syntax errors (\"Invalid class item\", \"Invalid module item\") and fails code generation without a diagnostic (\"Code generation had 2 error(s)\") for a method called on an element of an array of class handles. IEEE 1800-2023 8.21 and 8.26 define pure virtual methods and interface classes, and 7.4 and 8.4 permit arrays of class handles. Verilator passes all but two cases; see sv_verilator_interface_class_casts and sv_verilator_extended_interface_class_methods.",
-        "upstream": []
-      }
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus 13.0 does not parse a parameter port list of a class (class Box #(int N = 4); is a syntax error), which IEEE 1800-2023 8.25 defines; each case declares a parameterized class. Verilator passes all but two cases, see sv_verilator_class_specialization_identity and sv_verilator_untyped_class_parameters.",
-      "expectation": "Simulation",
-      "name": "class::module_class_bases_per_specialization",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "category": "simulator_compile_limitation",
-        "evidence": [
-          "verification/sv/limitations/icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ],
-        "id": "sv_icarus_parameterized_classes",
-        "observed_version": "Celox SV frontend; Verilator 5.052 / Icarus 13.0",
-        "phase": "compile",
-        "reason": "Icarus 13.0 does not parse a parameter port list of a class (class Box #(int N = 4); is a syntax error), which IEEE 1800-2023 8.25 defines; each case declares a parameterized class. Verilator passes all but two cases, see sv_verilator_class_specialization_identity and sv_verilator_untyped_class_parameters.",
-        "upstream": []
-      }
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:8: syntax error\nI give up.\n",
-      "expectation": "Simulation",
-      "name": "class::specialization_static_members_initialize_before_procedures",
-      "phase": "compile",
-      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

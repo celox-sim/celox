@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "random_plusargs::dist_uniform_bounds_seed_and_replay",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus rejects the shortint seed at startup with \"$dist_uniform's seed must be an integer/time variable or a register.\" IEEE 1800-2023 20.14.2 permits an integral seed variable; shortint is integral. Celox passes the unchanged width-conversion case.",
       "expectation": "Simulation",
       "known_issue": {
@@ -19,6 +30,39 @@
       "name": "random_plusargs::dist_uniform_converts_wide_and_signed_seeds_to_int_formals",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "random_plusargs::dist_uniform_reference_sequence",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "random_plusargs::packed_string_literals_preserve_bytes_and_unsignedness",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "random_plusargs::plusargs_absent_preserves_destination",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

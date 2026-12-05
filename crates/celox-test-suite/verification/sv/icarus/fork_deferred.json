@@ -35,6 +35,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "Icarus build exit status: 5; see <case>/build.log\n<case>/source_0.sv:3: sorry: Deferred assertions are not supported. Try -gno-assertions or -gsupported-assertions to turn this message off.\n<case>/source_0.sv:4: sorry: Deferred assertions are not supported. Try -gno-assertions or -gsupported-assertions to turn this message off.\n<case>/source_0.sv:5: sorry: Deferred assertions are not supported. Try -gno-assertions or -gsupported-assertions to turn this message off.\n<case>/source_0.sv:9: sorry: Deferred assertions are not supported. Try -gno-assertions or -gsupported-assertions to turn this message off.\n<case>/source_0.sv:10: sorry: Deferred assertions are not supported. Try -gno-assertions or -gsupported-assertions to turn this message off.\n",
+      "expectation": "Simulation",
+      "name": "fork_deferred::program_exit_flushes_killed_processes_only",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:5: sorry: Deferred assertions are not supported. Try -gno-assertions or -gsupported-assertions to turn this message off.\n<case>/source_0.sv:6: sorry: Deferred assertions are not supported. Try -gno-assertions or -gsupported-assertions to turn this message off.\n",
       "expectation": "Simulation",
       "name": "fork_deferred::reactive_wakeup_preserves_mature_observed_only",

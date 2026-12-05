@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {
+      "category": "Regression",
+      "detail": "keyword_versions::words_unreserved_by_begin_keywords_are_identifiers at 45:5: assert_eq y: expected 0x2, got 0x0",
+      "expectation": "Simulation",
+      "name": "keyword_versions::words_unreserved_by_begin_keywords_are_identifiers",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

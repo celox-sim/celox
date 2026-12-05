@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:14: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:13: error: Type names are not valid expressions here.\n<case>/source_0.sv:13: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:13:               : Expression is: <type>\n<case>/source_0.sv:13:               : Expression type: 10PETypename\n<case>/source_0.sv:13: error: Dimensions must be constant.\n<case>/source_0.sv:13       : This size expression violates the rule: <type>\n<case>/source_0.sv:13: error: Type names are not valid expressions here.\n<case>/source_0.sv:13: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:13:               : Expression is: <type>\n<case>/source_0.sv:13:               : Expression type: 10PETypename\n<case>/source_0.sv:13: error: Dimensions must be constant.\n<case>/source_0.sv:13       : This size expression violates the rule: <type>\n<case>/source_0.sv:13: error: Type names are not valid expressions here.\n<case>/source_0.sv:13: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:13:               : Expression is: <type>\n<case>/source_0.sv:13:               : Expression type: 10PETypename\n<case>/source_0.sv:13: error: Dimensions must be constant.\n<case>/source_0.sv:13       : This size expression violates the rule: <type>\n<case>/source_0.sv:30: warning: ignoring out of bounds l-value array access m1[107].\n<case>/source_0.sv:31: warning: ignoring out of bounds l-value array access m2[107].\n<case>/source_0.sv:32: error: Array m1 needs an array index here.\n<case>/source_0.sv:33: error: Object celox_suite_tb.dut.$unm_blk_1.mq has no method \"size(...)\".\n<case>/source_0.sv:34: warning: ignoring out of bounds l-value array access m2[107].\n<case>/source_0.sv:35: error: Array m1 needs an array index here.\n<case>/source_0.sv:36: error: Object celox_suite_tb.dut.$unm_blk_1.mq has no method \"size(...)\".\n<case>/source_0.sv:38: sorry: I do not know how to elaborate assignment patterns using old method.\n<case>/source_0.sv:38:      : Expression is: '{'sd7}\n<case>/source_0.sv:38: assert: elab_expr.cc:461: failed assertion 0\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "containers::ambiguous_conditions_of_containers",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:26: sorry: Overriding the default variable lifetime is not yet supported.\n",
       "expectation": "Simulation",
       "name": "containers::array_items_in_concatenations",
@@ -13,95 +24,293 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Malformed statement\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Malformed statement\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "containers::array_reduction_associative",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 8; see <case>/build.log\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Malformed statement\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Malformed statement\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "containers::array_reduction_dynamic_queue",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 16; see <case>/build.log\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Malformed statement\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Malformed statement\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Malformed statement\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: error: Malformed statement\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Malformed statement\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Malformed statement\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "containers::array_reduction_empty_identities",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n<case>/source_0.sv:18: warning: Numeric constant truncated to 129 bits.\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "containers::array_reduction_fixed",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Malformed statement\n<case>/source_0.sv:9: syntax error\n<case>/source_0.sv:9: error: Malformed statement\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "containers::array_reduction_four_state",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Malformed statement\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "containers::array_reduction_type_queries",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus 13.0 rejects default-only associative array literals and associative array declarations in the four focused cases. IEEE 1800-2023 7.9.11 permits user defaults for associative arrays.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/associative-defaults-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_associative_defaults",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects default-only associative array literals and associative array declarations in the four focused cases. IEEE 1800-2023 7.9.11 permits user defaults for associative arrays.",
+        "upstream": []
+      },
       "name": "containers::associative_default_copy",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_associative_defaults",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects default-only associative array literals and associative array declarations in the four focused cases. IEEE 1800-2023 7.9.11 permits user defaults for associative arrays.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/associative-defaults-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 rejects default-only associative array literals and associative array declarations in the four focused cases. IEEE 1800-2023 7.9.11 permits user defaults for associative arrays.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/associative-defaults-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_associative_defaults",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects default-only associative array literals and associative array declarations in the four focused cases. IEEE 1800-2023 7.9.11 permits user defaults for associative arrays.",
+        "upstream": []
+      },
       "name": "containers::associative_default_four_state",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_associative_defaults",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects default-only associative array literals and associative array declarations in the four focused cases. IEEE 1800-2023 7.9.11 permits user defaults for associative arrays.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/associative-defaults-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 rejects default-only associative array literals and associative array declarations in the four focused cases. IEEE 1800-2023 7.9.11 permits user defaults for associative arrays.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/associative-defaults-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_associative_defaults",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects default-only associative array literals and associative array declarations in the four focused cases. IEEE 1800-2023 7.9.11 permits user defaults for associative arrays.",
+        "upstream": []
+      },
       "name": "containers::associative_default_strings",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_associative_defaults",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects default-only associative array literals and associative array declarations in the four focused cases. IEEE 1800-2023 7.9.11 permits user defaults for associative arrays.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/associative-defaults-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 rejects default-only associative array literals and associative array declarations in the four focused cases. IEEE 1800-2023 7.9.11 permits user defaults for associative arrays.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/associative-defaults-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_associative_defaults",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects default-only associative array literals and associative array declarations in the four focused cases. IEEE 1800-2023 7.9.11 permits user defaults for associative arrays.",
+        "upstream": []
+      },
       "name": "containers::associative_default_wide",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_associative_defaults",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects default-only associative array literals and associative array declarations in the four focused cases. IEEE 1800-2023 7.9.11 permits user defaults for associative arrays.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/associative-defaults-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 20; see <case>/build.log\n<case>/source_0.sv:3: error: Type names are not valid expressions here.\n<case>/source_0.sv:3: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:3:               : Expression is: <type>\n<case>/source_0.sv:3:               : Expression type: 10PETypename\n<case>/source_0.sv:3: error: Dimensions must be constant.\n<case>/source_0.sv:3       : This size expression violates the rule: <type>\n<case>/source_0.sv:3: error: Type names are not valid expressions here.\n<case>/source_0.sv:3: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:3:               : Expression is: <type>\n<case>/source_0.sv:3:               : Expression type: 10PETypename\n<case>/source_0.sv:3: error: Dimensions must be constant.\n<case>/source_0.sv:3       : This size expression violates the rule: <type>\n<case>/source_0.sv:6: error: Object celox_suite_tb.dut.a has no method \"num(...)\".\n<case>/source_0.sv:6: error: Object celox_suite_tb.dut.a has no method \"exists(...)\".\n<case>/source_0.sv:7: warning: ignoring out of bounds l-value array access a[3].\n<case>/source_0.sv:7: warning: ignoring out of bounds l-value array access a[-2].\n<case>/source_0.sv:7: warning: ignoring out of bounds l-value array access a[8].\n<case>/source_0.sv:8: error: Object celox_suite_tb.dut.a has no method \"num(...)\".\n<case>/source_0.sv:8: error: Object celox_suite_tb.dut.a has no method \"exists(...)\".\n<case>/source_0.sv:8: warning: returning 'bx for out of bounds array access a[3].\n<case>/source_0.sv:9: error: Object celox_suite_tb.dut.a has no method \"first(...)\".\n<case>/source_0.sv:11: error: Object celox_suite_tb.dut.a has no method \"next(...)\".\n<case>/source_0.sv:13: error: Object celox_suite_tb.dut.a has no method \"last(...)\".\n<case>/source_0.sv:15: error: Object celox_suite_tb.dut.a has no method \"prev(...)\".\n<case>/source_0.sv:17: error: the type of the variable 'a' doesn't match the context type.\n<case>/source_0.sv:17:      : variable type=netvector_t:bool signed[31:0]\n<case>/source_0.sv:17:      : context type=11netuarray_t\n<case>/source_0.sv:17: error: Enable of unknown task ``a.delete''.\n<case>/source_0.sv:18: error: Object celox_suite_tb.dut.a has no method \"exists(...)\".\n<case>/source_0.sv:18: warning: returning 'bx for out of bounds array access b[3].\n<case>/source_0.sv:19: error: Enable of unknown task ``a.delete''.\n<case>/source_0.sv:19: error: Object celox_suite_tb.dut.a has no method \"first(...)\".\n<case>/source_0.sv:20: error: Object celox_suite_tb.dut.a has no method \"num(...)\".\n20 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::associative_integer_keys",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 14; see <case>/build.log\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Malformed statement\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Malformed statement\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Malformed statement\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Malformed statement\n<case>/source_0.sv:25: syntax error\n<case>/source_0.sv:25: error: Malformed statement\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "containers::associative_patterns_with_keys",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 9; see <case>/build.log\n<case>/source_0.sv:3: error: Type names are not valid expressions here.\n<case>/source_0.sv:3: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:3:               : Expression is: <type>\n<case>/source_0.sv:3:               : Expression type: 10PETypename\n<case>/source_0.sv:3: error: Dimensions must be constant.\n<case>/source_0.sv:3       : This size expression violates the rule: <type>\n<case>/source_0.sv:7: warning: ignoring out of bounds l-value array access a[1650816097].\n<case>/source_0.sv:7: warning: ignoring out of bounds l-value array access a[418431133793].\n<case>/source_0.sv:7: warning: ignoring out of bounds l-value array access a[444016192865].\n<case>/source_0.sv:8: error: Object celox_suite_tb.dut.a has no method \"num(...)\".\n<case>/source_0.sv:8: warning: returning 'bx for out of bounds array access a[418431133793].\n<case>/source_0.sv:8: error: Object celox_suite_tb.dut.a has no method \"exists(...)\".\n<case>/source_0.sv:9: error: Object celox_suite_tb.dut.a has no method \"first(...)\".\n<case>/source_0.sv:11: error: Object celox_suite_tb.dut.a has no method \"next(...)\".\n<case>/source_0.sv:13: error: Object celox_suite_tb.dut.a has no method \"last(...)\".\n<case>/source_0.sv:13: error: Object celox_suite_tb.dut.a has no method \"next(...)\".\n9 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::associative_string_keys",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:5: Warning: Array pattern assignment has more elements (4) than bounded queue 'q' supports (3).\n         Only using first 3 elements.\nivl: eval_vec4.c:1359: draw_eval_vec4: Assertion `ivl_expr_value(expr) == IVL_VT_BOOL || ivl_expr_value(expr) == IVL_VT_VECTOR' failed.\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "containers::bounded_queue_and_equality",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:16: Sorry: Dynamic array of type `class Cell{}` is not yet supported.\n<case>/source_0.sv:42: Error: Class/null r-value not allowed in this context.\n<case>/source_0.sv:43: Error: Class/null r-value not allowed in this context.\n<case>/source_0.sv:44: error: Both arguments (class, logic) must be class/null for '==' operator.\n4 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::casts_of_dynamic_arrays_to_fixed_size_ones_check_the_size",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 11; see <case>/build.log\n<case>/source_0.sv:4: sorry: Queues inside classes are not yet supported.\n<case>/source_0.sv:6: error: Can't find task push_back in class Store\n<case>/source_0.sv:6: error: Enable of unknown task ``words.push_back''.\n<case>/source_0.sv:6: error: Unable to elaborate statement in function append.\n<case>/source_0.sv:13: error: Can't find task push_back in class Store\n<case>/source_0.sv:13: error: Enable of unknown task ``copy_object.words.push_back''.\n<case>/source_0.sv:13: sorry: Array index of array properties not supported.\n<case>/source_0.sv:13: error: Index expressions don't apply to this type of property.\n<case>/source_0.sv:13: error: The expression ''sd9' cannot be implicitly cast to the target type.\n<case>/source_0.sv:14: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:14:      : method path: words.size\n<case>/source_0.sv:14: error: Object celox_suite_tb.dut.original has no method \"words.size(...)\".\n<case>/source_0.sv:22: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:22:      : method path: words.size\n<case>/source_0.sv:22: error: Object celox_suite_tb.dut.copy_object has no method \"words.size(...)\".\n11 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::class_container_copy_and_gc",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 15; see <case>/build.log\n<case>/source_0.sv:3: error: Type names are not valid expressions here.\n<case>/source_0.sv:3: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:3:               : Expression is: <type>\n<case>/source_0.sv:3:               : Expression type: 10PETypename\n<case>/source_0.sv:3: error: Dimensions must be constant.\n<case>/source_0.sv:3       : This size expression violates the rule: <type>\n<case>/source_0.sv:3: sorry: Queues inside classes are not yet supported.\n<case>/source_0.sv:9: sorry: Array index of array properties not supported.\n<case>/source_0.sv:9: error: Index expressions don't apply to this type of property.\n<case>/source_0.sv:9: error: The expression '4'b1xz0' cannot be implicitly cast to the target type.\n<case>/source_0.sv:9: error: Can't find task push_back in class Store\n<case>/source_0.sv:9: error: Enable of unknown task ``s.q.push_back''.\n<case>/source_0.sv:10: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:10:      : method path: q.pop_front\n<case>/source_0.sv:10: error: Object celox_suite_tb.dut.s has no method \"q.pop_front(...)\".\n<case>/source_0.sv:11: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:11:      : method path: q.size\n<case>/source_0.sv:11: error: Object celox_suite_tb.dut.s has no method \"q.size(...)\".\n<case>/source_0.sv:12: error: the type of the variable 'value' doesn't match the context type.\n<case>/source_0.sv:12:      : variable type=netvector_t:logic unsigned[3:0]\n<case>/source_0.sv:12:      : context type=11netuarray_t\n<case>/source_0.sv:14: error: Can't find task push_back in class Store\n<case>/source_0.sv:14: error: Enable of unknown task ``s.q.push_back''.\n<case>/source_0.sv:15: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:15:      : method path: q.size\n<case>/source_0.sv:15: error: Object celox_suite_tb.dut.s has no method \"q.size(...)\".\n15 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::class_container_four_state",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:25: syntax error\n<case>/source_0.sv:25: Syntax in assignment statement l-value.\n<case>/source_0.sv:28: syntax error\n<case>/source_0.sv:28: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "containers::class_container_inheritance_static",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 48; see <case>/build.log\n<case>/source_0.sv:5: error: Type names are not valid expressions here.\n<case>/source_0.sv:5: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:5:               : Expression is: <type>\n<case>/source_0.sv:5:               : Expression type: 10PETypename\n<case>/source_0.sv:5: error: Dimensions must be constant.\n<case>/source_0.sv:5       : This size expression violates the rule: <type>\n<case>/source_0.sv:5: sorry: Queues inside classes are not yet supported.\n<case>/source_0.sv:6: error: Can't find task push_back in class Store\n<case>/source_0.sv:6: error: Enable of unknown task ``q.push_back''.\n<case>/source_0.sv:6: error: Unable to elaborate statement in function add.\n<case>/source_0.sv:8: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:8:      : method path: q.size\n<case>/source_0.sv:8: error: Object celox_suite_tb.dut.Store.count.this has no method \"q.size(...)\".\n<case>/source_0.sv:7: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:7:      : method path: q.pop_front\n<case>/source_0.sv:7: error: Object celox_suite_tb.dut.Store.this has no method \"q.pop_front(...)\".\n<case>/source_0.sv:14: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:14:      : method path: data.size\n<case>/source_0.sv:14: error: Object celox_suite_tb.dut.s has no method \"data.size(...)\".\n<case>/source_0.sv:14: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:14:      : method path: q.size\n<case>/source_0.sv:14: error: Object celox_suite_tb.dut.s has no method \"q.size(...)\".\n<case>/source_0.sv:14: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:14:      : method path: map.num\n<case>/source_0.sv:14: error: Object celox_suite_tb.dut.s has no method \"map.num(...)\".\n<case>/source_0.sv:15: sorry: Array index of array properties not supported.\n<case>/source_0.sv:15: error: Index expressions don't apply to this type of property.\n<case>/source_0.sv:15: error: The expression ''sd4' cannot be implicitly cast to the target type.\n<case>/source_0.sv:15: sorry: Array index of array properties not supported.\n<case>/source_0.sv:15: error: Index expressions don't apply to this type of property.\n<case>/source_0.sv:15: error: The expression ''sd5' cannot be implicitly cast to the target type.\n<case>/source_0.sv:16: sorry: Array index of array properties not supported.\n<case>/source_0.sv:16: error: Index expressions don't apply to this type of property.\n<case>/source_0.sv:16: error: The expression ''sd9' cannot be implicitly cast to the target type.\n<case>/source_0.sv:18: error: Can't find task push_back in class Store\n<case>/source_0.sv:18: error: Enable of unknown task ``s.q.push_back''.\n<case>/source_0.sv:21: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:21:      : method path: q.size\n<case>/source_0.sv:21: error: Object celox_suite_tb.dut.s has no method \"q.size(...)\".\n<case>/source_0.sv:22: error: The expression ''sd10' cannot be implicitly cast to the target type.\n<case>/source_0.sv:22: error: The expression ''sd20' cannot be implicitly cast to the target type.\n<case>/source_0.sv:23: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:23:      : method path: map.num\n<case>/source_0.sv:23: error: Object celox_suite_tb.dut.s has no method \"map.num(...)\".\n<case>/source_0.sv:23: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:23:      : method path: map.exists\n<case>/source_0.sv:23: error: Object celox_suite_tb.dut.s has no method \"map.exists(...)\".\n<case>/source_0.sv:25: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:25:      : method path: data.size\n<case>/source_0.sv:25: error: Object celox_suite_tb.dut.s has no method \"data.size(...)\".\n<case>/source_0.sv:26: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:26:      : method path: data.sum\n<case>/source_0.sv:26: error: Object celox_suite_tb.dut.s has no method \"data.sum(...)\".\n<case>/source_0.sv:26: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:26:      : method path: q.size\n<case>/source_0.sv:26: error: Object celox_suite_tb.dut.s has no method \"q.size(...)\".\n<case>/source_0.sv:27: error: Can't find task push_back in class Store\n<case>/source_0.sv:27: error: Enable of unknown task ``s.q.push_back''.\n<case>/source_0.sv:27: error: Can't find task reverse in class Store\n<case>/source_0.sv:27: error: Enable of unknown task ``s.q.reverse''.\n<case>/source_0.sv:29: error: Can't find task sort in class Store\n<case>/source_0.sv:29: error: Enable of unknown task ``s.q.sort''.\n<case>/source_0.sv:30: error: Can't find task rsort in class Store\n<case>/source_0.sv:30: error: Enable of unknown task ``s.q.rsort''.\n<case>/source_0.sv:31: error: Can't find task delete in class Store\n<case>/source_0.sv:31: error: Enable of unknown task ``s.data.delete''.\n<case>/source_0.sv:31: error: Can't find task delete in class Store\n<case>/source_0.sv:31: error: Enable of unknown task ``s.q.delete''.\n<case>/source_0.sv:31: error: Can't find task delete in class Store\n<case>/source_0.sv:31: error: Enable of unknown task ``s.map.delete''.\n<case>/source_0.sv:32: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:32:      : method path: data.size\n<case>/source_0.sv:32: error: Object celox_suite_tb.dut.s has no method \"data.size(...)\".\n<case>/source_0.sv:32: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:32:      : method path: q.size\n<case>/source_0.sv:32: error: Object celox_suite_tb.dut.alias_s has no method \"q.size(...)\".\n<case>/source_0.sv:32: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:32:      : method path: map.size\n<case>/source_0.sv:32: error: Object celox_suite_tb.dut.s has no method \"map.size(...)\".\n48 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::class_container_properties",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 46; see <case>/build.log\n<case>/source_0.sv:3: syntax error\n<case>/source_0.sv:3: error: Invalid module item.\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: error: Invalid module item.\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Invalid module item.\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Invalid module instantiation\n<case>/source_0.sv:6: error: Invalid module item.\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:6: error: Invalid module item.\n<case>/source_0.sv:6: syntax error\n<case>/source_0.sv:7: error: Invalid module item.\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:7: error: Invalid module item.\n<case>/source_0.sv:7: syntax error\n<case>/source_0.sv:8: error: Invalid module item.\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:8: error: Invalid module item.\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:10: error: Invalid module item.\n<case>/source_0.sv:11: syntax error\n<case>/source_0.sv:11: error: Invalid module item.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: error: Invalid module item.\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: error: Invalid module instantiation\n<case>/source_0.sv:13: error: Invalid module item.\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Invalid module item.\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:14: error: Invalid module item.\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Invalid module item.\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:15: error: Invalid module item.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Invalid module item.\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Invalid module item.\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:21: error: Invalid module item.\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Invalid module instantiation\n<case>/source_0.sv:23: syntax error\n<case>/source_0.sv:23: error: Invalid module instantiation\n",
+      "expectation": "Simulation",
+      "name": "containers::class_container_queue_pool",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 10; see <case>/build.log\n<case>/source_0.sv:4: Sorry: Queue of type `class Store{}` is not yet supported.\n<case>/source_0.sv:3: sorry: Queues inside classes are not yet supported.\n<case>/source_0.sv:8: error: the type of the variable 'first' doesn't match the context type.\n<case>/source_0.sv:8:      : variable type=class Store{queue of netvector_t:bool signed[31:0] q}\n<case>/source_0.sv:8:      : context type=netvector_t:logic unsigned\n<case>/source_0.sv:8: error: the type of the variable 'second' doesn't match the context type.\n<case>/source_0.sv:8:      : variable type=class Store{queue of netvector_t:bool signed[31:0] q}\n<case>/source_0.sv:8:      : context type=netvector_t:logic unsigned\n<case>/source_0.sv:9: error: Scope index expression is not constant: next_index()\n<case>/source_0.sv:10: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:10:      : method path: q.size\n<case>/source_0.sv:10: error: Object celox_suite_tb.dut.first has no method \"q.size(...)\".\n<case>/source_0.sv:10: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:10:      : method path: q.size\n<case>/source_0.sv:10: error: Object celox_suite_tb.dut.second has no method \"q.size(...)\".\n<case>/source_0.sv:12: error: Can't find task push_back in class Store\n<case>/source_0.sv:12: error: Enable of unknown task ``first.q.push_back''.\n<case>/source_0.sv:13: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:13:      : method path: q.size\n<case>/source_0.sv:13: error: Object celox_suite_tb.dut.first has no method \"q.size(...)\".\n10 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::class_container_receiver_evaluation",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 12; see <case>/build.log\n<case>/source_0.sv:6: error: Type names are not valid expressions here.\n<case>/source_0.sv:6: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:6:               : Expression is: <type>\n<case>/source_0.sv:6:               : Expression type: 10PETypename\n<case>/source_0.sv:6: error: Dimensions must be constant.\n<case>/source_0.sv:6       : This size expression violates the rule: <type>\n<case>/source_0.sv:5: sorry: Queues inside classes are not yet supported.\n<case>/source_0.sv:13: error: Can't find task push_back in class Store\n<case>/source_0.sv:13: error: Enable of unknown task ``s.words.push_back''.\n<case>/source_0.sv:13: error: Can't find task push_back in class Store\n<case>/source_0.sv:13: error: Enable of unknown task ``s.words.push_back''.\n<case>/source_0.sv:14: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:14:      : method path: words.pop_front\n<case>/source_0.sv:14: error: Object celox_suite_tb.dut.s has no method \"words.pop_front(...)\".\n<case>/source_0.sv:16: error: the type of the variable 'c' doesn't match the context type.\n<case>/source_0.sv:16:      : variable type=class Cell{netvector_t:bool unsigned[31:0] value}\n<case>/source_0.sv:16:      : context type=11netuarray_t\n<case>/source_0.sv:17: sorry: Nested member path not yet supported for class properties.\n<case>/source_0.sv:20: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:20:      : method path: words.pop_back\n<case>/source_0.sv:20: error: Object celox_suite_tb.dut.s has no method \"words.pop_back(...)\".\n<case>/source_0.sv:20: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:20:      : method path: words.size\n<case>/source_0.sv:20: error: Object celox_suite_tb.dut.s has no method \"words.size(...)\".\n12 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::class_container_strings_handles",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     },
     {
       "category": "Types",
@@ -139,6 +348,171 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:14: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:16: error: Malformed statement\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "containers::conditionals_received_by_containers",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Malformed statement\n<case>/source_0.sv:30: syntax error\n<case>/source_0.sv:30: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "containers::container_values_are_converted_on_every_path",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:8: sorry: Streaming concatenation not supported.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "containers::containers_received_from_any_expression",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Malformed statement\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "containers::conversions_before_ambiguous_merges",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:7: sorry: Overriding the default variable lifetime is not yet supported.\n",
+      "expectation": "Simulation",
+      "name": "containers::declaration_initializers_and_locals",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "containers::dynamic_resize_and_copy",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:5: sorry: Unpacked structs not supported.\n",
+      "expectation": "Simulation",
+      "name": "containers::element_part_selects",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus 13.0 rejects an associative array with an int index, such as int mem[int] (\"Type names are not valid expressions here\", \"Dimensions must be constant\"). IEEE 1800-2023 7.8.4 defines associative arrays with integral indices; Verilator 5.054 passes the cases.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "src/sv/cases/containers.vtest"
+        ],
+        "id": "sv_icarus_integral_associative_arrays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects an associative array with an int index, such as int mem[int] (\"Type names are not valid expressions here\", \"Dimensions must be constant\"). IEEE 1800-2023 7.8.4 defines associative arrays with integral indices; Verilator 5.054 passes the cases.",
+        "upstream": []
+      },
+      "name": "containers::element_stores_keep_copies_as_they_were",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "containers::element_stores_of_their_values_preserve_event_waits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::equal_updates_preserve_event_waits at 977:27: assert_eq done: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::equal_updates_preserve_event_waits",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 10; see <case>/build.log\n<case>/source_0.sv:15: sorry: Subroutine ports with unpacked dimensions are not yet supported.\n<case>/source_0.sv:19: error: the type of the variable 'q' doesn't match the context type.\n<case>/source_0.sv:19:      : variable type=queue of netvector_t:bool signed[31:0]\n<case>/source_0.sv:19:      : context type=11netuarray_t\n<case>/source_0.sv:22: error: the type of the variable 'd' doesn't match the context type.\n<case>/source_0.sv:22:      : variable type=dynamic array of netvector_t:bool signed[31:0]\n<case>/source_0.sv:22:      : context type=11netuarray_t\n<case>/source_0.sv:14: error: Can not assign non-array identifier `d` to array.\n<case>/source_0.sv:27: error: the type of the variable 'd' doesn't match the context type.\n<case>/source_0.sv:27:      : variable type=dynamic array of netvector_t:bool signed[31:0]\n<case>/source_0.sv:27:      : context type=11netuarray_t\n<case>/source_0.sv:30: error: the type of the variable 'd' doesn't match the context type.\n<case>/source_0.sv:30:      : variable type=dynamic array of netvector_t:bool signed[31:0]\n<case>/source_0.sv:30:      : context type=11netuarray_t\n<case>/source_0.sv:33: error: the type of the variable 'q' doesn't match the context type.\n<case>/source_0.sv:33:      : variable type=queue of netvector_t:bool signed[31:0]\n<case>/source_0.sv:33:      : context type=11netuarray_t\n<case>/source_0.sv:35: sorry: Assignment to an  array slice is not yet supported.\n<case>/source_0.sv:37: error: The expression 'q' cannot be implicitly cast to the target type.\n<case>/source_0.sv:41: error: The expression '(s)?(q):(d)' cannot be implicitly cast to the target type.\n10 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::fixed_size_arrays_take_dynamic_array_elements",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:10: sorry: Unpacked structs not supported.\n",
+      "expectation": "Simulation",
+      "name": "containers::fixed_size_arrays_take_dynamic_arrays_of_any_element_type",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:9: error: the type of the variable 'w' doesn't match the context type.\n<case>/source_0.sv:9:      : variable type=dynamic array of netvector_t:logic unsigned[129:0]\n<case>/source_0.sv:9:      : context type=11netuarray_t\n1 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::fixed_size_arrays_take_wide_dynamic_array_elements",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:3: error: Type names are not valid expressions here.\n<case>/source_0.sv:3: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:3:               : Expression is: <type>\n<case>/source_0.sv:3:               : Expression type: 10PETypename\n<case>/source_0.sv:3: error: Dimensions must be constant.\n<case>/source_0.sv:3       : This size expression violates the rule: <type>\n<case>/source_0.sv:17: warning: ignoring out of bounds l-value array access aa[-3].\n<case>/source_0.sv:17: warning: ignoring out of bounds l-value array access aa[4].\n3 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::foreach_and_control_flow",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus build exit status: 11; see <case>/build.log\n<case>/source_0.sv:15: error: Type names are not valid expressions here.\n<case>/source_0.sv:15: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:15:               : Expression is: <type>\n<case>/source_0.sv:15:               : Expression type: 10PETypename\n<case>/source_0.sv:15: error: Dimensions must be constant.\n<case>/source_0.sv:15       : This size expression violates the rule: <type>\n<case>/source_0.sv:6: error: Type names are not valid expressions here.\n<case>/source_0.sv:6: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:6:               : Expression is: <type>\n<case>/source_0.sv:6:               : Expression type: 10PETypename\n<case>/source_0.sv:6: error: Dimensions must be constant.\n<case>/source_0.sv:6       : This size expression violates the rule: <type>\n<case>/source_0.sv:9: error: The expression ''sd3' cannot be implicitly cast to the target type.\n<case>/source_0.sv:9: error: The expression ''sd2' cannot be implicitly cast to the target type.\n<case>/source_0.sv:10: error: Object celox_suite_tb.dut.R.names.$ivl_foreach0.s has no method \"name(...)\".\n<case>/source_0.sv:20: warning: ignoring out of bounds l-value array access lv[3].\n<case>/source_0.sv:20: warning: ignoring out of bounds l-value array access lv[1].\n<case>/source_0.sv:21: error: Object celox_suite_tb.dut.$ivl_foreach1.k has no method \"name(...)\".\n<case>/source_0.sv:21: error: Object celox_suite_tb.dut.$ivl_foreach1.k has no method \"next(...)\".\n11 error(s) during elaboration.\n",
       "expectation": "Simulation",
       "name": "containers::foreach_enumeration_index_methods",
@@ -150,9 +524,64 @@
     },
     {
       "category": "Types",
-      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:5: sorry: Unpacked structs not supported.\n",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\nivl: eval_vec4.c:1359: draw_eval_vec4: Assertion `ivl_expr_value(expr) == IVL_VT_BOOL || ivl_expr_value(expr) == IVL_VT_VECTOR' failed.\nAborted (core dumped)\n",
       "expectation": "Simulation",
-      "name": "containers::element_part_selects",
+      "name": "containers::four_state_container_equality",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 5; see <case>/build.log\n<case>/source_0.sv:4: error: Type names are not valid expressions here.\n<case>/source_0.sv:4: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:4:               : Expression is: <type>\n<case>/source_0.sv:4:               : Expression type: 10PETypename\n<case>/source_0.sv:4: error: Dimensions must be constant.\n<case>/source_0.sv:4       : This size expression violates the rule: <type>\n<case>/source_0.sv:18: warning: ignoring out of bounds l-value array access aa[7].\n<case>/source_0.sv:19: error: Object celox_suite_tb.dut.aa has no method \"num(...)\".\n<case>/source_0.sv:19: error: Object celox_suite_tb.dut.aa has no method \"exists(...)\".\n<case>/source_0.sv:20: warning: returning 'bx for out of bounds array access aa[9].\n5 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::four_state_elements_and_indices",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 17; see <case>/build.log\n<case>/source_0.sv:5: error: Type names are not valid expressions here.\n<case>/source_0.sv:5: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:5:               : Expression is: <type>\n<case>/source_0.sv:5:               : Expression type: 10PETypename\n<case>/source_0.sv:5: error: Dimensions must be constant.\n<case>/source_0.sv:5       : This size expression violates the rule: <type>\n<case>/source_0.sv:11: Sorry: Queue of type `class Item{}` is not yet supported.\n<case>/source_0.sv:11: sorry: Queues inside classes are not yet supported.\n<case>/source_0.sv:22: Sorry: Queue of type `class Item{}` is not yet supported.\n:0: Sorry: Queue of type `class Item{}` is not yet supported.\n<case>/source_0.sv:27: Sorry: Queue of type `class Item{}` is not yet supported.\n<case>/source_0.sv:65: error: Type names are not valid expressions here.\n<case>/source_0.sv:65: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:65:               : Expression is: <type>\n<case>/source_0.sv:65:               : Expression type: 10PETypename\n<case>/source_0.sv:65: error: Dimensions must be constant.\n<case>/source_0.sv:65       : This size expression violates the rule: <type>\n<case>/source_0.sv:50: warning: ignoring out of bounds l-value array access m[7302757].\n<case>/source_0.sv:51: warning: ignoring out of bounds l-value array access m[7632751].\n<case>/source_0.sv:52: error: the type of the variable 'm' doesn't match the context type.\n<case>/source_0.sv:52:      : variable type=netvector_t:bool signed[31:0]\n<case>/source_0.sv:52:      : context type=11netuarray_t\n<case>/source_0.sv:16: error: Can't find task push_back in class Box\n<case>/source_0.sv:16: error: Enable of unknown task ``items.push_back''.\n<case>/source_0.sv:23: error: Class Box has no property get_items.\n<case>/source_0.sv:31: error: Variable all[i] does not have a field named: v.\n<case>/source_0.sv:72: error: Object celox_suite_tb.dut.$unm_blk_1.m has no method \"num(...)\".\n<case>/source_0.sv:72: warning: returning 'bx for out of bounds array access m[7632751].\n17 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::functions_returning_containers",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:3: sorry: Unpacked structs not supported.\n",
+      "expectation": "Simulation",
+      "name": "containers::inner_dimension_out_of_range",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:4: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n1 error(s) during elaboration.\n",
+      "expectation": "CompilationError",
+      "name": "containers::inner_dimension_variable_size_is_illegal",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 8; see <case>/build.log\n<case>/source_0.sv:9: error: Type names are not valid expressions here.\n<case>/source_0.sv:9: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:9:               : Expression is: <type>\n<case>/source_0.sv:9:               : Expression type: 10PETypename\n<case>/source_0.sv:9: error: Dimensions must be constant.\n<case>/source_0.sv:9       : This size expression violates the rule: <type>\n<case>/source_0.sv:10: error: Type names are not valid expressions here.\n<case>/source_0.sv:10: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:10:               : Expression is: <type>\n<case>/source_0.sv:10:               : Expression type: 10PETypename\n<case>/source_0.sv:10: error: Dimensions must be constant.\n<case>/source_0.sv:10       : This size expression violates the rule: <type>\n<case>/source_0.sv:10: sorry: array of queue type is not yet supported.\n<case>/source_0.sv:8: Sorry: Queue of type `11netuarray_t` is not yet supported.\n8 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::inner_fixed_dimension_queries",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
@@ -187,6 +616,17 @@
       "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:3: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:7: sorry: I do not know how to elaborate assignment patterns using old method.\n<case>/source_0.sv:7:      : Expression is: '{'sd1, 'sd2}\n<case>/source_0.sv:7: assert: elab_expr.cc:461: failed assertion 0\nAborted (core dumped)\n",
       "expectation": "Simulation",
       "name": "containers::multidimensional_foreach_break",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:4: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n:0: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:8: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:8: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:9: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:10: Sorry: Queue of type `dynamic array of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:12: error: Type names are not valid expressions here.\n<case>/source_0.sv:12: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:12:               : Expression is: <type>\n<case>/source_0.sv:12:               : Expression type: 10PETypename\n<case>/source_0.sv:12: error: Dimensions must be constant.\n<case>/source_0.sv:12       : This size expression violates the rule: <type>\n<case>/source_0.sv:12: Sorry: Queue of type `11netuarray_t` is not yet supported.\n<case>/source_0.sv:12: error: Type names are not valid expressions here.\n<case>/source_0.sv:12: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:12:               : Expression is: <type>\n<case>/source_0.sv:12:               : Expression type: 10PETypename\n<case>/source_0.sv:12: error: Dimensions must be constant.\n<case>/source_0.sv:12       : This size expression violates the rule: <type>\n<case>/source_0.sv:12: Sorry: Queue of type `11netuarray_t` is not yet supported.\n<case>/source_0.sv:11: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:11: Sorry: Queue of type `queue of netvector_t:logic unsigned` is not yet supported.\n<case>/source_0.sv:11: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:11: Sorry: Queue of type `queue of netvector_t:logic unsigned` is not yet supported.\n<case>/source_0.sv:14: error: scalar type is not a valid context for assignment pattern.\n<case>/source_0.sv:14: error: scalar type is not a valid context for assignment pattern.\n<case>/source_0.sv:16: error: Object celox_suite_tb.dut.$unm_blk_1.c['sd0] has no method \"size(...)\".\n<case>/source_0.sv:16: error: Object celox_suite_tb.dut.$unm_blk_1.c['sd1] has no method \"size(...)\".\n<case>/source_0.sv:16: error: the number of indices (2) is greater than the number of dimensions (1).\n<case>/source_0.sv:16: error: Object celox_suite_tb.dut.$unm_blk_1.a['sd0] has no method \"size(...)\".\n<case>/source_0.sv:18: error: Object celox_suite_tb.dut.$unm_blk_1.d['sd0] has no method \"size(...)\".\n<case>/source_0.sv:19: error: scalar type is not a valid context for assignment pattern.\n<case>/source_0.sv:19: error: scalar type is not a valid context for assignment pattern.\n<case>/source_0.sv:21: error: Object celox_suite_tb.dut.$unm_blk_1.t['sd0]['sd0] has no method \"size(...)\".\n<case>/source_0.sv:21: error: Object celox_suite_tb.dut.$unm_blk_1.t['sd1]['sd0] has no method \"size(...)\".\n<case>/source_0.sv:21: error: Object celox_suite_tb.dut.$unm_blk_1.t['sd1]['sd1] has no method \"size(...)\".\n<case>/source_0.sv:21: error: the number of indices (3) is greater than the number of dimensions (1).\n<case>/source_0.sv:22: error: scalar type is not a valid context for assignment pattern.\n<case>/source_0.sv:24: error: Object celox_suite_tb.dut.$unm_blk_1.m[\"x\"] has no method \"size(...)\".\n<case>/source_0.sv:24: error: the number of indices (2) is greater than the number of dimensions (1).\n<case>/source_0.sv:26: error: Object celox_suite_tb.dut.$unm_blk_1.r['sd0] has no method \"size(...)\".\n<case>/source_0.sv:26: error: Object celox_suite_tb.dut.$unm_blk_1.r['sd1] has no method \"size(...)\".\n<case>/source_0.sv:28: assert: elab_lval.cc:722: failed assertion name_tail.index.size() == 1\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "containers::nested_bounded_queues_are_assigned_elementwise",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
@@ -263,9 +703,240 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus 13.0 rejects an associative array with an int index, such as int mem[int] (\"Type names are not valid expressions here\", \"Dimensions must be constant\"). IEEE 1800-2023 7.8.4 defines associative arrays with integral indices; Verilator 5.054 passes the cases.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "src/sv/cases/containers.vtest"
+        ],
+        "id": "sv_icarus_integral_associative_arrays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects an associative array with an int index, such as int mem[int] (\"Type names are not valid expressions here\", \"Dimensions must be constant\"). IEEE 1800-2023 7.8.4 defines associative arrays with integral indices; Verilator 5.054 passes the cases.",
+        "upstream": []
+      },
+      "name": "containers::nonblocking_array_stores_and_displays",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 8; see <case>/build.log\n<case>/source_0.sv:6: Sorry: Dynamic array of type `class Cell{}` is not yet supported.\n<case>/source_0.sv:6: Sorry: Queue of type `class Cell{}` is not yet supported.\n<case>/source_0.sv:9: Error: Class/null r-value not allowed in this context.\n<case>/source_0.sv:9: Error: Class/null r-value not allowed in this context.\n<case>/source_0.sv:10: error: the type of the variable 'q['sd0]' doesn't match the context type.\n<case>/source_0.sv:10:      : variable type=queue of netvector_t:logic unsigned\n<case>/source_0.sv:10:      : context type=class Cell{netvector_t:bool signed[31:0] value}\n<case>/source_0.sv:12: error: the type of the variable 'a['sd0]' doesn't match the context type.\n<case>/source_0.sv:12:      : variable type=dynamic array of netvector_t:logic unsigned\n<case>/source_0.sv:12:      : context type=class Cell{netvector_t:bool signed[31:0] value}\n<case>/source_0.sv:14: error: The expression 'q.pop_front()' cannot be implicitly cast to the target type.\n<case>/source_0.sv:16: error: the type of the variable 'a['sd1]' doesn't match the context type.\n<case>/source_0.sv:16:      : variable type=dynamic array of netvector_t:logic unsigned\n<case>/source_0.sv:16:      : context type=class Cell{netvector_t:bool signed[31:0] value}\n8 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::object_elements_keep_handle_semantics",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 20; see <case>/build.log\n<case>/source_0.sv:3: error: Type names are not valid expressions here.\n<case>/source_0.sv:3: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:3:               : Expression is: <type>\n<case>/source_0.sv:3:               : Expression type: 10PETypename\n<case>/source_0.sv:3: error: Dimensions must be constant.\n<case>/source_0.sv:3       : This size expression violates the rule: <type>\n<case>/source_0.sv:6: Sorry: Queue of type `class Cell{}` is not yet supported.\n<case>/source_0.sv:3: error: Type names are not valid expressions here.\n<case>/source_0.sv:3: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:3:               : Expression is: <type>\n<case>/source_0.sv:3:               : Expression type: 10PETypename\n<case>/source_0.sv:3: error: Dimensions must be constant.\n<case>/source_0.sv:3       : This size expression violates the rule: <type>\n<case>/source_0.sv:8: error: Variable numbers does not have a field named: num.\n<case>/source_0.sv:8: error: Variable words does not have a field named: size.\n<case>/source_0.sv:17: warning: method function 'pop_front' is being called as a task.\n<case>/source_0.sv:25: warning: ignoring out of bounds l-value array access numbers[-1].\n<case>/source_0.sv:25: warning: ignoring out of bounds l-value array access numbers[5].\n<case>/source_0.sv:26: error: Variable numbers does not have a field named: size.\n<case>/source_0.sv:26: error: Variable numbers does not have a field named: num.\n<case>/source_0.sv:27: warning: ignoring out of bounds l-value array access words[439855772532].\n<case>/source_0.sv:27: warning: ignoring out of bounds l-value array access words[126879297138276].\n<case>/source_0.sv:27: error: Enable of unknown task ``words.delete''.\n<case>/source_0.sv:28: error: Variable words does not have a field named: size.\n<case>/source_0.sv:28: error: Variable words does not have a field named: num.\n<case>/source_0.sv:28: warning: returning 'bx for out of bounds array access words[126879297138276].\n<case>/source_0.sv:29: error: Enable of unknown task ``numbers.delete''.\n<case>/source_0.sv:29: error: Enable of unknown task ``words.delete''.\n<case>/source_0.sv:29: warning: method function 'size' is being called as a task.\n<case>/source_0.sv:30: error: Variable numbers does not have a field named: num.\n<case>/source_0.sv:30: error: Variable words does not have a field named: size.\n<case>/source_0.sv:35: Error: Class/null r-value not allowed in this context.\n<case>/source_0.sv:35: error: the type of the variable 'objects.pop_front' doesn't match the context type.\n<case>/source_0.sv:35:      : variable type=queue of netvector_t:logic unsigned\n<case>/source_0.sv:35:      : context type=class Cell{netvector_t:bool signed[31:0] n}\n20 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::optional_parentheses",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "containers::optional_parentheses_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::optional_parentheses_packed_result at 1147:27: assert_eq flags: expected 0x1f, got 0x11",
+      "expectation": "Simulation",
+      "name": "containers::optional_parentheses_packed_result",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:4: error: Type names are not valid expressions here.\n<case>/source_0.sv:4: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:4:               : Expression is: <type>\n<case>/source_0.sv:4:               : Expression type: 10PETypename\n<case>/source_0.sv:4: error: Dimensions must be constant.\n<case>/source_0.sv:4       : This size expression violates the rule: <type>\n3 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::optional_parentheses_queries",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:6: sorry: 'sort()' array sorting method is not currently supported.\n<case>/source_0.sv:6: error: Enable of unknown task ``values.sort''.\n<case>/source_0.sv:8: sorry: 'rsort()' array sorting method is not currently supported.\n<case>/source_0.sv:8: error: Enable of unknown task ``values.rsort''.\n<case>/source_0.sv:10: sorry: 'rsort()' array sorting method is not currently supported.\n<case>/source_0.sv:10: error: Enable of unknown task ``values.rsort''.\n6 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::ordering_events",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:7: error: Enable of unknown task ``l.reverse''.\n<case>/source_0.sv:9: error: Enable of unknown task ``l.shuffle''.\n2 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::ordering_fixed_four_state",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus 13.0 reports a syntax error (\"Malformed statement\") for an array ordering method called on a fixed-size array of a package named through its package, such as pkg::seq.sort(). IEEE 1800-2023 7.12.2 defines the ordering methods of unpacked arrays, and 26.3 permits naming a package item by its package. Verilator 5.054 passes the case.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_compile_limitation",
+        "evidence": [
+          "src/sv/cases/containers.vtest"
+        ],
+        "id": "sv_icarus_package_array_methods",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 reports a syntax error (\"Malformed statement\") for an array ordering method called on a fixed-size array of a package named through its package, such as pkg::seq.sort(). IEEE 1800-2023 7.12.2 defines the ordering methods of unpacked arrays, and 26.3 permits naming a package item by its package. Verilator 5.054 passes the case.",
+        "upstream": []
+      },
+      "name": "containers::ordering_fixed_package_variables",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 8; see <case>/build.log\n<case>/source_0.sv:13: error: Can't find task shuffle in class C\n<case>/source_0.sv:13: error: Enable of unknown task ``seq_array.shuffle''.\n<case>/source_0.sv:24: error: Enable of unknown task ``a.reverse''.\n<case>/source_0.sv:27: error: Enable of unknown task ``b.sort''.\n<case>/source_0.sv:29: error: Enable of unknown task ``b.rsort''.\n<case>/source_0.sv:32: error: Enable of unknown task ``d.reverse''.\n<case>/source_0.sv:36: error: Enable of unknown task ``a.shuffle''.\n<case>/source_0.sv:45: error: Enable of unknown task ``n.reverse''.\n8 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::ordering_fixed_variables",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 12; see <case>/build.log\n<case>/source_0.sv:8: sorry: 'reverse()' array sorting method is not currently supported.\n<case>/source_0.sv:8: error: Enable of unknown task ``values.reverse''.\n<case>/source_0.sv:10: sorry: 'reverse()' array sorting method is not currently supported.\n<case>/source_0.sv:10: error: Enable of unknown task ``q.reverse''.\n<case>/source_0.sv:10: sorry: 'reverse()' array sorting method is not currently supported.\n<case>/source_0.sv:10: error: Enable of unknown task ``q.reverse''.\n<case>/source_0.sv:12: sorry: 'sort()' array sorting method is not currently supported.\n<case>/source_0.sv:12: error: Enable of unknown task ``known_values.sort''.\n<case>/source_0.sv:16: sorry: 'sort()' array sorting method is not currently supported.\n<case>/source_0.sv:16: error: Enable of unknown task ``values.sort''.\n<case>/source_0.sv:16: sorry: 'rsort()' array sorting method is not currently supported.\n<case>/source_0.sv:16: error: Enable of unknown task ``values.rsort''.\n12 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::ordering_four_state",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 21; see <case>/build.log\n<case>/source_0.sv:4: Sorry: Dynamic array of type `class Cell{}` is not yet supported.\n<case>/source_0.sv:4: Sorry: Queue of type `class Cell{}` is not yet supported.\n<case>/source_0.sv:4: Sorry: Dynamic array of type `class Cell{}` is not yet supported.\n<case>/source_0.sv:7: Error: Class/null r-value not allowed in this context.\n<case>/source_0.sv:7: Error: Class/null r-value not allowed in this context.\n<case>/source_0.sv:7: Error: Class/null r-value not allowed in this context.\n<case>/source_0.sv:8: sorry: 'reverse()' array sorting method is not currently supported.\n<case>/source_0.sv:8: error: Enable of unknown task ``values.reverse''.\n<case>/source_0.sv:9: error: Both arguments (logic, class) must be class/null for '==' operator.\n<case>/source_0.sv:9: error: Both arguments (logic, class) must be class/null for '==' operator.\n<case>/source_0.sv:9: error: Both arguments (logic, class) must be class/null for '==' operator.\n<case>/source_0.sv:10: error: Both arguments (logic, class) must be class/null for '==' operator.\n<case>/source_0.sv:10: error: Both arguments (logic, class) must be class/null for '==' operator.\n<case>/source_0.sv:10: error: Both arguments (logic, class) must be class/null for '==' operator.\n<case>/source_0.sv:11: sorry: 'reverse()' array sorting method is not currently supported.\n<case>/source_0.sv:11: error: Enable of unknown task ``q.reverse''.\n<case>/source_0.sv:11: error: the type of the variable 'q['sd0]' doesn't match the context type.\n<case>/source_0.sv:11:      : variable type=queue of netvector_t:logic unsigned\n<case>/source_0.sv:11:      : context type=class Cell{netvector_t:bool signed[31:0] value}\n<case>/source_0.sv:12: error: Both arguments (logic, class) must be class/null for '==' operator.\n<case>/source_0.sv:12: error: Both arguments (logic, class) must be class/null for '==' operator.\n<case>/source_0.sv:12: error: Both arguments (logic, class) must be class/null for '==' operator.\n<case>/source_0.sv:14: error: the type of the variable 'q['sd0]' doesn't match the context type.\n<case>/source_0.sv:14:      : variable type=queue of netvector_t:logic unsigned\n<case>/source_0.sv:14:      : context type=class Cell{netvector_t:bool signed[31:0] value}\n21 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::ordering_handles",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:35: sorry: Overriding the default variable lifetime is not yet supported.\n",
+      "expectation": "Simulation",
+      "name": "containers::ordering_integral",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:6: sorry: 'sort()' array sorting method is not currently supported.\n<case>/source_0.sv:6: error: Enable of unknown task ``words.sort''.\n<case>/source_0.sv:10: sorry: 'rsort()' array sorting method is not currently supported.\n<case>/source_0.sv:10: error: Enable of unknown task ``q.rsort''.\n<case>/source_0.sv:13: sorry: 'reverse()' array sorting method is not currently supported.\n<case>/source_0.sv:13: error: Enable of unknown task ``q.reverse''.\n6 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::ordering_strings",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus build exit status: 16; see <case>/build.log\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Malformed statement\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:9: error: Syntax error defining function.\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:24: syntax error\n<case>/source_0.sv:24: error: Malformed statement\n<case>/source_0.sv:26: syntax error\n<case>/source_0.sv:26: error: Malformed statement\n<case>/source_0.sv:28: syntax error\n<case>/source_0.sv:28: error: Malformed statement\n<case>/testbench.sv:50: syntax error\n<case>/testbench.sv:50: error: Syntax error in task/function port declaration.\n<case>/testbench.sv:51: syntax error\n<case>/testbench.sv:51: error: Malformed statement\n",
       "expectation": "Simulation",
       "name": "containers::package_scoped_container_methods",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 11; see <case>/build.log\n<case>/source_0.sv:3: sorry: Unpacked structs not supported.\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:10: error: Malformed statement\n<case>/source_0.sv:12: syntax error\n<case>/source_0.sv:12: error: Malformed statement\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Malformed statement\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:16: error: Malformed statement\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "containers::pattern_type_keys",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "containers::queue_40bit_pop_result",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "containers::queue_argument_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "containers::queue_argument_side_effects",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: Syntax in assignment statement l-value.\n",
+      "expectation": "Simulation",
+      "name": "containers::queue_methods",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
@@ -346,124 +1017,179 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 7; see <case>/build.log\n<case>/source_0.sv:6: sorry: Unpacked structs not supported.\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: error: Malformed statement\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:34: warning: Static variable initialization requires explicit lifetime in this context.\n",
+      "expectation": "Simulation",
+      "name": "containers::returned_patterns_take_the_result_type",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:4: error: Type names are not valid expressions here.\n<case>/source_0.sv:4: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:4:               : Expression is: <type>\n<case>/source_0.sv:4:               : Expression type: 10PETypename\n<case>/source_0.sv:4: error: Dimensions must be constant.\n<case>/source_0.sv:4       : This size expression violates the rule: <type>\n<case>/source_0.sv:12: warning: ignoring out of bounds l-value array access aa[1000].\n<case>/source_0.sv:13: error: Object celox_suite_tb.dut.aa has no method \"first(...)\".\n<case>/source_0.sv:18: assert: elab_lval.cc:343: failed assertion use_sel == index_component_t::SEL_NONE\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "containers::runtime_queries_and_traversal_conversion",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/shuffle-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_container_shuffle",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
+        "upstream": []
+      },
       "name": "containers::shuffle_four_state",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_container_shuffle",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/shuffle-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/shuffle-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_container_shuffle",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
+        "upstream": []
+      },
       "name": "containers::shuffle_handles",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_container_shuffle",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/shuffle-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/shuffle-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_container_shuffle",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
+        "upstream": []
+      },
       "name": "containers::shuffle_integral",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_container_shuffle",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/shuffle-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/shuffle-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_container_shuffle",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
+        "upstream": []
+      },
       "name": "containers::shuffle_nested_receivers",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_container_shuffle",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/shuffle-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/shuffle-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_container_shuffle",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
+        "upstream": []
+      },
       "name": "containers::shuffle_wide",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_container_shuffle",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 reports that the shuffle array sorting method is not currently supported in the scalar sequence cases, and additionally rejects queues of class handles and associative arrays of queues in the other cases. IEEE 1800-2023 7.12.2 permits shuffle on non-associative unpacked arrays. The focused report records the exact five compilation failures.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/shuffle-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:3: error: Type names are not valid expressions here.\n<case>/source_0.sv:3: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:3:               : Expression is: <type>\n<case>/source_0.sv:3:               : Expression type: 10PETypename\n<case>/source_0.sv:3: error: Dimensions must be constant.\n<case>/source_0.sv:3       : This size expression violates the rule: <type>\n<case>/source_0.sv:7: warning: ignoring out of bounds l-value array access entries[1650816097].\n<case>/source_0.sv:8: warning: ignoring out of bounds l-value array access entries[418431133793].\n<case>/source_0.sv:9: warning: ignoring out of bounds l-value array access entries[444016192865].\n<case>/source_0.sv:18: error: Enable of unknown task ``entries.delete''.\n4 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::string_associative_foreach",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:3: error: Type names are not valid expressions here.\n<case>/source_0.sv:3: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:3:               : Expression is: <type>\n<case>/source_0.sv:3:               : Expression type: 10PETypename\n<case>/source_0.sv:3: error: Dimensions must be constant.\n<case>/source_0.sv:3       : This size expression violates the rule: <type>\n<case>/source_0.sv:7: warning: ignoring out of bounds l-value array access aa[7].\n<case>/source_0.sv:15: warning: returning 'bx for out of bounds array access aa[7].\n<case>/source_0.sv:15: assert: eval_tree.cc:570: failed assertion lv.len() == rv.len()\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "containers::string_elements_and_gc",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus build exit status: 7; see <case>/build.log\n<case>/source_1.sv:6: sorry: Overriding the default variable lifetime is not yet supported.\n<case>/source_1.sv:8: syntax error\n<case>/source_1.sv:8: Syntax in assignment statement l-value.\n<case>/testbench.sv:50: syntax error\n<case>/testbench.sv:50: error: Syntax error in task/function port declaration.\n<case>/testbench.sv:51: syntax error\n<case>/testbench.sv:51: error: Malformed statement\n",
       "expectation": "Simulation",
       "name": "containers::string_indices_from_calls",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 12; see <case>/build.log\n<case>/source_0.sv:7: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:5: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:5: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:6: Sorry: Queue of type `queue of netvector_t:logic unsigned[3:0]` is not yet supported.\n<case>/source_0.sv:6: Sorry: Queue of type `queue of netvector_t:logic unsigned[3:0]` is not yet supported.\n<case>/source_0.sv:6: Sorry: Queue of type `queue of netvector_t:logic unsigned[3:0]` is not yet supported.\n<case>/source_0.sv:12: error: The expression 'row' cannot be implicitly cast to the target type.\n<case>/source_0.sv:14: error: The expression 'row' cannot be implicitly cast to the target type.\n<case>/source_0.sv:17: error: The expression 'row' cannot be implicitly cast to the target type.\n<case>/source_0.sv:20: error: The expression 'row' cannot be implicitly cast to the target type.\n<case>/source_0.sv:23: error: The expression 'u' cannot be implicitly cast to the target type.\n<case>/source_0.sv:24: error: The expression 'u' cannot be implicitly cast to the target type.\n<case>/source_0.sv:27: error: Object celox_suite_tb.dut.$unm_blk_1.nq['sd0] has no method \"size(...)\".\n12 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "containers::untargeted_and_nested_container_merges",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
@@ -505,267 +1231,14 @@
     },
     {
       "category": "Types",
-      "detail": "Icarus build exit status: 17; see <case>/build.log\n<case>/source_0.sv:5: error: Type names are not valid expressions here.\n<case>/source_0.sv:5: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:5:               : Expression is: <type>\n<case>/source_0.sv:5:               : Expression type: 10PETypename\n<case>/source_0.sv:5: error: Dimensions must be constant.\n<case>/source_0.sv:5       : This size expression violates the rule: <type>\n<case>/source_0.sv:11: Sorry: Queue of type `class Item{}` is not yet supported.\n<case>/source_0.sv:11: sorry: Queues inside classes are not yet supported.\n<case>/source_0.sv:22: Sorry: Queue of type `class Item{}` is not yet supported.\n:0: Sorry: Queue of type `class Item{}` is not yet supported.\n<case>/source_0.sv:27: Sorry: Queue of type `class Item{}` is not yet supported.\n<case>/source_0.sv:65: error: Type names are not valid expressions here.\n<case>/source_0.sv:65: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:65:               : Expression is: <type>\n<case>/source_0.sv:65:               : Expression type: 10PETypename\n<case>/source_0.sv:65: error: Dimensions must be constant.\n<case>/source_0.sv:65       : This size expression violates the rule: <type>\n<case>/source_0.sv:50: warning: ignoring out of bounds l-value array access m[7302757].\n<case>/source_0.sv:51: warning: ignoring out of bounds l-value array access m[7632751].\n<case>/source_0.sv:52: error: the type of the variable 'm' doesn't match the context type.\n<case>/source_0.sv:52:      : variable type=netvector_t:bool signed[31:0]\n<case>/source_0.sv:52:      : context type=11netuarray_t\n<case>/source_0.sv:16: error: Can't find task push_back in class Box\n<case>/source_0.sv:16: error: Enable of unknown task ``items.push_back''.\n<case>/source_0.sv:23: error: Class Box has no property get_items.\n<case>/source_0.sv:31: error: Variable all[i] does not have a field named: v.\n<case>/source_0.sv:72: error: Object celox_suite_tb.dut.$unm_blk_1.m has no method \"num(...)\".\n<case>/source_0.sv:72: warning: returning 'bx for out of bounds array access m[7632751].\n17 error(s) during elaboration.\n",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:3: syntax error\n<case>/source_0.sv:1: error: Syntax error in variable list.\n",
       "expectation": "Simulation",
-      "name": "containers::functions_returning_containers",
+      "name": "containers::wildcard_index",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 134; see <case>/build.log\nivl: eval_vec4.c:1359: draw_eval_vec4: Assertion `ivl_expr_value(expr) == IVL_VT_BOOL || ivl_expr_value(expr) == IVL_VT_VECTOR' failed.\nAborted (core dumped)\n",
-      "expectation": "Simulation",
-      "name": "containers::four_state_container_equality",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 7; see <case>/build.log\n<case>/source_0.sv:6: sorry: Unpacked structs not supported.\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: error: Malformed statement\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:34: warning: Static variable initialization requires explicit lifetime in this context.\n",
-      "expectation": "Simulation",
-      "name": "containers::returned_patterns_take_the_result_type",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:14: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:16: syntax error\n<case>/source_0.sv:16: error: Malformed statement\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n",
-      "expectation": "Simulation",
-      "name": "containers::conditionals_received_by_containers",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:8: sorry: Streaming concatenation not supported.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Malformed statement\n",
-      "expectation": "Simulation",
-      "name": "containers::containers_received_from_any_expression",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:4: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n:0: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:8: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:8: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:9: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:10: Sorry: Queue of type `dynamic array of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:12: error: Type names are not valid expressions here.\n<case>/source_0.sv:12: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:12:               : Expression is: <type>\n<case>/source_0.sv:12:               : Expression type: 10PETypename\n<case>/source_0.sv:12: error: Dimensions must be constant.\n<case>/source_0.sv:12       : This size expression violates the rule: <type>\n<case>/source_0.sv:12: Sorry: Queue of type `11netuarray_t` is not yet supported.\n<case>/source_0.sv:12: error: Type names are not valid expressions here.\n<case>/source_0.sv:12: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:12:               : Expression is: <type>\n<case>/source_0.sv:12:               : Expression type: 10PETypename\n<case>/source_0.sv:12: error: Dimensions must be constant.\n<case>/source_0.sv:12       : This size expression violates the rule: <type>\n<case>/source_0.sv:12: Sorry: Queue of type `11netuarray_t` is not yet supported.\n<case>/source_0.sv:11: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:11: Sorry: Queue of type `queue of netvector_t:logic unsigned` is not yet supported.\n<case>/source_0.sv:11: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:11: Sorry: Queue of type `queue of netvector_t:logic unsigned` is not yet supported.\n<case>/source_0.sv:14: error: scalar type is not a valid context for assignment pattern.\n<case>/source_0.sv:14: error: scalar type is not a valid context for assignment pattern.\n<case>/source_0.sv:16: error: Object celox_suite_tb.dut.$unm_blk_1.c['sd0] has no method \"size(...)\".\n<case>/source_0.sv:16: error: Object celox_suite_tb.dut.$unm_blk_1.c['sd1] has no method \"size(...)\".\n<case>/source_0.sv:16: error: the number of indices (2) is greater than the number of dimensions (1).\n<case>/source_0.sv:16: error: Object celox_suite_tb.dut.$unm_blk_1.a['sd0] has no method \"size(...)\".\n<case>/source_0.sv:18: error: Object celox_suite_tb.dut.$unm_blk_1.d['sd0] has no method \"size(...)\".\n<case>/source_0.sv:19: error: scalar type is not a valid context for assignment pattern.\n<case>/source_0.sv:19: error: scalar type is not a valid context for assignment pattern.\n<case>/source_0.sv:21: error: Object celox_suite_tb.dut.$unm_blk_1.t['sd0]['sd0] has no method \"size(...)\".\n<case>/source_0.sv:21: error: Object celox_suite_tb.dut.$unm_blk_1.t['sd1]['sd0] has no method \"size(...)\".\n<case>/source_0.sv:21: error: Object celox_suite_tb.dut.$unm_blk_1.t['sd1]['sd1] has no method \"size(...)\".\n<case>/source_0.sv:21: error: the number of indices (3) is greater than the number of dimensions (1).\n<case>/source_0.sv:22: error: scalar type is not a valid context for assignment pattern.\n<case>/source_0.sv:24: error: Object celox_suite_tb.dut.$unm_blk_1.m[\"x\"] has no method \"size(...)\".\n<case>/source_0.sv:24: error: the number of indices (2) is greater than the number of dimensions (1).\n<case>/source_0.sv:26: error: Object celox_suite_tb.dut.$unm_blk_1.r['sd0] has no method \"size(...)\".\n<case>/source_0.sv:26: error: Object celox_suite_tb.dut.$unm_blk_1.r['sd1] has no method \"size(...)\".\n<case>/source_0.sv:28: assert: elab_lval.cc:722: failed assertion name_tail.index.size() == 1\nAborted (core dumped)\n",
-      "expectation": "Simulation",
-      "name": "containers::nested_bounded_queues_are_assigned_elementwise",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Malformed statement\n<case>/source_0.sv:30: syntax error\n<case>/source_0.sv:30: error: Malformed statement\n",
-      "expectation": "Simulation",
-      "name": "containers::container_values_are_converted_on_every_path",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 14; see <case>/build.log\n<case>/source_0.sv:5: syntax error\n<case>/source_0.sv:5: error: Malformed statement\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Malformed statement\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:18: error: Malformed statement\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Malformed statement\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: error: Malformed statement\n<case>/source_0.sv:25: syntax error\n<case>/source_0.sv:25: error: Malformed statement\n<case>/source_0.sv:27: syntax error\n<case>/source_0.sv:27: error: Malformed statement\n",
-      "expectation": "Simulation",
-      "name": "containers::associative_patterns_with_keys",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:14: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:13: error: Type names are not valid expressions here.\n<case>/source_0.sv:13: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:13:               : Expression is: <type>\n<case>/source_0.sv:13:               : Expression type: 10PETypename\n<case>/source_0.sv:13: error: Dimensions must be constant.\n<case>/source_0.sv:13       : This size expression violates the rule: <type>\n<case>/source_0.sv:13: error: Type names are not valid expressions here.\n<case>/source_0.sv:13: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:13:               : Expression is: <type>\n<case>/source_0.sv:13:               : Expression type: 10PETypename\n<case>/source_0.sv:13: error: Dimensions must be constant.\n<case>/source_0.sv:13       : This size expression violates the rule: <type>\n<case>/source_0.sv:13: error: Type names are not valid expressions here.\n<case>/source_0.sv:13: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:13:               : Expression is: <type>\n<case>/source_0.sv:13:               : Expression type: 10PETypename\n<case>/source_0.sv:13: error: Dimensions must be constant.\n<case>/source_0.sv:13       : This size expression violates the rule: <type>\n<case>/source_0.sv:30: warning: ignoring out of bounds l-value array access m1[107].\n<case>/source_0.sv:31: warning: ignoring out of bounds l-value array access m2[107].\n<case>/source_0.sv:32: error: Array m1 needs an array index here.\n<case>/source_0.sv:33: error: Object celox_suite_tb.dut.$unm_blk_1.mq has no method \"size(...)\".\n<case>/source_0.sv:34: warning: ignoring out of bounds l-value array access m2[107].\n<case>/source_0.sv:35: error: Array m1 needs an array index here.\n<case>/source_0.sv:36: error: Object celox_suite_tb.dut.$unm_blk_1.mq has no method \"size(...)\".\n<case>/source_0.sv:38: sorry: I do not know how to elaborate assignment patterns using old method.\n<case>/source_0.sv:38:      : Expression is: '{'sd7}\n<case>/source_0.sv:38: assert: elab_expr.cc:461: failed assertion 0\nAborted (core dumped)\n",
-      "expectation": "Simulation",
-      "name": "containers::ambiguous_conditions_of_containers",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: error: Malformed statement\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Malformed statement\n",
-      "expectation": "Simulation",
-      "name": "containers::conversions_before_ambiguous_merges",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 12; see <case>/build.log\n<case>/source_0.sv:7: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:5: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:5: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:6: Sorry: Queue of type `queue of netvector_t:logic unsigned[3:0]` is not yet supported.\n<case>/source_0.sv:6: Sorry: Queue of type `queue of netvector_t:logic unsigned[3:0]` is not yet supported.\n<case>/source_0.sv:6: Sorry: Queue of type `queue of netvector_t:logic unsigned[3:0]` is not yet supported.\n<case>/source_0.sv:12: error: The expression 'row' cannot be implicitly cast to the target type.\n<case>/source_0.sv:14: error: The expression 'row' cannot be implicitly cast to the target type.\n<case>/source_0.sv:17: error: The expression 'row' cannot be implicitly cast to the target type.\n<case>/source_0.sv:20: error: The expression 'row' cannot be implicitly cast to the target type.\n<case>/source_0.sv:23: error: The expression 'u' cannot be implicitly cast to the target type.\n<case>/source_0.sv:24: error: The expression 'u' cannot be implicitly cast to the target type.\n<case>/source_0.sv:27: error: Object celox_suite_tb.dut.$unm_blk_1.nq['sd0] has no method \"size(...)\".\n12 error(s) during elaboration.\n",
-      "expectation": "Simulation",
-      "name": "containers::untargeted_and_nested_container_merges",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 10; see <case>/build.log\n<case>/source_0.sv:15: sorry: Subroutine ports with unpacked dimensions are not yet supported.\n<case>/source_0.sv:19: error: the type of the variable 'q' doesn't match the context type.\n<case>/source_0.sv:19:      : variable type=queue of netvector_t:bool signed[31:0]\n<case>/source_0.sv:19:      : context type=11netuarray_t\n<case>/source_0.sv:22: error: the type of the variable 'd' doesn't match the context type.\n<case>/source_0.sv:22:      : variable type=dynamic array of netvector_t:bool signed[31:0]\n<case>/source_0.sv:22:      : context type=11netuarray_t\n<case>/source_0.sv:14: error: Can not assign non-array identifier `d` to array.\n<case>/source_0.sv:27: error: the type of the variable 'd' doesn't match the context type.\n<case>/source_0.sv:27:      : variable type=dynamic array of netvector_t:bool signed[31:0]\n<case>/source_0.sv:27:      : context type=11netuarray_t\n<case>/source_0.sv:30: error: the type of the variable 'd' doesn't match the context type.\n<case>/source_0.sv:30:      : variable type=dynamic array of netvector_t:bool signed[31:0]\n<case>/source_0.sv:30:      : context type=11netuarray_t\n<case>/source_0.sv:33: error: the type of the variable 'q' doesn't match the context type.\n<case>/source_0.sv:33:      : variable type=queue of netvector_t:bool signed[31:0]\n<case>/source_0.sv:33:      : context type=11netuarray_t\n<case>/source_0.sv:35: sorry: Assignment to an  array slice is not yet supported.\n<case>/source_0.sv:37: error: The expression 'q' cannot be implicitly cast to the target type.\n<case>/source_0.sv:41: error: The expression '(s)?(q):(d)' cannot be implicitly cast to the target type.\n10 error(s) during elaboration.\n",
-      "expectation": "Simulation",
-      "name": "containers::fixed_size_arrays_take_dynamic_array_elements",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:9: error: the type of the variable 'w' doesn't match the context type.\n<case>/source_0.sv:9:      : variable type=dynamic array of netvector_t:logic unsigned[129:0]\n<case>/source_0.sv:9:      : context type=11netuarray_t\n1 error(s) during elaboration.\n",
-      "expectation": "Simulation",
-      "name": "containers::fixed_size_arrays_take_wide_dynamic_array_elements",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:10: sorry: Unpacked structs not supported.\n",
-      "expectation": "Simulation",
-      "name": "containers::fixed_size_arrays_take_dynamic_arrays_of_any_element_type",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:16: Sorry: Dynamic array of type `class Cell{}` is not yet supported.\n<case>/source_0.sv:42: Error: Class/null r-value not allowed in this context.\n<case>/source_0.sv:43: Error: Class/null r-value not allowed in this context.\n<case>/source_0.sv:44: error: Both arguments (class, logic) must be class/null for '==' operator.\n4 error(s) during elaboration.\n",
-      "expectation": "Simulation",
-      "name": "containers::casts_of_dynamic_arrays_to_fixed_size_ones_check_the_size",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus 13.0 reports a syntax error (\"Malformed statement\") for an array ordering method called on a fixed-size array of a package named through its package, such as pkg::seq.sort(). IEEE 1800-2023 7.12.2 defines the ordering methods of unpacked arrays, and 26.3 permits naming a package item by its package. Verilator 5.054 passes the case.",
-      "expectation": "Simulation",
-      "name": "containers::ordering_fixed_package_variables",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "category": "simulator_compile_limitation",
-        "evidence": [
-          "src/sv/cases/containers.vtest"
-        ],
-        "id": "sv_icarus_package_array_methods",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "phase": "compile",
-        "reason": "Icarus 13.0 reports a syntax error (\"Malformed statement\") for an array ordering method called on a fixed-size array of a package named through its package, such as pkg::seq.sort(). IEEE 1800-2023 7.12.2 defines the ordering methods of unpacked arrays, and 26.3 permits naming a package item by its package. Verilator 5.054 passes the case.",
-        "upstream": []
-      }
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:3: sorry: Unpacked structs not supported.\n",
-      "expectation": "Simulation",
-      "name": "containers::inner_dimension_out_of_range",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:4: Sorry: Queue of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n1 error(s) during elaboration.\n",
-      "expectation": "CompilationError",
-      "name": "containers::inner_dimension_variable_size_is_illegal",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus build exit status: 8; see <case>/build.log\n<case>/source_0.sv:9: error: Type names are not valid expressions here.\n<case>/source_0.sv:9: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:9:               : Expression is: <type>\n<case>/source_0.sv:9:               : Expression type: 10PETypename\n<case>/source_0.sv:9: error: Dimensions must be constant.\n<case>/source_0.sv:9       : This size expression violates the rule: <type>\n<case>/source_0.sv:10: error: Type names are not valid expressions here.\n<case>/source_0.sv:10: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:10:               : Expression is: <type>\n<case>/source_0.sv:10:               : Expression type: 10PETypename\n<case>/source_0.sv:10: error: Dimensions must be constant.\n<case>/source_0.sv:10       : This size expression violates the rule: <type>\n<case>/source_0.sv:10: sorry: array of queue type is not yet supported.\n<case>/source_0.sv:8: Sorry: Queue of type `11netuarray_t` is not yet supported.\n8 error(s) during elaboration.\n",
-      "expectation": "Simulation",
-      "name": "containers::inner_fixed_dimension_queries",
-      "phase": "compile",
-      "status": "compile_error",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus 13.0 rejects an associative array with an int index, such as int mem[int] (\"Type names are not valid expressions here\", \"Dimensions must be constant\"). IEEE 1800-2023 7.8.4 defines associative arrays with integral indices; Verilator 5.054 passes the cases.",
-      "expectation": "Simulation",
-      "name": "containers::element_stores_keep_copies_as_they_were",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "category": "simulator_compile_limitation",
-        "evidence": [
-          "src/sv/cases/containers.vtest"
-        ],
-        "id": "sv_icarus_integral_associative_arrays",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "phase": "compile",
-        "reason": "Icarus 13.0 rejects an associative array with an int index, such as int mem[int] (\"Type names are not valid expressions here\", \"Dimensions must be constant\"). IEEE 1800-2023 7.8.4 defines associative arrays with integral indices; Verilator 5.054 passes the cases.",
-        "upstream": []
-      }
-    },
-    {
-      "category": "Types",
-      "detail": "Icarus 13.0 rejects an associative array with an int index, such as int mem[int] (\"Type names are not valid expressions here\", \"Dimensions must be constant\"). IEEE 1800-2023 7.8.4 defines associative arrays with integral indices; Verilator 5.054 passes the cases.",
-      "expectation": "Simulation",
-      "name": "containers::nonblocking_array_stores_and_displays",
-      "phase": "skip",
-      "status": "ignored",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "category": "simulator_compile_limitation",
-        "evidence": [
-          "src/sv/cases/containers.vtest"
-        ],
-        "id": "sv_icarus_integral_associative_arrays",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "phase": "compile",
-        "reason": "Icarus 13.0 rejects an associative array with an int index, such as int mem[int] (\"Type names are not valid expressions here\", \"Dimensions must be constant\"). IEEE 1800-2023 7.8.4 defines associative arrays with integral indices; Verilator 5.054 passes the cases.",
-        "upstream": []
-      }
     },
     {
       "category": "Types",

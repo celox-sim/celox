@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 7; see <case>/build.log\n<case>/source_0.sv:5: sorry: Queues inside classes are not yet supported.\n<case>/source_0.sv:8: error: Got 2 indices, expecting 1 to index the property data_array.\n<case>/source_0.sv:8: error: Got 2 indices, expecting 1 to index the property data_array.\n<case>/source_0.sv:8: error: Got 2 indices, expecting 1 to index the property data_array.\n<case>/source_0.sv:17: error: Can't find task push_back in class C\n<case>/source_0.sv:17: error: Enable of unknown task ``h.q.push_back''.\n<case>/source_0.sv:19: error: Got 2 indices, expecting 1 to index the property data_array.\n7 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "property_selects::property_element_selects",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Icarus 13.0 rejects bit-selects and part-selects of class properties that are written, or read through `this` in a method (\"error: Index expressions don't apply to this type of property.\"). IEEE 1800-2023 11.5.1 defines selects of vectors, which class properties of packed types are (8.4); the standalone source reproduces the diagnostic. xezim 0.11.3 passes all but a write through an element of an array of handles in an instantiated module (sv_handle_array_property_writes in xezim-review.json); Verilator 5.052 passes all but an out-of-range write, see sv_verilator_part_select_write_overhang.",
       "expectation": "Simulation",
       "known_issue": {

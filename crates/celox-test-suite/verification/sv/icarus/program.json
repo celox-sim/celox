@@ -26,6 +26,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:3: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "program::exited_mailbox_getters_leave_nothing_to_their_reused_activation",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Icarus 13.0 does not define $exit (\"System task/function $exit() is not defined by any module\"). IEEE 1800-2023 24.7 ends every initial procedure of the calling program.",
       "expectation": "Simulation",
       "known_issue": {

@@ -106,254 +106,276 @@
       "category": "Types",
       "detail": "Icarus 13.0 aborts in eval_vec4.c:1359 (draw_eval_vec4: ivl_expr_value must be BOOL or VECTOR) while compiling these continuous assignments to string-array elements. IEEE 1800-2023 10.3.2 permits continuous assignments to variables; Celox, Verilator and Xezim pass the case.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-array-review-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_continuous_string_array_elements",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 aborts in eval_vec4.c:1359 (draw_eval_vec4: ivl_expr_value must be BOOL or VECTOR) while compiling these continuous assignments to string-array elements. IEEE 1800-2023 10.3.2 permits continuous assignments to variables; Celox, Verilator and Xezim pass the case.",
+        "upstream": []
+      },
       "name": "string::fixed_array_continuous_elements",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_continuous_string_array_elements",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 aborts in eval_vec4.c:1359 (draw_eval_vec4: ivl_expr_value must be BOOL or VECTOR) while compiling these continuous assignments to string-array elements. IEEE 1800-2023 10.3.2 permits continuous assignments to variables; Celox, Verilator and Xezim pass the case.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-array-review-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-arrays-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_fixed_string_arrays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
+        "upstream": []
+      },
       "name": "string::fixed_array_dynamic_indices",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_fixed_string_arrays",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-arrays-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-arrays-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_fixed_string_arrays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
+        "upstream": []
+      },
       "name": "string::fixed_array_invalid_indices",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_fixed_string_arrays",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-arrays-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-arrays-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_fixed_string_arrays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
+        "upstream": []
+      },
       "name": "string::fixed_array_loops_and_copy",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_fixed_string_arrays",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-arrays-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-arrays-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_fixed_string_arrays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
+        "upstream": []
+      },
       "name": "string::fixed_array_multidimensional_slices",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_fixed_string_arrays",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-arrays-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 rejects dynamic indices in string-array method receivers with Scope index expression is not constant, cannot elaborate selected putc tasks, and rejects the multidimensional string-array copy. The four exact cases retain their compiler diagnostics. IEEE 1800-2023 6.16.2 and 6.16.11-14 apply the methods to selected string variables.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-array-mutations-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_fixed_string_array_mutations",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects dynamic indices in string-array method receivers with Scope index expression is not constant, cannot elaborate selected putc tasks, and rejects the multidimensional string-array copy. The four exact cases retain their compiler diagnostics. IEEE 1800-2023 6.16.2 and 6.16.11-14 apply the methods to selected string variables.",
+        "upstream": []
+      },
       "name": "string::fixed_array_mutating_methods",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_fixed_string_array_mutations",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects dynamic indices in string-array method receivers with Scope index expression is not constant, cannot elaborate selected putc tasks, and rejects the multidimensional string-array copy. The four exact cases retain their compiler diagnostics. IEEE 1800-2023 6.16.2 and 6.16.11-14 apply the methods to selected string variables.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-array-mutations-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 rejects dynamic indices in string-array method receivers with Scope index expression is not constant, cannot elaborate selected putc tasks, and rejects the multidimensional string-array copy. The four exact cases retain their compiler diagnostics. IEEE 1800-2023 6.16.2 and 6.16.11-14 apply the methods to selected string variables.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-array-mutations-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_fixed_string_array_mutations",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects dynamic indices in string-array method receivers with Scope index expression is not constant, cannot elaborate selected putc tasks, and rejects the multidimensional string-array copy. The four exact cases retain their compiler diagnostics. IEEE 1800-2023 6.16.2 and 6.16.11-14 apply the methods to selected string variables.",
+        "upstream": []
+      },
       "name": "string::fixed_array_mutation_indices",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_fixed_string_array_mutations",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects dynamic indices in string-array method receivers with Scope index expression is not constant, cannot elaborate selected putc tasks, and rejects the multidimensional string-array copy. The four exact cases retain their compiler diagnostics. IEEE 1800-2023 6.16.2 and 6.16.11-14 apply the methods to selected string variables.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-array-mutations-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 rejects dynamic indices in string-array method receivers with Scope index expression is not constant, cannot elaborate selected putc tasks, and rejects the multidimensional string-array copy. The four exact cases retain their compiler diagnostics. IEEE 1800-2023 6.16.2 and 6.16.11-14 apply the methods to selected string variables.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-array-mutations-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_fixed_string_array_mutations",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects dynamic indices in string-array method receivers with Scope index expression is not constant, cannot elaborate selected putc tasks, and rejects the multidimensional string-array copy. The four exact cases retain their compiler diagnostics. IEEE 1800-2023 6.16.2 and 6.16.11-14 apply the methods to selected string variables.",
+        "upstream": []
+      },
       "name": "string::fixed_array_mutations",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_fixed_string_array_mutations",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects dynamic indices in string-array method receivers with Scope index expression is not constant, cannot elaborate selected putc tasks, and rejects the multidimensional string-array copy. The four exact cases retain their compiler diagnostics. IEEE 1800-2023 6.16.2 and 6.16.11-14 apply the methods to selected string variables.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-array-mutations-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 rejects dynamic indices in string-array method receivers with Scope index expression is not constant, cannot elaborate selected putc tasks, and rejects the multidimensional string-array copy. The four exact cases retain their compiler diagnostics. IEEE 1800-2023 6.16.2 and 6.16.11-14 apply the methods to selected string variables.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-array-mutations-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_fixed_string_array_mutations",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects dynamic indices in string-array method receivers with Scope index expression is not constant, cannot elaborate selected putc tasks, and rejects the multidimensional string-array copy. The four exact cases retain their compiler diagnostics. IEEE 1800-2023 6.16.2 and 6.16.11-14 apply the methods to selected string variables.",
+        "upstream": []
+      },
       "name": "string::fixed_array_mutations_invalid_indices",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_fixed_string_array_mutations",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects dynamic indices in string-array method receivers with Scope index expression is not constant, cannot elaborate selected putc tasks, and rejects the multidimensional string-array copy. The four exact cases retain their compiler diagnostics. IEEE 1800-2023 6.16.2 and 6.16.11-14 apply the methods to selected string variables.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-array-mutations-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 rejects the array-valued default and replicated row items in this multidimensional string-array assignment pattern with syntax errors. IEEE 1800-2023 10.9.1 permits array-valued subarray items, defaults and whole-dimension replication. Verilator passes the case.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-array-review-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_string_array_row_patterns",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects the array-valued default and replicated row items in this multidimensional string-array assignment pattern with syntax errors. IEEE 1800-2023 10.9.1 permits array-valued subarray items, defaults and whole-dimension replication. Verilator passes the case.",
+        "upstream": []
+      },
       "name": "string::fixed_array_pattern_rows",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_string_array_row_patterns",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects the array-valued default and replicated row items in this multidimensional string-array assignment pattern with syntax errors. IEEE 1800-2023 10.9.1 permits array-valued subarray items, defaults and whole-dimension replication. Verilator passes the case.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-array-review-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-arrays-icarus.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_icarus_fixed_string_arrays",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "phase": "compile",
+        "reason": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
+        "upstream": []
+      },
       "name": "string::fixed_array_ports_and_local_lifetime",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_icarus_fixed_string_arrays",
-        "category": "simulator_disagreement",
-        "phase": "compile",
-        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
-        "reason": "Icarus 13.0 rejects whole-array and subarray string copies as string/array type mismatches, rejects the default assignment pattern, does not implement automatic block-variable lifetime overrides, and aborts after returning X for an out-of-bounds string element. IEEE 1800-2023 7.4.5 requires the empty string for an invalid string-array index. The retained evidence lists the five affected cases; unknown-index handling and heap-lifetime cases pass.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-arrays-icarus.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_survives_heap_collections",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_unknown_indices",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     },
     {
       "category": "Types",
@@ -362,6 +384,17 @@
       "name": "string::foreach_iterates_the_characters",
       "phase": "compile",
       "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::local_bindings_shadow_imported_string_types",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -385,6 +418,39 @@
       "name": "string::methods",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::real_conversions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 18; see <case>/build.log\n<case>/source_0.sv:9: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:9: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:17: error: Incomprehensible case expression.\n<case>/source_0.sv:18: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n<case>/source_0.sv:19: syntax error\n<case>/source_0.sv:19: error: Malformed statement\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Malformed statement\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Malformed statement\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Malformed statement\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:23: Syntax in assignment statement l-value.\n",
+      "expectation": "Simulation",
+      "name": "string::string_case_statements",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 8; see <case>/build.log\n<case>/source_0.sv:8: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:8: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:8: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:9: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:9: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:10: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:10: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:10: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:11: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:11: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:11: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:12: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:12: sorry: \"inside\" expressions not supported yet.\n",
+      "expectation": "Simulation",
+      "name": "string::string_inside_sets",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

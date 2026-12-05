@@ -169,6 +169,10 @@ pub fn is_source_rejection(code: Option<i32>, log: &str, sources: &[PathBuf]) ->
                     // IEEE 1800-2023 24.3: what a program shall not contain.
                     | "Always statements are not allowed in program blocks."
                     | "Module instantiations are not allowed in program blocks."
+                    // IEEE 1800-2023 11.5.1: constant part-select bounds and a
+                    // positive constant indexed part-select width.
+                    | "Part select expressions must be constant integral values."
+                    | "Indexed part select width must be an integral constants greater than zero."
             ) || error.strip_suffix(" operator may not have a REAL operand.")
                 .is_some_and(|op| matches!(op, "&" | "|" | "^" | "~&" | "~|" | "~^"))
                 || (error.starts_with("A reference to a net or variable (`")
@@ -181,6 +185,10 @@ pub fn is_source_rejection(code: Option<i32>, log: &str, sources: &[PathBuf]) ->
                 // IEEE 1800-2023 23.3.3.5: an instance array connection width.
                 || (error.starts_with("Port expression width ")
                     && error.contains(" does not match expected width "))
+                // IEEE 1800-2023 28.3.6: too many or too few bits for the
+                // terminals of a gate instance array.
+                || (error.starts_with("Expression width ")
+                    && error.contains(" of logic gate array port "))
                 // IEEE 1800-2023 6.20.1: an override of a localparam.
                 || (error.starts_with("Cannot override parameter `")
                     && error.ends_with(
@@ -220,6 +228,9 @@ pub fn is_source_rejection(code: Option<i32>, log: &str, sources: &[PathBuf]) ->
                 return false;
             }
         } else if !(diagnostic.starts_with(": This expression violates that rule: ")
+            || diagnostic.starts_with(": This width expression violates that rule: ")
+            || diagnostic.starts_with(": The msb expression violates that rule: ")
+            || diagnostic.starts_with(": The lsb expression violates that rule: ")
             || diagnostic.starts_with(": Port ")
             || diagnostic == ": Function arguments must be input ports."
             || diagnostic.starts_with(": It was declared here as ")
