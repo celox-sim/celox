@@ -873,6 +873,19 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unsupported: Multiple '::' package/class reference",
                         ),
+                        ("icarus", "class::fixed_property_negative_bounds") => {
+                            ("compile_error", "compile", "syntax error")
+                        }
+                        ("icarus", "class::fixed_property_index_width") => (
+                            "compile_error",
+                            "compile",
+                            "ivl_type_packed_lsb(ptype,0) == 0",
+                        ),
+                        ("verilator", "class::fixed_property_negative_bounds") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq found: expected 0xffffffff, got 0x2",
+                        ),
                         ("icarus", "class::container_type_aliases_of_classes") => (
                             "compile_error",
                             "compile",

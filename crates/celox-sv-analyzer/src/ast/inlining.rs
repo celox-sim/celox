@@ -160,7 +160,10 @@ pub(super) fn reads_only(callee: &Callee) -> bool {
             ObjectOp::Load(_)
                 | ObjectOp::Unbox(_)
                 | ObjectOp::Container {
-                    op: ContainerOp::Get | ContainerOp::Size | ContainerOp::Exists,
+                    op: ContainerOp::Get
+                        | ContainerOp::Size
+                        | ContainerOp::Exists
+                        | ContainerOp::Position { .. },
                     ..
                 }
         ),
