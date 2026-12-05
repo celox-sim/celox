@@ -313,3 +313,25 @@ fn simplifying_a_condition_preserves_unknown_dimension_results() {
     "#;
     assert_eq!(display(source, true), ["false", "true"]);
 }
+
+#[test]
+fn simplifying_a_condition_preserves_unknown_associative_bounds() {
+    let source = r#"
+        module Top;
+          bit values[int];
+          initial begin
+            for (int i = 0; i < 2; i++) begin
+              if (($low(values) == 0) || ($low(values) != 0)) $display("low known");
+              else $display("low unknown");
+              if (($high(values) == 0) || ($high(values) != 0)) $display("high known");
+              else $display("high unknown");
+              values[1] = 1;
+            end
+          end
+        endmodule
+    "#;
+    assert_eq!(
+        display(source, true),
+        ["low unknown", "high unknown", "low known", "high known"]
+    );
+}
