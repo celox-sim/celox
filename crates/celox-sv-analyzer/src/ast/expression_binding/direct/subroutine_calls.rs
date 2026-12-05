@@ -956,7 +956,8 @@ pub(super) fn finish_system_call(
                     detail: if function == SystemFunction::Ferror {
                         "output argument must be a writable text variable".into()
                     } else if function == SystemFunction::Fgets {
-                        "output argument must be a writable string variable".into()
+                        "output argument must be a writable string or packed integral variable"
+                            .into()
                     } else if matches!(function, SystemFunction::Sscanf | SystemFunction::Fscanf) {
                         "output argument must be a writable integral, string, real or shortreal variable"
                             .into()

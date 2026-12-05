@@ -51,6 +51,21 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1))
 
+(case fgets_reports_failure_for_selected_packed_buffers
+  (source "fgets_packed.sv" #"
+module Top(output bit ok);
+  logic [67:0] buffer_words[2];
+  int n, index;
+  initial begin
+    buffer_words[0] = '1;
+    buffer_words[1] = '0;
+    n = $fgets(buffer_words[index++], 32'h8000_ffff);
+    ok = n == 0 && index == 1 && buffer_words[1] === '0;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
 (case ferror_success_clears_description
   (source "ferror_success.sv" #"
 module Top(output bit ok);

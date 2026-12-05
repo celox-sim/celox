@@ -84,8 +84,15 @@ impl<B: SimBackend> Simulator<B> {
             }));
         }
         let descriptor = descriptor.to_u32_digits().first().copied().unwrap_or(0);
+        let output = &site.results[1];
+        let string = output.value_kind == celox_design::ValueKind::StrRef;
+        // A partial most significant byte does not contribute to capacity (21.3.4.2).
+        let capacity = if string { usize::MAX } else { output.width / 8 };
         let mut line = Vec::new();
         let success = loop {
+            if line.len() == capacity {
+                break true;
+            }
             match self.files_mut().read_byte(descriptor) {
                 Ok(Some(byte)) => {
                     line.push(byte);
@@ -99,11 +106,14 @@ impl<B: SimBackend> Simulator<B> {
         };
         let count = if success { line.len() as u32 } else { 0 };
         if count != 0 {
-            // Characters consumed still count, but a SystemVerilog string
-            // cannot contain NUL characters (6.16).
-            line.retain(|&byte| byte != 0);
-            let handle = self.backend.heap_mut().intern(&line);
-            self.backend.set(site.results[1].id, handle);
+            let value = if string {
+                // NUL counts toward the return value, but a string cannot hold it (6.16).
+                line.retain(|&byte| byte != 0);
+                BigUint::from(self.backend.heap_mut().intern(&line))
+            } else {
+                BigUint::from_bytes_be(&line)
+            };
+            self.backend.set_wide(output.id, value);
         }
         self.backend.set(site.results[0].id, count);
         self.dirty = true;
