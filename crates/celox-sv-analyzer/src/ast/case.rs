@@ -102,9 +102,10 @@ pub(super) fn expr_is_two_state(
             // A 4-state property or member of a record may hold X or Z.
             ObjectOp::Load(field) => !field.four_state,
             ObjectOp::Unbox(record) => !record.fields.iter().any(|field| field.four_state),
-            // An invalid or unknown dimension produces X even for an array of bits.
+            // An invalid dimension or an empty associative array can produce X
+            // independently of the element type (20.7).
             ObjectOp::Container {
-                op: ContainerOp::Dimension,
+                op: ContainerOp::Dimension | ContainerOp::LowestKey | ContainerOp::HighestKey,
                 ..
             } => false,
             ObjectOp::Container { op, layout } => {
