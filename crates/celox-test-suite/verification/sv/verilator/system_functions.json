@@ -247,6 +247,28 @@
     },
     {
       "category": "Functions",
+      "detail": "system_functions::fixed_string_array_query_dimensions at 4065:3: assert_eq string_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "system_functions::fixed_string_array_query_dimensions",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
+      "detail": "invalid design was accepted: system_functions::fixed_string_array_rejects_inner_dimension",
+      "expectation": "CompilationError",
+      "name": "system_functions::fixed_string_array_rejects_inner_dimension",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
       "detail": "",
       "expectation": "Simulation",
       "name": "system_functions::immediate_cover_executes_pass_statement",

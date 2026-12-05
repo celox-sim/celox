@@ -233,11 +233,25 @@ fn bits_rejects_string_types_and_dynamic_function_results() {
 
 #[test]
 fn runtime_selector_reports_only_the_selected_illegal_dimension() {
-    for (decl, legal, illegal, message) in [
-        ("int rows[$][$];", 3, 2, "an inner variable-sized dimension"),
+    for (decl, legal, result, illegal, message) in [
+        (
+            "int rows[$][$];",
+            3,
+            "32",
+            2,
+            "an inner variable-sized dimension",
+        ),
+        (
+            "string rows[2];",
+            1,
+            "2",
+            2,
+            "an inner variable-sized dimension",
+        ),
         (
             "int rows[string];",
             2,
+            "32",
             1,
             "an associative dimension requires an integral index",
         ),
@@ -257,7 +271,7 @@ fn runtime_selector_reports_only_the_selected_illegal_dimension() {
                 .unwrap();
         sim.run_until(0).unwrap();
         assert!(sim.drain_runtime_events().into_iter().any(
-            |event| matches!(event, celox::RuntimeEvent::Display { message } if message == b"32")
+            |event| matches!(event, celox::RuntimeEvent::Display { message } if message == result.as_bytes())
         ));
         let error = sim.run_until(u64::MAX).unwrap_err();
         assert!(error.to_string().contains(message), "{error}");
@@ -334,4 +348,31 @@ fn simplifying_a_condition_preserves_unknown_associative_bounds() {
         display(source, true),
         ["low unknown", "high unknown", "low known", "high known"]
     );
+}
+
+#[test]
+fn fixed_string_arrays_reject_a_constant_character_dimension() {
+    for function in ["$size", "$left", "$right", "$low", "$high", "$increment"] {
+        for query in [
+            format!("initial $display(\"%0d\", {function}(names, 3));"),
+            format!("initial $display(\"%0d\", {function}(names[3], 2));"),
+            format!("localparam int W = {function}(names_t, 3);"),
+            format!("localparam int W = {function}(names, 3);"),
+        ] {
+            let source = format!(
+                "module Top; typedef string names_t[4:3][2:4]; names_t names; {query} endmodule"
+            );
+            let error = Simulation::from_sv_sources(
+                vec![(source.as_str(), Path::new("strings.sv"))],
+                "Top",
+            )
+            .build()
+            .expect_err("an inner string dimension must fail at elaboration")
+            .to_string();
+            assert!(
+                error.contains("an inner variable-sized") && error.contains("cannot be queried"),
+                "{query}: {error}"
+            );
+        }
+    }
 }

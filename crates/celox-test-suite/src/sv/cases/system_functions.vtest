@@ -4033,3 +4033,60 @@ endmodule
   (top Top) (run_until 1)
   (assert_eq rank 1) (assert_eq unpacked_rank 1) (assert_eq size 3) (assert_eq left_bound 3)
   (assert_eq selected_rank 0) (assert_eq reads 0))
+
+(case fixed_string_array_query_dimensions
+  (source "string_dimensions.sv" #"
+    module Top(output bit type_ok, array_ok, row_ok, string_ok, output int selectors);
+      typedef string names_t[4:3][2:4];
+      localparam int RANK = $dimensions(names_t), FIXED_RANK = $unpacked_dimensions(names_t);
+      localparam int ROWS = $size(names_t), COLUMNS = $size(names_t, 2);
+      names_t names;
+      int n;
+      function automatic int dimension(); selectors++; return n; endfunction
+      initial begin
+        names[3][4] = "three";
+        type_ok = RANK == 3 && FIXED_RANK == 2 && ROWS == 2 && COLUMNS == 3;
+        n = 1;
+        array_ok = $dimensions(names) == 3 && $unpacked_dimensions(names) == 2
+                && $left(names, dimension()) == 4 && $right(names) == 3 && $increment(names) == 1;
+        n = 2;
+        array_ok &= $size(names, dimension()) == 3 && $low(names, 2) == 2 && $high(names, 2) == 4;
+        n = 1;
+        row_ok = $dimensions(names[3]) == 2 && $unpacked_dimensions(names[3]) == 1
+              && $size(names[3], dimension()) == 3 && $increment(names[3]) == -1;
+        string_ok = $dimensions(names[3][4]) == 1 && $unpacked_dimensions(names[3][4]) == 0
+                 && $size(names[3][4]) == 5 && $left(names[3][4]) == 0
+                 && $right(names[3][4]) == 4 && $increment(names[3][4]) == -1;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 1)
+  (assert_eq type_ok 1) (assert_eq array_ok 1) (assert_eq row_ok 1)
+  (assert_eq string_ok 1) (assert_eq selectors 3))
+
+(case fixed_string_array_missing_dimensions
+  (source "missing_string_dimension.sv" #"
+    module Top(output bit ok, output int calls);
+      string names[2];
+      logic [71:0] n;
+      function automatic logic [71:0] dimension(); calls++; return n; endfunction
+      initial begin
+        n = 0; ok = $size(names, dimension()) === 32'bx;
+        n = 3; ok &= $left(names, dimension()) === 32'bx;
+        n = 72'h100000000000000001; ok &= $right(names, dimension()) === 32'bx;
+        n = 'x; ok &= $increment(names, dimension()) === 32'bx;
+        n = 2; ok &= $size(names[1], dimension()) === 32'bx;
+        n = 1; ok &= $high(names, dimension()) == 1;
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 1) (assert_eq ok 1) (assert_eq calls 6))
+
+(case fixed_string_array_rejects_inner_dimension
+  (source "inner_string_dimension.sv" #"
+    module Top;
+      string names[2];
+      initial $display("%0d", $size(names, 2));
+    endmodule
+  "#)
+  (top Top) (expect reject))

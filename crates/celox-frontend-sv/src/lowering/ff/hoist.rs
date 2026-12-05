@@ -540,6 +540,7 @@ impl Ff<'_, '_> {
                 args,
                 ..
             } => match &**op {
+                sv::ir::ObjectOp::ArrayDimension => self.array_dimension(args)?,
                 sv::ir::ObjectOp::Container { op, layout } => {
                     self.container_call(*op, layout.clone(), args)?
                 }
