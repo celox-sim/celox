@@ -361,30 +361,60 @@ impl Ff<'_, '_> {
                         .collect(),
                 )?;
             }
-            SystemTask::Writemem(format) => {
+            SystemTask::Writemem(format) | SystemTask::WritememContainer(format, ..) => {
                 let filename = self.file_io_arg(&args[0])?;
-                let Some(sv::ir::SystemTaskArg::Expr(sv::ir::Expr::Ident(name))) = args.get(1)
-                else {
-                    return Err(unsupported(format!(
-                        "`{task}` requires a static unpacked array"
-                    )));
-                };
-                let id = self
-                    .m
-                    .id(name)
-                    .ok_or_else(|| unsupported(format!("`{task}` array `{name}`")))?;
-                let (left, right, width) = self.m.file_memory_shape(id)?;
                 let mut addresses = Vec::new();
                 for arg in args.iter().skip(2) {
                     addresses.push(self.file_io_arg(arg)?);
                 }
                 // The memory is a reference operand: snapshot after evaluating
                 // the value arguments, including any address-expression effects.
-                let mut values = vec![filename];
-                let array = self.file_io_arg(&sv::ir::SystemTaskArg::Expr(sv::ir::Expr::Ident(
-                    name.clone(),
-                )))?;
-                values.push(array);
+                let (array, metadata) = match task {
+                    SystemTask::WritememContainer(_, width, kind) => {
+                        let mut array = self.file_io_arg(&args[1])?;
+                        array.value_kind = celox_design::ValueKind::ObjRef;
+                        self.m.variables.get_mut(&array.id).unwrap().value_kind = array.value_kind;
+                        // The bounds of a sequence come from its live size. For an
+                        // associative array, carry the index type's width and signedness.
+                        let metadata = match kind {
+                            sv::ir::MemoryDumpKind::Fixed { left, right } => vec![
+                                "fixed".into(),
+                                left.to_string(),
+                                right.to_string(),
+                                width.to_string(),
+                            ],
+                            sv::ir::MemoryDumpKind::Associative { key_width, signed } => vec![
+                                "associative".into(),
+                                key_width.to_string(),
+                                signed.to_string(),
+                                width.to_string(),
+                            ],
+                            sv::ir::MemoryDumpKind::Sequence => {
+                                vec!["sequence".into(), width.to_string()]
+                            }
+                        };
+                        (array, metadata)
+                    }
+                    _ => {
+                        let Some(sv::ir::SystemTaskArg::Expr(sv::ir::Expr::Ident(name))) =
+                            args.get(1)
+                        else {
+                            return Err(unsupported(format!(
+                                "`{task}` requires a static unpacked array"
+                            )));
+                        };
+                        let id = self
+                            .m
+                            .id(name)
+                            .ok_or_else(|| unsupported(format!("`{task}` array `{name}`")))?;
+                        let (left, right, width) = self.m.file_memory_shape(id)?;
+                        (
+                            self.file_io_arg(&args[1])?,
+                            vec![left.to_string(), right.to_string(), width.to_string()],
+                        )
+                    }
+                };
+                let mut values = vec![filename, array];
                 values.extend(addresses);
                 self.file_io_request(
                     if format == sv::ir::MemoryFormat::Binary {
@@ -394,7 +424,7 @@ impl Ff<'_, '_> {
                     },
                     values,
                     Vec::new(),
-                    vec![left.to_string(), right.to_string(), width.to_string()],
+                    metadata,
                 )?;
             }
             _ => unreachable!(),
