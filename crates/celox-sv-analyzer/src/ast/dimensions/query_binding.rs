@@ -350,11 +350,7 @@ pub(in crate::ast) fn query_value(
         let dynamic_type = |ty: &Type| {
             ty.container()
                 .is_some_and(|container| container.fixed.is_none())
-                || matches!(
-                    function,
-                    SystemFunction::Size | SystemFunction::ArrayQuery(_)
-                ) && ty.kind() == TypeKind::String
-                    && ty.unpacked_ranges.is_empty()
+                || ty.kind() == TypeKind::String && ty.unpacked_ranges.is_empty()
         };
         let is_dynamic_type = match &native.expression(operand).kind {
             ExprKind::Name(id) => {
