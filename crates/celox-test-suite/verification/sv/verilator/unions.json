@@ -1,0 +1,26 @@
+{
+  "cases": [
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:5:32: Unsupported: void (for tagged unions)\n    5 |   typedef union tagged packed {void Empty; logic signed [7:0] Number;} number_t;\n      |                                ^~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:10:24: Unsupported: tagged union\n   10 |     b=bundle_t'{number:tagged Number value, used:1'b1};\n      |                        ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:11:11: Unsupported: tagged union\n   11 |     row='{tagged Empty, tagged Number value};\n      |           ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:11:25: Unsupported: tagged union\n   11 |     row='{tagged Empty, tagged Number value};\n      |                         ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:14:12: Unsupported: tagged union\n   14 |     row[0]=tagged Number 8'h53;\n      |            ^~~~~~\n%Error: Exiting due to 5 error(s)\n",
+      "expectation": "Simulation",
+      "name": "unions::packed_union_tagged_pattern_elements",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "invalid design was accepted: unions::rejects_packed_union_as_pattern_target",
+      "expectation": "CompilationError",
+      "name": "unions::rejects_packed_union_as_pattern_target",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

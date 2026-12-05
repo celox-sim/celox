@@ -7,7 +7,7 @@ mod selects;
 mod tagged;
 pub(in crate::ast) use tagged::{
     Construction, checked_typed_value, checked_value, construct, construction_member,
-    member_access, member_guards,
+    element_guards, member_access, member_guards,
 };
 #[cfg(test)]
 mod tests;

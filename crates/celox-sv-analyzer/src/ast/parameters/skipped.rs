@@ -479,13 +479,8 @@ fn pattern_items(
     let plan = bound_patterns::prepare_native(root, tree, session, dims, Some(shape))?;
     let wrong = || unsupported("assignment pattern items do not match the target shape");
     if shape.unpacked.is_empty() && shape.packed.len() <= 1 && !shape.members.is_empty() {
-        if shape
-            .members
-            .iter()
-            .any(packed_structs::PackedMember::is_tagged)
-            || (shape.members.len() > 1 && shape.members.iter().all(|member| member.offset() == 0))
-        {
-            return Err(unsupported("assignment pattern for a packed union"));
+        if shape.members[0].in_union() {
+            return Err(AnalyzerError::UnionAssignmentPattern);
         }
         let mut values = Vec::new();
         match plan.kind {
