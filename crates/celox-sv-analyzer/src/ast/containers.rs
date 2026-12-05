@@ -823,6 +823,81 @@ pub(super) fn memory_load(
             "memory load into a dynamic array, a queue or an associative array without integral indices",
         ));
     }
+    check_memory_word_type(&target, tree, dims)?;
+    // The file loads the array the argument names, not a copy that a call
+    // or an operator gives (21.4).
+    check_memory_variable(id, native, tree, session, dims)?;
+    let container = expression_binding::value(id, native, tree, session, dims)?;
+    Ok(Some(call(
+        ContainerOp::Set,
+        target.layout.clone(),
+        vec![container],
+    )))
+}
+
+/// The layout needed to dump a dynamic array, queue or integral-indexed
+/// associative array. Only the stored words of an associative array are output.
+pub(super) fn memory_dump(
+    id: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Option<(u32, system_functions::MemoryDumpKind)>> {
+    let Some(target) = native_type(id, tree.declarations(), tree, session, dims)? else {
+        return Ok(None);
+    };
+    if matches!(
+        target.layout.kind,
+        ContainerKind::Associative { string: true, .. }
+            | ContainerKind::Associative { object: true, .. }
+    ) {
+        return Err(unsupported(
+            "memory dump of an associative array without integral indices",
+        ));
+    }
+    check_memory_variable(id, tree.declarations(), tree, session, dims)?;
+    check_memory_word_type(&target, tree, dims)?;
+    use system_functions::MemoryDumpKind;
+    let kind = match (target.fixed, target.layout.kind) {
+        (Some((left, right)), _) => MemoryDumpKind::Fixed { left, right },
+        (
+            _,
+            ContainerKind::Associative {
+                key_width, signed, ..
+            },
+        ) => MemoryDumpKind::Associative {
+            key_width: key_width.unwrap_or(32),
+            signed,
+        },
+        _ => MemoryDumpKind::Sequence,
+    };
+    Ok(Some((target.layout.width, kind)))
+}
+
+fn check_memory_variable(
+    id: ExprId,
+    native: &celox_sv_syntax::Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<()> {
+    let ungrouped = expression_binding::ungroup(id, native);
+    if !matches!(
+        native.expression(ungrouped).kind,
+        ExprKind::Name(_) | ExprKind::Member { .. } | ExprKind::Select { .. }
+    ) || matches!(native.expression(ungrouped).kind, ExprKind::Member { .. })
+        && returned_container(ungrouped, false, native, tree, session, dims).is_some()
+    {
+        return Err(unsupported("memory task operand is not a variable"));
+    }
+    Ok(())
+}
+
+fn check_memory_word_type(
+    target: &ContainerType,
+    tree: &AnalysisContext<'_>,
+    dims: &PackedDimensions,
+) -> Converted<()> {
     // A file address names an integral index (21.4.1): not a process or a
     // chandle, which are identities (7.8.5, 9.7, 6.14). The memory-file
     // reader gives addresses in 64 bits.
@@ -839,34 +914,16 @@ pub(super) fn memory_load(
                 .is_none_or(|key| key.width > 64))
     {
         return Err(unsupported(
-            "memory load into an associative array whose index type is not integral of at most 64 bits",
+            "memory I/O on an associative array whose index type is not integral of at most 64 bits",
         ));
     }
     // A word is a packed value: not a process, an event or a chandle.
     if target.record.is_some() || target.layout.handle.is_some() || !integral(&target.element) {
         return Err(unsupported(
-            "memory load into an associative array whose elements are not integral values of at most 64 bits",
+            "memory I/O on a container whose elements are not integral values of at most 64 bits",
         ));
     }
-    // The file loads the array the argument names, not a copy that a call
-    // or an operator gives (21.4).
-    let ungrouped = expression_binding::ungroup(id, native);
-    if !matches!(
-        native.expression(ungrouped).kind,
-        ExprKind::Name(_) | ExprKind::Member { .. } | ExprKind::Select { .. }
-    ) || matches!(native.expression(ungrouped).kind, ExprKind::Member { .. })
-        && returned_container(ungrouped, false, native, tree, session, dims).is_some()
-    {
-        return Err(unsupported(
-            "memory load into an associative array that is not a variable",
-        ));
-    }
-    let container = expression_binding::value(id, native, tree, session, dims)?;
-    Ok(Some(call(
-        ContainerOp::Set,
-        target.layout.clone(),
-        vec![container],
-    )))
+    Ok(())
 }
 
 /// `new[size]` or `new[size](init)`, which only an assignment or a

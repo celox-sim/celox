@@ -1,6 +1,83 @@
 use super::*;
 
 sv_backends! {
+    fn writemem_class_properties_keep_their_declared_bounds(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let up = dir.path().join("ascending.hex");
+            let down = dir.path().join("descending.hex");
+            let partial = dir.path().join("partial.hex");
+            let source = format!(r#"module Top;
+                class Store;
+                    logic [7:0] up[4:5];
+                    bit [7:0] down[7:5];
+                endclass
+                Store store;
+                initial begin
+                    store = new;
+                    store.up[5] = 8'h55;
+                    store.down[7] = 8'h11; store.down[6] = 8'h22; store.down[5] = 8'h33;
+                    $writememh("{}", store.up, 4, 5);
+                    $writememh("{}", store.down);
+                    $writememh("{}", store.down, 7, 6);
+                end
+            endmodule"#, up.display(), down.display(), partial.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source, Path::new("fixed_dump.sv"))], "Top").four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(std::fs::read_to_string(&up).unwrap(), "xx\n55\n");
+        assert_eq!(std::fs::read_to_string(&down).unwrap(), "33\n22\n11\n");
+        assert_eq!(std::fs::read_to_string(&partial).unwrap(), "11\n22\n");
+    }
+
+    fn writemem_dumps_dynamic_queues_and_sparse_associative_arrays(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let sequence = dir.path().join("dynamic.hex");
+            let queue = dir.path().join("queue.bin");
+            let sparse = dir.path().join("sparse.hex");
+            let empty = dir.path().join("empty.hex");
+            let wide = dir.path().join("wide.bin");
+            std::fs::write(&empty, "old content").unwrap();
+            let source = format!(r#"module Top(output bit ok);
+                logic [7:0] data[];
+                logic [3:0] q[$];
+                logic [7:0] assoc[byte], loaded[byte], missing[];
+                class Store;
+                    bit [3:0] words[longint unsigned];
+                endclass
+                Store store;
+                function automatic int start_index();
+                    q[1] = 4'bx01z; return 1;
+                endfunction
+                initial begin
+                    data = new[3]; data[0] = 8'ha5; data[1] = 8'h3x; data[2] = 8'hz4;
+                    $writememh("{}", data, 2, 1);
+                    q.push_back(4'b0110); q.push_back(0);
+                    $writememb("{}", q, start_index(), 0);
+                    assoc[-3] = 8'h24; assoc[-1] = 8'ha5; assoc[4] = 8'hcc;
+                    assoc[9] = 8'h11;
+                    $writememh("{}", assoc, 4, -3);
+                    $readmemh("{}", loaded);
+                    $writememh("{}", missing);
+                    store = new;
+                    store.words[64'hffff_ffff_ffff_ffff] = 4'b1100;
+                    store.words[0] = 4'b0110;
+                    $writememb("{}", store.words);
+                    ok = loaded.num() == 3 && loaded[-3] == 8'h24 && loaded[-1] == 8'ha5 && loaded[4] == 8'hcc;
+                end
+            endmodule"#, sequence.display(), queue.display(), sparse.display(), sparse.display(), empty.display(), wide.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source, Path::new("dump_containers.sv"))], "Top").four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(std::fs::read_to_string(&sequence).unwrap(), "z4\n3x\n");
+        assert_eq!(std::fs::read_to_string(&queue).unwrap(), "x01z\n0110\n");
+        assert_eq!(std::fs::read_to_string(&sparse).unwrap(), "@4\ncc\n@ff\na5\n@fd\n24\n");
+        assert!(std::fs::read(&empty).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&wide).unwrap(), "@0\n0110\n@ffffffffffffffff\n1100\n");
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+    }
+
     fn memory_file_literals_select_their_address_range(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();
@@ -290,4 +367,54 @@ fn invalid_file_descriptors_report_runtime_errors() {
             .to_string()
             .contains("invalid or closed")
     );
+}
+
+#[test]
+fn writemem_requires_integral_container_words_and_keys() {
+    for (declaration, operand, expected) in [
+        ("int memory[string];", "memory", "without integral indices"),
+        ("string memory[];", "memory", "elements are not integral"),
+        (
+            "typedef int words[$]; function words make(); return {}; endfunction",
+            "make()",
+            "not a variable",
+        ),
+    ] {
+        let source = format!(
+            r#"module Top; {declaration} initial $writememh("unused.hex", {operand}); endmodule"#
+        );
+        let error =
+            celox::Simulation::from_sv_sources(vec![(&source, Path::new("dump_types.sv"))], "Top")
+                .build_interpreter()
+                .expect_err("illegal memory dump operand");
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn writemem_checks_container_ranges_before_overwriting_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("existing.hex");
+    std::fs::write(&output, "previous").unwrap();
+    for (setup, bounds, wanted) in [
+        ("", "0, 0", "outside array bounds"),
+        ("values.push_back(12);", "0, 1", "outside array bounds"),
+        ("values.push_back(12);", "0, 'x", "X or Z"),
+    ] {
+        let source = format!(
+            r#"module Top;
+            int values[$];
+            initial begin {setup} $writememh("{}", values, {bounds}); end
+        endmodule"#,
+            output.display()
+        );
+        let mut sim =
+            celox::Simulation::from_sv_sources(vec![(&source, Path::new("range.sv"))], "Top")
+                .four_state(true)
+                .build_interpreter()
+                .unwrap();
+        let error = sim.run_until(0).unwrap_err();
+        assert!(error.to_string().contains(wanted), "{error}");
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), "previous");
+    }
 }
