@@ -1,0 +1,26 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "specparam_imports::assignment_pattern_keys reads constant_value with unknown bits in a two-state run",
+      "expectation": "Simulation",
+      "name": "specparam_imports::assignment_pattern_keys",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "specparam_imports::procedural_shadowing at 22:3: assert_eq explicit_value: expected 0x2, got 0x7",
+      "expectation": "Simulation",
+      "name": "specparam_imports::procedural_shadowing",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

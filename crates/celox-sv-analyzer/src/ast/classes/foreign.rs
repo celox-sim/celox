@@ -479,6 +479,7 @@ fn owner_context<'a>(
     functions: const_functions::ConstantFunctions,
 ) -> Converted<AnalysisContext<'a>> {
     Ok(AnalysisContext {
+        specify_index_checks: None,
         syntax_tree: &owner.tree,
         parameter_overrides: Cow::Owned(HashMap::default()),
         imported: Arc::new(imported),
@@ -899,6 +900,7 @@ fn specialize_from_facts(
     let mut analyzed = Vec::new();
     let result = (|| -> Converted<Option<Specialized>> {
         let context = AnalysisContext {
+            specify_index_checks: None,
             syntax_tree: &owner.tree,
             parameter_overrides: Cow::Owned(HashMap::default()),
             imported: Arc::default(),
@@ -1155,6 +1157,7 @@ fn specialize(
     pending: bool,
 ) -> Converted<Specialized> {
     let context = AnalysisContext {
+        specify_index_checks: None,
         syntax_tree: &owner.tree,
         parameter_overrides: Cow::Owned(HashMap::default()),
         imported: Arc::default(),

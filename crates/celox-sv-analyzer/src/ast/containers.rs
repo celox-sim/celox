@@ -1001,6 +1001,7 @@ pub(super) fn assignment(
                 }
                 default = Some(element_value(item.value, tree, session, dims, target)?);
             } else {
+                validation::validate_pattern_index(key, tree, session, dims)?;
                 pairs.push(index_value(key, root, tree, session, dims, target)?);
                 pairs.push(element_value(item.value, tree, session, dims, target)?);
             }

@@ -2,10 +2,15 @@
 
 use super::*;
 
+type SpecifyIndexChecks = HashMap<celox_sv_syntax::ExprId, Result<(), &'static str>>;
+
 /// Syntax and specialization bindings for one scope within an analysis session.
 /// Child modules share the session and receive their own parameter bindings.
 #[derive(Clone)]
 pub(crate) struct AnalysisContext<'a> {
+    /// A bare pattern key is validated as a value only if it selects an array
+    /// index (10.9). Keep its decision in the specify block's own name space.
+    pub(super) specify_index_checks: Option<Arc<SpecifyIndexChecks>>,
     pub(super) syntax_tree: &'a SyntaxTree,
     pub(super) parameter_overrides: Cow<'a, HashMap<String, ConstExpr>>,
     /// The symbols the scope being analyzed imports (IEEE 1800-2023 26.3).
@@ -47,6 +52,7 @@ impl<'a> AnalysisContext<'a> {
         parameter_overrides: &'a HashMap<String, ConstExpr>,
     ) -> Self {
         Self {
+            specify_index_checks: None,
             syntax_tree,
             parameter_overrides: Cow::Borrowed(parameter_overrides),
             imported: Arc::default(),
@@ -64,6 +70,7 @@ impl<'a> AnalysisContext<'a> {
 
     pub(crate) fn unspecialized(syntax_tree: &'a SyntaxTree) -> Self {
         Self {
+            specify_index_checks: None,
             syntax_tree,
             parameter_overrides: Cow::Owned(HashMap::default()),
             imported: Arc::default(),
@@ -85,6 +92,7 @@ impl<'a> AnalysisContext<'a> {
         parameter_overrides: &'b HashMap<String, ConstExpr>,
     ) -> AnalysisContext<'b> {
         AnalysisContext {
+            specify_index_checks: None,
             syntax_tree,
             parameter_overrides: Cow::Borrowed(parameter_overrides),
             imported: self.imported.clone(),

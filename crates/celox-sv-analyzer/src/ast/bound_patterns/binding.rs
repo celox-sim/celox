@@ -25,6 +25,7 @@ pub(in crate::ast) fn prepare_native(
         return Err(mismatch());
     };
     let mut integer = |id| {
+        validation::validate_pattern_index(id, tree, session, dims)?;
         constant_binding::bind(id, tree, session, dims)?
             .and_then(|value| eval_ast_const_expr(&tree.functions, &value, &dims.const_env))
             .ok_or_else(|| unsupported("nonconstant assignment pattern key or count"))
