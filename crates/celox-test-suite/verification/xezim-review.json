@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_class_handle_query_dimensions": {
+      "title": "Array queries assign a packed dimension to a class handle",
+      "standard": "IEEE 1800-2023 6.4, 8.4 and 20.7"
+    },
     "sv_sampled_fixed_array_changes": {
       "title": "Fixed unpacked array changes are invisible to sampled-value functions",
       "standard": "IEEE 1800-2023 16.9.3, 16.5.1"
@@ -1405,6 +1409,22 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "class::fixed_class_handle_array_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_handle_query_dimensions",
+      "note": "In the suite harness xezim reports only one unpacked dimension for a two-dimensional fixed array of class handles. Running the same DUT as the top module reports a total rank of three while preserving both declared unpacked dimensions."
+    },
+    {
+      "suite": "sv",
+      "name": "class::scalar_class_handle_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_handle_query_dimensions",
+      "note": "xezim reports rank one for a class name and a scalar handle, and size 32 for the handle. A handle has no packed dimension. Its scalar rank is zero and its size query returns an unknown integer."
+    },
     {
       "suite": "sv",
       "name": "concurrent_assertions::sampled_fixed_array_history",
