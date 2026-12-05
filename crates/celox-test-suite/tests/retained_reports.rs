@@ -570,6 +570,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "functions cannot have delay statements.",
                         ),
+                        ("icarus", "class::fixed_class_handle_array_dimensions") => (
+                            "compile_error",
+                            "compile",
+                            "Type names are not valid expressions here",
+                        ),
+                        ("icarus", "class::scalar_class_handle_dimensions") => {
+                            ("compile_error", "compile", "source_0.sv:17: syntax error")
+                        }
                         (
                             "icarus",
                             "class::imported_member_type_dimensions"

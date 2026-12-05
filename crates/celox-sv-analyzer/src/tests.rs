@@ -7096,6 +7096,22 @@ endmodule
 }
 
 #[test]
+fn class_names_in_array_queries_must_be_visible() {
+    for source in [
+        "module Top; initial $display($dimensions(C)); class C; endclass endmodule",
+        "module Other; class C; endclass endmodule
+         module Top; initial $display($dimensions(C)); endmodule",
+    ] {
+        let error = analyze_source(source, Path::new("class_query_scope.sv"))
+            .expect_err("the class is not visible at the query");
+        assert!(
+            error.to_string().contains("operand of `$dimensions`"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn real_storage_widths_do_not_create_packed_dimensions() {
     let ir = analyze_source(
         r#"module Top;
