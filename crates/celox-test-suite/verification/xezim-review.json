@@ -1398,6 +1398,10 @@
     "sv_associative_bit_stream_size": {
       "title": "$bits of a string-indexed associative array reports the wrong width",
       "standard": "IEEE 1800-2023 6.24.3, 20.6.2"
+    },
+    "sv_fgets_skips_output_index": {
+      "title": "$fgets skips the side effect in a selected packed output argument when the descriptor is invalid",
+      "standard": "IEEE 1800-2023 11.4.2, 21.3.4.2"
     }
   },
   "cases": [
@@ -7043,6 +7047,14 @@
       "classification": "xezim_bug",
       "bug": "sv_associative_bit_stream_size",
       "note": "The array holds two explicitly assigned int values. Its bit-stream size is 64 bits regardless of its string keys or default value. xezim 0.11.3 reports 32."
+    },
+    {
+      "suite": "sv",
+      "name": "file_io::fgets_reports_failure_for_selected_packed_buffers",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fgets_skips_output_index",
+      "note": "A direct display after $fgets(words[index++], invalid_fd) reports count 0 and index 0. The output argument increments index once."
     }
   ]
 }

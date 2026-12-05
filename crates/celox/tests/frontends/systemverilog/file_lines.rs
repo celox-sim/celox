@@ -36,6 +36,43 @@ sv_backends! {
         assert_eq!(sim.get(sim.signal("ok")),BigUint::from(1u8));
     }
 
+    fn fgets_packed_buffers_stop_at_whole_byte_capacity(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("packed.bin");
+            std::fs::write(&path, b"AB\x00C\nD").unwrap();
+            let source = format!(r#"module Top(output bit ok);
+                int fd, n, idx;
+                logic [6:0] partial_byte;
+                logic [27:0] words[2];
+                logic [95:0] wide;
+                initial begin
+                    fd = $fopen("{}", "rb");
+                    partial_byte = '1;
+                    n = $fgets(partial_byte, fd);
+                    ok = n == 0 && partial_byte === '1 && $ftell(fd) == 0;
+                    words[0] = '1;
+                    words[1] = '1;
+                    idx = 0;
+                    n = $fgets(words[idx++], fd);
+                    ok &= n == 3 && words[0] === 28'h0414200 && words[1] === '1 &&
+                         idx == 1 && $ftell(fd) == 3 && !$feof(fd);
+                    n = $fgets(wide, fd);
+                    ok &= n == 2 && wide === 96'h430a && $ftell(fd) == 5;
+                    n = $fgets(words[1][12:0], fd);
+                    ok &= n == 1 && words[1][12:0] === 13'h44 &&
+                          words[1][27:13] === '1 && !$feof(fd);
+                    n = $fgets(wide, fd);
+                    ok &= n == 0 && wide === 96'h430a && $feof(fd);
+                    $fclose(fd);
+                end
+            endmodule"#, path.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source,Path::new("fgets_packed.sv"))],"Top").four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")),BigUint::from(1u8));
+    }
+
     fn fgets_captures_selected_string_once_before_descriptor_effects(sim) {
         @setup {
             let directory=tempfile::tempdir().unwrap();
@@ -145,7 +182,7 @@ fn fgets_rejects_unwritable_and_unsupported_destinations() {
     for body in [
         "string s; int n; initial n=$fgets(s);",
         "int n; initial n=$fgets(\"literal\",0);",
-        "logic [127:0] buffer; int n; initial n=$fgets(buffer,0);",
+        "real buffer; int n; initial n=$fgets(buffer,0);",
         "string s; initial $fgets(,0);",
         "string s; int n; always_comb n=$fgets(s,0);",
     ] {
