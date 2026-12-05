@@ -8,6 +8,8 @@ use semantic_types::{ArrayKind, Packed, PackedElement, TyData};
 /// and the member path in the element.
 pub(in crate::ast) struct ElementMember {
     pub name: String,
+    /// The selected element before its trailing member path, such as `m[i]`.
+    pub element: ExprId,
     /// The member path from the variable to the array, when the array is
     /// a member of a packed structure variable, as `regs` of `s.regs[i].q`.
     pub prefix: Vec<String>,
@@ -42,6 +44,7 @@ pub(in crate::ast) fn element_member(
         members.push(instances::normalize_identifier(&name.spelling));
         id = ungroup(*expression, native);
     }
+    let element = id;
     let mut indices = Vec::new();
     while let ExprKind::Select {
         expression,
@@ -132,6 +135,7 @@ pub(in crate::ast) fn element_member(
     members.reverse();
     indices.reverse();
     Some(ElementMember {
+        element,
         name,
         prefix,
         indices,

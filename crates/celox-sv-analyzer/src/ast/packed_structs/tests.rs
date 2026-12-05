@@ -229,3 +229,39 @@ fn rejects_empty_tagged_union_without_panicking() {
         .is_err()
     );
 }
+
+#[test]
+fn diagnoses_packed_union_assignment_patterns_in_context() {
+    for body in [
+        "U u; assign u='{pack:8'h12};",
+        "U u; initial u=U'{8'h12};",
+        "U u; initial u='{default:8'h12};",
+        "localparam U PARAMETER=U'{pack:8'h12};",
+        "U u[2]; initial u='{'{pack:8'h12},U'(0)};",
+    ] {
+        let text =
+            format!("module Top; typedef union packed {{logic [7:0] pack;}} U; {body} endmodule");
+        let error = analyze_source(&text, Path::new("union_pattern.sv")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("a union cannot be the target of an assignment pattern"),
+            "{body}: {error}"
+        );
+    }
+}
+
+#[test]
+fn tagged_pattern_elements_use_their_declared_union_type() {
+    let prefix = "module Top; typedef union tagged packed { void Empty; logic [7:0] Full; } U;
+        typedef struct packed { U item; logic valid; } S; S s; U row[2];";
+    for (statement, valid) in [
+        ("s=S'{item:tagged Full 1, valid:1};", true),
+        ("row='{tagged Empty, tagged Full 2};", true),
+        ("s=S'{item:1, valid:1};", false),
+    ] {
+        let module = format!("{prefix} initial begin {statement} end endmodule");
+        let result = analyze_source(&module, Path::new("tagged_pattern.sv"));
+        assert_eq!(result.is_ok(), valid, "{statement}: {:?}", result.err());
+    }
+}

@@ -128,6 +128,8 @@ pub struct AnalysisOptions {
 /// Errors reported by the SystemVerilog analyzer.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum AnalyzerError {
+    #[error("a union cannot be the target of an assignment pattern (IEEE 1800-2023 10.9)")]
+    UnionAssignmentPattern,
     /// Diagnostics discovered before a later analysis failure.
     #[error("{error}")]
     WithWarnings {

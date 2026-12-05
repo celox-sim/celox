@@ -232,14 +232,18 @@ pub(super) fn assignment_value(
             .iter()
             .any(packed_structs::PackedMember::is_tagged)
         {
-            return Err(unsupported("assignment pattern for a packed union"));
+            return Err(AnalyzerError::Parse(
+                "a default for a tagged union requires a value of its union type (IEEE 1800-2023 7.3.2)".into(),
+            ));
         }
         // A default reaches the members of a nested structure only (10.9.2):
         // a packed union member takes the value as a whole, as any other
         // packed member does (7.3.1).
-        let union =
-            shape.members.len() > 1 && shape.members.iter().all(|member| member.offset() == 0);
-        if !shape.members.is_empty() && !union {
+        if shape
+            .members
+            .first()
+            .is_some_and(|member| !member.in_union())
+        {
             return Ok(Expr::Concat(
                 shape
                     .members

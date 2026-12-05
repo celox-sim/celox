@@ -17,11 +17,9 @@ pub(in crate::ast) fn ungroup(mut id: ExprId, native: &Declarations) -> ExprId {
     id
 }
 
-/// Whether `root` is an assignment pattern without a type, or passes its
-/// assignment-like context on to one: a parenthesized expression and the
-/// second and third operands of a conditional are in the context of the
-/// expression itself (IEEE 1800-2023 10.8).
-pub(in crate::ast) fn reaches_untyped_pattern(root: ExprId, native: &Declarations) -> bool {
+/// Untyped assignment patterns and tagged union expressions take their
+/// destination type through parentheses and conditional arms (10.8, 11.9).
+pub(in crate::ast) fn needs_assignment_context(root: ExprId, native: &Declarations) -> bool {
     let mut pending = vec![root];
     while let Some(id) = pending.pop() {
         match &native.expression(id).kind {
@@ -31,7 +29,7 @@ pub(in crate::ast) fn reaches_untyped_pattern(root: ExprId, native: &Declaration
                 else_expression,
                 ..
             } => pending.extend([*then_expression, *else_expression]),
-            ExprKind::Pattern { target: None, .. } => return true,
+            ExprKind::Pattern { target: None, .. } | ExprKind::Tagged { .. } => return true,
             _ => {}
         }
     }
@@ -1335,6 +1333,7 @@ fn path_context(
         return Ok(Some((Vec::new(), member)));
     }
     if let Some(element) = element_members::element_member(root, native, tree, session, dims) {
+        let dimensions = dims;
         let view;
         // The members before the array may cross tags of tagged unions,
         // which each read and write of the element checks (7.3.2).
@@ -1353,9 +1352,15 @@ fn path_context(
                 .ok_or_else(|| unsupported("structure array member"))?;
             &view
         };
-        let (_, ty) = packed_structs::element_member(&element.name, &element.members, dims)?;
+        let element_shape = dims.get(&element.name).expect("a bound array element");
+        let (element_guards, ty) =
+            packed_structs::element_guards(&element_shape.members, &element.members, || {
+                bind_value(element.element, native, tree, session, dimensions, None)
+            })?
+            .ok_or_else(|| unsupported("structure array member"))?;
+        guards.extend(element_guards);
         let ty = if ty.unpacked_ranges.is_empty() {
-            ty.clone()
+            selected_type(authored, root, ty, native, tree, session, dimensions)?
         } else {
             dimensions::operand_shape(authored, tree, session, dims)?
                 .and_then(|shape| shape.pattern_type(&tree.functions, dims))
