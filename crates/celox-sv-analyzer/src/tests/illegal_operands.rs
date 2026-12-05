@@ -109,6 +109,9 @@ fn array_queries_diagnose_dynamically_sized_array_type_identifiers() {
         ("$increment", "words", "typedef P::queue_t words;"),
         ("$size", "T", ""),
         ("$dimensions", "P::queue_t", ""),
+        ("$dimensions", "(label_t)", "typedef string label_t;"),
+        ("$unpacked_dimensions", "P::label_t", ""),
+        ("$dimensions", "C::S", "class C; typedef string S; endclass"),
         ("$size", "C::Q", "class C; typedef int Q[$]; endclass"),
         (
             "$dimensions",
@@ -122,7 +125,7 @@ fn array_queries_diagnose_dynamically_sized_array_type_identifiers() {
         ),
     ] {
         let source = format!(
-            "package P; typedef int queue_t[$]; endpackage
+            "package P; typedef int queue_t[$]; typedef string label_t; endpackage
              module Top #(parameter type T = P::queue_t);
                {declaration}
                localparam int N = {function}({operand});
@@ -150,7 +153,14 @@ fn array_queries_distinguish_type_identifiers_from_variables() {
           function int inner(bit [3:0] words);
             return $size(words);
           endfunction
-          initial n = inner(3) + $size(values) + $dimensions(P::saved) + $dimensions(grid_t);
+          typedef string label_t;
+          typedef string labels_t[2];
+          label_t label_value;
+          function int label_rank(string label_t);
+            return $dimensions(label_t);
+          endfunction
+          initial n = inner(3) + $size(values) + $dimensions(P::saved) + $dimensions(grid_t)
+                    + label_rank("abc") + $dimensions(label_value) + $dimensions(labels_t);
         endmodule
     "#;
     analyze_source(source, Path::new("array_query_variables.sv")).unwrap();
