@@ -475,3 +475,48 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq fixed_ok 1) (assert_eq dynamic_ok 1)
   (assert_eq partial_ok 1) (assert_eq picks 2))
+(case sscanf_timeformat_rounding
+  (source "scan_time.sv" #"
+module Top(output bit ok);
+    real r; shortreal sr; int count, ch, ticks;
+    initial begin
+        $timeformat(-3,2," ms",10);
+        count=$sscanf("10.345!","%t%c",r,ch);
+        ok=count==2 && r==10350000.0 && ch==33;
+        count=$sscanf("-1.235e-1","%t",ticks);
+        ok &= count==1 && ticks == -120000;
+        $timeformat(-9,1,"ns",12);
+        count=$sscanf("9.95 1.25!","%*t%4t%c",sr,ch);
+        ok &= count==2 && sr>1.29 && sr<1.31 && ch==33;
+        count=$sscanf("2.51","%t",ticks);
+        ok &= count==1 && ticks==3;
+        count=$sscanf("7e-!","%t",ticks);
+        ok &= count==0 && ticks==3;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
+(case sscanf_default_and_updated_time_units
+  (source "scan_time_scopes.sv" #"
+module Child(output bit ok);
+    real r; time t; int n; string text;
+    initial begin
+        #1;
+        n=$sscanf("1.5", "%t",r); ok=n==1 && r==1500.0;
+        text=$sformatf("%0t",2000); n=$sscanf(text,"%t",t);
+        ok &= n==1 && t==2000;
+    end
+endmodule
+module Top(output bit ok);
+    bit leaf,here; real r; int n; string text;
+    Child child(leaf); assign ok=leaf && here;
+    initial begin
+        text=$sformatf("%0t",2); n=$sscanf(text,"%t",r);
+        here=n==1 && r==2.0;
+        $timeformat(-6,2,"",0); n=$sscanf("1.5","%t",r);
+        here &= n==1 && r==1500.0;
+    end
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq ok 1))
