@@ -1,0 +1,1 @@
+Address review of scalar system-function argument checks and type context for selected chandle array concatenations; add typed analyzer coverage and verify distinct C pointers in a selected row.

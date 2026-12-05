@@ -1,0 +1,6 @@
+Revision history for #5149:
+
+rev 2 (rebase) 2026-12-02 17:12 UTC — Move the already reviewed comparison-list correction (#5145) to the base so each PR passes its existing external-report test independently.
+rev 1 (initial) 2026-12-02 17:12 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5149,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"0aa7e24f47dd64685dade5a8ebfbdf29489bf372","timestamp_iso":"2026-12-02T17:12:24Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"0aa7e24f47dd64685dade5a8ebfbdf29489bf372","new_sha":"1ae0c0785a01b083bf510f36292b88ee2d0d6536","timestamp_iso":"2026-12-02T17:12:24Z","reason":"Move the already reviewed comparison-list correction (#5145) to the base so each PR passes its existing external-report test independently.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/0aa7e24f47dd64685dade5a8ebfbdf29489bf372...1ae0c0785a01b083bf510f36292b88ee2d0d6536"}]} -->

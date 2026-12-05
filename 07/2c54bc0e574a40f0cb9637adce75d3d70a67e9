@@ -1,0 +1,6 @@
+Revision history for #5052:
+
+rev 2 (content) 2026-12-02 02:46 UTC — Refresh the coalesced whole-array store snapshot after CI confirmed the preceding current-to-working copy is eliminated.
+rev 1 (initial) 2026-12-02 02:46 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5052,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"ae8f25a93368ac2cb074ea09509798150baafd95","timestamp_iso":"2026-12-02T02:46:04Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"ae8f25a93368ac2cb074ea09509798150baafd95","new_sha":"072c54bc0e574a40f0cb9637adce75d3d70a67e9","timestamp_iso":"2026-12-02T02:46:04Z","reason":"Refresh the coalesced whole-array store snapshot after CI confirmed the preceding current-to-working copy is eliminated.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/ae8f25a93368ac2cb074ea09509798150baafd95...072c54bc0e574a40f0cb9637adce75d3d70a67e9"}]} -->

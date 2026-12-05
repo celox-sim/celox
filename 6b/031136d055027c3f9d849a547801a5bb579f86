@@ -1,0 +1,8 @@
+Revision history for #5074:
+
+rev 2 (content) 2026-12-02 04:46 UTC — Preserve each queued NBA event occurrence for independent repeat controls and verify multiple same-slot nonblocking triggers.
+rev 1 (initial) 2026-12-02 04:46 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5074,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"74cda0684335343a447917b748f77bfbef7f1d7c","timestamp_iso":"2026-12-02T04:46:41Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"74cda0684335343a447917b748f77bfbef7f1d7c","new_sha":"6b031136d055027c3f9d849a547801a5bb579f86","timestamp_iso":"2026-12-02T04:46:41Z","reason":"Preserve each queued NBA event occurrence for independent repeat controls and verify multiple same-slot nonblocking triggers.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/74cda0684335343a447917b748f77bfbef7f1d7c...6b031136d055027c3f9d849a547801a5bb579f86"}]} -->
+
+Address two follow-up reviews: re-arm observers across chained NBA delivery, and serialize pending string assignments by contents with validated portable IDs and heap roots.

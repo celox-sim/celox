@@ -1,0 +1,6 @@
+Revision history for #5071:
+
+rev 2 (content) 2026-12-02 04:47 UTC — Version persisted core checkpoints for the added ordered-wait verdict in activation state.
+rev 1 (initial) 2026-12-02 04:47 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5071,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"8adc3723d4434ca5399bd87629cb619c560a75db","timestamp_iso":"2026-12-02T04:47:45Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"8adc3723d4434ca5399bd87629cb619c560a75db","new_sha":"2a525ccdffe48da79b95deb55041bded5b9662e2","timestamp_iso":"2026-12-02T04:47:45Z","reason":"Version persisted core checkpoints for the added ordered-wait verdict in activation state.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/8adc3723d4434ca5399bd87629cb619c560a75db...2a525ccdffe48da79b95deb55041bded5b9662e2"}]} -->

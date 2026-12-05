@@ -1,0 +1,1 @@
+Reject fixed chandle arrays used as semaphore key counts or string character and method operands, with regression coverage for shared read and write paths.

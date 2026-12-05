@@ -1,0 +1,9 @@
+Revision history for #5081:
+
+rev 3 (content) 2026-12-02 08:04 UTC — Use the selected packed element type for tagged member writes and retain the external results
+rev 2 (content) 2026-12-02 07:03 UTC — Rebase on the merged primitive stack and retain both changes to the English and Japanese references
+rev 1 (initial) 2026-12-02 07:03 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5081,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"724044e7139faa092ecdb9e4d054a56810185caa","timestamp_iso":"2026-12-02T07:03:09Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"724044e7139faa092ecdb9e4d054a56810185caa","new_sha":"edb91a1549e50631f61753d26222af9264f23851","timestamp_iso":"2026-12-02T07:03:09Z","reason":"Rebase on the merged primitive stack and retain both changes to the English and Japanese references","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/724044e7139faa092ecdb9e4d054a56810185caa...edb91a1549e50631f61753d26222af9264f23851"},{"number":3,"change_type":"content","old_sha":"edb91a1549e50631f61753d26222af9264f23851","new_sha":"733a44f55b9df3c7c41e480f6ee7c22cd08a411b","timestamp_iso":"2026-12-02T08:04:31Z","reason":"Use the selected packed element type for tagged member writes and retain the external results","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/edb91a1549e50631f61753d26222af9264f23851...733a44f55b9df3c7c41e480f6ee7c22cd08a411b"}]} -->
+
+Reconcile the packed union pattern coverage with the newly merged tests on master.

@@ -1,0 +1,8 @@
+Revision history for #4973:
+
+rev 4 (rebase) 2026-12-01 02:04 UTC
+rev 3 (rebase) 2026-12-01 01:25 UTC
+rev 2 (content) 2026-11-30 23:36 UTC — Address Codex review: per-instance waits keep write-time counts; compound items in mixed event controls compile again
+rev 1 (initial) 2026-11-30 23:36 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":4973,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"b9ff167913ef1d5fb9f4fcf7d50ad21ebbe36925","timestamp_iso":"2026-11-30T23:36:48Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"b9ff167913ef1d5fb9f4fcf7d50ad21ebbe36925","new_sha":"2a094b5c8e03ef310363cfb05e3595323f735a1b","timestamp_iso":"2026-11-30T23:36:48Z","reason":"Address Codex review: per-instance waits keep write-time counts; compound items in mixed event controls compile again","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b9ff167913ef1d5fb9f4fcf7d50ad21ebbe36925...2a094b5c8e03ef310363cfb05e3595323f735a1b"},{"number":3,"change_type":"rebase","old_sha":"2a094b5c8e03ef310363cfb05e3595323f735a1b","new_sha":"1a0d30b4220f8ebc13293ec784976296546d6ba3","timestamp_iso":"2026-12-01T01:25:24Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/2a094b5c8e03ef310363cfb05e3595323f735a1b...1a0d30b4220f8ebc13293ec784976296546d6ba3"},{"number":4,"change_type":"rebase","old_sha":"1a0d30b4220f8ebc13293ec784976296546d6ba3","new_sha":"069a10ec8d5cc3d682ef3d111854eefe5ac60054","timestamp_iso":"2026-12-01T02:04:52Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/1a0d30b4220f8ebc13293ec784976296546d6ba3...069a10ec8d5cc3d682ef3d111854eefe5ac60054"}]} -->

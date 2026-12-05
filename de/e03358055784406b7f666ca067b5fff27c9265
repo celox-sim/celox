@@ -1,0 +1,1 @@
+Rebase the timing stack on master after the covergroup and SystemVerilog updates, resolving overlapping verification expectations while preserving both reviewed feature sets.

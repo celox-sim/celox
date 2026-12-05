@@ -1,0 +1,8 @@
+Revision history for #5161:
+
+rev 2 (content) 2026-12-02 20:12 UTC — Materialize complete immutable default rows in multidimensional arrays, including missing row reads and value comparisons after an identical write.
+rev 1 (initial) 2026-12-02 20:12 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5161,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f53e0013fad64e0a556ded0e07f4d281fa462562","timestamp_iso":"2026-12-02T20:12:10Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"f53e0013fad64e0a556ded0e07f4d281fa462562","new_sha":"e67f686ec39cace426b2c8357ac16e5b2f39f982","timestamp_iso":"2026-12-02T20:12:10Z","reason":"Materialize complete immutable default rows in multidimensional arrays, including missing row reads and value comparisons after an identical write.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f53e0013fad64e0a556ded0e07f4d281fa462562...e67f686ec39cace426b2c8357ac16e5b2f39f982"}]} -->
+
+Carry the fix for formatting a fixed property enum element from the preceding PR.

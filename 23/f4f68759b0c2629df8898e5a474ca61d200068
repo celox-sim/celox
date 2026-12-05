@@ -1,0 +1,1 @@
+Resolve bare array-pattern keys in their declaring specify block, preserving permitted and forbidden lookups separately from outer module restrictions.

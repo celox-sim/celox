@@ -1,0 +1,1 @@
+Address three PR 5096 reviews: preserve completed references through outer let substitution, bind captured parameters before generate elaboration, and retain module signal storage under generate shadowing.

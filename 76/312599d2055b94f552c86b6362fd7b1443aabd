@@ -1,0 +1,1 @@
+Preserve the authored top name for absolute references after path-specific configuration binding, as requested on PR 5090.

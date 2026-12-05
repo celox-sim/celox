@@ -1,0 +1,10 @@
+Revision history for #5082:
+
+rev 4 (content) 2026-12-02 06:48 UTC
+rev 3 (content) 2026-12-02 05:57 UTC
+rev 2 (content) 2026-12-02 05:25 UTC — Update native delay test contracts after the full analyzer suite exposed obsolete single-delay expectations.
+rev 1 (initial) 2026-12-02 05:25 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5082,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"c32b3a5babed9719643884481ba394bad1d3d332","timestamp_iso":"2026-12-02T05:25:43Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"c32b3a5babed9719643884481ba394bad1d3d332","new_sha":"6d6ce2d6adca6ba625a935e3a132cb6a8095adec","timestamp_iso":"2026-12-02T05:25:43Z","reason":"Update native delay test contracts after the full analyzer suite exposed obsolete single-delay expectations.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/c32b3a5babed9719643884481ba394bad1d3d332...6d6ce2d6adca6ba625a935e3a132cb6a8095adec"},{"number":3,"change_type":"content","old_sha":"6d6ce2d6adca6ba625a935e3a132cb6a8095adec","new_sha":"25a682f51395788cccda18fad317af3f55ac4726","timestamp_iso":"2026-12-02T05:57:57Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/6d6ce2d6adca6ba625a935e3a132cb6a8095adec...25a682f51395788cccda18fad317af3f55ac4726"},{"number":4,"change_type":"content","old_sha":"25a682f51395788cccda18fad317af3f55ac4726","new_sha":"c5b3dfbb9a032201fe799014d8526dad82e6fa9c","timestamp_iso":"2026-12-02T06:48:18Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/25a682f51395788cccda18fad317af3f55ac4726...c5b3dfbb9a032201fe799014d8526dad82e6fa9c"}]} -->
+
+Integrate master’s merged primitive and bidirectional switch stack, including controlled delays and their asymmetric transitions.

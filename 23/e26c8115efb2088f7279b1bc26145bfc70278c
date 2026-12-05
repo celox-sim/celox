@@ -1,0 +1,1 @@
+CI exposed an obsolete rejection test for constant inside sets. Verify the correctly folded three-bit results in both state modes.

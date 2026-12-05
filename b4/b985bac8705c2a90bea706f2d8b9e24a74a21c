@@ -1,0 +1,7 @@
+Revision history for #4974:
+
+rev 3 (rebase) 2026-12-01 01:25 UTC
+rev 2 (content) 2026-11-30 23:36 UTC — Address Codex review: publish NBAs of processes resumed after publication; carried edges keep approval through #0; sampler expectations now run before the updates
+rev 1 (initial) 2026-11-30 23:36 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":4974,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"4cf5024139d58285d760278dacb10f6c848e27c2","timestamp_iso":"2026-11-30T23:36:48Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"4cf5024139d58285d760278dacb10f6c848e27c2","new_sha":"3ec9875a063d42f620bb56accc4043317b8a2351","timestamp_iso":"2026-11-30T23:36:48Z","reason":"Address Codex review: publish NBAs of processes resumed after publication; carried edges keep approval through #0; sampler expectations now run before the updates","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/4cf5024139d58285d760278dacb10f6c848e27c2...3ec9875a063d42f620bb56accc4043317b8a2351"},{"number":3,"change_type":"rebase","old_sha":"3ec9875a063d42f620bb56accc4043317b8a2351","new_sha":"b4b985bac8705c2a90bea706f2d8b9e24a74a21c","timestamp_iso":"2026-12-01T01:25:24Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/3ec9875a063d42f620bb56accc4043317b8a2351...b4b985bac8705c2a90bea706f2d8b9e24a74a21c"}]} -->

@@ -1,0 +1,8 @@
+Revision history for #5155:
+
+rev 2 (rebase) 2026-12-02 20:04 UTC
+rev 1 (initial) 2026-12-02 20:04 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5155,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"d6f908a2e0633c8eb195fe1ceb021c4ec1dbc4ff","timestamp_iso":"2026-12-02T20:04:17Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"d6f908a2e0633c8eb195fe1ceb021c4ec1dbc4ff","new_sha":"fb1aa042c2d5df933e4e0b144be952c5317dd104","timestamp_iso":"2026-12-02T20:04:17Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/d6f908a2e0633c8eb195fe1ceb021c4ec1dbc4ff...fb1aa042c2d5df933e4e0b144be952c5317dd104"}]} -->
+
+Address size-query review findings on the original PRs and replay dependent commits.

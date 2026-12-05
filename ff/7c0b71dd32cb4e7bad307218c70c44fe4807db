@@ -1,0 +1,1 @@
+Replay the dynamic array copy change on its parent after correcting the obsolete rejection test reported by Rust CI.

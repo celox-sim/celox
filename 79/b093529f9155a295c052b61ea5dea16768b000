@@ -1,0 +1,1 @@
+Integrate the scan output and format handling now on master while preserving file text destination semantics.

@@ -1,0 +1,1 @@
+Move the already reviewed comparison-list correction (#5145) to the base so each PR passes its existing external-report test independently.

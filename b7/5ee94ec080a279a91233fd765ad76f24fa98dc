@@ -1,0 +1,1 @@
+Preserve class lookup of inherited constants and forward method calls when an enclosing module later declares a namesake specparam.

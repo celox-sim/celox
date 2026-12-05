@@ -1,0 +1,1 @@
+Materialize complete immutable default rows in multidimensional arrays, including missing row reads and value comparisons after an identical write.

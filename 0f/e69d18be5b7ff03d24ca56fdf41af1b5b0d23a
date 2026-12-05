@@ -1,0 +1,8 @@
+Reconcile the published change with the current master and merged dependencies before queueing.
+
+Revision history for #5168:
+
+rev 2 (rebase) 2026-12-02 22:02 UTC — Replay the dynamic array copy change on its parent after correcting the obsolete rejection test reported by Rust CI.
+rev 1 (initial) 2026-12-02 22:02 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5168,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"ff7c0b71dd32cb4e7bad307218c70c44fe4807db","timestamp_iso":"2026-12-02T22:02:54Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"ff7c0b71dd32cb4e7bad307218c70c44fe4807db","new_sha":"0fe69d18be5b7ff03d24ca56fdf41af1b5b0d23a","timestamp_iso":"2026-12-02T22:02:54Z","reason":"Replay the dynamic array copy change on its parent after correcting the obsolete rejection test reported by Rust CI.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/ff7c0b71dd32cb4e7bad307218c70c44fe4807db...0fe69d18be5b7ff03d24ca56fdf41af1b5b0d23a"}]} -->

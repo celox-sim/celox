@@ -1,0 +1,8 @@
+Revision history for #5185:
+
+rev 2 (rebase) 2026-12-02 23:20 UTC — Replay this dependent commit after the reviewed fix to two-state parts of a delayed concatenation in #5082.
+rev 1 (initial) 2026-12-02 23:20 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5185,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"c352dbce70f6b296544ddf9ea27cc012549fc5df","timestamp_iso":"2026-12-02T23:20:45Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"c352dbce70f6b296544ddf9ea27cc012549fc5df","new_sha":"adb341889b834af3d1b94d610eb8fa6e9e6ed547","timestamp_iso":"2026-12-02T23:20:45Z","reason":"Replay this dependent commit after the reviewed fix to two-state parts of a delayed concatenation in #5082.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/c352dbce70f6b296544ddf9ea27cc012549fc5df...adb341889b834af3d1b94d610eb8fa6e9e6ed547"}]} -->
+
+Replay after timing-constant review corrections.

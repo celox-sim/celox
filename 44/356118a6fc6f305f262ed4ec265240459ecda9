@@ -1,0 +1,1 @@
+Allow a side-effect-free heap record read in a bit-stream size query on a queue or associative array element.

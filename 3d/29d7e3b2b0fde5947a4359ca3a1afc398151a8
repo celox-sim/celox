@@ -1,0 +1,6 @@
+Revision history for #5063:
+
+rev 2 (content) 2026-12-02 06:27 UTC — Reconcile upstream master changes so GitHub can merge this PR
+rev 1 (initial) 2026-12-02 06:27 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5063,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"83a303850c5c373e5a742c598a2635147f3254fc","timestamp_iso":"2026-12-02T06:27:38Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"83a303850c5c373e5a742c598a2635147f3254fc","new_sha":"19face2757f5f07b0a099cf7625ae72155670357","timestamp_iso":"2026-12-02T06:27:38Z","reason":"Reconcile upstream master changes so GitHub can merge this PR","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/83a303850c5c373e5a742c598a2635147f3254fc...19face2757f5f07b0a099cf7625ae72155670357"}]} -->

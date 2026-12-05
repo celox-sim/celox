@@ -1,0 +1,1 @@
+Bind scalar and fill literals against the selected chandle array type in blocking, nonblocking and combinational assignments

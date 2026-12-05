@@ -1,0 +1,8 @@
+Revision history for #5053:
+
+rev 4 (rebase) 2026-12-02 06:24 UTC
+rev 3 (rebase) 2026-12-02 02:55 UTC
+rev 2 (content) 2026-12-02 02:36 UTC — Handle the reviewed configuration parameter-expression grammar and compiler directives at item boundaries.
+rev 1 (initial) 2026-12-02 02:36 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5053,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f64e4f4710fb7ec95efb0aaf25bd5f124ef3a17a","timestamp_iso":"2026-12-02T02:36:18Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"f64e4f4710fb7ec95efb0aaf25bd5f124ef3a17a","new_sha":"f3ba9be28b47b7e1d250bc79a77a9f611627e1fb","timestamp_iso":"2026-12-02T02:36:18Z","reason":"Handle the reviewed configuration parameter-expression grammar and compiler directives at item boundaries.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f64e4f4710fb7ec95efb0aaf25bd5f124ef3a17a...f3ba9be28b47b7e1d250bc79a77a9f611627e1fb"},{"number":3,"change_type":"rebase","old_sha":"f3ba9be28b47b7e1d250bc79a77a9f611627e1fb","new_sha":"3fbad2e202315a4e3d5b7b8c02480b4a6489def6","timestamp_iso":"2026-12-02T02:55:49Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f3ba9be28b47b7e1d250bc79a77a9f611627e1fb...3fbad2e202315a4e3d5b7b8c02480b4a6489def6"},{"number":4,"change_type":"rebase","old_sha":"3fbad2e202315a4e3d5b7b8c02480b4a6489def6","new_sha":"0173612c39b93c009d595659aae7b570fe1e3947","timestamp_iso":"2026-12-02T06:24:35Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/3fbad2e202315a4e3d5b7b8c02480b4a6489def6...0173612c39b93c009d595659aae7b570fe1e3947"}]} -->
