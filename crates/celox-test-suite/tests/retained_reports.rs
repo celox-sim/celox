@@ -897,7 +897,12 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("verilator", "containers::runtime_bit_stream_size") => (
                             "compile_error",
                             "compile",
-                            "source_0.sv:6: error: Malformed statement",
+                            "Unsupported: $bits for dynamic array",
+                        ),
+                        ("xezim", "containers::runtime_bit_stream_size") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq assoc_bits: expected 0x40, got 0x20",
                         ),
                         ("icarus", "containers::ordering_property_receiver_once") => (
                             "compile_error",

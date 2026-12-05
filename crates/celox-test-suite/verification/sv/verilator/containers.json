@@ -347,6 +347,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:11:18: Unsupported: $bits for dynamic array\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   11 |     empty_bits = $bits(words) + $bits(q) + $bits(rows) + $bits(names);\n      |                  ^~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:11:33: Unsupported: $bits for queue\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   11 |     empty_bits = $bits(words) + $bits(q) + $bits(rows) + $bits(names);\n      |                                 ^~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:11:44: Unsupported: $bits for dynamic array\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   11 |     empty_bits = $bits(words) + $bits(q) + $bits(rows) + $bits(names);\n      |                                            ^~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:11:58: Unsupported: $bits for queue\n                                            : ... note: In instance 'celox_suite_tb.dut'\n   11 |     empty_bits = $bits(words) + $bits(q) + $bits(rows) + $bits(names);\n      |                                                          ^~~~~\n%Error: Internal Error: <case>/source_0.sv:11:18: ../V3Width.cpp:9330: Node has no type\n                                                : ... note: In instance 'celox_suite_tb.dut'\n   11 |     empty_bits = $bits(words) + $bits(q) + $bits(rows) + $bits(names);\n      |                  ^~~~~\n                        ... This fatal error may be caused by the earlier error(s); resolve those first.\n",
+      "expectation": "Simulation",
+      "name": "containers::runtime_bit_stream_size",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
