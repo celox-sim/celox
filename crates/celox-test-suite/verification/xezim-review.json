@@ -1398,6 +1398,10 @@
     "sv_associative_bit_stream_size": {
       "title": "$bits of a string-indexed associative array reports the wrong width",
       "standard": "IEEE 1800-2023 6.24.3, 20.6.2"
+    },
+    "GENVAR_IMPLICIT_LOCALPARAM_HIERARCHY": {
+      "title": "Hierarchical reads of the implicit local parameter of a generate loop are rejected",
+      "standard": "IEEE 1800-2023 27.4, 23.6"
     }
   },
   "cases": [
@@ -7043,6 +7047,14 @@
       "classification": "xezim_bug",
       "bug": "sv_associative_bit_stream_size",
       "note": "The array holds two explicitly assigned int values. Its bit-stream size is 64 bits regardless of its string keys or default value. xezim 0.11.3 reports 32."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchy::reads_parameters_of_generated_blocks",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "GENVAR_IMPLICIT_LOCALPARAM_HIERARCHY",
+      "note": "Every elaborated loop block declares a localparam with the name and value of its genvar. xezim 0.11.3 reports that i is absent from a.row[1] and that the empty body unused_scope is absent from b. Icarus 13 executes both reads."
     }
   ]
 }

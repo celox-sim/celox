@@ -1299,6 +1299,16 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unsupported: Unbounded ('$') outside of queue or string operations",
                         ),
+                        ("verilator", "hierarchy::reads_parameters_of_generated_blocks") => (
+                            "compile_error",
+                            "compile",
+                            "Genvar 'i' used outside generate for loop",
+                        ),
+                        ("xezim", "hierarchy::reads_parameters_of_generated_blocks") => (
+                            "compile_error",
+                            "compile",
+                            "hierarchical name 'a.row[1].i' does not resolve",
+                        ),
                         ("icarus", "string::foreach_iterates_the_characters") => {
                             ("compile_error", "compile", "syntax error")
                         }
