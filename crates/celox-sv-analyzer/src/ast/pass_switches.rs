@@ -14,7 +14,7 @@ pub(super) struct Switch {
     terminals: [Terminal; 2],
     resistive: bool,
     enable: Option<Expr>,
-    delay: Option<u64>,
+    delay: Option<continuous_delays::PropagationDelay>,
 }
 
 fn bounds(
