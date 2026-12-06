@@ -151,6 +151,10 @@
       "title": "`$bits(f())` of a function call is 0 in constant expressions",
       "standard": "IEEE 1800-2023 20.6.2"
     },
+    "sv_hierarchical_generate_parameter_packed_selects": {
+      "title": "Packed selects of hierarchical generate-block local parameters return unknown bits",
+      "standard": "IEEE 1800-2023 7.4.5, 23.6, 27.2"
+    },
     "sv_hier-X10": {
       "title": "An unpacked-array parameter override is lost (zeros) unless it is a flat positional pattern: named array constants, nested patterns, keyed items, and calls with named arguments inside the pattern",
       "standard": "IEEE 1800-2023 6.20.2, 7.6, 10.9.1, 23.10"
@@ -3286,6 +3290,14 @@
       "classification": "xezim_bug",
       "bug": "sv_hier-X18",
       "note": "Child's 'output int value' driven by assign value = N (N = 4'b1xz1) reads 1xz1 at dut.value (reported 0xX, expected 9). int is 2-state, so x/z must become 0 on assignment (6.11.2, 10.3.2); a parent-side int variable receiving the same value is 1001, only the child's 2-state output-port variable keeps x/z."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchy::hierarchical_parameter_packed_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_hierarchical_generate_parameter_packed_selects",
+      "note": "For a.g.S[-2] and b.g.Rows[row][5], xezim 0.11.3 reads X even though S is 4'b0110 and Rows is 8'h6d. In the same design the module-level selects and ascendant range yield their expected values. Verilator 5.052 returns 63 and 59 for the two combined checks."
     },
     {
       "suite": "sv",

@@ -14,6 +14,20 @@ pub(super) fn displayed(source: &str) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn packed_parameter_bounds_use_the_declared_width_of_earlier_parameters() {
+    let source = r#"
+        module Child #(parameter logic [3:0] W = 4'hf,
+                       parameter logic [(&W):0] P = 2'b10) ();
+        endmodule
+        module Top;
+            Child c();
+            initial $display("%b %b", c.P[1], c.P[0]);
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["1 0"]);
+}
+
 fn build_error(source: &str) -> String {
     Simulator::from_sv_sources(vec![(source, Path::new("hier.sv"))], "Top")
         .build_cranelift()
@@ -848,20 +862,78 @@ fn parameters_of_other_instances_are_no_constant_expressions() {
     assert!(error.contains("c1.W"), "{error}");
 }
 
-// A parameter whose packed dimensions are other than one `[N-1:0]` is
-// rejected: a select of its value would not index its declared dimensions.
 #[test]
-fn dimensioned_parameters_of_other_instances_are_rejected() {
-    for declaration in ["logic [7:4] P = 4'b1000", "logic [1:0][3:0] P = 8'hA5"] {
-        let error = build_error(&format!(
-            "module Core; parameter {declaration}; endmodule \
-             module Top; Core c(); initial $display(\"%b\", c.P[1]); endmodule"
-        ));
-        assert!(
-            error.contains("parameter `P`, whose packed dimensions are other than one `[N-1:0]`"),
-            "{declaration}: {error}"
-        );
-    }
+fn packed_parameter_selects_preserve_the_element_type_of_the_declaration() {
+    let source = r#"
+        module Child;
+            typedef logic signed [3:0] nibble;
+            localparam nibble [1:0] Words = 8'ha7;
+            if (1) begin : g
+                localparam bit [7:4] B = 4'hf;
+                localparam logic [7:4] L = 4'hf;
+            end
+        endmodule
+        module Top;
+            Child c();
+            initial $display("%0d %0d %b %b", c.Words[1], c.Words[0], c.g.B[8], c.g.L[8]);
+        endmodule
+    "#;
+    let mut sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("layout.sv"))], "Top")
+        .four_state(true)
+        .build()
+        .unwrap();
+    sim.run_until(0).unwrap();
+    let messages: Vec<_> = sim
+        .drain_runtime_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            celox::RuntimeEvent::Display { message } => Some(String::from_utf8(message).unwrap()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages, ["-6 7 0 x"]);
+}
+
+#[test]
+fn hierarchical_parameter_runtime_selects_preserve_coordinates_and_state() {
+    let source = r#"
+`timescale 1fs/1fs
+module Child;
+    parameter logic [7:0] P = 8'ha5;
+    if (1) begin : g
+        localparam bit [7:4] B = 4'b1010;
+        localparam logic [7:4] L = 4'b1010;
+        localparam bit [4:7] A = 4'b1010;
+    end
+endmodule
+module Top;
+    Child c();
+    logic signed [63:0] i;
+    initial begin
+        i = 6;
+        #1 $display("%b %b %b %b %b", c.P[i+:2], c.g.A[i-:2], c.g.B[i], c.g.L[i], c.g.B[i+:2]);
+        i = 64'h1_0000_0006;
+        #1 $display("%b %b %b %b %b", c.P[i+:2], c.g.A[i-:2], c.g.B[i], c.g.L[i], c.g.B[i+:2]);
+        i = 'x;
+        #1 $display("%b %b %b %b %b", c.P[i+:2], c.g.A[i-:2], c.g.B[i], c.g.L[i], c.g.B[i+:2]);
+    end
+endmodule
+    "#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("indices.sv"))], "Top")
+            .four_state(true)
+            .build()
+            .unwrap();
+    sim.run_until(3).unwrap();
+    let messages: Vec<_> = sim
+        .drain_runtime_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            celox::RuntimeEvent::Display { message } => Some(String::from_utf8(message).unwrap()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages, ["10 01 0 0 10", "xx xx 0 x xx", "xx xx 0 x xx"]);
 }
 
 // Hierarchical names indexed by a genvar of a loop generate construct, into
