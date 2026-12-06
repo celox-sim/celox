@@ -342,6 +342,7 @@ fn shapes_of_an_enumerated_type_are_not_those_of_its_bits() {
     });
     let enumerated = VariableDimensions::new(bits.clone_shape()).with_enumeration(
         semantic_types::EnumBinding::new(semantic_types::EnumDeclaration {
+            exact: None,
             name: Some("w_t".into()),
             named: true,
             scope: None,
