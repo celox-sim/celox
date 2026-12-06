@@ -126,40 +126,56 @@ impl ProcModule<'_> {
         Ok((id, load))
     }
 
-    /// The load of `$readmemh`/`$readmemb` into an associative array whose
-    /// elements `layout` describes (IEEE 1800-2023 21.4.1): each address of
-    /// the file is the index of the element its word creates or replaces.
-    /// The start and finish addresses the call gives are those of the run.
-    pub fn readmem_associative_load(
+    /// Describe a heap-backed memory load, retaining its index type or
+    /// declared bounds. The call supplies the actual range at execution.
+    pub fn readmem_container_load(
         &self,
         format: sv::ir::MemoryFormat,
         args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
-        layout: sv::ir::ContainerLayout,
+        target: &MemoryContainer<'_>,
         site: Option<&sv::ir::SourceSpan>,
     ) -> Result<celox_design::MemoryFileLoad, sv::AnalyzerError> {
         let name = sv::ir::SystemTask::Readmem(format).name();
-        let sv::ir::ContainerKind::Associative {
-            key_width,
-            signed,
-            string: false,
-            object: false,
-            ..
-        } = layout.kind
-        else {
-            return Err(unsupported(format!(
-                "`{name}` destination that is not an array"
-            )));
-        };
-        // A word's position, which the reader gives in 64 bits, is the
-        // index's bit pattern.
-        let key_width = key_width.unwrap_or(64);
-        if key_width > 64 {
-            return Err(unsupported(format!(
-                "`{name}` into an associative array whose index is wider than 64 bits"
-            )));
-        }
+        let layout = &target.layout;
         let given = |index: usize| {
             matches!(args.get(index), Some(sv::ir::SystemTaskArg::Expr(_))).then_some(0)
+        };
+        let addressing = match layout.kind {
+            sv::ir::ContainerKind::Associative {
+                key_width,
+                signed,
+                string: false,
+                object: false,
+            } => {
+                let key_width = key_width.unwrap_or(64);
+                if key_width > 64 {
+                    return Err(unsupported(format!(
+                        "`{name}` into an associative array whose index is wider than 64 bits"
+                    )));
+                }
+                celox_design::MemoryFileAddressing::Associative {
+                    address_bits: key_width,
+                    signed,
+                    start: given(2),
+                    finish: given(3),
+                }
+            }
+            sv::ir::ContainerKind::Associative { .. } => {
+                return Err(unsupported(format!(
+                    "`{name}` destination that is not an array"
+                )));
+            }
+            sv::ir::ContainerKind::Dynamic | sv::ir::ContainerKind::Queue { .. } => {
+                let (left, descending) = target
+                    .bounds
+                    .map_or((0, false), |(left, right)| (left, left > right));
+                celox_design::MemoryFileAddressing::Sequence {
+                    left,
+                    descending,
+                    start: given(2),
+                    finish: given(3),
+                }
+            }
         };
         Ok(celox_design::MemoryFileLoad {
             radix: format.base(),
@@ -167,17 +183,16 @@ impl ProcModule<'_> {
             base: None,
             base_key: None,
             element_width: layout.width as usize,
-            addressing: celox_design::MemoryFileAddressing::Associative {
-                address_bits: key_width,
-                signed,
-                start: given(2),
-                finish: given(3),
-            },
+            addressing,
             location: report_location(site),
             index_members: layout
                 .key_enum_values
+                .as_ref()
                 .map(|values| values.values().to_vec()),
-            word_members: layout.enum_values.map(|values| values.values().to_vec()),
+            word_members: layout
+                .enum_values
+                .as_ref()
+                .map(|values| values.values().to_vec()),
         })
     }
 
@@ -218,7 +233,8 @@ pub(in crate::lowering) fn range_addresses(
             (0, last, start as i128, last)
         }
         // An associative array has no bounds; its addresses are indices.
-        celox_design::MemoryFileAddressing::Associative { start, finish, .. } => {
+        celox_design::MemoryFileAddressing::Associative { start, finish, .. }
+        | celox_design::MemoryFileAddressing::Sequence { start, finish, .. } => {
             let (start, finish) = (start.unwrap_or(0), finish.unwrap_or(0));
             (start, finish, start, finish)
         }
@@ -244,12 +260,16 @@ fn memory_file_name(
     })
 }
 
-/// The associative array store that the analyzer gives as the destination
-/// of a `$readmemh`/`$readmemb` call (see `containers::memory_load` there):
-/// its container argument and its layout.
-pub(in crate::lowering) fn associative_load(
+pub(in crate::lowering) struct MemoryContainer<'a> {
+    pub value: &'a sv::ir::Expr,
+    pub layout: sv::ir::ContainerLayout,
+    pub bounds: Option<(i128, i128)>,
+}
+
+/// The element store supplied by the analyzer for a heap-backed memory.
+pub(in crate::lowering) fn container_load(
     args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
-) -> Option<(&sv::ir::Expr, sv::ir::ContainerLayout)> {
+) -> Option<MemoryContainer<'_>> {
     let Some(sv::ir::SystemTaskArg::Expr(sv::ir::Expr::Call { callee, args, .. })) = args.get(1)
     else {
         return None;
@@ -264,10 +284,20 @@ pub(in crate::lowering) fn associative_load(
     else {
         return None;
     };
-    match args.as_slice() {
-        [Some(container)] => Some((container, layout.clone())),
-        _ => None,
-    }
+    let (value, bounds) = match args.as_slice() {
+        [Some(value)] => (value, None),
+        [
+            Some(value),
+            Some(sv::ir::Expr::Literal(left)),
+            Some(sv::ir::Expr::Literal(right)),
+        ] => (value, Some((left.parse().ok()?, right.parse().ok()?))),
+        _ => return None,
+    };
+    Some(MemoryContainer {
+        value,
+        layout: layout.clone(),
+        bounds,
+    })
 }
 
 /// The variable `$readmemh`/`$readmemb` writes, if it is a task of these.
