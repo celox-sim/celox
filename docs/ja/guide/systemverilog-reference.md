@@ -54,28 +54,29 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 
 ### 設計コンフィギュレーション {#configurations}
 
-SystemVerilog のコンフィギュレーションを選ぶには、CLI に
-`--top Run:config` を指定するか、`from_sv_sources` に
-`"work.Run:config"` を渡します。入力ファイルは既定のライブラリ
-`work` に属します。コンフィギュレーションにはモジュールと同じ名前を付けられます。
+SystemVerilog のみの設計では、`--top Run:config` または `from_sv_sources` の
+トップ名 `"work.Run:config"` で構成を選べます。同じ名前のモジュールと構成を宣言できます。
+`design` 文は1つ以上のトップモジュールを指定します。入力ファイルは既定の
+`work` ライブラリに属します（IEEE 1800-2023 33.3、33.4.1）。
 
 ```systemverilog
 config Run;
+  localparam int TestWidth = 16;
   design work.Top;
   default liblist work;
   cell work.Model use work.FastModel;
+  instance Top.probe use work.FastModel #(.WIDTH(TestWidth));
 endconfig
 ```
 
-`design` には複数のトップモジュールを指定できます。この例では
-`Model` の各インスタンスを `FastModel` に結び付けてから、
-そのパラメータとポート接続を解決します（IEEE 1800-2023 33.4.1）。
-
-`instance` の規則は `cell` の規則より優先されます。たとえば
-`instance Top.left.u use work.DebugModel;` は `Top.left.u` に
-`DebugModel` を選びます。同じ親モジュールの他のインスタンスには元の子が残ります。
-パスは各階層で選択された実装内の子をたどります。generate ブロック、
-インスタンス配列、interface ポートを持つモジュールの差し替えは未対応です。
+この例では `Model` の実装を `FastModel` に差し替え、`Top.probe` の `WIDTH` を16に設定します。
+`instance` の規則は `cell` の規則より優先されます。インスタンス名とポート接続は元の宣言を使います。
+名前付きのパラメーター指定は同じ階層の `defparam` より優先されます。
+`.WIDTH()` はそのパラメーターを、`#()` は全パラメーターを宣言時の既定値に戻します（33.4.3）。
+指定する式からは構成内のリテラル `localparam` や直接の親のパラメーターを参照できます。
+パラメーター指定で `min:typ:max` 形式を使うと、中央の値が選ばれます。
+トップが1つの場合、そのパラメーターに対する明示的な `-G` 指定が優先されます。
+ライブラリマップ、構成の入れ子、generate ブロックやインスタンス配列を通る選択は未対応です。
 
 ### 階層参照 {#hierarchical-references}
 

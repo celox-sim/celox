@@ -199,3 +199,33 @@ fn configuration_keeps_the_authored_top_in_absolute_references() {
         .collect();
     assert_eq!(messages, ["absolute 7 9"]);
 }
+
+#[test]
+fn configuration_reads_wide_array_elements_and_packed_members_in_the_parent() {
+    let design = r#"
+        module Child #(parameter logic [159:0] P = 0, parameter int N = 0) ();
+            initial $display("%h %0d", P, N);
+        endmodule
+        module Top;
+            typedef struct packed { logic [3:0] width; } info_t;
+            parameter info_t INFO = 4'ha;
+            parameter logic [159:0] A[0:0] = '{160'habcdef0000000000000000000000000000000001};
+            Child u();
+        endmodule
+    "#;
+    let config =
+        "config Run; design Top; instance Top.u use #(.P(A[0]), .N(INFO.width)); endconfig";
+    let mut sim = celox::Simulation::from_sv_sources(
+        vec![
+            (design, Path::new("design.sv")),
+            (config, Path::new("config.sv")),
+        ],
+        "Run:config",
+    )
+    .build()
+    .unwrap();
+    assert_eq!(
+        initial_displays(&mut sim),
+        ["abcdef0000000000000000000000000000000001 10"]
+    );
+}

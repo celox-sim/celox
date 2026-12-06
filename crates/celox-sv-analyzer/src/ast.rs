@@ -73,6 +73,7 @@ mod expression_binding;
 mod expression_types;
 mod variable_dimensions;
 use variable_dimensions::{VariableDimensions, VariableShape};
+pub(crate) mod configuration_parameters;
 mod expressions;
 mod ff_process;
 mod function_returns;

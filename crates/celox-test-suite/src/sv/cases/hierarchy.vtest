@@ -2272,3 +2272,19 @@ module Top(output bit rounded, typed, output logic [31:0] payload);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq rounded 1) (assert_eq typed 1) (assert_eq payload 0x3fa00000))
+
+; Configuration declarations coexist with a normal elaboration (33.4).
+; The rule and its local parameter apply only when the configuration is selected.
+(case unselected_configuration
+  (source "design.sv" #"
+module Leaf(output int y); assign y=3; endmodule
+module Alternate #(parameter int V=12)(output int y); assign y=V; endmodule
+module Top(output int y); Leaf u(y); endmodule
+config Other;
+  localparam int V = 44;
+  design work.Top;
+  default liblist work;
+  instance Top.u use Alternate .V(V);
+endconfig : Other
+"#)
+  (top Top) (eval) (assert_eq y 3))
