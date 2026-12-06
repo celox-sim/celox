@@ -749,6 +749,7 @@ pub(super) fn impure_call_reading(
                             op: sv::ir::ContainerOp::Get | sv::ir::ContainerOp::Position { .. },
                             ..
                         } | sv::ir::ObjectOp::Unbox(_)
+                            | sv::ir::ObjectOp::RecordArrayBits(_)
                     ) || matches!(*op, sv::ir::ObjectOp::Load(field) if field.nullable)
                         || reads(&op) =>
                 {

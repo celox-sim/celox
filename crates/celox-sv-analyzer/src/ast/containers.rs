@@ -2275,6 +2275,61 @@ pub(super) fn value(
     }
 }
 
+/// Describe the physical storage of a record array using the declared
+/// member types for widths and the boxed record layout for field reads.
+fn record_array_size(
+    array: &ContainerType,
+    table: &semantic_types::TyTable,
+) -> Option<system_functions::BitStreamSize> {
+    use system_functions::BitStreamSize as Size;
+    fn element(
+        array: &ContainerType,
+        id: semantic_types::TyId,
+        table: &semantic_types::TyTable,
+    ) -> Option<Size> {
+        if let Some(width) = table.bit_stream(id)? {
+            return Some(Size::Fixed(width as u32));
+        }
+        match table.data(id) {
+            semantic_types::TyData::String => Some(Size::String),
+            semantic_types::TyData::Array { .. } => {
+                let inner = array
+                    .element
+                    .container()
+                    .map(AsRef::as_ref)
+                    .or_else(|| table.container(id).map(AsRef::as_ref))?;
+                record_array_size(inner, table)
+            }
+            semantic_types::TyData::UnpackedStruct(_) => {
+                let aggregate = table.unpacked_struct(id)?;
+                let record = array.record.as_ref()?;
+                let mut fixed = 0u32;
+                let mut fields = Vec::new();
+                for (leaf, field) in aggregate.leaves().into_iter().zip(&record.fields) {
+                    let member = leaf
+                        .path
+                        .iter()
+                        .try_fold(id, |ty, name| table.member(ty, name))?;
+                    if let Some(width) = table.bit_stream(member)? {
+                        fixed = fixed.wrapping_add(width as u32);
+                    } else {
+                        let size = if matches!(table.data(member), semantic_types::TyData::String) {
+                            Size::String
+                        } else {
+                            record_array_size(leaf.r#type.container()?, table)?
+                        };
+                        fields.push((*field, size));
+                    }
+                }
+                Some(Size::Record { fixed, fields })
+            }
+            _ => None,
+        }
+    }
+    let size = element(array, array.element_id(table)?, table)?;
+    Some(Size::Array(array.layout.clone(), Box::new(size)))
+}
+
 /// Compute the current bit-stream size from a container handle (20.6.2).
 pub(super) fn bit_size(
     target: &ContainerType,
@@ -2295,6 +2350,13 @@ pub(super) fn bit_size(
             semantic_types::TyData::Array { element: inner, .. } => {
                 depth += 1;
                 element = *inner;
+            }
+            semantic_types::TyData::UnpackedStruct(_) => {
+                let size = record_array_size(target, table).ok_or_else(invalid)?;
+                return Ok(classes::object_call(
+                    ObjectOp::RecordArrayBits(Box::new(size)),
+                    vec![value],
+                ));
             }
             _ => return Err(invalid()),
         }

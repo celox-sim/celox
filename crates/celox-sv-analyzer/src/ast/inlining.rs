@@ -160,7 +160,8 @@ pub(super) fn reads_only(callee: &Callee) -> bool {
         | Callee::ChandleConditional { .. } => true,
         Callee::Object(op) => matches!(
             **op,
-            ObjectOp::Load(_)
+            ObjectOp::RecordArrayBits(_)
+                | ObjectOp::Load(_)
                 | ObjectOp::Unbox(_)
                 | ObjectOp::Container {
                     op: ContainerOp::Get
