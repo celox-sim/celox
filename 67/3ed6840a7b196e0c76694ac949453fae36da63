@@ -1,1 +1,3 @@
 Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.
+
+Recheck all container kinds for queries deferred during parameter discovery.
