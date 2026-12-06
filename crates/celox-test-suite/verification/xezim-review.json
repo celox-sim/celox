@@ -5938,6 +5938,14 @@
     },
     {
       "suite": "sv",
+      "name": "unpacked_structs::record_array_bit_stream_size",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_struct_bit_stream_size",
+      "note": "The three default records have three fixed bits each and empty strings and byte arrays. xezim 0.11.3 reports 6177 bits instead of 9."
+    },
+    {
+      "suite": "sv",
       "name": "unpacked_structs::runtime_bit_stream_size",
       "status": "mismatch",
       "classification": "xezim_bug",
