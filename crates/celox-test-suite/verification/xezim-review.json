@@ -1155,6 +1155,10 @@
       "title": "The rise value of a module path evaluates the minimum arm of a specparam",
       "standard": "IEEE 1800-2023 6.20.5, 11.9, 30.6"
     },
+    "sv_path_conditional_lsb": {
+      "title": "A vector specify path guard uses the full vector instead of its least significant bit",
+      "standard": "IEEE 1800-2023 30.4.4.1, 30.4.4.4"
+    },
     "sv_path_delay_count": {
       "title": "A four-element delay list is accepted on a module path",
       "standard": "IEEE 1800-2023 30.6"
@@ -6812,6 +6816,14 @@
       "classification": "xezim_bug",
       "bug": "sv_specparam_block_scope",
       "note": "The U initializer in the second specify block reads T from the first. That symbol is outside its private block scope."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::conditional_module_path_selection",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_path_conditional_lsb",
+      "note": "With mode=2'b10 and en=0, both conditions are false. The rise at tick 12 should use the one-tick ifnone delay. The standalone trace shows the output rising at tick 15, consistent with the three-tick path guarded by mode."
     },
     {
       "suite": "sv",
