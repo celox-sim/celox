@@ -28,6 +28,7 @@
     "verilator/literals.json",
     "verilator/logic_gates.json",
     "verilator/mailboxes.json",
+    "verilator/mixed_array_dimensions.json",
     "verilator/net_strengths.json",
     "verilator/operators.json",
     "verilator/packed_structs.json",

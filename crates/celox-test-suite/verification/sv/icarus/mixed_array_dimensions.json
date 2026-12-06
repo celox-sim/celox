@@ -1,0 +1,26 @@
+{
+  "cases": [
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 20; see <case>/build.log\n:0: sorry: array of queue type is not yet supported.\n<case>/source_0.sv:9: Sorry: Dynamic array of type `queue of netvector_t:bool signed[31:0]` is not yet supported.\n<case>/source_0.sv:11: error: Enable of unknown task ``local_rows['sd8].push_back''.\n<case>/source_0.sv:11: error: Enable of unknown task ``local_rows['sd7].push_back''.\n<case>/source_0.sv:12: error: Enable of unknown task ``local_rows['sd8].push_front''.\n<case>/source_0.sv:13: error: Got 0 indices, expecting 1 to index the property rows.\n<case>/source_0.sv:13: error: the type of the variable 'local_rows' doesn't match the context type.\n<case>/source_0.sv:13:      : variable type=netvector_t:logic unsigned\n<case>/source_0.sv:13:      : context type=11netuarray_t\n<case>/source_0.sv:14: error: can not select part of scalar array word: local_rows[32'sd8]\n<case>/source_0.sv:17: error: the type of the variable 'incoming' doesn't match the context type.\n<case>/source_0.sv:17:      : variable type=dynamic array of netvector_t:logic unsigned\n<case>/source_0.sv:17:      : context type=11netuarray_t\n<case>/source_0.sv:19: error: Can't find task push_back in class Box\n<case>/source_0.sv:19: error: Enable of unknown task ``second.rows['sd8].push_back''.\n<case>/source_0.sv:20: error: Got 2 indices, expecting 1 to index the property rows.\n<case>/source_0.sv:20: error: Got 2 indices, expecting 1 to index the property rows.\n<case>/source_0.sv:20: error: Got 2 indices, expecting 1 to index the property rows.\n<case>/source_0.sv:21: error: can not select part of scalar array word: local_rows[32'sd8]\n<case>/source_0.sv:21: error: can not select part of scalar array word: local_rows[32'sd7]\n<case>/source_0.sv:21: error: Got 2 indices, expecting 1 to index the property rows.\n<case>/source_0.sv:22: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:22:      : method path: rows['sd8].size\n<case>/source_0.sv:22: error: Object celox_suite_tb.dut.first has no method \"rows['sd8].size(...)\".\n<case>/source_0.sv:22: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:22:      : method path: rows['sd8].size\n<case>/source_0.sv:22: error: Object celox_suite_tb.dut.second has no method \"rows['sd8].size(...)\".\n<case>/source_0.sv:22: sorry: Method name nesting is not supported yet.\n<case>/source_0.sv:22:      : method path: rows['sd7].size\n<case>/source_0.sv:22: error: Object celox_suite_tb.dut.second has no method \"rows['sd7].size(...)\".\n20 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "mixed_array_dimensions::fixed_array_of_queues",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 3; see <case>/build.log\n<case>/source_0.sv:3: Sorry: Dynamic array of type `11netuarray_t` is not yet supported.\n<case>/source_0.sv:3: sorry: array of dynamic array type is not yet supported.\n<case>/source_0.sv:4: error: A reference to a net or variable (`rows') is not allowed in a constant expression.\n3 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "mixed_array_dimensions::fixed_dynamic_fixed_dimensions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}
