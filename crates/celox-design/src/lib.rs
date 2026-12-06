@@ -477,7 +477,7 @@ pub struct MemoryFileLoad {
     /// (IEEE 1800-2023 6.19, 21.4.1).
     #[serde(default)]
     pub index_members: Option<Vec<u128>>,
-    /// For an associative array whose element is of an enumerated type, the
+    /// For a memory whose element is of an enumerated type, the
     /// bit patterns of its members: the only words the file may give.
     #[serde(default)]
     pub word_members: Option<Vec<u128>>,

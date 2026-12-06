@@ -1,6 +1,44 @@
 use super::*;
 
 sv_backends! {
+    fn readmem_checks_fixed_enum_words_and_retains_earlier_writes(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("enum.hex");
+            std::fs::write(&file, "e 2 f").unwrap();
+            let source = format!(r#"module Top(output bit ok);
+                timeunit 1ps; timeprecision 1ps;
+                typedef enum logic signed [3:0] {{ N=-2, P=1 }} code_t;
+                typedef enum bit [127:0] {{ LOW=0, HIGH=128'h80000000000000000000000000000000 }} wide_t;
+                code_t fixed_words[5:3], runtime_words[2];
+                wide_t wide_words[2];
+                code_t [1:0] packed_pairs[1];
+                initial $readmemh("{file}", fixed_words);
+                initial begin
+                    #1;
+                    runtime_words[0]=P; runtime_words[1]=P;
+                    $sreadmemb(runtime_words,1,0,"1110 1x10");
+                    $sreadmemh(wide_words,0,1,"80000000000000000000000000000000 1");
+                    $sreadmemh(packed_pairs,0,0,"fe");
+                    ok = fixed_words[3] === N && fixed_words[4] === 4'hx &&
+                         fixed_words[5] === 4'hx && runtime_words[1] === N &&
+                         runtime_words[0] === P && wide_words[0] === HIGH &&
+                         wide_words[1] === LOW && packed_pairs[0] === 8'hfe;
+                end
+            endmodule"#, file=file.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source, Path::new("enum_words.sv"))], "Top").four_state(true);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+        let errors: Vec<_> = sim.drain_runtime_events().into_iter().filter_map(|event| match event {
+            celox::RuntimeEvent::Report(report) if report.severity == celox::Severity::Error =>
+                Some(String::from_utf8(report.message).unwrap()),
+            _ => None,
+        }).collect();
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        assert!(errors.iter().all(|message| message.contains("not a member of the enum element type")), "{errors:?}");
+    }
+
     fn readmem_updates_existing_dynamic_queue_and_property_elements(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();
