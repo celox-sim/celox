@@ -120,11 +120,27 @@ fn native_continuous_assignment_delay_restrictions_preserve_captured_scopes() {
         "module N;wire #(1,2) n=0;endmodule",
     ] {
         let code = format!("module M(output wire y);{body} endmodule");
-        let tree = parse_source(&code, Path::new("native-assign-delay-validation.sv")).unwrap();
+        let mut tree = parse_source(&code, Path::new("native-assign-delay-validation.sv")).unwrap();
+        // Both authored values are legal. An invalid native tree must still
+        // be diagnosed even if the declaration belongs to a captured scope.
+        let native: &mut celox_sv_syntax::Declarations = &mut tree.declarations;
+        for delay in native
+            .assign_statements
+            .iter_mut()
+            .filter_map(|item| item.delay.as_mut())
+            .chain(
+                native
+                    .net_declarations
+                    .iter_mut()
+                    .filter_map(|item| item.delay.as_mut()),
+            )
+        {
+            delay.values.clear();
+        }
         let Err(error) =
             Source::from_syntax_module_with_parameter_overrides(&tree, "M", &ConstEnv::default())
         else {
-            panic!("accepted unsupported delay: {body}");
+            panic!("accepted empty delay list: {body}");
         };
         assert!(
             error.to_string().contains("delayed continuous assignment"),
