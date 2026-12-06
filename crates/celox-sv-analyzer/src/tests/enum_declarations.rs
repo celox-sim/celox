@@ -63,6 +63,10 @@ fn accepts_enumeration_bases_that_name_integer_types() {
 fn rejects_enumeration_values_that_are_not_unique_or_increment_the_maximum() {
     for (declarations, detail) in [
         ("enum logic {A, B = A} e;", "have the same value"),
+        (
+            "enum logic [3:0] {A = 4'b1x0z, B = A} e;",
+            "have the same value",
+        ),
         ("enum {red = 1, green, blue = 2} e;", "have the same value"),
         (
             "enum {first = 2, second = 1, third} e;",

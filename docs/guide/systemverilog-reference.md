@@ -1219,8 +1219,8 @@ which designs need the timed `Simulation` API and what the host can observe.
   of packed integral words up to 64 bits are loaded within their current size.
   Fixed-size array properties of classes use their declared indices.
   For fixed unpacked arrays of enumerated words, a value outside the resolved
-  set of enum members terminates the load at that word (21.4.2). This check
-  currently covers numeric enum members with a base type of up to 128 bits.
+  set of enum members terminates the load at that word (21.4.2). The check
+  compares the full element width and distinguishes X and Z in four-state members.
 
 ## Mixing Veryl and SystemVerilog {#mixed-language}
 

@@ -69,7 +69,7 @@ fn scan_memory_range(
     radix: u32,
     width: usize,
     range: Option<(i128, i128)>,
-    word_members: Option<&[u128]>,
+    element_type: Option<&MemoryFileLoad>,
 ) -> (ParsedMemoryWrites, Option<String>, Option<MemoryFileError>) {
     let (start, finish) = range.unwrap_or((0, -1));
     let (low, high) = range.map_or((0, -1), |(a, b)| (a.min(b), a.max(b)));
@@ -116,9 +116,7 @@ fn scan_memory_range(
         };
         words += 1;
         if let Some(index) = address.filter(|index| *index >= low && *index <= high) {
-            if word_members.is_some_and(|members| {
-                mask.bits() != 0 || !u128::try_from(&value).is_ok_and(|v| members.contains(&v))
-            }) {
+            if element_type.is_some_and(|load| !valid_enum_word(load, &value, &mask)) {
                 error = Some(MemoryFileError::destination(format!(
                     "value {value} is not a member of the enum element type"
                 )));
@@ -149,6 +147,25 @@ fn scan_memory_range(
         expected.map_or_else(|| "too many".to_string(), |count| count.to_string()),
     ));
     (ParsedMemoryWrites { runs, words }, warning, error)
+}
+
+fn valid_enum_word(load: &MemoryFileLoad, value: &BigUint, mask: &BigUint) -> bool {
+    let Some(members) = &load.word_members else {
+        return true;
+    };
+    let width = load.element_width;
+    if width <= 64 {
+        return celox_design::enum_word_chunks(value, mask, width)
+            .next()
+            .is_some_and(|word| members.contains(&word));
+    }
+    if matches!(load.addressing, MemoryFileAddressing::EnumRange { .. }) {
+        let pattern: Vec<_> = celox_design::enum_word_chunks(value, mask, width).collect();
+        return members
+            .chunks_exact(pattern.len())
+            .any(|entry| entry == pattern);
+    }
+    mask.bits() == 0 && u128::try_from(value).is_ok_and(|v| members.contains(&v))
 }
 
 /// Parse a memory file of `radix` (2 or 16) into writes of `width`-bit
@@ -437,6 +454,11 @@ pub fn decode_descriptor(
             start: s,
             finish: f,
             ..
+        }
+        | MemoryFileAddressing::EnumRange {
+            start: s,
+            finish: f,
+            ..
         },
     ) = (range, &mut load.addressing)
     {
@@ -555,6 +577,13 @@ fn invalid_memory_range(load: &MemoryFileLoad, task: &str) -> Option<MemoryLoad>
         right,
         start,
         finish,
+    }
+    | MemoryFileAddressing::EnumRange {
+        left,
+        right,
+        start,
+        finish,
+        ..
     } = load.addressing
     {
         let (low, high) = (left.min(right), left.max(right));
@@ -583,13 +612,19 @@ fn parse_memory_content(
             start,
             finish,
             ..
+        }
+        | MemoryFileAddressing::EnumRange {
+            left,
+            start,
+            finish,
+            ..
         } => {
             let (writes, warning, error) = scan_memory_range(
                 content,
                 load.radix,
                 width,
                 Some((start, finish)),
-                load.word_members.as_deref(),
+                Some(load),
             );
             // Offsets count from the lowest address read; the destination
             // places a word by its distance from the left bound.
@@ -636,12 +671,7 @@ fn parse_memory_content(
                 load.index_members
                     .as_ref()
                     .is_some_and(|members| !members.contains(&u128::from(word.address)))
-                    || load.word_members.as_ref().is_some_and(|members| {
-                        u128::try_from(&word.value)
-                            .ok()
-                            .filter(|_| word.mask.bits() == 0)
-                            .is_none_or(|value| !members.contains(&value))
-                    })
+                    || !valid_enum_word(load, &word.value, &word.mask)
             });
             if let Some(position) = foreign {
                 let word = &words[position];
