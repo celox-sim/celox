@@ -18,3 +18,5 @@ rev 1 (initial) 2026-12-02 07:05 UTC
 Resolve packed member and wide array parameter overrides in the immediate parent binding context.
 
 Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.
+
+Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.
