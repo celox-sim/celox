@@ -735,6 +735,7 @@ pub(super) fn impure_call_reading(
                 }
                 // A string operation or lookup is a value of its operands.
                 sv::ir::Callee::String(_)
+                | sv::ir::Callee::ChandleConditional { .. }
                 | sv::ir::Callee::Lookup { .. }
                 | sv::ir::Callee::Stream(_) => continue,
                 // Container contents are immutable: reading an element is a

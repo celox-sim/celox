@@ -1016,6 +1016,24 @@ impl TyTable {
         }
     }
 
+    pub(super) fn is_fixed_chandle_array(&self, ty: TyId) -> bool {
+        let element = self.fixed_element(ty);
+        ty != element && matches!(self.data(element), TyData::Chandle)
+    }
+
+    /// Whether a value holds a chandle directly, in an array, or in an
+    /// unpacked structure member (6.14, 7.2, 7.4).
+    pub(super) fn holds_chandle(&self, id: TyId) -> bool {
+        match self.data(id) {
+            TyData::Chandle => true,
+            TyData::Array { element, .. } => self.holds_chandle(*element),
+            TyData::UnpackedStruct(Decl::Aggregate { members, .. }) => members
+                .iter()
+                .any(|(_, member)| self.holds_chandle(*member)),
+            _ => false,
+        }
+    }
+
     /// The class of handle type `id`, or of the elements of a fixed-size
     /// unpacked array of handles (IEEE 1800-2023 8.4, 7.4.2).
     pub fn handle_class(&self, id: TyId) -> Option<&Arc<str>> {

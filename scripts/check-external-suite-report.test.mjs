@@ -632,6 +632,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "timing::static_formals_of_package_tasks",
                 "types::chandles_hold_null_and_copies",
                 "types::enum_methods_on_packed_array_elements",
+                "types::fixed_chandle_arrays",
                 "types::local_typedefs",
                 "types::ranged_enum_large_suffix",
                 "types::type_operator",

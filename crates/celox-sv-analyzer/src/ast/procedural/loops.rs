@@ -54,14 +54,8 @@ impl BodyBuilder<'_, '_, '_> {
         // the conversion below substitutes its result (12.6.3).
         self.prepare_pattern_values(item.expression)?;
         // A Boolean test, which may be of a chandle (IEEE 1800-2023 6.14).
-        let condition = expression_binding::bind_chandle_value(
-            item.expression,
-            self.syntax().declarations(),
-            &self.tree,
-            self.session,
-            &self.dims,
-            None,
-        )?;
+        let condition =
+            expression_binding::condition(item.expression, &self.tree, self.session, &self.dims)?;
         let mut condition =
             statements::simplify_condition(&self.tree, self.session, condition, &self.dims);
         self.rename_expr(&mut condition);
@@ -141,7 +135,7 @@ impl BodyBuilder<'_, '_, '_> {
             None => (None, Vec::new()),
             Some(id) => match self.loop_condition(id)? {
                 Some(prologue) => (None, prologue),
-                None => (Some(self.native_chandle_value(id)?), Vec::new()),
+                None => (Some(self.native_condition(id)?), Vec::new()),
             },
         };
         let mut steps = Vec::new();

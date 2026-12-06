@@ -2653,7 +2653,10 @@ impl Expr {
 /// elements.
 fn reads_only(callee: &Callee) -> bool {
     match callee {
-        Callee::String(_) | Callee::Lookup { .. } | Callee::Checked { .. } => true,
+        Callee::String(_)
+        | Callee::ChandleConditional { .. }
+        | Callee::Lookup { .. }
+        | Callee::Checked { .. } => true,
         Callee::Object(op) => matches!(
             **op,
             ObjectOp::Load(_)

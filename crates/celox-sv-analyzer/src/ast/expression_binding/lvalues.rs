@@ -26,6 +26,19 @@ pub(in crate::ast) fn variable_lvalue(
     }
     direct::selected_lvalue(root, native, tree, session, dimensions, false)
 }
+/// Bind a net target driven by integral bits, including each leaf of a
+/// concatenated driver. An unpacked chandle array cannot receive those bits.
+pub(in crate::ast) fn integral_net_lvalue(
+    root: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<LValue> {
+    chandles::check_scalar(root, native, tree, session, dimensions)?;
+    net_lvalue(root, native, tree, session, dimensions)
+}
+
 pub(in crate::ast) fn net_lvalue(
     root: ExprId,
     native: &Declarations,
