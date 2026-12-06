@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_let_free_names_bound_at_caller": {
+      "title": "A let expression and its default argument use shadowing call-site declarations",
+      "standard": "IEEE 1800-2023 11.12, 13.5.4"
+    },
     "sv_fixed_string_array_dimensions": {
       "title": "The dimension count for a fixed array type omits its terminal string and selected strings report storage bounds",
       "standard": "IEEE 1800-2023 6.16, 20.7, 20.7.1"
@@ -1413,6 +1417,30 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "operators::let_captures_generate_parameters_and_signals",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_let_free_names_bound_at_caller",
+      "note": "Inside g, the let f captures module input a. With a connected to 4, xezim 0.11.3 instead reads the generate-local a initialized to 9. Verilator 5.052 returns the module input and selects the expected branch for each specialization."
+    },
+    {
+      "suite": "sv",
+      "name": "operators::let_captures_module_signals_in_shadowing_blocks",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_let_free_names_bound_at_caller",
+      "note": "In Child, offset is 2 and the two data inputs are 3 and 8. The explicit actual uses the block variables 9 and 40. xezim 0.11.3 returns 59, 49, 59, 49, using the block variables in both the let body and the omitted argument. The declaring-instance bindings yield 52, 5, 52, 10."
+    },
+    {
+      "suite": "sv",
+      "name": "operators::let_captures_specialized_module_parameters",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_let_free_names_bound_at_caller",
+      "note": "With instance P values 3 and 9, the body and omitted actual bind P and Q=P+1 in each declaring instance. xezim 0.11.3 returns 45, 1, 45, 1, using the function formal P=5, local Q=30 and generate index P=0. The expected values are 15, 4, 33, 10."
+    },
     {
       "suite": "sv",
       "name": "system_functions::fixed_string_array_missing_dimensions",

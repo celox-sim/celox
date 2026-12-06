@@ -1332,6 +1332,38 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq result: expected 0x5, got 0x1",
                         ),
+                        (
+                            "icarus",
+                            "operators::let_captures_module_signals_in_shadowing_blocks",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "let declarations (value) are not currently supported",
+                        ),
+                        ("icarus", "operators::let_captures_generate_parameters_and_signals") => (
+                            "compile_error",
+                            "compile",
+                            "let declarations (f) are not currently supported",
+                        ),
+                        ("xezim", "operators::let_captures_generate_parameters_and_signals") => {
+                            ("mismatch", "execute", "assert_eq a: expected 0x4, got 0x9")
+                        }
+                        ("icarus", "operators::let_captures_specialized_module_parameters") => (
+                            "compile_error",
+                            "compile",
+                            "let declarations (captured) are not currently supported",
+                        ),
+                        (
+                            "verilator",
+                            "operators::let_captures_module_signals_in_shadowing_blocks",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Non-constant default value in missing argument",
+                        ),
+                        ("verilator", "operators::let_captures_specialized_module_parameters") => {
+                            ("compile_error", "compile", "Verilator internal fault")
+                        }
                         ("icarus", "operators::let_in_subroutines_and_procedural_blocks") => (
                             "compile_error",
                             "compile",
