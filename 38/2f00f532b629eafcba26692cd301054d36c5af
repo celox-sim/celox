@@ -1,3 +1,6 @@
-Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.
+Revision history for #5164:
 
-Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.
+rev 2 (content) 2026-12-06 05:26 UTC — Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.  Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.
+rev 1 (initial) 2026-12-06 05:26 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5164,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"c9aca59c421076ca055878b7904d723e118aec3a","timestamp_iso":"2026-12-06T05:26:55Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"c9aca59c421076ca055878b7904d723e118aec3a","new_sha":"382f00f532b629eafcba26692cd301054d36c5af","timestamp_iso":"2026-12-06T05:26:55Z","reason":"Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.\n\nIntegrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/c9aca59c421076ca055878b7904d723e118aec3a...382f00f532b629eafcba26692cd301054d36c5af"}]} -->
