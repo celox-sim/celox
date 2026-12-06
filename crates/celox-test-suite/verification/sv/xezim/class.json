@@ -1000,6 +1000,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "class::multidimensional_fixed_properties at 8348:3: assert_eq count: expected 0x6, got 0x1",
+      "expectation": "Simulation",
+      "name": "class::multidimensional_fixed_properties",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
