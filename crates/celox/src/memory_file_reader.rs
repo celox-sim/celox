@@ -93,6 +93,27 @@ impl HostMemoryFileReader {
                 ..Default::default()
             };
         }
+        if let celox_design::MemoryFileAddressing::Sequence {
+            left,
+            descending,
+            start,
+            finish,
+        } = load.addressing
+            && let Some(last) = range.and_then(|r| r.sequence_len.checked_sub(1))
+        {
+            let delta = i128::from(last);
+            let right = if descending {
+                left - delta
+            } else {
+                left + delta
+            };
+            load.addressing = celox_design::MemoryFileAddressing::Range {
+                left,
+                right,
+                start: start.unwrap_or(left.min(right)),
+                finish: finish.unwrap_or(left.max(right)),
+            };
+        }
         if inline {
             return memory_file_words(
                 load.element_width,

@@ -33,8 +33,8 @@ impl Ff<'_, '_> {
             let name = self.string_argument(name)?;
             MemoryInput::File(Some(self.handle(&name)?))
         };
-        if let Some((container, layout)) = super::super::procedural::associative_load(args) {
-            return self.readmem_associative(format, args, input, container, layout, site);
+        if let Some(target) = container_load(args) {
+            return self.readmem_container(format, args, input, target, site);
         }
         let (id, load) = self.m.readmem_load(format, args, None, None, site)?;
         let (_, _, default_start, default_finish) = range_addresses(&load);
@@ -107,31 +107,26 @@ impl Ff<'_, '_> {
         Ok(())
     }
 
-    /// `$readmemh`/`$readmemb` into an associative array whose elements
-    /// `layout` describes, `container` (IEEE 1800-2023 21.4.1): each word the
-    /// reader gives creates or replaces the element of its address, by the
-    /// store of that element, when the task executes.
-    fn readmem_associative(
+    /// Store each loaded word at its sequence position or associative key.
+    fn readmem_container(
         &mut self,
         format: sv::ir::MemoryFormat,
         args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
         input: MemoryInput<'_>,
-        container: &sv::ir::Expr,
-        layout: sv::ir::ContainerLayout,
+        target: MemoryContainer<'_>,
         site: Option<&sv::ir::SourceSpan>,
     ) -> Result<(), sv::AnalyzerError> {
-        let load = self
-            .m
-            .readmem_associative_load(format, args, layout.clone(), site)?;
-        let sv::ir::ContainerKind::Associative {
-            key_width, signed, ..
-        } = layout.kind
-        else {
-            unreachable!("the load is of an associative array");
+        let load = self.m.readmem_container_load(format, args, &target, site)?;
+        let container = target.value;
+        let layout = target.layout;
+        let (key_width, signed) = match layout.kind {
+            sv::ir::ContainerKind::Associative {
+                key_width, signed, ..
+            } => (key_width.unwrap_or(64), signed),
+            _ => (64, true),
         };
-        let key_width = key_width.unwrap_or(64);
         let mut addresses = [None, None];
-        let mut unknown = None;
+        let mut range_info = None;
         for (slot, arg) in addresses.iter_mut().zip(args.iter().skip(2)) {
             let sv::ir::SystemTaskArg::Expr(expr) = arg else {
                 continue;
@@ -139,7 +134,7 @@ impl Ff<'_, '_> {
             // A bound is an index, given as its bit pattern (21.4.1).
             let (value, value_unknown) = self.address_operand(expr, key_width as usize, signed)?;
             *slot = Some(value);
-            unknown = Some(match unknown {
+            range_info = Some(match range_info {
                 None => value_unknown,
                 Some(previous) => {
                     let either = self.b.alloc_bit(64, false);
@@ -153,11 +148,39 @@ impl Ff<'_, '_> {
                 }
             });
         }
+        if matches!(
+            load.addressing,
+            celox_design::MemoryFileAddressing::Sequence { .. }
+        ) {
+            // Sample the size after the address expressions, which can change it.
+            let size = sv::ir::Expr::Call {
+                callee: sv::ir::Callee::Object(Box::new(sv::ir::ObjectOp::Container {
+                    op: sv::ir::ContainerOp::Size,
+                    layout: layout.clone(),
+                })),
+                args: vec![Some(container.clone())],
+                arg_order: Vec::new(),
+            };
+            let size = self.hoist(&size)?;
+            let size = self.eval(&size, Some((64, false)))?;
+            let shift = self.constant64(2);
+            let info = self.b.alloc_bit(64, false);
+            self.b
+                .emit(SIRInstruction::Binary(info, size, BinaryOp::Shl, shift));
+            range_info = Some(if let Some(flags) = range_info {
+                let combined = self.b.alloc_bit(64, false);
+                self.b
+                    .emit(SIRInstruction::Binary(combined, flags, BinaryOp::Or, info));
+                combined
+            } else {
+                info
+            });
+        }
         // An address the call does not give is not read.
-        let range = unknown.map(|unknown| {
+        let range = range_info.map(|range_info| {
             let [start, finish] =
                 addresses.map(|address| address.unwrap_or_else(|| self.constant64(0)));
-            (start, finish, unknown)
+            (start, finish, range_info)
         });
         let width = layout.width as usize;
         // An x or z of the file is 0 in a 2-state element (21.4.2).

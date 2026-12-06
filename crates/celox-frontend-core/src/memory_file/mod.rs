@@ -53,7 +53,8 @@ pub fn parse_memory_range(
     start: i128,
     finish: i128,
 ) -> Result<RangedMemoryWrites, MemoryFileError> {
-    let (writes, warning, error) = scan_memory_range(content, radix, width, start, finish);
+    let (writes, warning, error) =
+        scan_memory_range(content, radix, width, Some((start, finish)), None);
     match error {
         Some(error) => Err(error),
         None => Ok(RangedMemoryWrites { writes, warning }),
@@ -67,12 +68,18 @@ fn scan_memory_range(
     content: &str,
     radix: u32,
     width: usize,
-    start: i128,
-    finish: i128,
+    range: Option<(i128, i128)>,
+    word_members: Option<&[u128]>,
 ) -> (ParsedMemoryWrites, Option<String>, Option<MemoryFileError>) {
-    let low = start.min(finish);
-    let high = start.max(finish);
+    let (start, finish) = range.unwrap_or((0, -1));
+    let (low, high) = range.map_or((0, -1), |(a, b)| (a.min(b), a.max(b)));
     let step = if start <= finish { 1 } else { -1 };
+    let destination = || {
+        range.map_or_else(
+            || "empty destination".to_owned(),
+            |(a, b)| format!("requested range [{a}:{b}]"),
+        )
+    };
     let mut address = Some(start);
     let mut runs = Vec::new();
     let mut words = 0usize;
@@ -92,7 +99,8 @@ fn scan_memory_range(
             };
             if index < low || index > high {
                 error = Some(MemoryFileError::destination(format!(
-                    "address {index} is outside requested range [{start}:{finish}]"
+                    "address {index} is outside {}",
+                    destination()
                 )));
                 break;
             }
@@ -108,6 +116,14 @@ fn scan_memory_range(
         };
         words += 1;
         if let Some(index) = address.filter(|index| *index >= low && *index <= high) {
+            if word_members.is_some_and(|members| {
+                mask.bits() != 0 || !u128::try_from(&value).is_ok_and(|v| members.contains(&v))
+            }) {
+                error = Some(MemoryFileError::destination(format!(
+                    "value {value} is not a member of the enum element type"
+                )));
+                break;
+            }
             let Some(offset) = usize::try_from(index.abs_diff(low))
                 .ok()
                 .and_then(|index| index.checked_mul(width))
@@ -126,9 +142,10 @@ fn scan_memory_range(
             address = index.checked_add(step);
         }
     }
-    let expected = start.abs_diff(finish).checked_add(1);
+    let expected = range.map_or(Some(0), |(a, b)| a.abs_diff(b).checked_add(1));
     let warning = (error.is_none() && !directives && expected != Some(words as u128)).then(|| format!(
-        "file contains {words} words for requested range [{start}:{finish}] ({} words); excess words are ignored and missing words leave memory unchanged",
+        "file contains {words} words for {} ({} words); excess words are ignored and missing words leave memory unchanged",
+        destination(),
         expected.map_or_else(|| "too many".to_string(), |count| count.to_string()),
     ));
     (ParsedMemoryWrites { runs, words }, warning, error)
@@ -425,6 +442,22 @@ pub fn decode_descriptor(
     {
         (*s, *f) = (start.into(), finish.into());
     }
+    if let (
+        Some((start, finish)),
+        MemoryFileAddressing::Sequence {
+            start: s,
+            finish: f,
+            ..
+        },
+    ) = (range, &mut load.addressing)
+    {
+        if s.is_some() {
+            *s = Some(start.into());
+        }
+        if f.is_some() {
+            *f = Some(finish.into());
+        }
+    }
     Some(load)
 }
 
@@ -508,6 +541,14 @@ pub fn load_memory_text(load: &MemoryFileLoad, task: &str, text: &str) -> Memory
 }
 
 fn invalid_memory_range(load: &MemoryFileLoad, task: &str) -> Option<MemoryLoad> {
+    if let MemoryFileAddressing::Sequence { start, finish, .. } = load.addressing
+        && (start.is_some() || finish.is_some())
+    {
+        return Some(MemoryLoad {
+            error: Some(format!("{task}: address is outside the empty destination")),
+            ..Default::default()
+        });
+    }
     // The addresses the range of the call names must be the array's.
     if let MemoryFileAddressing::Range {
         left,
@@ -543,8 +584,13 @@ fn parse_memory_content(
             finish,
             ..
         } => {
-            let (writes, warning, error) =
-                scan_memory_range(content, load.radix, width, start, finish);
+            let (writes, warning, error) = scan_memory_range(
+                content,
+                load.radix,
+                width,
+                Some((start, finish)),
+                load.word_members.as_deref(),
+            );
             // Offsets count from the lowest address read; the destination
             // places a word by its distance from the left bound.
             let low = start.min(finish);
@@ -556,6 +602,12 @@ fn parse_memory_content(
                 runs.push(run);
             }
             (runs, warning, error)
+        }
+        MemoryFileAddressing::Sequence { .. } => {
+            // Nonempty sequences have already resolved to a Range at execution.
+            let (writes, warning, error) =
+                scan_memory_range(content, load.radix, width, None, None);
+            (writes.runs, warning, error)
         }
         MemoryFileAddressing::Offset { start, depth } => {
             let (writes, error) = scan_memory_write_runs(content, load.radix, width, start, depth);
