@@ -202,6 +202,7 @@ impl Ff<'_, '_> {
             }
             if !watched.is_empty() {
                 self.sites.wait.push(WaitSite {
+                    named: Vec::new(),
                     process: self.sites.process,
                     terms: watched
                         .into_iter()

@@ -147,6 +147,7 @@ impl<B: SimBackend> SimulationState<B> {
         if matches!(
             op,
             ProcessOp::Trigger
+                | ProcessOp::NamedWaitMatched
                 | ProcessOp::TriggerOnEvent
                 | ProcessOp::TriggerNonblocking
                 | ProcessOp::WaitOrder
@@ -405,6 +406,7 @@ impl<B: SimBackend> SimulationState<B> {
             }
             ProcessOp::Observe
             | ProcessOp::Trigger
+            | ProcessOp::NamedWaitMatched
             | ProcessOp::TriggerOnEvent
             | ProcessOp::TriggerNonblocking
             | ProcessOp::WaitOrder
@@ -448,7 +450,7 @@ impl<B: SimBackend> SimulationState<B> {
     ) -> Result<bool, Halt> {
         let valid = match op {
             ProcessOp::WaitEvent | ProcessOp::WaitOrder => !request.args.is_empty(),
-            ProcessOp::WaitOrderSucceeded => request.args.is_empty(),
+            ProcessOp::WaitOrderSucceeded | ProcessOp::NamedWaitMatched => request.args.is_empty(),
             ProcessOp::TriggerNonblocking => matches!(request.args.len(), 1 | 2),
             ProcessOp::TriggerOnEvent => request.args.len() >= 3,
             _ => request.args.len() == 1,
@@ -478,7 +480,7 @@ impl<B: SimBackend> SimulationState<B> {
         let mut value = 0u32;
         let blocked = match op {
             ProcessOp::Trigger => {
-                self.trigger_event(handles[0], now);
+                self.trigger_event(executor.backend_mut(), handles[0], now)?;
                 false
             }
             ProcessOp::TriggerNonblocking => {
@@ -487,18 +489,14 @@ impl<B: SimBackend> SimulationState<B> {
                         .args
                         .get(1)
                         .map_or(0u64, |arg| executor.backend().get_as(arg.id));
-                    if delay == 0 {
-                        self.process_state.nba_events.push(handles[0]);
+                    let due = if delay == 0 {
+                        None
                     } else {
-                        let time = now.checked_add(delay).ok_or_else(|| {
+                        Some(now.checked_add(delay).ok_or_else(|| {
                             error("nonblocking event delay overflows simulation time")
-                        })?;
-                        self.process_state
-                            .delayed_events
-                            .entry(time)
-                            .or_default()
-                            .push(handles[0]);
-                    }
+                        })?)
+                    };
+                    self.queue_nba_event(executor.backend_mut(), handles[0], due)?;
                 }
                 false
             }
@@ -510,7 +508,7 @@ impl<B: SimBackend> SimulationState<B> {
                     || mask.bits() != 0
                     || (count.signed && remaining.bit((count.width - 1) as u64));
                 if target != 0 && immediate {
-                    self.process_state.nba_events.push(target);
+                    self.queue_nba_event(executor.backend_mut(), target, None)?;
                 } else if target != 0 {
                     let mut sources = handles.split_off(1);
                     sources.retain(|&source| source != 0);
@@ -561,6 +559,12 @@ impl<B: SimBackend> SimulationState<B> {
                 false
             }
             ProcessOp::WaitTriggered if triggered(&self.process_state, handles[0]) => false,
+            ProcessOp::NamedWaitMatched => {
+                value = u32::from(std::mem::take(
+                    &mut self.process_state.activations[current].control.named_match,
+                ));
+                false
+            }
             ProcessOp::WaitOrderSucceeded => {
                 value = u32::from(
                     self.process_state.activations[current]
@@ -635,10 +639,16 @@ impl<B: SimBackend> SimulationState<B> {
 
     /// Trigger named event `handle` at time `now`: unblock the processes
     /// waiting for it (IEEE 1800-2023 15.5.1).
-    pub(super) fn trigger_event(&mut self, handle: u32, now: u64) {
+    pub(super) fn trigger_event(
+        &mut self,
+        backend: &mut B,
+        handle: u32,
+        now: u64,
+    ) -> Result<(), Halt> {
         if handle == 0 {
-            return;
+            return Ok(());
         }
+        self.observe_named_event(backend, handle)?;
         self.expire_events(now);
         let event = self.process_state.events.entry(handle).or_default();
         event.triggered = Some(now);
@@ -660,7 +670,6 @@ impl<B: SimBackend> SimulationState<B> {
                 continue;
             }
             let trigger = state.armed_triggers.remove(&id).unwrap();
-            state.nba_events.push(trigger.target);
             for source in trigger.sources {
                 if source != handle
                     && let Some(other) = state.events.get_mut(&source)
@@ -668,6 +677,7 @@ impl<B: SimBackend> SimulationState<B> {
                     other.nba_triggers.remove(&id);
                 }
             }
+            self.queue_nba_event(backend, trigger.target, None)?;
         }
         let mut still_waiting = Vec::new();
         for process in waiters {
@@ -723,6 +733,7 @@ impl<B: SimBackend> SimulationState<B> {
         {
             event.waiters.extend(still_waiting);
         }
+        Ok(())
     }
 
     /// Operations on semaphores (IEEE 1800-2023 15.3).

@@ -21,7 +21,7 @@ mod dpi;
 mod dpi_builtins;
 mod dpi_calls;
 mod edge_process;
-mod events;
+pub(in crate::lowering) mod events;
 mod expr;
 mod file_io;
 mod format;

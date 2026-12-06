@@ -238,6 +238,9 @@ impl PlanBuilder<'_> {
             let slots = &schema.processes[index];
             let unit = &sir.processes[index];
             let wait = (|| -> Result<(Wait, bool), &'static str> {
+                if process.waits.iter().flatten().any(|term| term.named) {
+                    return Err("named-event waits are served by the runtime");
+                }
                 let scalar = process.compact_wait_terms(|signal| {
                     program.layout().widths.get(&signal).copied().unwrap_or(0)
                 });

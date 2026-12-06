@@ -3827,8 +3827,8 @@ fn rejects_unimplemented_timing_constructs() {
             "implicit nonblocking event trigger control",
         ),
         (
-            "event e; logic c; initial @(e or posedge c);",
-            "event control mixing named events with other events",
+            "event e; logic c; initial @(negedge e or posedge c);",
+            "edge qualifier on a named event",
         ),
     ] {
         let code = format!("module Top; {body} endmodule");

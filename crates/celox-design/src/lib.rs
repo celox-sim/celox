@@ -702,6 +702,8 @@ pub enum ForkJoin {
     All,
     Any,
     None,
+    /// Register an independent event-controlled update before the issuer continues.
+    Arm,
 }
 
 /// How a process kernel returned control to the runtime, as stored in its
@@ -764,6 +766,8 @@ pub enum ProcessStatus {
     /// Continue in the same Active/Reactive region after other runnable work.
     /// This is an implementation scheduling boundary, not an HDL wait (4.7).
     DeferActive,
+    /// Create an event-controlled NBA observer with the frame layout of a fork.
+    Arm,
 }
 
 impl ProcessStatus {
@@ -790,6 +794,7 @@ impl ProcessStatus {
             Self::AssertionObserved => 17,
             Self::AssertionReactive => 18,
             Self::DeferActive => 19,
+            Self::Arm => 20,
         }
     }
 
@@ -814,6 +819,7 @@ impl ProcessStatus {
             17 => Some(Self::AssertionObserved),
             18 => Some(Self::AssertionReactive),
             19 => Some(Self::DeferActive),
+            20 => Some(Self::Arm),
             _ => None,
         }
     }
@@ -1031,6 +1037,8 @@ pub enum ProcessOp {
     /// Trigger a target in the NBA region after a count of occurrences of
     /// the listed events. Arguments are the repeat count, target and sources.
     TriggerOnEvent = 30,
+    /// Whether a named-event trigger satisfied the latest mixed wait.
+    NamedWaitMatched,
 }
 impl ProcessOp {
     /// Whether it is an operation on a mailbox.
@@ -1081,6 +1089,7 @@ impl ProcessOp {
             28 => Self::WaitOrder,
             29 => Self::WaitOrderSucceeded,
             30 => Self::TriggerOnEvent,
+            31 => Self::NamedWaitMatched,
             _ => return None,
         })
     }
@@ -1650,6 +1659,10 @@ pub struct WaitSite<A> {
     /// checks a condition at its resume point decides itself whether it
     /// continues.
     pub terms: Vec<(A, CounterKind)>,
+    /// Positions whose signal holds a named-event handle captured on entry.
+    /// These terms match triggers of that object (15.5.2).
+    #[serde(default)]
+    pub named: Vec<usize>,
     /// The `iff` condition of each term, or empty when no term has one. An
     /// occurrence of a term with a gate satisfies the wait only if the gate
     /// is a known 1 when the occurrence happens (IEEE 1800-2023 9.4.2.3).
@@ -1708,6 +1721,7 @@ impl<A: Copy> WaitSite<A> {
     pub fn map<B>(&self, mut map: impl FnMut(A) -> B) -> WaitSite<B> {
         WaitSite {
             process: self.process,
+            named: self.named.clone(),
             terms: self
                 .terms
                 .iter()

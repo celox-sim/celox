@@ -442,16 +442,33 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
         let slots = self.handle_slots();
         self.heap.process_roots.clear();
         for (signal, (value, _)) in values {
-            let end = signal.offset + signal.width.div_ceil(8);
-            for &(offset, kind) in slots_within(&slots, signal.offset, end) {
-                let bytes = (value >> ((offset - signal.offset) * 8)).to_bytes_le();
-                let mut raw = [0; celox_heap::HANDLE_BYTES];
-                let count = bytes.len().min(raw.len());
-                raw[..count].copy_from_slice(&bytes[..count]);
-                self.heap.process_roots.push(celox_heap::Root {
-                    kind,
-                    handle: celox_heap::Handle::from_le_bytes(raw),
-                });
+            retain_handle_slots(
+                &mut self.heap.process_roots,
+                &slots,
+                signal.offset,
+                signal.width,
+                value,
+            );
+        }
+    }
+
+    fn retain_queued_nbas<'a>(
+        &mut self,
+        updates: impl Iterator<Item = &'a celox_runtime::NbaUpdate>,
+    ) {
+        let slots = self.handle_slots();
+        if slots.is_empty() {
+            return;
+        }
+        for update in updates {
+            if update.lsb.is_multiple_of(8) {
+                retain_handle_slots(
+                    &mut self.heap.process_roots,
+                    &slots,
+                    update.target.offset + update.lsb / 8,
+                    update.width,
+                    &update.value.0,
+                );
             }
         }
     }
@@ -774,7 +791,7 @@ impl<B: SimBackend> Simulation<B> {
         let mut record = self.simulator.name_schedule(parts, &mut file.strings)?;
         record.processes.host_writes = self.simulator.name_host_writes();
         self.simulator
-            .validate_activation_queue_values(&record.processes)?;
+            .validate_queue_values(&record.processes, &file.strings)?;
         file.schedule = Some(record);
         Ok(file)
     }
@@ -787,13 +804,13 @@ impl<B: SimBackend> Simulation<B> {
         let record = file.schedule.as_ref().ok_or(StateError::MissingSchedule)?;
         self.simulator.check_vcd_rewind(record.time)?;
         self.simulator
-            .validate_activation_queue_values(&record.processes)?;
+            .validate_queue_values(&record.processes, &file.strings)?;
         let mut parts = self.simulator.resolve_schedule(record, file)?;
         let host_writes = self
             .simulator
             .resolve_host_writes(&record.processes.host_writes)?;
         self.simulator.load_state_at_time(file, record.time)?;
-        self.simulator.bind_activation_strings(
+        self.simulator.bind_schedule_strings(
             &mut parts.process_state,
             &record.processes,
             &file.strings,
@@ -1801,6 +1818,26 @@ impl Simulation<crate::backend::TieredBackend> {
     /// Counts for incremental JIT execution, or `None` for whole-image tiering.
     pub fn hotspot_stats(&self) -> Option<crate::backend::HotspotStats> {
         self.simulator.hotspot_stats()
+    }
+}
+
+fn retain_handle_slots(
+    roots: &mut Vec<celox_heap::Root>,
+    slots: &[(usize, celox_heap::HandleKind)],
+    start: usize,
+    width: usize,
+    value: &num_bigint::BigUint,
+) {
+    let end = start + width.div_ceil(8);
+    for &(offset, kind) in slots_within(slots, start, end) {
+        let bytes = (value >> ((offset - start) * 8)).to_bytes_le();
+        let mut raw = [0; celox_heap::HANDLE_BYTES];
+        let count = bytes.len().min(raw.len());
+        raw[..count].copy_from_slice(&bytes[..count]);
+        roots.push(celox_heap::Root {
+            kind,
+            handle: celox_heap::Handle::from_le_bytes(raw),
+        });
     }
 }
 

@@ -1,0 +1,350 @@
+(group event_nba (category sequential))
+
+(case event_nba_named_and_edge
+  (source "observer.sv" #"
+module Top(output int observed, issued, output bit ready);
+  event pulse; bit clk, enable;
+  int data = 7;
+  initial begin
+    observed <= @(pulse) data;
+    data=9; ->pulse;
+    issued=observed;
+    ready <= repeat(2) @(posedge clk iff enable) 1;
+  end
+  initial begin #1 clk=1; #1 clk=0; enable=1; #1 clk=1; #1 clk=0; #1 clk=1; end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq observed 7) (assert_eq issued 0)
+  (run_until 3) (assert_eq ready 0) (run_until 5) (assert_eq ready 1))
+
+(case event_nba_snapshots
+  (source "snapshot.sv" #"
+module Top(output bit [7:0] bits_out, output int immediate, returned, output bit progress);
+  event a,b;
+  int i, data, n;
+  task automatic schedule(input int k);
+    bits_out[k] <= @(a or b) data;
+  endtask
+  initial begin
+    for(i=0;i<4;i++) begin data=i%2; schedule(i); end
+    n=0; immediate <= repeat(n) @a 42;
+    n=2; returned <= repeat(n) @a 17;
+    n=100; disable fork; wait fork; progress=1;
+    #1 ->b; #1 ->a; #1 ->a;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq progress 1) (assert_eq immediate 42)
+  (run_until 1) (assert_eq bits_out 10)
+  (run_until 2) (assert_eq returned 0) (run_until 3) (assert_eq returned 17))
+
+(case event_nba_issue_order
+  (source "order.sv" #"
+module Top(output int q, counted, output bit [15:0] lanes);
+  event e,f;
+  bit clk;
+  int index=0, value=5;
+  initial begin
+    q <= @e 1;
+    q <= @f 2;
+    #1 ->e;
+    #1 q <= @f 3;
+    counted <= repeat(2) @f 6;
+    {lanes[index+:4], lanes[12+:4]} <= @(posedge clk) {4'hb,4'h3};
+    index=4;
+    ->f; ->f;
+    clk=1;
+    #1 q <= @e value; ->e; q <= 8;
+  end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq q 1)
+  (run_until 2) (assert_eq q 3) (assert_eq counted 6) (assert_eq lanes 0x300b)
+  (run_until 3) (assert_eq q 8))
+
+(case event_nba_signal_and_unknown
+  (four_state)
+  (source "logic.sv" #"
+module Top(output bit kept, immediate);
+  logic [103:0] q;
+  assign kept = q === 104'hxzdeadbeef0123456789abcdef;
+  logic [103:0] data = 104'hxzdeadbeef0123456789abcdef;
+  logic [100:0] count = {1'bx,100'd1};
+  bit clock;
+  always @(negedge clock) q <= @(posedge clock) data;
+  initial begin immediate <= repeat(count) @(posedge clock) 1; #1 clock=1; #1 clock=0;
+    #1 data='0; #1 clock=1;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq immediate 1)
+  (run_until 4) (assert_eq kept 1))
+
+(case event_nba_values_and_lifetime
+  (source "lifetime.sv" #"
+module Top(output bit untouched, real_ok, text_ok, output int called, q);
+  event e;
+  real dest;
+  string s="saved", text;
+  function automatic real capture();
+    called++;
+    return 2.25;
+  endfunction
+  initial begin
+    fork
+      begin
+        dest <= @e capture();
+        text <= @e s;
+        q <= @e 17;
+        #100;
+      end
+    join_none
+    #1 disable fork; s="new";
+    untouched = dest==0.0 && text=="" && q==0 && called==1;
+    #1 ->e;
+    #1 real_ok=dest==2.25; text_ok=text=="saved";
+  end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq untouched 1)
+  (run_until 3) (assert_eq real_ok 1) (assert_eq text_ok 1) (assert_eq q 17))
+
+(case triggered_by_edge_and_signal
+  (source "controlled_trigger.sv" #"
+module Top(output int hits, seen, other_hits, phase, gate_seen, edges);
+  event e, f, target, next_edge;
+  bit clk, gate, issue;
+  int count=2;
+  always @e hits++;
+  always @f other_hits++;
+  always @next_edge edges++;
+  always @(posedge issue) ->> @(posedge clk) next_edge;
+  initial begin
+    #1 issue=1; target=e;
+    ->> repeat(count) @(posedge clk iff gate) target;
+    target=f; count=1;
+    ->> @(gate) target;
+    ->> repeat(0) @(negedge clk) target;
+    phase=other_hits;
+    #1 clk=1; #1 clk=0; gate=1; #1 clk=1;
+    #1 gate_seen=hits; clk=0; #1 clk=1; seen=hits;
+  end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq phase 0) (assert_eq other_hits 1)
+  (run_until 3) (assert_eq other_hits 2) (assert_eq hits 0) (assert_eq edges 1)
+  (run_until 5) (assert_eq gate_seen 0) (run_until 6) (assert_eq hits 1) (assert_eq seen 0))
+
+(case mixed_wait_and_iff
+  (source "mixed_wait.sv" #"
+module Top(output int wakes, qualified, first, second);
+  event a, b, source;
+  bit clk, enable, gate;
+  initial begin
+    source=a;
+    repeat (3) begin @(source iff (enable && gate) or posedge clk iff enable); wakes++; end
+  end
+  initial begin
+    @(a iff enable or b iff gate); first=1;
+    @(a iff enable or b iff gate); second=1;
+  end
+  initial begin
+    #1 source=b; ->b; ->a; clk=1;
+    #1 enable=1; ->a; gate=1; ->a; gate=0;
+    #1 clk=0; #1 clk=1;
+    #1 gate=1; ->b; #1 qualified=wakes;
+  end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq wakes 0) (assert_eq first 0)
+  (run_until 2) (assert_eq wakes 1) (assert_eq first 1)
+  (run_until 4) (assert_eq wakes 2) (run_until 6) (assert_eq qualified 3) (assert_eq second 1))
+
+(case mixed_event_updates
+  (source "mixed_update.sv" #"
+module Top(output int q, count, hits, phase);
+  event e, f, dest;
+  bit clk, enable;
+  always @f hits++;
+  initial begin
+    #1 enable=1; dest=f; count=2;
+    q <= repeat(count) @(e or posedge clk) 21;
+    ->> repeat(count) @(e iff enable or posedge clk) dest;
+    dest=e; count=1;
+    ->e; phase=q;
+    #1 clk=1;
+    #1 q <= @(e or negedge clk) 30;
+    q <= @(e or negedge clk) 40;
+    ->e; q <= 50;
+  end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq q 0) (assert_eq hits 0) (assert_eq phase 0)
+  (run_until 2) (assert_eq q 21) (assert_eq hits 1) (run_until 3) (assert_eq q 50))
+
+(case mixed_plain_sources
+  (source "plain_mixed.sv" #"
+module Top(output int n, q);
+  event pulse; bit clk;
+  always @(pulse or posedge clk) n++;
+  initial begin
+    #1 q <= @(pulse or posedge clk) 7;
+    #1 ->pulse;
+    #1 clk=1; #1 clk=0;
+  end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq n 0) (assert_eq q 0)
+  (run_until 2) (assert_eq n 1) (assert_eq q 7)
+  (run_until 4) (assert_eq n 2))
+
+(case mixed_concurrent_tasks
+  (source "tasks.sv" #"
+module Top(output int ones, zeros);
+  event a, b;
+  bit clk, enabled;
+  task automatic watch(input event source, input bit accept);
+    @(source iff (accept && enabled) or posedge clk);
+    if (accept) ones++; else zeros++;
+  endtask
+  initial begin
+    fork watch(a, 1); watch(b, 0); join_none
+    #1 enabled=1; ->b;
+    #1 ->a; #1 clk=1;
+  end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq ones 0) (assert_eq zeros 0)
+  (run_until 2) (assert_eq ones 1) (assert_eq zeros 0)
+  (run_until 3) (assert_eq zeros 1))
+
+; An independent repeat control counts each NBA-region occurrence (9.4.5,
+; 15.5.1), including multiple triggers queued before the region begins.
+(case repeated_queued_triggers
+ (source "queued.sv" #"module Top(output int q, mixed, before_update);
+    event e, f;
+    initial begin
+        q=6; mixed=0;
+        q <= repeat(2) @e 9;
+        mixed <= repeat(3) @(e or f) 12;
+        #1 ->>e; ->>f; ->>e;
+    end
+    initial begin before_update=99; @e; before_update=q; end
+ endmodule"#)
+ (top Top) (run_until 0) (assert_eq q 6) (assert_eq mixed 0)
+ (run_until 1) (assert_eq q 9) (assert_eq mixed 12) (assert_eq before_update 6))
+
+(case nba_writes_interleave_with_named_event_gates
+  (source "nba_iff.sv" #"
+module Top(output int seen);
+  event a,b,c,d;
+  bit enable, clk;
+  initial seen = 0;
+  initial begin @(a iff enable or posedge clk); seen += 1; end
+  initial begin @(b iff enable or posedge clk); seen += 2; end
+  initial begin @(c iff enable or posedge clk); seen += 4; end
+  initial begin @(d iff enable or posedge clk); seen += 8; end
+  initial begin
+    #1; enable <= 1; ->>a; enable <= 0; ->>b; enable <= 1;
+    #1; enable <= #2 0; ->> #2 c; enable <= #2 1; ->> #2 d;
+  end
+endmodule
+"#)
+  (top Top)
+  (run_until 2) (assert_eq seen 1)
+  (run_until 5) (assert_eq seen 9))
+
+(case repeat_counts_each_signal_write
+  (source "signal_writes.sv" #"
+module Top(output int direct, separate, changed);
+  bit clk, other;
+  initial begin
+    direct <= repeat(2) @(posedge clk) 7;
+    changed <= repeat(3) @(clk) 5;
+    clk=1; clk=0; clk=1;
+  end
+  initial separate <= repeat(2) @(posedge other) 9;
+  initial begin #1; other=1; other=0; other=1; end
+endmodule
+"#)
+  (top Top) (run_until 2)
+  (assert_eq direct 7) (assert_eq changed 5)
+  (assert_eq separate 9))
+
+(case repeat_counts_each_nba_signal_write
+  (source "nba_edges.sv" #"
+module Top(output int direct, delayed, changes, prior);
+  bit clk, other;
+  initial begin
+    direct <= repeat(2) @(posedge clk) 7;
+    changes <= repeat(3) @(clk) 5;
+    delayed <= repeat(2) @(negedge other) 9;
+    clk <= 1; clk <= 0; clk <= 1;
+    other <= #2 1; other <= #2 0; other <= #2 1; other <= #2 0;
+    prior=direct;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq prior 0)
+  (assert_eq direct 7) (assert_eq changes 5) (assert_eq delayed 0)
+  (run_until 2) (assert_eq delayed 9))
+
+(case repeat_samples_qualified_and_derived_signals
+  (source "nba_conditions.sv" #"
+module Top(input int enable, output int direct, qualified, computed, blocking_clk, rejected);
+  bit clk, block_clk, mask;
+  int gate;
+  initial begin
+    #1;
+    direct <= repeat(2) @(posedge clk iff enable) 7;
+    qualified <= repeat(2) @(posedge clk iff (gate == enable)) 8;
+    rejected <= repeat(2) @(posedge clk iff (gate == 0)) 1;
+    computed <= repeat(2) @(posedge (clk && mask)) 9;
+    blocking_clk <= repeat(2) @(posedge block_clk iff (gate == enable)) 10;
+    gate=enable; block_clk=1; block_clk=0; block_clk=1;
+    gate <= 0; mask <= 1; clk <= 1; clk <= 0;
+    gate <= enable; clk <= 1; clk <= 0; clk <= 1;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (set enable 2) (run_until 2)
+  (assert_eq direct 7) (assert_eq qualified 8) (assert_eq computed 9) (assert_eq blocking_clk 10) (assert_eq rejected 0))
+
+(case recursive_task_signal_writes
+  (source "task_edges.sv" #"
+module Top(output int counted, changes, prior);
+  bit clk;
+  task automatic drive(input int n);
+    if (n > 0) drive(n-1);
+    else begin clk=1; clk=0; clk=1; end
+  endtask
+  task automatic relay(input int n);
+    drive(n);
+  endtask
+  initial begin
+    counted <= repeat(2) @(posedge clk) 7;
+    changes <= repeat(3) @(clk) 9;
+    #1 relay(2);
+    prior=counted;
+  end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq prior 0) (assert_eq counted 7) (assert_eq changes 9))
+
+(case recursive_task_ref_signal_writes
+  (source "task_ref_edges.sv" #"
+module Top(output int counted, prior);
+  bit clk;
+  task automatic drive(input int n, ref bit x);
+    if (n > 0) drive(n-1, x);
+    else begin x=1; x=0; x=1; end
+  endtask
+  task automatic relay(ref bit x);
+    drive(2, x);
+  endtask
+  initial counted <= repeat(2) @(posedge clk) 7;
+  initial begin #1 relay(clk); prior=counted; end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq prior 0) (assert_eq counted 7))
