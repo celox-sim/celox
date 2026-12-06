@@ -978,6 +978,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "class::fixed_property_negative_bounds at 8278:3: assert_eq found: expected 0xffffffff, got 0x0",
+      "expectation": "Simulation",
+      "name": "class::fixed_property_negative_bounds",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "class::fixed_property_index_width at 8320:3: assert_eq wide_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "class::fixed_property_index_width",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
