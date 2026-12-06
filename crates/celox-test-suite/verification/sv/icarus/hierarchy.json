@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:5: sorry: packed array parameters are not supported yet.\n<case>/source_0.sv:8: sorry: packed array parameters are not supported yet.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::hierarchical_parameter_packed_dimensions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::drives_omitted_and_open_child_inputs_with_z",

@@ -240,6 +240,24 @@ impl Parameter {
         &self.packed_ranges
     }
 
+    pub(crate) fn packed_layout(
+        &self,
+        tree: &AnalysisContext<'_>,
+        env: &ConstEnv,
+    ) -> Option<crate::ir::PackedParameterLayout> {
+        let eval = |bound| eval_ast_const_expr(&tree.functions, bound, env);
+        let ranges = self
+            .packed_ranges
+            .iter()
+            .map(|range| Some((eval(&range.left)?, eval(&range.right)?)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(crate::ir::PackedParameterLayout {
+            ranges,
+            two_state: self.declared_is_2state,
+            signed_element_depth: self.signed_element_depth,
+        })
+    }
+
     pub(crate) fn declared_width(&self) -> Option<usize> {
         self.declared_width
     }

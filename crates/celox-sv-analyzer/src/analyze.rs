@@ -106,6 +106,7 @@ fn publish(
             }
             let resolved_type = parameter.resolved_type(&parameter_types);
             if let Some(r#type) = resolved_type {
+                ast::insert_parameter_type_markers(&mut constants, parameter.name(), r#type);
                 parameter_types.insert(parameter.name().to_string(), r#type);
                 parameter_signedness.insert(parameter.name().to_string(), r#type.signed);
             }
@@ -149,6 +150,7 @@ fn publish(
                         )
                     })
                     .collect(),
+                parameter.packed_layout(tree, &constants),
             );
             if imported {
                 imported_parameters.push(parameter);
