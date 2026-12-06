@@ -1,6 +1,41 @@
 use super::*;
 
 sv_backends! {
+    fn readmem_updates_existing_dynamic_queue_and_property_elements(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join("words.hex");
+            std::fs::write(&input, "3x @1 z5").unwrap();
+            let source = format!(r#"module Top(output bit ok);
+                timeunit 1ps; timeprecision 1ps;
+                class Store;
+                    logic [7:0] fixed_words[5:3];
+                    logic [7:0] q[$];
+                endclass
+                Store h;
+                logic [7:0] words[];
+                function automatic int grow();
+                    h.q.push_back(8'h77); return 0;
+                endfunction
+                initial begin
+                    h=new; h.q.push_back(8'h01);
+                    words=new[4];
+                    foreach(words[i]) words[i]=8'hee;
+                    #1;
+                    $readmemh("{}", words, 3, 1);
+                    ok = words.size()==4 && words[3]===8'h3x && words[2]==8'hee && words[1]===8'hz5 && words[0]==8'hee;
+                    $sreadmemb(h.q, grow(), 1, "11 10");
+                    ok &= h.q.size()==2 && h.q[0]==3 && h.q[1]==2;
+                    $sreadmemh(h.fixed_words, 4, 5, "aa 55");
+                    ok &= h.fixed_words[3]===8'hxx && h.fixed_words[4]==8'haa && h.fixed_words[5]==8'h55;
+                end
+            endmodule"#,input.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source, Path::new("load_sequence.sv"))], "Top").four_state(true);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+    }
+
     fn writemem_class_properties_keep_their_declared_bounds(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();
@@ -416,5 +451,92 @@ fn writemem_checks_container_ranges_before_overwriting_a_file() {
         let error = sim.run_until(0).unwrap_err();
         assert!(error.to_string().contains(wanted), "{error}");
         assert_eq!(std::fs::read_to_string(&output).unwrap(), "previous");
+    }
+}
+
+#[test]
+fn readmem_sequence_ranges_report_errors_without_resizing() {
+    let dir = tempfile::tempdir().unwrap();
+    let source_file = dir.path().join("words.hex");
+    std::fs::write(&source_file, "a @3 f").unwrap();
+    let plain = dir.path().join("plain.hex");
+    std::fs::write(&plain, "5").unwrap();
+    let source = format!(
+        r#"module Top;
+        typedef enum logic [3:0] {{ A=1, B=3 }} code_t;
+        code_t codes[];
+        bit [3:0] words[$], empty[];
+        initial begin
+            words.push_back(0); words.push_back(2);
+            $readmemh("{}",words);
+            $sreadmemh(words,1,2,"b c");
+            codes=new[3]; codes[0]=A; codes[1]=A; codes[2]=A;
+            $sreadmemh(codes,0,2,"3 7 3");
+            $sreadmemb(codes,0,2,"00x1 0011 0011");
+            $readmemh("{}",empty);
+            $readmemh("{}",empty);
+            $sreadmemh(empty,0,0,"1");
+            $display("%0d %h %h %0d %h %h %h",words.size(),words[0],words[1],empty.size(),codes[0],codes[1],codes[2]);
+        end
+    endmodule"#,
+        source_file.display(),
+        source_file.display(),
+        plain.display()
+    );
+    let mut sim = celox::Simulation::from_sv_sources(vec![(&source, Path::new("range.sv"))], "Top")
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(0).unwrap();
+    let mut warnings = Vec::new();
+    let mut errors = Vec::new();
+    let mut lines = Vec::new();
+    for event in sim.drain_runtime_events() {
+        match event {
+            celox::RuntimeEvent::Report(r) if r.severity == celox::Severity::Warning => {
+                warnings.push(String::from_utf8_lossy(&r.message).into_owned())
+            }
+            celox::RuntimeEvent::Report(r) if r.severity == celox::Severity::Error => {
+                errors.push(String::from_utf8_lossy(&r.message).into_owned())
+            }
+            celox::RuntimeEvent::Display { message } => {
+                lines.push(String::from_utf8_lossy(&message).into_owned())
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(lines, ["2 a 2 0 3 1 1"]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("1 words for empty destination (0 words)"));
+    assert_eq!(errors.len(), 6, "{errors:?}");
+    for (message, expected) in errors.iter().zip([
+        "address 3",
+        "outside the destination range",
+        "not a member of the enum",
+        "not a member of the enum",
+        "address 3",
+        "empty destination",
+    ]) {
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
+#[test]
+fn readmem_rejects_const_sequence_storage() {
+    for (source, diagnostic) in [
+        (
+            r#"module Top; int q[$]; task automatic read_it(const ref int data[$]); $readmemh("words",data); endtask initial read_it(q); endmodule"#,
+            "const ref",
+        ),
+        (
+            r#"module Top; class C; const int q[2] = '{1,2}; endclass C obj; initial begin obj=new; $readmemh("words",obj.q); end endmodule"#,
+            "assignment to const class property",
+        ),
+    ] {
+        let error =
+            celox::Simulation::from_sv_sources(vec![(source, Path::new("access.sv"))], "Top")
+                .build_interpreter()
+                .expect_err("immutable destination");
+        assert!(error.to_string().contains(diagnostic), "{error}");
     }
 }

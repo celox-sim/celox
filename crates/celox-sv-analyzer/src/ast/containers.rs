@@ -793,8 +793,8 @@ pub(super) fn call(op: ContainerOp, layout: ContainerLayout, args: Vec<Expr>) ->
 }
 
 /// The destination of `$readmemh` or `$readmemb` when native expression
-/// `id` is a container: the store of an element of the associative array,
-/// to which each word the file loads adds its index and its value (IEEE
+/// `id` is a container: the store of a sequence or associative array element,
+/// which lowering completes with the index and value of each word (IEEE
 /// 1800-2023 21.4.1). The indices are of an integral type; a word is a
 /// packed value, here one that an element holds without a record.
 pub(super) fn memory_load(
@@ -807,27 +807,34 @@ pub(super) fn memory_load(
     let Some(target) = native_type(id, native, tree, session, dims)? else {
         return Ok(None);
     };
-    if !matches!(
+    if matches!(
         target.layout.kind,
-        ContainerKind::Associative {
-            string: false,
-            object: false,
-            ..
-        }
+        ContainerKind::Associative { string: true, .. }
+            | ContainerKind::Associative { object: true, .. }
     ) {
         return Err(unsupported(
-            "memory load into a dynamic array, a queue or an associative array without integral indices",
+            "memory load into an associative array without integral indices",
         ));
     }
+    check_written_storage(id, tree, session, dims)?;
     check_memory_word_type(&target, tree, dims)?;
     // The file loads the array the argument names, not a copy that a call
     // or an operator gives (21.4).
     check_memory_variable(id, native, tree, session, dims)?;
     let container = expression_binding::array_value(id, native, tree, session, dims)?;
+    // The element store is completed by lowering. A fixed array property
+    // also supplies the declared bounds used to interpret file addresses.
+    let mut operands = vec![container];
+    if let Some((left, right)) = target.fixed {
+        operands.extend([
+            Expr::Literal(left.to_string()),
+            Expr::Literal(right.to_string()),
+        ]);
+    }
     Ok(Some(call(
         ContainerOp::Set,
         target.layout.clone(),
-        vec![container],
+        operands,
     )))
 }
 
