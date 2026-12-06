@@ -533,6 +533,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:59:163: error: cannot convert ‘VlUnpacked<Vdut_celox_suite_tb__DOT__dut__DOT__entry_t__struct__0, 3>’ to ‘const VlQueue<Vdut_celox_suite_tb__DOT__dut__DOT__entry_t__struct__0>&’\nVdut___024root__0.cpp:66:25: error: no match for ‘operator=’ (operand types are ‘VlQueue<Vdut_celox_suite_tb__DOT__dut__DOT__entry_t__struct__0, 2>’ and ‘VlUnpacked<Vdut_celox_suite_tb__DOT__dut__DOT__entry_t__struct__0, 3>’)",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::fixed_string_records_to_dynamic_arrays",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
