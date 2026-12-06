@@ -482,17 +482,13 @@ impl ContainerType {
         id.and_then(|id| table.handle_class(id)).cloned()
     }
 
-    /// The fixed-size array type the container holds, with its range (IEEE
-    /// 1800-2023 7.4), when its bounds are not negative.
+    /// The declared fixed-size array type and bounds of the container (7.4).
     pub(super) fn fixed_type(&self) -> Option<Type> {
         let (left, right) = self.fixed?;
-        if left.min(right) < 0 {
-            return None;
-        }
         let mut ty = self.element.clone();
         ty.unpacked_ranges_mut().push(UnpackedRange::new(
-            ConstExpr::Literal(left.to_string()),
-            ConstExpr::Literal(right.to_string()),
+            parameters::const_expr_from_i128(left),
+            parameters::const_expr_from_i128(right),
         ));
         ty.binding = self.binding.clone();
         Some(ty)
@@ -1717,36 +1713,16 @@ pub(super) fn fixed_position(target: &ContainerType, index: Expr) -> Converted<E
     let Some((left, right)) = target.fixed else {
         return Ok(index);
     };
-    if left.min(right) < 0 {
-        return Err(unsupported(
-            "class property with a negative unpacked range bound",
-        ));
-    }
-    // As wide as the bound needs, so that it is not cut before the index
-    // is taken from it.
-    let literal = |value: i128| {
-        let width = if i32::try_from(value).is_ok() {
-            32
-        } else if i64::try_from(value).is_ok() {
-            64
-        } else {
-            128
-        };
-        Expr::Literal(format!("{width}'sd{value}"))
-    };
-    Ok(match (left <= right, left) {
-        (true, 0) => index,
-        (true, _) => Expr::Binary {
-            left: Box::new(index),
-            op: BinaryOp::Sub,
-            right: Box::new(literal(left)),
+    // fixed_storage validates both declared bounds as int values.
+    let bound = |n| i32::try_from(n).map_err(|_| unsupported("fixed array bound outside int"));
+    Ok(call(
+        ContainerOp::Position {
+            left: bound(left)?,
+            right: bound(right)?,
         },
-        (false, _) => Expr::Binary {
-            left: Box::new(literal(left)),
-            op: BinaryOp::Sub,
-            right: Box::new(index),
-        },
-    })
+        target.layout.clone(),
+        vec![index],
+    ))
 }
 
 fn index_value_in(
