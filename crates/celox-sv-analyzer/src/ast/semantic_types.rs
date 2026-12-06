@@ -114,6 +114,8 @@ pub(super) struct DeclData {
     /// The members of an enumeration the declaration declares (6.19),
     /// once a type of it has been converted with them.
     pub domain: Option<Arc<super::enums::EnumDomain>>,
+    /// Complete patterns for members outside the narrow numeric domain.
+    pub exact: Option<Arc<[celox_design::EnumWord]>>,
     /// The name `$typename` gives the typedef that declares the type, with
     /// the scope that declares it (20.6.1 rule f), once a type of it has
     /// been converted with it. `None` for an anonymous type.
@@ -443,6 +445,8 @@ pub(super) struct EnumDeclaration {
     pub typename: Option<super::type_names::TypedefName>,
     /// The members, if resolved.
     pub domain: Option<Arc<super::enums::EnumDomain>>,
+    /// Complete patterns for members outside the narrow numeric domain.
+    pub exact: Option<Arc<[celox_design::EnumWord]>>,
     /// How many packed dimensions the enumerated type has itself, inside
     /// those of a packed array of it (7.4.1).
     pub dims: usize,
@@ -504,6 +508,7 @@ impl EnumBinding {
             scope: data.and_then(|data| data.scope.clone()),
             typename: data.and_then(|data| data.typename.clone()),
             domain,
+            exact: data.and_then(|data| data.exact.clone()),
             dims: dims.len(),
         }))
     }
@@ -533,7 +538,15 @@ impl EnumBinding {
 /// which the name and scope tell.
 impl std::hash::Hash for EnumDeclaration {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        (&self.name, self.named, &self.scope, &self.domain, self.dims).hash(state);
+        (
+            &self.name,
+            self.named,
+            &self.scope,
+            &self.domain,
+            &self.exact,
+            self.dims,
+        )
+            .hash(state);
     }
 }
 
@@ -547,6 +560,9 @@ impl EnumDeclaration {
             .name
             .as_deref()
             .map(|name| table.declare(name, self.scope.as_deref()));
+        if let (Some(id), Some(exact)) = (declared, &self.exact) {
+            table.decls[id.0 as usize].exact = Some(exact.clone());
+        }
         let decl = match declared {
             Some(decl) if self.named => {
                 table.record_spelling(decl, self.typename.as_ref(), None);
@@ -677,6 +693,7 @@ impl TyTable {
             name: name.into(),
             scope: scope.map(Into::into),
             domain: None,
+            exact: None,
             typename: None,
             aggregate: None,
             arguments: None,
@@ -717,6 +734,7 @@ impl TyTable {
             name: key.0.clone(),
             scope: None,
             domain: None,
+            exact: None,
             typename: None,
             aggregate: None,
             arguments: Some(
@@ -744,6 +762,7 @@ impl TyTable {
             name: name.clone(),
             scope: None,
             domain: None,
+            exact: None,
             typename: None,
             aggregate: None,
             arguments: None,

@@ -676,6 +676,28 @@ impl Type {
         )
     }
 
+    /// Resolved four-state patterns of a scalar enum outside the numeric domain.
+    pub fn exact_enum_words(&self) -> Option<&[celox_design::EnumWord]> {
+        self.enumeration()
+            .filter(|e| e.dims == self.packed_ranges.len())?
+            .exact
+            .as_deref()
+    }
+
+    /// Encoded members for a memory-file word or associative key. Heap words
+    /// and keys are at most 64 bits, so each value and mask fit in one chunk.
+    pub fn enum_file_words(&self, width: usize) -> Option<Vec<u128>> {
+        match self.exact_enum_words() {
+            Some(words) => Some(
+                words
+                    .iter()
+                    .flat_map(|word| celox_design::enum_word_chunks(&word.value, &word.mask, width))
+                    .collect(),
+            ),
+            None => self.enum_member_bits(),
+        }
+    }
+
     /// Bind the type to semantic type `id` of `table`, its elements to the
     /// type of an element of its unpacked dimensions, and its enumeration
     /// to that element if it is an enumerated type. A packed array of an
