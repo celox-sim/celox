@@ -519,6 +519,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::foreach_fixed_row_bounds at 3245:3: assert_eq visits: expected 0x6, got 0x40",
+      "expectation": "Simulation",
+      "name": "containers::foreach_fixed_row_bounds",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

@@ -380,6 +380,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "containers::fixed_size_arrays_take_dynamic_arrays_of_any_element_type",
                 "containers::fixed_size_arrays_take_wide_dynamic_array_elements",
                 "containers::foreach_enumeration_index_methods",
+                "containers::foreach_fixed_row_bounds",
                 "containers::four_state_container_equality",
                 "containers::functions_returning_containers",
                 "containers::inner_dimension_out_of_range",

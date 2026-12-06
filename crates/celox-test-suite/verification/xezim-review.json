@@ -1135,6 +1135,10 @@
       "title": "A foreach over a string class property (foreach (p.m_name[i])) runs its body once instead of once per character",
       "standard": "IEEE 1800-2023 12.7.3"
     },
+    "sv_foreach_dynamic_array_fixed_row_bounds": {
+      "title": "foreach iterates the wrong bounds for a fixed-size row in a dynamic array",
+      "standard": "IEEE 1800-2023 7.4.2, 12.7.3"
+    },
     "sv_parenless_method_chain": {
       "title": "A method called without parentheses on the handle that another parenless method call returns (n.get_peer.get_id) reads unknown bits",
       "standard": "IEEE 1800-2023 13.5.5"
@@ -6633,6 +6637,14 @@
       "classification": "xezim_bug",
       "bug": "sv_container_equality_unknown_elements",
       "note": "The equality of unpacked arrays compares their elements (7.6, 11.4.5), so a == b of two dynamic arrays holding 4'b10xz is x and flags[1] = (a == b) === 1'bx is 1; flags is 15. The pinned xezim evaluates the equality as 0, so flags is 13; the case equality and the equalities of differing and empty arrays agree. See verification/repros/sv_container_equality_unknown_elements_xezim.json; Celox gives x."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::foreach_fixed_row_bounds",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_foreach_dynamic_array_fixed_row_bounds",
+      "note": "The two named indices visit two rows of three integers, including negative row indices. xezim 0.11.3 reports 64 visits instead of six."
     },
     {
       "suite": "sv",
