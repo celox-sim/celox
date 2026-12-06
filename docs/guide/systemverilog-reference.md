@@ -70,6 +70,12 @@ The `design` statement can select several top-level modules. The `cell`
 rule binds authored instances of `Model` to `FastModel` before the compiler
 resolves their parameters and port connections (IEEE 1800-2023 33.4.1).
 
+An `instance` rule takes precedence over a `cell` rule. For example,
+`instance Top.left.u use work.DebugModel;` selects `DebugModel` for
+`Top.left.u`. Other instances of the same parent keep their usual children.
+A path follows the selected implementation at each level. Generate blocks,
+instance arrays and replacements with interface ports are unsupported.
+
 ### Hierarchical references {#hierarchical-references}
 
 | Aspect | Supported | Not supported |

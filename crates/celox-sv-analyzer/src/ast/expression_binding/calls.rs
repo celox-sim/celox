@@ -8,7 +8,7 @@ pub(super) fn callee_name(
 ) -> Converted<Option<String>> {
     Ok(
         direct::bound_callable_name(tree, session, id, native, dimensions)?
-            .filter(|name| !name.starts_with('$') || name.contains("::")),
+            .filter(|_| !direct::is_system_callee(id, native)),
     )
 }
 

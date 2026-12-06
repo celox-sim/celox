@@ -101,6 +101,7 @@ fn analyze_body(
     };
     let tree = &timed;
     let lookup = InterfaceLookup {
+        configured: None,
         local: interfaces,
         extra: &ModuleInterfaces::default(),
     };
@@ -301,6 +302,7 @@ fn signature_from(
     let interface = instances::normalize_identifier(&tree.root_name()?);
     let empty = ModuleInterfaces::default();
     let interfaces = InterfaceLookup {
+        configured: None,
         local: &empty,
         extra: &empty,
     };
