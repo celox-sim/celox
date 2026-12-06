@@ -3,3 +3,5 @@ Preserve the stack while placing simulator review entries beside related finding
 Expose the side-effect check used when measuring dynamic structure fields.
 
 Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.
+
+Format the string helper re-export with the existing imports.
