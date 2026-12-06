@@ -91,18 +91,9 @@ fn dimensioned(
                     let shape =
                         casts::expr_type_from_type(&tree.functions, &ty, &context.const_env)
                             .ok_or_else(|| unsupported("associative index type"))?;
-                    // A member is compared with an index at the index's
-                    // width: a negative member of a signed type is not
-                    // extended past it.
-                    if let Some(domain) = ty.enum_domain() {
-                        key_enum_values = Some(crate::system_functions::EnumValues::new(
-                            domain
-                                .values()
-                                .iter()
-                                .map(|value| value.bits() & width_mask(shape.width))
-                                .collect(),
-                        ));
-                    }
+                    key_enum_values = ty
+                        .enum_member_bits()
+                        .map(crate::system_functions::EnumValues::new);
                     // A process handle is an identity, so it serves as an
                     // integral key whose entry outlives the process (IEEE
                     // 1800-2023 7.8.5, 9.7): the key keeps the heap object
@@ -295,15 +286,9 @@ fn container_type(
                 layout: inner.layout.clone(),
             }))
         }),
-        enum_values: base.enum_domain().map(|domain| {
-            crate::system_functions::EnumValues::new(
-                domain
-                    .values()
-                    .iter()
-                    .map(|value| value.bits() & width_mask(shape.width))
-                    .collect(),
-            )
-        }),
+        enum_values: base
+            .enum_member_bits()
+            .map(crate::system_functions::EnumValues::new),
     };
     Ok(of(ContainerType {
         key: index_type,
@@ -498,15 +483,6 @@ impl ContainerType {
     pub(super) fn fixed_size(&self) -> Option<u64> {
         self.fixed
             .map(|(left, right)| left.abs_diff(right) as u64 + 1)
-    }
-}
-
-/// The bits of a value of `width` bits.
-fn width_mask(width: usize) -> u128 {
-    if width >= 128 {
-        u128::MAX
-    } else {
-        (1u128 << width) - 1
     }
 }
 
