@@ -175,7 +175,7 @@ impl BodyBuilder<'_, '_, '_> {
     pub(super) fn foreach_bound_indices(
         &mut self,
         dimensions: &VariableDimensions,
-        variables: Vec<Option<String>>,
+        variables: &[Option<String>],
     ) -> Result<Vec<ForeachLoop>, AnalyzerError> {
         let bounds: Vec<(ConstExpr, ConstExpr)> = dimensions
             .unpacked
@@ -189,7 +189,7 @@ impl BodyBuilder<'_, '_, '_> {
             )
             .collect();
         let mut loops = Vec::new();
-        for (position, variable) in variables.into_iter().enumerate() {
+        for (position, variable) in variables.iter().enumerate() {
             let Some(variable) = variable else {
                 continue;
             };
@@ -200,7 +200,7 @@ impl BodyBuilder<'_, '_, '_> {
                 .ok_or_else(|| unsupported("foreach bound"))?;
             let right = eval_ast_const_expr(&self.tree.functions, right, &self.dims.const_env)
                 .ok_or_else(|| unsupported("foreach bound"))?;
-            let name = self.declare(&variable, foreach_index_type(left, right));
+            let name = self.declare(variable, foreach_index_type(left, right));
             loops.push(ForeachLoop::Static(name, left, right));
         }
         Ok(loops)

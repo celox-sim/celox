@@ -920,6 +920,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 139; see <case>/build.log\n<case>/source_0.sv:6: Sorry: Queue of type `11netuarray_t` is not yet supported.\n<case>/source_0.sv:5: Sorry: Dynamic array of type `11netuarray_t` is not yet supported.\n<case>/source_0.sv:8: sorry: Multi-index foreach loops not supported.\nSegmentation fault (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "containers::foreach_fixed_row_bounds",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
