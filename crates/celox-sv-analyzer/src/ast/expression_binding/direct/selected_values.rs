@@ -276,6 +276,31 @@ pub(super) fn selected_value(
         base = *expression;
     }
     suffix.reverse();
+    // Hierarchical parameter literals have their declared zero-based packed
+    // width. Read the selection from that value in the target specialization.
+    if !suffix.is_empty()
+        && let Some(literal) = hierarchical_constant(base, native, tree, session, dimensions)
+    {
+        let (width, signed) =
+            crate::typecheck::integral_literal_type_metadata(&literal).ok_or_else(disagreement)?;
+        let ty = Type::resolved(
+            TypeKind::Logic,
+            signed,
+            None,
+            &[(width as i128 - 1, 0)],
+            &[],
+        );
+        let steps = value_selects::steps(root, base, native).ok_or_else(disagreement)?;
+        return value_selects::read(
+            Expr::Literal(literal),
+            &ty,
+            &steps,
+            native,
+            tree,
+            session,
+            dimensions,
+        );
+    }
     if let ExprKind::Name(name) = &native.expression(base).kind
         && dimensions
             .get(&instances::normalize_identifier(&name.spelling))

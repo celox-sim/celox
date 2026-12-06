@@ -1025,7 +1025,7 @@ fn enter_inside(
 /// The typed literal of the value of the parameter of another instance that
 /// native expression `id` names by a hierarchical name, as the caller
 /// resolved it (IEEE 1800-2023 23.6).
-fn hierarchical_constant(
+pub(super) fn hierarchical_constant(
     id: ExprId,
     native: &Declarations,
     tree: &AnalysisContext<'_>,
