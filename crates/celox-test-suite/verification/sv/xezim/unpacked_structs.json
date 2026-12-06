@@ -693,6 +693,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unpacked_structs::record_array_bit_stream_size at 1790:3: assert_eq zeros: expected 0x9, got 0x1821",
+      "expectation": "Simulation",
+      "name": "unpacked_structs::record_array_bit_stream_size",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

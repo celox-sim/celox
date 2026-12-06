@@ -1250,6 +1250,19 @@ pub struct FixedElements {
     pub layout: ContainerLayout,
 }
 
+/// How to measure a bound bit-stream value in its container storage.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum BitStreamSize {
+    Fixed(u32),
+    String,
+    Array(ContainerLayout, Box<Self>),
+    /// The sum of the fixed-size fields, plus each dynamic field.
+    Record {
+        fixed: u32,
+        fields: Vec<(ObjectField, Self)>,
+    },
+}
+
 /// The bit patterns of a set of enum members (6.19), held by the layouts
 /// that use them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1658,6 +1671,9 @@ pub enum ObjectOp {
     /// The `%p` text of a container of unpacked structures, see
     /// [`AggregatePattern`].
     Pattern(AggregatePattern),
+    /// Measure a container of unpacked records, including the current
+    /// sizes of their dynamically sized members (IEEE 1800-2023 20.6.2).
+    RecordArrayBits(Box<BitStreamSize>),
     /// An operation on covergroup coverage, see [`CoverageOp`].
     Coverage(CoverageOp),
 }
@@ -2052,7 +2068,10 @@ impl ObjectOp {
             | Self::ModeSelect(..)
             | Self::ModeSelected(_) => (32, false),
             // `std::randomize` returns an `int` (IEEE 1800-2023 18.12).
-            Self::ScopeRandomize(_) | Self::ModeGet(..) | Self::ConstraintModeGet(_) => (32, true),
+            Self::ScopeRandomize(_)
+            | Self::ModeGet(..)
+            | Self::ConstraintModeGet(_)
+            | Self::RecordArrayBits(_) => (32, true),
             Self::Load(field) => (field.width as usize, field.signed),
             Self::Unbox(record) => (record.width(), false),
             Self::Stream(op) => op.result_type(),
@@ -2080,6 +2099,7 @@ impl fmt::Display for ObjectOp {
             Self::Container { .. } => "container operation",
             Self::Locator(_) => "array locator method",
             Self::Pattern(_) => "assignment pattern text",
+            Self::RecordArrayBits(_) => "record array bit-stream size",
             Self::Concat(_) => "unpacked array concatenation",
             Self::Stream(_) => "streaming concatenation",
             Self::ScanFormat { .. } => "scan format",
