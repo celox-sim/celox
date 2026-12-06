@@ -164,23 +164,21 @@ impl Ff<'_, '_> {
 
     /// Evaluate a repeat count once at its full width. A negative value or
     /// any X/Z bit means zero iterations (IEEE 1800-2023 12.7.2).
-    fn repeat_count(&mut self, count: &sv::ir::Expr) -> Result<RegisterId, sv::AnalyzerError> {
-        let value = if let Some(precision) = self.m.expr_float_precision(count) {
-            // Round a real to the nearest integer, with ties away from zero
-            // (6.12.1). A NaN count converts to zero.
+    pub(super) fn repeat_count(
+        &mut self,
+        count: &sv::ir::Expr,
+    ) -> Result<RegisterId, sv::AnalyzerError> {
+        if let Some(precision) = self.m.expr_float_precision(count) {
             let mut arena = SLTNodeArena::new();
             let node = self.expr_slt(count, None, &mut arena)?;
-            let node = floating::convert(&mut arena, node, Some(precision), None, 64, true, true)
-                .ok_or_else(|| unsupported("repeat count"))?;
-            self.lower_slt(&arena, node)?
-        } else {
-            let value = self.eval(count, None)?;
-            let known = self.zero_if_unknown(value, value);
-            if !self.expr_signed(count) {
-                return Ok(known);
-            }
-            known
-        };
+            let bits = self.lower_slt(&arena, node)?;
+            return Ok(self.real_repeat_count(bits, precision));
+        }
+        let value = self.eval(count, None)?;
+        let value = self.zero_if_unknown(value, value);
+        if !self.expr_signed(count) {
+            return Ok(value);
+        }
         let width = self.b.register(&value).width();
         let zero = self.b.alloc_bit(width, false);
         self.b.emit(SIRInstruction::Imm(zero, SIRValue::new(0u8)));
@@ -191,6 +189,86 @@ impl Ff<'_, '_> {
         self.b
             .emit(SIRInstruction::Mux(count, negative, zero, value));
         Ok(count)
+    }
+
+    /// A finite positive IEEE 754 binary32 or binary64 rounds to an unsigned
+    /// integer of at most 128 or 1024 bits respectively. Preserve that whole
+    /// value for both loop counters and repeated event controls (9.4.5, 12.7.2).
+    fn real_repeat_count(
+        &mut self,
+        bits: RegisterId,
+        precision: celox_sir::FloatPrecision,
+    ) -> RegisterId {
+        let (exponent_bits, fraction_bits) = match precision {
+            celox_sir::FloatPrecision::F32 => (8, 23),
+            celox_sir::FloatPrecision::F64 => (11, 52),
+        };
+        let count_width = 1usize << (exponent_bits - 1);
+        let guard_width = count_width + 1;
+        let fraction = self.b.alloc_bit(fraction_bits, false);
+        self.b
+            .emit(SIRInstruction::Slice(fraction, bits, 0, fraction_bits));
+
+        // Place 1.fraction at the highest finite exponent, leaving a guard
+        // bit below the units position for rounding. At subnormal exponents
+        // even the implicit leading one is shifted out.
+        let one = self.b.alloc_bit(1, false);
+        self.b.emit(SIRInstruction::Imm(one, SIRValue::new(1u8)));
+        let padding = self.b.alloc_bit(count_width - fraction_bits, false);
+        self.b
+            .emit(SIRInstruction::Imm(padding, SIRValue::new(0u8)));
+        let significand = self.b.alloc_bit(guard_width, false);
+        self.b.emit(SIRInstruction::Concat(
+            significand,
+            vec![one, fraction, padding],
+        ));
+
+        // For positive finite values the right shift is the difference of
+        // biased exponents. Including the sign bit in the unsigned subtraction
+        // makes negative and nonfinite encodings shift past the entire value.
+        let sign_exponent = self.b.alloc_bit(exponent_bits + 1, false);
+        self.b.emit(SIRInstruction::Slice(
+            sign_exponent,
+            bits,
+            fraction_bits,
+            exponent_bits + 1,
+        ));
+        let largest = self.b.alloc_bit(exponent_bits + 1, false);
+        self.b.emit(SIRInstruction::Imm(
+            largest,
+            SIRValue::new((1u32 << exponent_bits) - 2),
+        ));
+        let distance = self.b.alloc_bit(exponent_bits + 1, false);
+        self.b.emit(SIRInstruction::Binary(
+            distance,
+            largest,
+            BinaryOp::Sub,
+            sign_exponent,
+        ));
+        let twice = self.b.alloc_bit(guard_width, false);
+        self.b.emit(SIRInstruction::Binary(
+            twice,
+            significand,
+            BinaryOp::Shr,
+            distance,
+        ));
+
+        // floor(2*x) holds the units and the first fractional bit. Adding
+        // one and dropping the guard bit rounds ties up exactly (6.12.1).
+        let increment = self.b.alloc_bit(guard_width, false);
+        self.b
+            .emit(SIRInstruction::Imm(increment, SIRValue::new(1u8)));
+        let rounded = self.b.alloc_bit(guard_width, false);
+        self.b.emit(SIRInstruction::Binary(
+            rounded,
+            twice,
+            BinaryOp::Add,
+            increment,
+        ));
+        let count = self.b.alloc_bit(count_width, false);
+        self.b
+            .emit(SIRInstruction::Slice(count, rounded, 1, count_width));
+        count
     }
 
     pub(super) fn runtime_loop(

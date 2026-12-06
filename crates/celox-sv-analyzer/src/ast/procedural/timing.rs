@@ -106,19 +106,15 @@ impl BodyBuilder<'_, '_, '_> {
         output.extend(self.effects(&[count])?);
         let value = self.native_value(count)?;
         output.append(&mut self.pattern_prelude);
-        let count_shape = dimensions::operand_shape(count, &self.tree, self.session, &self.dims)?
-            .ok_or_else(|| unsupported("intra-assignment repeat count type"))?;
-        if !count_shape
-            .type_id(
-                &mut self.session.types,
-                &self.tree.functions,
-                &self.dims.const_env,
-            )
-            .is_some_and(|ty| self.session.types.is_integral(ty))
-            || type_names::declared_type(&count_shape)
-                .is_some_and(|ty| matches!(ty.kind, TypeKind::Process | TypeKind::Event))
-        {
-            return Err(unsupported("nonintegral intra-assignment repeat count"));
+        let native = self.syntax().declarations();
+        let ty = expression_types::type_of(&self.tree, self.session, count, native, &self.dims)?;
+        if !matches!(
+            self.session.types.data(ty),
+            semantic_types::TyData::Packed(_)
+                | semantic_types::TyData::Real
+                | semantic_types::TyData::Shortreal
+        ) {
+            return Err(unsupported("nonnumeric intra-assignment repeat count"));
         }
         Ok(value)
     }
