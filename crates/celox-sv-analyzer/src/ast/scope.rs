@@ -282,9 +282,11 @@ impl ScopeSymbols {
     ) -> Option<Cow<'_, str>> {
         let name = self.interface_members.get(path)?;
         if self.local_aliases.contains(path) {
-            let qualified = format!("{QUALIFIED_MODULE_SIGNAL}{name}");
-            if dimensions.get(&qualified).is_some() {
-                return Some(Cow::Owned(qualified));
+            for prefix in [generate::OUTER_BINDING, QUALIFIED_MODULE_SIGNAL] {
+                let qualified = format!("{prefix}{name}");
+                if dimensions.get(&qualified).is_some() {
+                    return Some(Cow::Owned(qualified));
+                }
             }
         }
         Some(Cow::Borrowed(name))
