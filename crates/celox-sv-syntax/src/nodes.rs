@@ -831,9 +831,17 @@ pub struct GenerateCaseArm {
 /// A scalar simple module path and its transition delay expressions (30.4.2, 30.5).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModulePath {
+    pub condition: ModulePathCondition,
     pub source: Name,
     pub destination: Name,
     pub delays: Vec<ExprId>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModulePathCondition {
+    Unconditional,
+    If(ExprId),
+    IfNone,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

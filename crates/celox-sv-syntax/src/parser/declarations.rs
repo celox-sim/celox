@@ -1367,9 +1367,8 @@ impl Parser<'_> {
                 "specparam" => self
                     .parameter_declaration()
                     .map(|id| block.declarations.push(id)),
-                "(" => self.simple_module_path().map(|path| block.paths.push(path)),
-                "if" | "ifnone" => {
-                    Err(self.unsupported("specify block with a conditional module path"))
+                "(" | "if" | "ifnone" => {
+                    self.simple_module_path().map(|path| block.paths.push(path))
                 }
                 "pulsestyle_onevent"
                 | "pulsestyle_ondetect"
@@ -1418,6 +1417,16 @@ impl Parser<'_> {
     }
 
     fn simple_module_path(&mut self) -> Result<ModulePath> {
+        let condition = if self.eat("if") {
+            self.expect("(")?;
+            let condition = self.expression(0)?;
+            self.expect(")")?;
+            ModulePathCondition::If(condition)
+        } else if self.eat("ifnone") {
+            ModulePathCondition::IfNone
+        } else {
+            ModulePathCondition::Unconditional
+        };
         self.expect("(")?;
         if matches!(self.peek(), "posedge" | "negedge" | "edge") {
             return Err(self.unsupported("specify block with an edge-sensitive module path"));
@@ -1475,6 +1484,7 @@ impl Parser<'_> {
         }
         self.expect(";")?;
         Ok(ModulePath {
+            condition,
             source,
             destination,
             delays,
