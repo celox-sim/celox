@@ -407,7 +407,11 @@ fn resolve(
         // 27.4), has its declared type.
         .or_else(|| {
             let path = expression_binding::hierarchical_callee(tree, session, id, native, dims)?;
-            let shape = dims.get(&path.join("."))?;
+            let path = path.join(".");
+            if let Some((_, ty)) = scope::imported(tree).hierarchical_constants.get(&path) {
+                return of_type(session, ty);
+            }
+            let shape = dims.get(&path)?;
             of_shape(session, shape)
         })
 }

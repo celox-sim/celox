@@ -2,6 +2,17 @@
   "cases": [
     {
       "category": "Hierarchy",
+      "detail": "hierarchy::hierarchical_shortreal_parameters at 2274:27: assert_eq rounded: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "hierarchy::hierarchical_shortreal_parameters",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-PINMISSING: <case>/source_0.sv:21:21: Instance has missing pin: 'local_value'\n   21 |   Leaf #(.Seed(20)) b();\n      |                     ^\n                     <case>/source_0.sv:2:50: ... Location of port declaration\n    2 | module Leaf #(parameter int Seed = 3)(output int local_value);\n      |                                                  ^~~~~~~~~~~\n                     ... For warning description see https://verilator.org/warn/PINMISSING?v=5.052\n                     ... Use \"/* verilator lint_off PINMISSING */\" and lint_on around source to disable this message.\n%Error: <case>/source_0.sv:24:28: Genvar 'i' used outside generate for loop (IEEE 1800-2023 27.4)\n   24 |   assign iterator=a.row[1].i;\n      |                            ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:25:43: Genvar 'j' used outside generate for loop (IEEE 1800-2023 27.4)\n   25 |   assign empty_iterator=b.unused_scope[2].j;\n      |                                           ^\n%Error: Exiting due to 2 error(s)\n",
       "expectation": "Simulation",
       "name": "hierarchy::reads_parameters_of_generated_blocks",

@@ -281,6 +281,9 @@ pub(super) fn selected_value(
     if !suffix.is_empty()
         && let Some((literal, ty)) = hierarchical_constant(base, native, tree, session, dimensions)
     {
+        if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) {
+            return Err(unsupported("bit-select or part-select of a real parameter"));
+        }
         // The literal is stored at bit offsets even for a single packed dimension.
         let key = "$hierarchical_parameter";
         let mut shape = procedural::dimensions_from_type(&ty);
