@@ -431,6 +431,10 @@
       "title": "A multidimensional packed enum array loses the element width when indexed, including when selected from an unpacked array",
       "standard": "IEEE 1800-2023 7.4.5, 6.19.5.6"
     },
+    "sv_packed_struct_localparam_member_read": {
+      "title": "Reading a field of a packed structure localparam returns X",
+      "standard": "IEEE 1800-2023 6.20.4, 7.2.1, 10.9.2"
+    },
     "sv_rest-X40": {
       "title": "indexed slice of a multidimensional packed array in a process/continuous assignment becomes a bit part-select",
       "standard": "IEEE 1800-2023 7.4.5 (slice = contiguous elements), 11.5.1"
@@ -1406,6 +1410,34 @@
     "sv_specialization_static_initializers_lazy": {
       "title": "A static member initializer of a parameterized class specialization runs at the specialization's first use, not before any initial or always procedure starts",
       "standard": "IEEE 1800-2023 6.8, 8.25"
+    },
+    "sv_specparam_procedural_import": {
+      "title": "A module specparam takes precedence over an explicit or wildcard package import in a procedural block",
+      "standard": "IEEE 1800-2023 6.20.5, 23.9, 26.3"
+    },
+    "sv_specparam_param_actual": {
+      "title": "An instance parameter receives its value from a specparam",
+      "standard": "IEEE 1800-2023 6.20.5"
+    },
+    "sv_specparam_range": {
+      "title": "A specparam can determine a declaration's packed range",
+      "standard": "IEEE 1800-2023 6.20.5"
+    },
+    "sv_specparam_mintypmax": {
+      "title": "Specparam mintypmax arms are not fully resolved",
+      "standard": "IEEE 1800-2023 6.20.5, 11.9"
+    },
+    "sv_specparam_forward": {
+      "title": "A specparam is visible before its declaration",
+      "standard": "IEEE 1800-2023 6.20.5"
+    },
+    "sv_specparam_block_scope": {
+      "title": "Specify-block declarations affect a module constant or are visible across specify blocks",
+      "standard": "IEEE 1800-2023 30.3"
+    },
+    "sv_specparam_local_enumerator": {
+      "title": "An enclosing module specparam overrides enum names declared in a procedural block",
+      "standard": "IEEE 1800-2023 6.19, 6.20.5, 23.9"
     },
     "sv_stochastic_queue_four_state_entries": {
       "title": "Stochastic queue job and information values lose X and Z bits during insertion",
@@ -6661,6 +6693,109 @@
       "classification": "xezim_bug",
       "bug": "sv_wide_enum_domains",
       "note": "An enumerated type may have any integral base (6.19), so HIGH = 128'h8000_0000_0000_0000_0000_0000_0000_0000 is a member of enum logic [127:0] {ZERO, ONE, HIGH}, $cast to it of that value assigns HIGH (6.24.2) and name, next and prev give HIGH's neighbours (6.19.5); the signed 100-bit base keeps MINUS = -5. The pinned xezim loses the member bits above bit 63, so HIGH reads as ZERO, $cast(s, -5) to the signed 100-bit enumeration returns 0, and the randc and std::randomize draws of a 128-bit enumeration never give its high member. The adapter-free source prints [ZERO 1] and [1 ZERO] where [HIGH 1] and [1 HIGH] are required; see verification/repros/sv_wide_enum_domains_xezim.json. Celox prints [HIGH 1] [1 HIGH]; Verilator 5.052 rejects the methods of an enumeration wider than 64 bits as unsupported."
+    },
+    {
+      "suite": "sv",
+      "name": "specparam_imports::assignment_pattern_keys",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_packed_struct_localparam_member_read",
+      "note": "The named structure key initializes a variable to 2. A standalone trace under xezim 0.11.3 reads X from the field of the packed structure localparam initialized to 3, including if the initializer is a 32-bit literal or the specparam is renamed. Changing only the structure localparam to a variable yields 3. The same adapter case passes with xezim 0.11.4."
+    },
+    {
+      "suite": "sv",
+      "name": "specparam_imports::procedural_shadowing",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_procedural_import",
+      "note": "Both procedural blocks import D=2 from constants, one by name and one by wildcard. xezim 0.11.3 prints 7 for both imported values and for the subsequent read of the module's D=7. Icarus 13 gives the expected values 2, 2, and 7."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::isolated_specify_blocks",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_block_scope",
+      "note": "Two different specify blocks declare private constants with the same names. The module expression D==4 && FRACTION==0.5 reads false when the second block privately redeclares D."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::local_enumerators_shadow_later_specparam",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_local_enumerator",
+      "note": "In each initial block the local enum declares D. With module specparam D=7, xezim 0.11.3 prints 7 for the typedef enumerator D=2 and 9 for the anonymous enum's last value P=D+2, where its D is 4. The expected values are 2 and 6."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::real_and_mintypmax",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_mintypmax",
+      "note": "The real specparam D has the typical value 2.5. A later constant and the initial expression can both reference D, but xezim reports D undeclared."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_assignment_to_instance_parameter",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_param_actual",
+      "note": "A positional instance parameter override evaluates the module specparam D."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_block_declaration_range",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_range",
+      "note": "The second block declaration uses D from the preceding specparam as the packed-range bound."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_declaration_range",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_range",
+      "note": "The module variable declaration uses specparam D as its packed-range bound."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_duplicate_block_constant",
+      "status": "compile_error",
+      "classification": "suite_issue",
+      "note": "xezim diagnoses the duplicate N within one specify block. The primary simulation diagnostic carries its two input locations in separate contextual lines, beyond the source-rejection forms recognized by the adapter."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_forward_module_specparam_in_specify",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_forward",
+      "note": "The initializer of the specify-block constant A reads a module-body specparam declared later."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_forward_usage",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_forward",
+      "note": "The continuous assignment reads D before its module-body specparam declaration."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_nonconstant_mintypmax_arm",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_mintypmax",
+      "note": "The maximum arm of the specparam initializer names the undeclared MISSING. Choosing the typical delay still requires constant expressions for all arms."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_other_block_reference",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_block_scope",
+      "note": "The U initializer in the second specify block reads T from the first. That symbol is outside its private block scope."
     },
     {
       "suite": "sv",

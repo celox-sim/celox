@@ -1351,6 +1351,7 @@ fn analyze_package(
     session: &mut Session,
 ) -> Result<Package, AnalyzerError> {
     let context = AnalysisContext {
+        specify_index_checks: None,
         syntax_tree: tree,
         parameter_overrides: Cow::Owned(HashMap::default()),
         imported: Arc::default(),
@@ -1390,6 +1391,7 @@ fn analyze_package(
 /// The context packages are analyzed in (see `analyze_package`).
 fn package_context<'t>(tree: &'t SyntaxTree) -> AnalysisContext<'t> {
     AnalysisContext {
+        specify_index_checks: None,
         syntax_tree: tree,
         parameter_overrides: Cow::Owned(HashMap::default()),
         imported: Arc::default(),
