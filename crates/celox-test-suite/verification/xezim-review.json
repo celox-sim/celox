@@ -11,6 +11,10 @@
       "title": "The dimension count for a fixed array type omits its terminal string and selected strings report storage bounds",
       "standard": "IEEE 1800-2023 6.16, 20.7, 20.7.1"
     },
+    "sv_fixed_string_array_bit_stream_size": {
+      "title": "$bits of a fixed array of strings ignores current element lengths",
+      "standard": "IEEE 1800-2023 6.24.3, 11.4.11, 20.6.2"
+    },
     "sv_class_handle_query_dimensions": {
       "title": "Array queries assign a packed dimension to a class handle",
       "standard": "IEEE 1800-2023 6.4, 8.4 and 20.7"
@@ -6653,6 +6657,22 @@
       "classification": "xezim_bug",
       "bug": "sv_foreach_string_property",
       "note": "before_b counts the characters of p.m_name (\"a.b.c\") before the first \"b\", which is 2; the body runs once, so it is 1. A foreach over a string variable iterates every character."
+    },
+    {
+      "suite": "sv",
+      "name": "string::fixed_array_bit_stream_size",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_string_array_bit_stream_size",
+      "note": "Six empty strings contribute zero bits. xezim 0.11.3 reports 6144 bits for the empty grid."
+    },
+    {
+      "suite": "sv",
+      "name": "string::fixed_array_bit_stream_size_conditional",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_string_array_bit_stream_size",
+      "note": "The selected two-element array contains ten bytes. xezim 0.11.3 reports one bit for the conditional expression."
     },
     {
       "suite": "sv",

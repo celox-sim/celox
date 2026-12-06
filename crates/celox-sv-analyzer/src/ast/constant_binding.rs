@@ -621,7 +621,7 @@ fn bind_in_context(
                         || matches!(
                             &value,
                             Expr::Call {
-                                callee: Callee::String(StringOp::BitSize),
+                                callee: Callee::String(StringOp::BitSize { .. }),
                                 ..
                             }
                         )

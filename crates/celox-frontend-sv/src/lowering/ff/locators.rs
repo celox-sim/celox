@@ -47,6 +47,59 @@ fn literal(value: &str) -> Expr {
 }
 
 impl Ff<'_, '_> {
+    /// Sum the current string widths across the flattened fixed array or
+    /// selected subarray. Use the ordinary counted-loop lowering so large
+    /// arrays do not introduce one heap call per element at compile time.
+    pub(super) fn fixed_string_array_bits(
+        &mut self,
+        array: &Expr,
+        elements: usize,
+    ) -> Result<Expr, sv::AnalyzerError> {
+        use sv::ir::{ConstExpr, StringOp};
+        let (_, offset) = self.m.temp("string_array_offset", 64, false, false);
+        let (_, sum) = self.m.temp("string_array_bits", 32, true, false);
+        let width = celox_design::HANDLE_WIDTH;
+        let lsb = ConstExpr::Ident(offset.clone());
+        let element = Expr::Select {
+            expr: Box::new(array.clone()),
+            msb: ConstExpr::Binary {
+                left: Box::new(lsb.clone()),
+                op: BinaryOp::Add,
+                right: Box::new(ConstExpr::Literal((width - 1).to_string())),
+            },
+            lsb,
+            signed: false,
+        };
+        let bits = Expr::Call {
+            callee: Callee::String(StringOp::BitSize { elements: 1 }),
+            args: vec![Some(element)],
+            arg_order: Vec::new(),
+        };
+        let stmts = [
+            local(&sum, Some(literal("0"))),
+            Stmt::Loop {
+                kind: LoopKind::For,
+                init: vec![local(&offset, Some(literal("0")))],
+                condition: Some(binary(
+                    ident(&offset),
+                    BinaryOp::Lt,
+                    literal(&format!("64'd{}", elements * width)),
+                )),
+                step: vec![assign(
+                    &offset,
+                    binary(ident(&offset), BinaryOp::Add, literal(&width.to_string())),
+                )],
+                body: vec![assign(&sum, binary(ident(&sum), BinaryOp::Add, bits))],
+            },
+        ];
+        if !self.exec_block(&stmts)? {
+            return Err(unsupported(
+                "$bits of a string array that does not complete",
+            ));
+        }
+        Ok(ident(&sum))
+    }
+
     /// The queue that locator call `locator` returns, as a temporary. The
     /// arguments are the array, the `with` expression, and the element and
     /// index locals it reads.
