@@ -164,6 +164,9 @@ fn lower_module_with_overrides(
                 .run_comb_processes_as_processes(!four_state, |index, _| level.contains(&index)),
         );
     }
+    // The rewrites below change processes only. Use the same module tables
+    // to identify observable writers and to publish their assignments.
+    let tables = procedural::ModuleTables::new(&module, shared);
     // The rewrite visits the edge processes in order, once each.
     let sharing = edge_processes_sharing_variables(&module, &constants, &parameter_types);
     let assertion_control = module
@@ -178,6 +181,7 @@ fn lower_module_with_overrides(
             runs_as_process(&module, process, &constants, &parameter_types)
                 || shares_foreign_variable(&module, process, foreign_writes)
                 || sharing.contains(&index)
+                || tables.writes_armed_input(&module, process)
                 || (assertion_control && controls_assertions(&module, process))
         })
         .collect::<Vec<_>>();
@@ -633,9 +637,6 @@ fn lower_module_with_overrides(
             .map(|(id, package, variable)| ((package.clone(), variable.clone()), *id))
             .collect();
     }
-    // The level-sensitive lowering below changes processes only: one table
-    // of the subroutines serves every lowering of the module.
-    let tables = procedural::ModuleTables::new(module, shared.no_covergroups);
     // A combinational definition can replace a level-sensitive process
     // when the authored events cover the inputs that determine its result.
     let level_sensitive = match level_lists {

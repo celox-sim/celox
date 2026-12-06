@@ -288,6 +288,23 @@ pub(in crate::ast) fn expr_from_selection(
     if let Some(value) = selects::invalid_unpacked_read(tree, table, lhs, packed_dimensions) {
         return value;
     }
+    // An unpacked slice is an array, even when it contains one real element
+    // (7.4.6, 7.6). Select its stored payload, so its flattened bit bounds
+    // cannot be mistaken for a scalar real element read.
+    let variable = if matches!(
+        lhs,
+        LValue::Select {
+            array_slice_width: Some(_),
+            ..
+        }
+    ) && packed_dimensions
+        .get(lhs.name())
+        .is_some_and(|shape| shape.real)
+    {
+        Expr::Concat(vec![variable])
+    } else {
+        variable
+    };
     let (base, array_slice_width, array_slice_reversed, signed) = match lhs {
         LValue::Ident(_) => return variable,
         LValue::Object { .. } => return expr_from_lvalue(tree, table, lhs, packed_dimensions),

@@ -14,6 +14,7 @@ impl Ff<'_, '_> {
         if !(self.observation.observe_blocking_assignments && self.kernel.is_some())
             && let sv::ir::LoopKind::For = kind
             && let Some(canonical) = canonical_for_loop(init, condition, step)
+            && !self.m.armed_inputs.contains(&canonical.var)
             // A variable that other processes can read or write has its
             // value at each iteration only while none of them can run.
             && self
@@ -161,26 +162,32 @@ impl Ff<'_, '_> {
         self.store(id, offset, width, register);
     }
 
-    /// The iteration count of `repeat (count)` for a real `count`: rounded
-    /// to the nearest integer with ties away from zero, as a real assigned
-    /// to an integral variable is (IEEE 1800-2023 6.12.1), and zero when
-    /// negative (12.7.2). A NaN count converts to zero.
-    fn real_repeat_count(
-        &mut self,
-        count: &sv::ir::Expr,
-        precision: celox_sir::FloatPrecision,
-    ) -> Result<RegisterId, sv::AnalyzerError> {
-        let mut arena = SLTNodeArena::new();
-        let node = self.expr_slt(count, None, &mut arena)?;
-        let node = floating::convert(&mut arena, node, Some(precision), None, 64, true, true)
-            .ok_or_else(|| unsupported("repeat count"))?;
-        let value = self.lower_slt(&arena, node)?;
-        let zero = self.b.alloc_bit(64, true);
+    /// Evaluate a repeat count once at its full width. A negative value or
+    /// any X/Z bit means zero iterations (IEEE 1800-2023 12.7.2).
+    fn repeat_count(&mut self, count: &sv::ir::Expr) -> Result<RegisterId, sv::AnalyzerError> {
+        let value = if let Some(precision) = self.m.expr_float_precision(count) {
+            // Round a real to the nearest integer, with ties away from zero
+            // (6.12.1). A NaN count converts to zero.
+            let mut arena = SLTNodeArena::new();
+            let node = self.expr_slt(count, None, &mut arena)?;
+            let node = floating::convert(&mut arena, node, Some(precision), None, 64, true, true)
+                .ok_or_else(|| unsupported("repeat count"))?;
+            self.lower_slt(&arena, node)?
+        } else {
+            let value = self.eval(count, None)?;
+            let known = self.zero_if_unknown(value, value);
+            if !self.expr_signed(count) {
+                return Ok(known);
+            }
+            known
+        };
+        let width = self.b.register(&value).width();
+        let zero = self.b.alloc_bit(width, false);
         self.b.emit(SIRInstruction::Imm(zero, SIRValue::new(0u8)));
         let negative = self.b.alloc_bit(1, false);
         self.b
             .emit(SIRInstruction::Binary(negative, value, BinaryOp::LtS, zero));
-        let count = self.b.alloc_bit(64, false);
+        let count = self.b.alloc_bit(width, false);
         self.b
             .emit(SIRInstruction::Mux(count, negative, zero, value));
         Ok(count)
@@ -200,39 +207,10 @@ impl Ff<'_, '_> {
         // A `repeat` count is evaluated once, into a hidden counter.
         let counter = match kind {
             sv::ir::LoopKind::Repeat(count) => {
-                let signed = self.expr_signed(count);
-                let (id, name) = self.m.temp("repeat", 64, false, false);
-                let value = if let Some(precision) = self.m.expr_float_precision(count) {
-                    // A real count is rounded to an integer (IEEE 1800-2023
-                    // 6.12.1), and a negative one runs the body zero times.
-                    self.real_repeat_count(count, precision)?
-                } else if self.kernel.is_some() {
-                    // A count with an unknown bit, or a negative one, runs
-                    // the body zero times (IEEE 1800-2023 12.7.2).
-                    let count = if signed {
-                        sv::ir::Expr::Mux {
-                            condition: Box::new(sv::ir::Expr::Binary {
-                                left: Box::new(count.clone()),
-                                op: sv::ir::BinaryOp::Lt,
-                                right: Box::new(sv::ir::Expr::Literal("0".to_string())),
-                            }),
-                            then_expr: Box::new(sv::ir::Expr::Literal("0".to_string())),
-                            else_expr: Box::new(count.clone()),
-                        }
-                    } else {
-                        count.clone()
-                    };
-                    let mut arena = SLTNodeArena::new();
-                    let node = self.expr_slt(&count, None, &mut arena)?;
-                    let original = self.lower_slt(&arena, node)?;
-                    let node =
-                        coerce_node_width(&mut arena, node, Some(64), signed).map_err(slt_error)?;
-                    let value = self.lower_slt(&arena, node)?;
-                    self.zero_if_unknown(value, original)
-                } else {
-                    self.eval(count, Some((64, signed)))?
-                };
-                self.store(id, SIROffset::Static(0), 64, value);
+                let value = self.repeat_count(count)?;
+                let width = self.b.register(&value).width();
+                let (id, name) = self.m.temp("repeat", width, false, false);
+                self.store(id, SIROffset::Static(0), width, value);
                 Some(name)
             }
             _ => None,
@@ -252,7 +230,7 @@ impl Ff<'_, '_> {
             (_, Some(counter)) => Some(sv::ir::Expr::Binary {
                 left: Box::new(sv::ir::Expr::Ident(counter.clone())),
                 op: sv::ir::BinaryOp::Ne,
-                right: Box::new(sv::ir::Expr::Literal("64'd0".to_string())),
+                right: Box::new(sv::ir::Expr::Literal("1'b0".to_string())),
             }),
             (sv::ir::LoopKind::Forever | sv::ir::LoopKind::EventBlock, _) => None,
             _ => condition.cloned(),
@@ -274,7 +252,7 @@ impl Ff<'_, '_> {
             let decrement = sv::ir::Expr::Binary {
                 left: Box::new(sv::ir::Expr::Ident(counter.clone())),
                 op: sv::ir::BinaryOp::Sub,
-                right: Box::new(sv::ir::Expr::Literal("64'd1".to_string())),
+                right: Box::new(sv::ir::Expr::Literal("1'b1".to_string())),
             };
             self.assign(&sv::ir::LValue::Ident(counter.clone()), &decrement)?;
         }

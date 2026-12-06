@@ -11,7 +11,10 @@ pub(super) fn precision(
 ) -> Option<FP> {
     use sv::ir::{Expr as E, SystemFunction as F};
     match expr {
-        E::Ident(name) => variables.get(names.get(name)?).and_then(|v| v.float),
+        E::Ident(name) => variables
+            .get(names.get(name)?)
+            .filter(|variable| variable.array_dims.is_empty())
+            .and_then(|variable| variable.float),
         // An element of an unpacked array of `real` or `shortreal` values
         // is one; a real has no bits to select (6.12, 7.4).
         E::Select { expr, .. } => match &**expr {
@@ -101,6 +104,29 @@ pub(super) fn precision(
             }
         }
         _ => None,
+    }
+}
+
+/// The storage of a whole unpacked array contains the payloads of all
+/// its elements. Only a scalar real target needs a numeric conversion.
+pub(super) fn target_precision(
+    variable: &SvVariable,
+    target: &sv::ir::LValue,
+    width: usize,
+) -> Option<FP> {
+    let precision = variable.float?;
+    if variable.array_dims.is_empty()
+        || (matches!(
+            target,
+            sv::ir::LValue::Select {
+                array_slice_width: None,
+                ..
+            }
+        ) && width == precision.width())
+    {
+        Some(precision)
+    } else {
+        None
     }
 }
 

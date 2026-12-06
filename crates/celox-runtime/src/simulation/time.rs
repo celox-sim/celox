@@ -209,6 +209,7 @@ impl<B: SimBackend> SimulationState<B> {
             let ready = self.take_ready_processes(current_time);
             if ready.is_empty()
                 && self.process_state.ready.is_empty()
+                && self.process_state.nba_queue.is_empty()
                 && self.process_state.nba_events.is_empty()
             {
                 executor.try_observed_deferred_assertions(current_time)?;
