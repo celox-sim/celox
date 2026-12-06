@@ -90,6 +90,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-SHORTREAL: <case>/source_0.sv:5:3: Unsupported: shortreal being promoted to real (suggest use real instead)\n    5 |   shortreal small_count = 1.4;\n      |   ^~~~~~~~~\n                    ... For warning description see https://verilator.org/warn/SHORTREAL?v=5.052\n                    ... Use \"/* verilator lint_off SHORTREAL */\" and lint_on around source to disable this message.\n%Error-UNSUPPORTED: <case>/source_0.sv:11:18: Unsupported: repeat event control\n   11 |     scheduled <= repeat(count()) @tick 1;\n      |                  ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:12:21: Unsupported: repeat event control\n   12 |     rounded_down <= repeat(small_count) @tick 1;\n      |                     ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:13:18: Unsupported: repeat event control\n   13 |     immediate <= repeat(-2.5) @tick 1;\n      |                  ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:14:9: Unsupported: repeat event control\n   14 |     ->> repeat(count()) @tick done;\n      |         ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:17:21: Unsupported: repeat event control\n   17 |   initial blocked = repeat(2.4) @tick 1;\n      |                     ^~~~~~\n%Error: Exiting due to 5 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::real_counts_in_repeated_event_controls",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:11:22: Unsupported: repeat event control\n   11 |   initial counted <= repeat(2) @(posedge clk) 7;\n      |                      ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error: Exiting due to 1 error(s)\n",
       "expectation": "Simulation",
       "name": "event_nba::recursive_task_ref_signal_writes",
@@ -159,6 +170,17 @@
       "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:12:9: Unsupported: repeat event control\n   12 |     ->> repeat(count) @(posedge clk iff gate) target;\n      |         ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:15:9: Unsupported: repeat event control\n   15 |     ->> repeat(0) @(negedge clk) target;\n      |         ^~~~~~\n%Error: Exiting due to 2 error(s)\n",
       "expectation": "Simulation",
       "name": "event_nba::triggered_by_edge_and_signal",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-SHORTREAL: <case>/source_0.sv:6:3: Unsupported: shortreal being promoted to real (suggest use real instead)\n    6 |   shortreal short_maximum;\n      |   ^~~~~~~~~\n                    ... For warning description see https://verilator.org/warn/SHORTREAL?v=5.052\n                    ... Use \"/* verilator lint_off SHORTREAL */\" and lint_on around source to disable this message.\n%Warning-SHORTREAL: <case>/source_0.sv:11:21: Unsupported: shortreal being promoted to real (suggest use real instead)\n   11 |     short_maximum = $bitstoshortreal(32'h7f7fffff);\n      |                     ^~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:12:20: Unsupported: repeat event control\n   12 |     at_boundary <= repeat(boundary) @tick 1;\n      |                    ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:13:15: Unsupported: repeat event control\n   13 |     at_max <= repeat(maximum) @tick 1;\n      |               ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:14:21: Unsupported: repeat event control\n   14 |     at_short_max <= repeat(short_maximum) @tick 1;\n      |                     ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:15:9: Unsupported: repeat event control\n   15 |     ->> repeat(huge) @tick done;\n      |         ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:16:19: Unsupported: repeat event control\n   16 |     below_half <= repeat($bitstoreal(64'h3fdfffffffffffff)) @tick 1;\n      |                   ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:17:13: Unsupported: repeat event control\n   17 |     half <= repeat(0.5) @tick 1;\n      |             ^~~~~~\n%Warning-SHORTREAL: <case>/source_0.sv:18:25: Unsupported: shortreal being promoted to real (suggest use real instead)\n   18 |     subnormal <= repeat($bitstoshortreal(32'd1)) @tick 1;\n      |                         ^~~~~~~~~~~~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:18:18: Unsupported: repeat event control\n   18 |     subnormal <= repeat($bitstoshortreal(32'd1)) @tick 1;\n      |                  ^~~~~~\n%Error-UNSUPPORTED: <case>/source_0.sv:19:17: Unsupported: repeat event control\n   19 |     negative <= repeat(-maximum) @tick 1;\n      |                 ^~~~~~\n%Error: Exiting due to 8 error(s)\n",
+      "expectation": "Simulation",
+      "name": "event_nba::wide_real_counts_in_repeated_event_controls",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,

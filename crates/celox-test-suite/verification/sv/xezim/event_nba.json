@@ -90,6 +90,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:14:9: error: expected expression, found KwRepeat 'repeat'\n    14 |     ->> repeat(count()) @tick done;\n       |         ^~~~~~\n<case>/source_0.sv:14:25: error: expected Semicolon, found At '@'\n    14 |     ->> repeat(count()) @tick done;\n       |                         ^\nParsed 3 file(s): 3 descriptions, 2 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "event_nba::real_counts_in_repeated_event_controls",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "event_nba::recursive_task_ref_signal_writes at 350:47: assert_eq counted: expected 0x7, got 0x0",
       "expectation": "Simulation",
       "name": "event_nba::recursive_task_ref_signal_writes",
@@ -159,6 +170,17 @@
       "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:9:46: error: expected Semicolon, found Identifier 'next_edge'\n    9 |   always @(posedge issue) ->> @(posedge clk) next_edge;\n      |                                              ^~~~~~~~~\n<case>/source_0.sv:9:55: error: expected identifier, found Semicolon ';'\n    9 |   always @(posedge issue) ->> @(posedge clk) next_edge;\n      |                                                       ^\n<case>/source_0.sv:12:9: error: expected expression, found KwRepeat 'repeat'\n    12 |     ->> repeat(count) @(posedge clk iff gate) target;\n       |         ^~~~~~\n<case>/source_0.sv:12:23: error: expected Semicolon, found At '@'\n    12 |     ->> repeat(count) @(posedge clk iff gate) target;\n       |                       ^\n<case>/source_0.sv:14:17: error: expected Semicolon, found Identifier 'target'\n    14 |     ->> @(gate) target;\n       |                 ^~~~~~\n<case>/source_0.sv:15:9: error: expected expression, found KwRepeat 'repeat'\n    15 |     ->> repeat(0) @(negedge clk) target;\n       |         ^~~~~~\n<case>/source_0.sv:15:19: error: expected Semicolon, found At '@'\n    15 |     ->> repeat(0) @(negedge clk) target;\n       |                   ^\nParsed 3 file(s): 3 descriptions, 7 errors, 0 warnings\n",
       "expectation": "Simulation",
       "name": "event_nba::triggered_by_edge_and_signal",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:15:9: error: expected expression, found KwRepeat 'repeat'\n    15 |     ->> repeat(huge) @tick done;\n       |         ^~~~~~\n<case>/source_0.sv:15:22: error: expected Semicolon, found At '@'\n    15 |     ->> repeat(huge) @tick done;\n       |                      ^\nParsed 3 file(s): 3 descriptions, 2 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "event_nba::wide_real_counts_in_repeated_event_controls",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
