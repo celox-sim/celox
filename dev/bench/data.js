@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796585627612,
+  "lastUpdate": 1796586700638,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -480037,6 +480037,32 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-veryl-tiered-x86_64/heliodor_suite_smp_linux_boot_8hart_end_to_end",
             "unit": "ms",
             "value": 9856246.24289
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "d1efe9c5248a5a8a59eca96e0081df6787703740",
+          "message": "feat(sv): bind individual instances with work library search rules (#5102)",
+          "timestamp": "2026-12-06T10:41:56Z",
+          "url": "https://github.com/celox-sim/celox/commit/d1efe9c5248a5a8a59eca96e0081df6787703740"
+        },
+        "date": 1796586700638,
+        "cpu": "INTEL XEON PLATINUM 8573C",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-celox-tiered/heliodor_suite_smp_linux_boot_8hart_end_to_end",
+            "unit": "ms",
+            "value": 12702576.941469
           }
         ]
       }
