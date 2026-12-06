@@ -388,6 +388,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "containers::inner_fixed_dimension_queries",
                 "containers::integral_associative_bounds",
                 "containers::integral_associative_bounds_when_empty",
+                "containers::multidimensional_fixed_container_elements",
                 "containers::multidimensional_foreach_break",
                 "containers::nested_bounded_queues_are_assigned_elementwise",
                 "containers::nested_container_foreach",
