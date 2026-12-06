@@ -9,6 +9,7 @@ mod design_dispatch;
 mod finish;
 mod implicit_nets;
 pub(in crate::ast) mod link;
+mod module_paths;
 mod reachable_imports;
 pub(super) use reachable_imports::{stmt_calls, subroutine_calls};
 
