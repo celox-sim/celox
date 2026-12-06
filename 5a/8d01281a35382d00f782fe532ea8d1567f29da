@@ -4,3 +4,5 @@ rev 2 (content) 2026-12-06 05:26 UTC — Preserve the stack while placing simula
 rev 1 (initial) 2026-12-06 05:26 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":5165,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"efb2c9ca449bd5ff6daf1ef7e012ff303f059817","timestamp_iso":"2026-12-06T05:26:55Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"efb2c9ca449bd5ff6daf1ef7e012ff303f059817","new_sha":"5a8d01281a35382d00f782fe532ea8d1567f29da","timestamp_iso":"2026-12-06T05:26:55Z","reason":"Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.\n\nIntegrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/efb2c9ca449bd5ff6daf1ef7e012ff303f059817...5a8d01281a35382d00f782fe532ea8d1567f29da"}]} -->
+
+Match the retained expect_output diagnostic to its assertion after the container catalogue was rebased.
