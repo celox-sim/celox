@@ -126,44 +126,101 @@ fn mismatched_destination_types_are_diagnosed() {
 }
 
 #[test]
-fn fscanf_time_uses_the_declaring_scope_and_leaves_the_delimiter() {
+fn fscanf_time_uses_the_current_precision_and_preserves_the_delimiter() {
     let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("time.txt");
-    std::fs::write(&input, b"10.345Q -1.2 4e1").unwrap();
+    let path = directory.path().join("times.txt");
+    std::fs::write(&path, b"4.005 4.005 -1e+!").unwrap();
     let source = format!(
-        r#"
-        package Reader;
-            timeunit 1us/1ps;
-            function automatic real read_time(int fd, string format);
-                real value;
-                int count;
-                count = $fscanf(fd, format, value);
-                return value;
-            endfunction
-        endpackage
+        r#"`timescale 1ns/1ps
         module Top(output bit ok);
-            timeunit 1ns/1ps;
-            int fd, count;
-            real value;
-            initial begin
-                fd = $fopen("{}", "r");
-                $timeformat(-3, 2, " ms", 10);
-                value = Reader::read_time(fd, "%6t");
-                ok = value == 10350.0 && $fgetc(fd) == 81;
-                $timeformat(-9, 1, "ns", 0);
-                count = $fscanf(fd, "%*t%T", value);
-                ok &= count == 1 && value == 40.0;
-                count = $fscanf(fd, "%t", value);
-                ok &= count == -1 && value == 40.0;
-                $fclose(fd);
-            end
-        endmodule
-    "#,
-        input.display()
+        int fd,n,ch; real value; string fmt;
+        initial begin
+            fmt="%t"; fd=$fopen("{}", "r");
+            $timeformat(-6,2," us",10);
+            n=$fscanf(fd,"%t",value);
+            ok=n==1 && value==4010.0;
+            $timeformat(-9,3,"",0);
+            n=$fscanf(fd,fmt,value);
+            ok &= n==1 && value==4.005;
+            n=$fscanf(fd,"%t",value); ch=$fgetc(fd);
+            ok &= n==0 && value==4.005 && ch==33;
+            n=$fscanf(fd,"%t",value); ok &= n==-1;
+            $fclose(fd);
+        end endmodule"#,
+        path.display()
     );
-    let mut sim = Simulation::from_sv_sources(vec![(&source, Path::new("time.sv"))], "Top")
+    let mut simulation = Simulation::from_sv_sources(vec![(&source, Path::new("time.sv"))], "Top")
         .build_interpreter()
         .unwrap();
+    simulation.run_until(0).unwrap();
+    assert_eq!(simulation.get(simulation.signal("ok")), 1u8.into());
+}
+
+#[test]
+fn scans_in_modules_with_different_time_units_share_the_timeformat() {
+    let source = r#"
+`timescale 1us/1ps
+module Micro(output bit ok);
+    real r; time t; int n; string text;
+    initial begin
+        #1;
+        n=$sscanf("1.5", "%t",r); ok=n==1 && r==0.0015;
+        text=$sformatf("%0t",2); n=$sscanf(text,"%t",t);
+        ok &= n==1 && t==2;
+    end
+endmodule
+`timescale 1ns/1ps
+module Top(output bit ok);
+    bit leaf,here; real r; int n; string text;
+    Micro child(leaf); assign ok=leaf && here;
+    initial begin
+        text=$sformatf("%0t",2); n=$sscanf(text,"%t",r);
+        here=n==1 && r==2.0;
+        $timeformat(-9,2,"",0); n=$sscanf("1.5","%t",r);
+        here &= n==1 && r==1.5;
+    end
+endmodule
+"#;
+    let mut simulation =
+        Simulation::from_sv_sources(vec![(source, Path::new("time_units.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
+    simulation.run_until(1_000_000).unwrap();
+    assert_eq!(simulation.get(simulation.signal("ok")), 1u8.into());
+}
+
+#[test]
+fn scans_in_a_finer_compilation_unit_keep_the_local_time_unit() {
+    let source = r#"
+function automatic int scan_num(string text, string fmt);
+  int n, value;
+  n = $sscanf(text, fmt, value);
+  return n == 1 ? value : -1;
+endfunction
+function automatic int scan_decimal();
+  int value;
+  return $sscanf("42", "%d", value) == 1 ? value : -1;
+endfunction
+`timescale 1us/1us
+module Top(output int literal_decimal, runtime_decimal, runtime_time);
+initial begin
+  $timeformat(-6, 0, "", 0);
+  literal_decimal = scan_decimal();
+  runtime_decimal = scan_num("37", "%d");
+  runtime_time = scan_num("2", "%t");
+end
+endmodule
+"#;
+    let mut sim =
+        Simulation::from_sv_sources(vec![(source, Path::new("compilation_unit.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
     sim.run_until(0).unwrap();
-    assert_eq!(sim.get(sim.signal("ok")), 1u8.into());
+    for (name, expected) in [
+        ("literal_decimal", 42u32),
+        ("runtime_decimal", 37),
+        ("runtime_time", 2000),
+    ] {
+        assert_eq!(sim.get(sim.signal(name)), expected.into(), "{name}");
+    }
 }

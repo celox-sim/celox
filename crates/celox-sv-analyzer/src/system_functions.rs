@@ -1641,6 +1641,8 @@ pub enum ObjectOp {
     /// A scan's format operand carries the lexical scope in which its directives execute.
     ScanFormat {
         width: usize,
+        /// Signed decimal exponent of the local time unit in scheduler ticks.
+        time_unit_exponent: i32,
         options: Box<FormatOptions>,
     },
     /// Writable byte array of a formatted scan. Its sole argument is the lvalue.
