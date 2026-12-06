@@ -5,7 +5,7 @@ use super::*;
 use crate::procedural::LoopKind;
 
 mod module_path;
-pub(super) use module_path::PathDelay;
+pub(super) use module_path::{PathChoices, PathDelay};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PropagationDelay {
@@ -91,7 +91,7 @@ pub(super) fn ticks(
 }
 
 pub(super) fn lower(
-    paths: &HashMap<usize, PathDelay>,
+    paths: &HashMap<usize, PathChoices>,
     tree: &AnalysisContext<'_>,
     table: &semantic_types::TyTable,
     dimensions: &PackedDimensions,
@@ -265,7 +265,7 @@ fn target_type(
 #[derive(Clone, Copy)]
 enum DriverDelay<'a> {
     Gate(PropagationDelay),
-    Path(&'a PathDelay),
+    Path(&'a PathChoices),
 }
 
 /// Each distinct driver has its own pending transition and cancellable wait.

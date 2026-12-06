@@ -290,3 +290,81 @@ module Top(output bit named_ok, inline_ok);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq named_ok 1) (assert_eq inline_ok 1))
+
+(case conditional_module_path_selection
+  (source "conditional.sv" #"
+module Cell(input wire a, \en.gate , output wire y, optional, capped, plain, input wire [1:0] mode);
+  assign y=a, optional=a, capped=a, plain=a;
+  specify
+    specparam R=3, F=7;
+    if (mode) (a=>y)=(R,F);
+    if (\en.gate && mode!=0) (a*>y)=(6,2);
+    ifnone (a=>y)=(1,9);
+    if (\en.gate ) (a=>optional)=5;
+    (a=>capped)=4;
+    if (\en.gate ) (a=>capped)=(2,8);
+    ifnone (a=>plain)=4;
+  endspecify
+endmodule
+module Top(output bit ok);
+  logic a,en;
+  logic [1:0] mode;
+  wire y,optional,capped,plain;
+  Cell c(a,en,y,optional,capped,plain,mode);
+  initial begin
+    a=0; en=0; mode=2;
+    #12 ok=(!y && !optional && !capped && !plain);
+    a=1;
+    #2 ok &= (y && optional && !capped && !plain);
+    #3 ok &= (capped && plain);
+    mode=3; en=1;
+    #1 a=0;
+    #1 ok &= (y && optional && capped && plain);
+    #2 ok &= (!y && optional && capped && plain);
+    #3 ok &= (!optional && !capped && !plain);
+    a=1;
+    #1 en=0; mode=2;
+    #1 ok &= (!y && !optional);
+    #2 ok &= (y && !optional && capped);
+    #2 ok &= optional;
+    a=0;
+    #2 a=1;
+    #6 ok &= y;
+    #4 ok &= (y && optional && capped && plain);
+    en=1;
+    #1 a=0;
+    #1 ok &= y;
+    #2 ok &= !y;
+  end
+endmodule
+"#)
+  (top Top) (run_until 46) (assert_eq ok 1))
+
+(case conditional_module_path_unknown_guard
+  (source "unknown-guard.sv" #"
+module Cell(input wire a, mode, output wire y);
+  assign y=a;
+  specify
+    if (mode) (a=>y)=(2,8);
+    if (!mode) (a=>y)=(6,3);
+  endspecify
+endmodule
+module Top(output bit ok);
+  logic a,mode;
+  wire y;
+  Cell c(.*);
+  initial begin
+    mode=0; a=0;
+    #10 ok=(y===0);
+    mode=1'bx;
+    #1 a=1;
+    #1 ok &= (y===0);
+    #2 ok &= (y===1);
+    mode=1'bz;
+    #1 a=0;
+    #2 ok &= (y===1);
+    #2 ok &= (y===0);
+  end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 19) (assert_eq ok 1))
