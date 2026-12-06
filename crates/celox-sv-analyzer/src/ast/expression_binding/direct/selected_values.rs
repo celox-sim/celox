@@ -546,7 +546,7 @@ pub(in crate::ast) fn place_output(
 }
 
 /// A whole string property or container element already binds to the load
-/// whose address a scan captures for its output (21.3.4.3).
+/// whose address a file or scan function captures for its output (21.3).
 pub(super) fn writable_string_place(
     id: ExprId,
     value: &Expr,

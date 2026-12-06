@@ -73,6 +73,61 @@ sv_backends! {
         assert_eq!(sim.get(sim.signal("ok")),BigUint::from(1u8));
     }
 
+    fn file_text_outputs_capture_properties_and_container_elements(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("places.bin");
+            std::fs::write(&path, b"A\nB\x00CD\n").unwrap();
+            let source=format!(r#"module Top(output bit ok);
+                class Box;
+                  string line;
+                  string words[$];
+                  bit [15:0] chunks[];
+                endclass
+                Box a, b, target;
+                string nested[int][string];
+                string typed[byte unsigned][byte signed];
+                string key; int row;
+                int fd, count, calls, index;
+                function automatic int change_key();
+                    row=3; key="new"; return fd;
+                endfunction
+                function automatic int swap_receiver();
+                    calls++; target=b; return fd;
+                endfunction
+                initial begin
+                    a=new; b=new;
+                    a.words.push_back("old"); b.words.push_back("keep");
+                    b.chunks=new[1];
+                    fd=$fopen("{}","rb"); target=a;
+                    count=$fgets(target.line,swap_receiver());
+                    ok=count==2 && a.line=="A\n" && b.line=="" && calls==1;
+                    count=$fgets(target.chunks[index++],fd);
+                    ok &= count==2 && b.chunks[0]==16'h4200 && index==1;
+                    target=a; index=0;
+                    count=$fgets(target.words[index++],swap_receiver());
+                    ok &= count==3 && a.words[0]=="CD\n" && b.words[0]=="keep" && calls==2 && index==1;
+                    count=$fgets(b.words[0],fd);
+                    ok &= count==0 && b.words[0]=="keep";
+                    target=a; b.line="clear"; count=$ferror(swap_receiver(),target.line);
+                    ok &= count==0 && b.line=="" && a.line=="A\n" && calls==3;
+                    row=2; key="old"; nested[row][key]="clear"; nested[3]["new"]="keep";
+                    ok &= $rewind(fd)==0;
+                    count=$fgets(nested[row++][key],change_key());
+                    ok &= count==2 && nested[2]["old"]=="A\n" && nested[3]["new"]=="keep" && row==3;
+                    typed[255][-1]="clear"; typed[1][1]="keep";
+                    ok &= $rewind(fd)==0;
+                    count=$fgets(typed['1]['1],fd);
+                    ok &= count==2 && typed[255][-1]=="A\n" && typed[1][1]=="keep";
+                    $fclose(fd);
+                end
+            endmodule"#,path.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source,Path::new("file_places.sv"))],"Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")),BigUint::from(1u8));
+    }
+
     fn fgets_captures_selected_string_once_before_descriptor_effects(sim) {
         @setup {
             let directory=tempfile::tempdir().unwrap();
@@ -229,6 +284,33 @@ fn fgets_cannot_write_through_const_ref() {
             panic!("const ref destination accepted: {source}");
         };
         assert!(error.to_string().contains("const ref"), "{source}: {error}");
+    }
+}
+
+#[test]
+fn file_text_outputs_reject_const_properties() {
+    for call in ["$fgets(holder.text, 0)", "$ferror(0, holder.text)"] {
+        let source = format!(
+            r#"
+            module Top;
+                class Holder;
+                    const string text = "fixed";
+                endclass
+                Holder holder;
+                int n;
+                initial begin holder = new; n = {call}; end
+            endmodule"#
+        );
+        let error =
+            celox::Simulation::from_sv_sources(vec![(&source, Path::new("file_output.sv"))], "Top")
+                .build_cranelift()
+                .expect_err("writing a const string property");
+        assert!(
+            error
+                .to_string()
+                .contains("assignment to const class property `Holder::text`"),
+            "{error}"
+        );
     }
 }
 
