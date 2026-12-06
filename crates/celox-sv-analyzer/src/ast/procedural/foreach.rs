@@ -44,36 +44,51 @@ impl BodyBuilder<'_, '_, '_> {
             }
         };
         // Fixed-size properties iterate the dimensions of the declared type.
+        let variables: Vec<_> = header
+            .variables
+            .iter()
+            .map(|name| {
+                name.as_ref()
+                    .map(|name| instances::normalize_identifier(&name.spelling))
+            })
+            .collect();
         let fixed = container.as_ref().and_then(|ty| ty.fixed_type());
         if let Some(container) = container.filter(|ty| ty.fixed.is_none()) {
-            // Each loop variable iterates one dimension, the first the
-            // outermost; the element at the outer indices is the container
-            // the next one iterates (IEEE 1800-2023 12.7.3). A skipped
-            // variable iterates its dimension without a name when a later
-            // one is named, and trailing skipped ones do not iterate.
-            let named = header
-                .variables
+            // A fixed suffix iterates its declared bounds, even when the
+            // dynamic outer array is empty or its loop variable is omitted
+            // (IEEE 1800-2023 12.7.3).
+            let mut dynamic = Vec::new();
+            let mut fixed_loops = None;
+            let mut next = Some(container);
+            let count = variables
                 .iter()
                 .rposition(Option::is_some)
-                .ok_or_else(|| unsupported("container foreach without an index"))?;
+                .map_or(0, |last| last + 1);
+            for (position, variable) in variables[..count].iter().enumerate() {
+                let ty = next
+                    .take()
+                    .ok_or_else(|| unsupported("foreach index beyond the container dimensions"))?;
+                if let Some(fixed) = ty.fixed_type() {
+                    fixed_loops = Some((fixed, &variables[position..count]));
+                    break;
+                }
+                next = ty.element.container().cloned();
+                dynamic.push((ty, variable));
+            }
+            // An unnamed dynamic index is only needed to reach a later
+            // named dynamic dimension whose bounds depend on its parent.
+            while dynamic.last().is_some_and(|(_, name)| name.is_none()) {
+                dynamic.pop();
+            }
             let mut array = self.native_value(header.array)?;
-            let mut container = container;
             let mut loops = Vec::new();
-            for (position, variable) in header.variables[..=named].iter().enumerate() {
-                if position > 0 {
-                    let outer = container.layout.clone();
-                    let ForeachLoop::Container { index, .. } = loops.last().expect("an outer loop")
-                    else {
-                        unreachable!("container loops");
-                    };
+            for (container, variable) in dynamic {
+                if let Some(ForeachLoop::Container { layout, index, .. }) = loops.last() {
                     array = containers::call(
                         ContainerOp::Get,
-                        outer,
+                        layout.clone(),
                         vec![array, Expr::Ident(index.clone())],
                     );
-                    container = container.element.container().cloned().ok_or_else(|| {
-                        unsupported("foreach index beyond the container dimensions")
-                    })?;
                 }
                 if container.layout.kind.wildcard_index() {
                     return Err(unsupported(
@@ -81,19 +96,19 @@ impl BodyBuilder<'_, '_, '_> {
                     ));
                 }
                 let (index_type, status) = self.container_index_type(&container);
-                let index = match variable {
-                    Some(variable) => self.declare(
-                        &instances::normalize_identifier(&variable.spelling),
-                        index_type,
-                    ),
-                    None => self.declare("$celox_foreach_index", index_type),
-                };
+                let index = self.declare(
+                    variable.as_deref().unwrap_or("$celox_foreach_index"),
+                    index_type,
+                );
                 loops.push(ForeachLoop::Container {
                     array: array.clone(),
                     index,
                     layout: container.layout.clone(),
                     status,
                 });
+            }
+            if let Some((fixed, variables)) = fixed_loops {
+                loops.extend(self.foreach_bound_indices(&dimensions_from_type(&fixed), variables)?);
             }
             return Ok(loops);
         }
@@ -123,20 +138,12 @@ impl BodyBuilder<'_, '_, '_> {
             );
             return Ok(vec![ForeachLoop::String { array, index }]);
         }
-        let variables = header
-            .variables
-            .iter()
-            .map(|name| {
-                name.as_ref()
-                    .map(|name| instances::normalize_identifier(&name.spelling))
-            })
-            .collect();
         let dimensions = fixed
             .as_ref()
             .map(dimensions_from_type)
             .or_else(|| self.dims.get(&array).cloned())
             .ok_or_else(|| unsupported(format!("foreach over `{array}`")))?;
-        self.foreach_bound_indices(&dimensions, variables)
+        self.foreach_bound_indices(&dimensions, &variables)
     }
 
     /// The type of the loop variable that iterates `container`, and for an
