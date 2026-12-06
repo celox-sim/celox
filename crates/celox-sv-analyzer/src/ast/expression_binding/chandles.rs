@@ -538,7 +538,9 @@ pub(super) fn array_concatenation(
         dims,
         "chandle array concatenation",
     )?;
-    let value = containers::assignment(id, tree, session, dims, &storage)?;
+    // A nested array contributes its elements. Check the flattened length
+    // when copying the sequence into the fixed destination.
+    let value = containers::assignment_value(id, tree, session, dims, &storage)?;
     streams::fixed_from_container(value, &storage, shape, tree, session, dims).map(Some)
 }
 
