@@ -516,3 +516,92 @@ fn fixed_string_array_size_visits_all_elements_of_large_arrays() {
     "#;
     assert_eq!(display(source, false), ["40"]);
 }
+
+#[test]
+fn dynamically_sized_structure_types_and_functions_have_no_constant_width() {
+    let pattern = r#"module Top; typedef struct {bit [2:0] tag; string s;} entry_t;
+        string text="ab"; initial $display("%0d", $bits(entry_t'{tag:0, s:text})); endmodule"#;
+    assert_eq!(display(pattern, false), ["19"]);
+    for use_site in [
+        "initial $display(\"%0d\", $bits(entry_t));",
+        "localparam int W = $bits(e); initial $display(\"%0d\", W);",
+        "initial $display(\"%0d\", $bits(get()));",
+        "initial $display(\"%0d\", $bits(1 ? e : get()));",
+        "initial $display(\"%0d\", $bits(1 ? entry_t'{tag:0, s:e.s.toupper()} : e));",
+        "initial $display(\"%0d\", $bits(entry_t'{tag:0, s:$typename(e)}));",
+    ] {
+        let source = format!(
+            "module Top; typedef struct {{bit [2:0] tag; string s;}} entry_t; entry_t e;
+             function automatic entry_t get(); return e; endfunction {use_site} endmodule"
+        );
+        let error =
+            Simulation::from_sv_sources(vec![(source.as_str(), Path::new("queries.sv"))], "Top")
+                .build()
+                .err()
+                .unwrap_or_else(|| panic!("accepted dynamic structure size query: {use_site}"));
+        assert!(error.to_string().contains("$bits"), "{use_site}: {error}");
+    }
+}
+
+#[test]
+fn ambiguous_structure_pattern_members_default_independently() {
+    let source = r#"module Top;
+        typedef struct {bit tag; string text;} inner_t;
+        typedef struct {inner_t child; string sibling;} outer_t;
+        inner_t a,b; logic choose;
+        initial begin
+            choose='x; a.text="ab"; b.text="ab"; a.tag=0; b.tag=1;
+            $display("%0d",$bits(outer_t'{child:choose ? a : b, sibling:"z"}));
+            b.tag=0;
+            $display("%0d",$bits(outer_t'{child:choose ? a : b, sibling:"z"}));
+            choose=1; b.tag=1;
+            $display("%0d",$bits(outer_t'{child:choose ? a : b, sibling:"z"}));
+        end endmodule"#;
+    assert_eq!(display(source, true), ["9", "25", "25"]);
+}
+
+#[test]
+fn nested_ambiguous_structures_consider_only_reachable_values() {
+    let choices = (0..8).fold(String::from("a"), |tail, i| {
+        format!("(choose[{i}] ? b : {tail})")
+    });
+    let source = format!(
+        r#"module Top;
+        typedef struct {{ bit tag; string name; }} entry_t;
+        entry_t a, b;
+        logic [7:0] choose;
+        initial begin
+            a.name="abc"; b.name="abc"; choose='x;
+            $display("%0d", $bits({choices}));
+            b.name="d";
+            $display("%0d", $bits({choices}));
+            choose[7]=1;
+            $display("%0d", $bits({choices}));
+        end endmodule"#
+    );
+    assert_eq!(display(&source, true), ["25", "1", "9"]);
+}
+
+#[test]
+fn reading_a_boxed_structure_for_bits_preserves_its_container() {
+    let declarations = "typedef struct {bit [1:0] tag; string text;} row_t;
+        row_t q[$], by_key[int], a; int indices[$];";
+    let source = format!(
+        r#"module Top; {declarations}
+        initial begin
+            a.text="cat"; q.push_back(a); a.text="ab"; by_key[31]=a;
+            $display("%0d %0d %0d %0d", $bits(q[indices.size()]), $bits(by_key[31]), $bits(by_key[7]), q.size());
+        end endmodule"#
+    );
+    assert_eq!(display(&source, false), ["26 18 2 1"]);
+    let source = format!(
+        r#"module Top; {declarations}
+        int n; function automatic int next_index(); n++; return n; endfunction
+        initial $display("%0d",$bits(q[next_index()])); endmodule"#
+    );
+    let error =
+        Simulation::from_sv_sources(vec![(source.as_str(), Path::new("queries.sv"))], "Top")
+            .build()
+            .expect_err("a size query cannot repeat a side effect in the element index");
+    assert!(error.to_string().contains("$bits"), "{error}");
+}
