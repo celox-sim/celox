@@ -43,8 +43,15 @@ pub(super) struct ElaboratedModule {
     /// names can denote (IEEE 1800-2023 23.6), not the package parameters
     /// among `constants`, with the sized literal of the value of each that
     /// the specialization gives one.
-    parameters: HashMap<String, (Option<String>, Option<sv::ir::PackedParameterLayout>)>,
+    parameters: HashMap<String, ParameterValue>,
     generated_parameters: sv::ir::GeneratedParameterLiterals,
+}
+
+#[derive(Clone, Debug)]
+struct ParameterValue {
+    literal: Option<String>,
+    packed: Option<sv::ir::PackedParameterLayout>,
+    floating: Option<sv::ir::FloatingParameter>,
 }
 
 impl ElaboratedModule {
@@ -74,7 +81,11 @@ impl ElaboratedModule {
                     let literal = parameter.resolved_literal().map(str::to_owned);
                     (
                         parameter.name().to_string(),
-                        (literal, parameter.packed_layout().cloned()),
+                        ParameterValue {
+                            literal,
+                            packed: parameter.packed_layout().cloned(),
+                            floating: parameter.floating_value(),
+                        },
                     )
                 })
                 .collect(),
@@ -82,7 +93,11 @@ impl ElaboratedModule {
     }
 
     fn generated_parameter(&self, components: &[String]) -> bool {
-        self.generated_parameters.literal(components).is_some()
+        self.generated_parameters.parameter(components).is_some()
+            || self
+                .generated_parameters
+                .floating_parameter(components)
+                .is_some()
     }
 
     pub(super) fn instances(&self) -> &[LoweredSvInstance] {
@@ -1398,34 +1413,34 @@ fn find_instance<'a>(
     None
 }
 
-/// The typed literal of the value of parameter `name` of a module, a lone
-/// remaining component, and its type, when it is integral: the value the
-/// specialization evaluates, or the sized literal it gives a wider one.
+/// The selected specialization's parameter value and declared type. Integral
+/// values use their packed coordinates and floating-point values carry the
+/// IEEE representation used by the corresponding bit conversion function.
 fn parameter(
     module: &ElaboratedModule,
     name: &[String],
 ) -> Result<Option<(String, sv::ast::Type)>, sv::AnalyzerError> {
     let [name] = name else {
+        if let Some(floating) = module.generated_parameters.floating_parameter(name) {
+            return Ok(Some(floating.bits_and_type()));
+        }
         let Some(parameter) = module.generated_parameters.parameter(name) else {
             return Ok(None);
         };
-        let Some((width, signed)) =
-            sv::typecheck::integral_literal_type_metadata(&parameter.literal)
-        else {
+        let literal = &parameter.literal;
+        let layout = &parameter.layout;
+        let Some((width, signed)) = sv::typecheck::integral_literal_type_metadata(literal) else {
             return Ok(None);
         };
-        return Ok(typed_literal(
-            None,
-            Some(&parameter.literal),
-            width,
-            signed,
-            &parameter.layout,
-        ));
+        return Ok(typed_literal(None, Some(literal), width, signed, layout));
     };
-    let Some((literal, layout)) = module.parameters.get(name) else {
+    let Some(value) = module.parameters.get(name) else {
         return Ok(None);
     };
-    let layout = layout.as_ref().ok_or_else(|| {
+    if let Some(floating) = value.floating {
+        return Ok(Some(floating.bits_and_type()));
+    }
+    let layout = value.packed.as_ref().ok_or_else(|| {
         sv::AnalyzerError::Unsupported(format!(
             "unresolved packed dimensions of hierarchical parameter `{name}`"
         ))
@@ -1435,7 +1450,7 @@ fn parameter(
     };
     Ok(typed_literal(
         module.constants.get(name).copied(),
-        literal.as_deref(),
+        value.literal.as_deref(),
         width,
         signed,
         layout,

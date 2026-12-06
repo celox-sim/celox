@@ -2231,3 +2231,44 @@ endmodule
   (assert_eq selected 4) (assert_eq ascending 2) (assert_eq checks 63)
   (modify (set row 1)) (run_until 2)
   (assert_eq selected 11) (assert_eq ascending 2) (assert_eq checks 59))
+
+(case hierarchical_real_parameters
+  (source "real_parameters.sv" #"
+module Model #(parameter real Scale = 0.5);
+  localparam realtime Offset = Scale + 0.25;
+  if (1) begin : g
+    localparam real Twice = Offset * 2.0;
+  end
+endmodule
+module Top(output int left, right, gleft, gright, output bit typed);
+  Model a();
+  Model #(.Scale(-2.0)) b();
+  initial begin
+    left = $rtoi(a.Offset * 4.0);
+    right = $rtoi(b.Offset * 4.0);
+    gleft = $rtoi(a.g.Twice * 2.0);
+    gright = $rtoi(b.g.Twice * 2.0);
+    typed = $bits(a.Offset) == 64 && $bits(b.g.Twice) == 64;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq left 3) (assert_eq right 0xfffffff9)
+  (assert_eq gleft 3) (assert_eq gright 0xfffffff9) (assert_eq typed 1))
+
+(case hierarchical_shortreal_parameters
+  (source "shortreal_parameters.sv" #"
+module Child #(parameter shortreal R = 16777217.0);
+  if (1) begin : g
+    localparam shortreal G = 1.25;
+  end
+endmodule
+module Top(output bit rounded, typed, output logic [31:0] payload);
+  Child c();
+  initial begin
+    rounded = c.R == 16777216.0;
+    typed = $bits(c.R) == 32 && $bits(c.g.G) == 32;
+    payload = $shortrealtobits(c.g.G);
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq rounded 1) (assert_eq typed 1) (assert_eq payload 0x3fa00000))
