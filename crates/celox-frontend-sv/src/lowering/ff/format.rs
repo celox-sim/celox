@@ -170,7 +170,7 @@ impl Ff<'_, '_> {
 
 /// The text of a literal format: its bytes, most significant first, without
 /// NUL bytes, as a string literal holds them (IEEE 1800-2023 5.9).
-fn literal_text(format: &sv::ir::Expr) -> Option<String> {
+pub(super) fn literal_text(format: &sv::ir::Expr) -> Option<String> {
     let sv::ir::Expr::Literal(text) = format else {
         return None;
     };

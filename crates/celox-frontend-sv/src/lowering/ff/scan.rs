@@ -22,6 +22,7 @@ impl Ff<'_, '_> {
             _ => unreachable!("scan function"),
         };
         let mut options = None;
+        let mut can_read_time = true;
         let mut inputs = Vec::new();
         for (position, argument) in args.iter().take(2).enumerate() {
             let argument = argument
@@ -45,6 +46,11 @@ impl Ff<'_, '_> {
                 }
                 argument => argument,
             };
+            if position == 1 {
+                can_read_time = super::format::literal_text(argument)
+                    .as_deref()
+                    .is_none_or(converts_time);
+            }
             let byte_source = position == 0
                 && !file
                 && matches!(argument,
@@ -183,9 +189,8 @@ impl Ff<'_, '_> {
             }
             destinations.push((lvalues, output, guards));
         }
-        // A dynamic format can introduce %t. Capture the shared format
-        // after evaluating the destination selectors and before suspending.
-        if let Some(format) = time_format_operand(self.m, true) {
+        // Capture the global format after evaluating all explicit arguments.
+        if let Some(format) = time_format_operand(self.m, can_read_time) {
             inputs.push(self.format_input(&format)?);
         }
         let site = self
