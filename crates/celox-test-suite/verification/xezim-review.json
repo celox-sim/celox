@@ -643,6 +643,10 @@
       "title": "always_comb/@* reading or copying a whole unpacked array is not sensitive to it",
       "standard": "IEEE 1800-2023 9.2.2.2.1, 11.5.3, 9.4.2.2"
     },
+    "CONFIG_DECLARATION_AT_COMPILATION_UNIT": {
+      "title": "The parser rejects unselected design configurations",
+      "standard": "IEEE 1800-2023 33.4"
+    },
     "GENVAR_IMPLICIT_LOCALPARAM_HIERARCHY": {
       "title": "Hierarchical reads of the implicit local parameter of a generate loop are rejected",
       "standard": "IEEE 1800-2023 27.4, 23.6"
@@ -3430,6 +3434,14 @@
       "classification": "xezim_bug",
       "bug": "sv_hier-X18",
       "note": "Child's 'output int value' driven by assign value = N (N = 4'b1xz1) reads 1xz1 at dut.value (reported 0xX, expected 9). int is 2-state, so x/z must become 0 on assignment (6.11.2, 10.3.2); a parent-side int variable receiving the same value is 1001, only the child's 2-state output-port variable keeps x/z."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchy::unselected_configuration",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "CONFIG_DECLARATION_AT_COMPILATION_UNIT",
+      "note": "The ordinary top selects Leaf and should produce 3. The independent configuration is a legal compilation-unit declaration. xezim 0.11.3 rejects its config keyword before elaborating Top."
     },
     {
       "suite": "sv",

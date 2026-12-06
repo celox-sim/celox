@@ -662,6 +662,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:5:1: error: unexpected token: \"config\"\n    5 | config Other;\n      | ^~~~~~\n<case>/source_0.sv:5:8: error: unexpected token: \"Other\"\n    5 | config Other;\n      |        ^~~~~\n<case>/source_0.sv:7:3: error: unexpected token: \"design\"\n    7 |   design work.Top;\n      |   ^~~~~~\n<case>/source_0.sv:7:10: error: unexpected token: \"work\"\n    7 |   design work.Top;\n      |          ^~~~\n<case>/source_0.sv:7:14: error: unexpected token: \".\"\n    7 |   design work.Top;\n      |              ^\n<case>/source_0.sv:7:15: error: unexpected token: \"Top\"\n    7 |   design work.Top;\n      |               ^~~\n<case>/source_0.sv:8:3: error: unexpected token: \"default\"\n    8 |   default liblist work;\n      |   ^~~~~~~\n<case>/source_0.sv:8:11: error: unexpected token: \"liblist\"\n    8 |   default liblist work;\n      |           ^~~~~~~\n<case>/source_0.sv:8:19: error: unexpected token: \"work\"\n    8 |   default liblist work;\n      |                   ^~~~\n<case>/source_0.sv:9:3: error: unexpected token: \"instance\"\n    9 |   instance Top.u use Alternate .V(V);\n      |   ^~~~~~~~\n<case>/source_0.sv:9:12: error: unexpected token: \"Top\"\n    9 |   instance Top.u use Alternate .V(V);\n      |            ^~~\n<case>/source_0.sv:9:15: error: unexpected token: \".\"\n    9 |   instance Top.u use Alternate .V(V);\n      |               ^\n<case>/source_0.sv:9:16: error: unexpected token: \"u\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                ^\n<case>/source_0.sv:9:18: error: unexpected token: \"use\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                  ^~~\n<case>/source_0.sv:9:22: error: unexpected token: \"Alternate\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                      ^~~~~~~~~\n<case>/source_0.sv:9:32: error: unexpected token: \".\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                                ^\n<case>/source_0.sv:9:33: error: unexpected token: \"V\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                                 ^\n<case>/source_0.sv:9:34: error: unexpected token: \"(\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                                  ^\n<case>/source_0.sv:9:35: error: unexpected token: \"V\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                                   ^\n<case>/source_0.sv:9:36: error: unexpected token: \")\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                                    ^\n... 3 more error(s) in '<case>/source_0.sv' not shown\nParsed 2 file(s): 5 descriptions, 23 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::unselected_configuration",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::widens_small_parameters_into_child_int_outputs",
