@@ -144,9 +144,17 @@ impl Ff<'_, '_> {
         let destination = args[usize::from(error_status)]
             .as_ref()
             .ok_or_else(|| unsupported(format!("omitted {name} destination")))?;
-        let parts = lvalue_from_expr(destination)
-            .ok_or_else(|| unsupported(format!("{name} requires a writable text destination")))?;
-        let [target] = parts.as_slice() else {
+        let descriptor = args[usize::from(!error_status)]
+            .as_ref()
+            .ok_or_else(|| unsupported(format!("omitted {name} descriptor")))?;
+        // $ferror evaluates fd before its output index; $fgets has reverse order.
+        let early_descriptor = if error_status {
+            Some(self.file_descriptor_arg(&sv::ir::SystemTaskArg::Expr(descriptor.clone()))?)
+        } else {
+            None
+        };
+        let (lvalues, _, guards) = self.capture_system_actual(destination)?;
+        let [target] = lvalues.parts.as_slice() else {
             return Err(unsupported(format!(
                 "{name} requires a single text destination"
             )));
@@ -176,16 +184,6 @@ impl Ff<'_, '_> {
                 }
             )));
         }
-        let descriptor = args[usize::from(!error_status)]
-            .as_ref()
-            .ok_or_else(|| unsupported(format!("omitted {name} descriptor")))?;
-        // $ferror evaluates fd before its output index; $fgets has reverse order.
-        let early_descriptor = if error_status {
-            Some(self.file_descriptor_arg(&sv::ir::SystemTaskArg::Expr(descriptor.clone()))?)
-        } else {
-            None
-        };
-        let (lvalues, _, guards) = self.capture_system_actual(destination)?;
         let descriptor = match early_descriptor {
             Some(value) => value,
             None => self.file_descriptor_arg(&sv::ir::SystemTaskArg::Expr(descriptor.clone()))?,
@@ -246,9 +244,6 @@ impl Ff<'_, '_> {
         };
         self.check_tagged_guards(&guards)?;
         let value = Expr::Ident(line_name);
-        if lvalues.parts.len() != 1 {
-            return Err(unsupported(format!("{name} text destination")));
-        }
         self.write_system_actual(&lvalues, &value)?;
         if let Some(join) = join {
             self.jump(join);

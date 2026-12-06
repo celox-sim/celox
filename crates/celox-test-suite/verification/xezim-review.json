@@ -39,6 +39,10 @@
       "title": "Formatting into an unpacked byte array does not store the characters in declared order",
       "standard": "IEEE 1800-2023 21.3.3, 5.9"
     },
+    "sv_ferror_repeats_output_index": {
+      "title": "$ferror evaluates a queue output index twice and writes a nonempty description on success",
+      "standard": "IEEE 1800-2023 11.4.2, 21.3.7"
+    },
     "sv_inside_fixed_array_declared_bounds": {
       "title": "An unpacked inside set misses wildcard and string elements at nonzero indices",
       "standard": "IEEE 1800-2023 11.4.13, 7.4.2"
@@ -7223,6 +7227,14 @@
       "classification": "xezim_bug",
       "bug": "sv_fgets_skips_output_index",
       "note": "A direct display after $fgets(words[index++], invalid_fd) reports count 0 and index 0. The output argument increments index once."
+    },
+    {
+      "suite": "sv",
+      "name": "file_io::ferror_writes_string_properties_and_elements",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ferror_repeats_output_index",
+      "note": "With code zero, xezim writes No error to the property. For entries[index++] it increments index from zero to two and writes No error to entries[1]. The successful call must clear the selected description and evaluate the index once."
     }
   ]
 }
