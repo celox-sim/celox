@@ -8248,3 +8248,75 @@ endmodule
   (four_state) (top Top) (run_until 1)
   (assert_eq types_ok 1) (assert_eq scalar_ok 1) (assert_eq select_ok 1)
   (assert_eq shadow_ok 1) (assert_eq calls 0))
+
+(case fixed_property_negative_bounds
+  (source "fixed_property_negative_bounds.sv" #"
+module Top(output int values, found, count, guards, narrow_index);
+    class Holder;
+        int up[-3:1], down[-2:-5];
+    endclass
+    Holder h;
+    int idx, indices[$];
+    bit signed [2:0] small_idx;
+    initial begin
+        h=new;
+        idx=-3; h.up[idx]=11;
+        h.up[-1]=22; h.up[1]=33;
+        h.down[-2]=44; h.down[-5]=55;
+        values=h.up[-3]+h.up[-1]+h.up[1]+h.down[-2]+h.down[-5];
+        indices=h.up.find_index with (item==22);
+        found=indices[0];
+        count=$size(h.up)+$size(h.down);
+        h.down[-1]=99; h.up[-4]=99;
+        guards=(h.up[-3]==11 && h.down[-2]==44);
+        small_idx=-3; narrow_index=h.up[small_idx];
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq values 165)
+  (assert_eq found 0xffffffff)
+  (assert_eq count 9)
+  (assert_eq guards 1)
+  (assert_eq narrow_index 11))
+
+(case fixed_property_index_width
+  (source "fixed_property_index_width.sv" #"
+module Top(output bit wide_ok, unknown_ok, evaluated_once);
+    class Holder;
+        bit [7:0] values[-2:1];
+        logic [7:0] descending[-1:-4];
+    endclass
+    Holder h;
+    bit [95:0] wide_u;
+    bit signed [95:0] wide_s;
+    logic signed [95:0] unknown_index;
+    int calls;
+    function automatic int next_index();
+        calls++;
+        return -2;
+    endfunction
+    initial begin
+        h=new;
+        h.values[-2]=73;
+        h.descending[-2]=81;
+        wide_s=-2;
+        wide_ok=h.values[wide_s]==73 && h.descending[wide_s]==81;
+        wide_u=96'hffffffff_ffffffff_fffffffe;
+        h.values[wide_u]=9;
+        wide_ok &= h.values[wide_u]==0 && h.descending[wide_u]===8'hxx;
+        wide_u=96'h1_00000000_00000000;
+        h.values[wide_u]=22;
+        wide_ok &= h.values[0]==0 && h.values[-2]==73;
+        unknown_index=-2; unknown_index[85]=1'bx;
+        h.values[unknown_index]=5;
+        unknown_ok=h.values[unknown_index]==0 && h.descending[unknown_index]===8'hxx && h.values[-2]==73;
+        h.values[next_index()]=37;
+        evaluated_once=calls==1 && h.values[-2]==37;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 0)
+  (assert_eq wide_ok 1)
+  (assert_eq unknown_ok 1)
+  (assert_eq evaluated_once 1))

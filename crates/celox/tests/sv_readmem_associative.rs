@@ -190,6 +190,40 @@ fn loads_reach_hierarchical_and_nested_arrays() {
     }
 }
 
+#[test]
+fn loads_reach_memories_in_fixed_array_properties() {
+    let directory = tempfile::tempdir().unwrap();
+    let words = directory.path().join("words.hex");
+    std::fs::write(&words, "a5 3c\n").unwrap();
+    let source = format!(
+        r#"
+        module Top;
+          class Child;
+            bit [7:0] mem[int];
+          endclass
+          class Holder;
+            Child children[-1:0];
+          endclass
+          Holder h;
+          Child child;
+          initial begin
+            h = new;
+            child = new;
+            h.children[0] = child;
+            $readmemh("{}", h.children[0].mem);
+            $display("%h %h", child.mem[0], child.mem[1]);
+          end
+        endmodule
+        "#,
+        words.display()
+    );
+    for four_state in [false, true] {
+        let (lines, reports) = run(&source, four_state, &[]);
+        assert_eq!(lines, ["a5 3c"]);
+        assert!(reports.is_empty(), "{reports:?}");
+    }
+}
+
 /// The run reports an error that ends a load, keeping the words loaded
 /// before it, and the simulation goes on: an invalid word, an address past
 /// the index type, an address or a word that is no member of an enumerated
@@ -294,6 +328,12 @@ fn loads_reject_destinations_they_cannot_store() {
         (
             "selected with an effect",
             "bit [7:0] banks [int][int]; initial $readmemh(\"m.hex\", banks[$urandom]);",
+        ),
+        (
+            "selected with an effect",
+            r#"class Child; bit [7:0] mem[int]; endclass
+               class Holder; Child children[-1:0]; endclass
+               Holder h; initial $readmemh("m.hex", h.children[$urandom].mem);"#,
         ),
     ] {
         let source = format!("module Top; {body} endmodule");
