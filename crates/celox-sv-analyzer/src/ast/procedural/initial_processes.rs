@@ -167,6 +167,26 @@ pub(in crate::ast) fn initial_processes_of_classes(
             let mut body = Vec::new();
             let first_site = sites.len();
             for (name, native, owner) in assignments {
+                if let Some(storage) = item_dimensions
+                    .get(&name)
+                    .and_then(|shape| shape.container())
+                    .filter(|ty| ty.fixed.is_some())
+                {
+                    // A declaration initializer may call a function that reads
+                    // or writes an array declared later in the same scope.
+                    let mut allocation = Stmt::Assign {
+                        lhs: LValue::Ident(name.clone()),
+                        rhs: containers::fixed_default(storage),
+                        nonblocking: false,
+                    };
+                    qualify_stmt(item, &mut allocation);
+                    state
+                        .static_initializers
+                        .push(StaticInitializer::StorageDefault(allocation));
+                    if native.is_none() {
+                        continue;
+                    }
+                }
                 let Some(native) = native else {
                     if let Some(aggregate) = item_dimensions
                         .get(&name)

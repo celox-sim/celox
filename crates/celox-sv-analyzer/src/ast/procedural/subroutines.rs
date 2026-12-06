@@ -195,6 +195,10 @@ fn declared_return(
         }
         None => None,
     };
+    let return_type = return_type
+        .map(|ty| unpacked_structs::string_array_storage(ty, tree, &session.types, &context))
+        .transpose()
+        .ok()?;
     let arguments = params
         .iter()
         .map(|(name, direction, _, default)| FunctionArgumentMetadata {
@@ -921,6 +925,12 @@ pub(in crate::ast) fn lower_subroutine(
         )?,
         None => None,
     };
+    let return_type = return_type
+        .map(|ty| {
+            let context = PackedDimensions::new(HashMap::default(), declaration_env, type_aliases);
+            unpacked_structs::string_array_storage(ty, tree, &session.types, &context)
+        })
+        .transpose()?;
     if return_type
         .as_ref()
         .into_iter()
@@ -1173,6 +1183,61 @@ pub(in crate::ast) fn lower_subroutine(
     // An argument of unpacked structure type is passed as its flat value;
     // the body works on its members (see `unpacked_structs`).
     let mut aggregate_prologue = Vec::new();
+    // An inout actual can be dynamically sized. Copy-in must check its
+    // current length before the body reads or writes the fixed formal (7.6).
+    for param in lowered_params
+        .iter()
+        .filter(|p| p.direction == ParamDirection::Inout)
+    {
+        if let Some(storage) = formal_types[&param.name].container()
+            && let Some(size) = storage.fixed_size()
+        {
+            let value = Expr::Ident(param.name.clone());
+            let length = containers::call(
+                ContainerOp::Size,
+                storage.layout.clone(),
+                vec![value.clone()],
+            );
+            aggregate_prologue.push(Stmt::If {
+                condition: Expr::Binary {
+                    left: Box::new(length),
+                    op: BinaryOp::Ne,
+                    right: Box::new(Expr::Literal(size.to_string())),
+                },
+                then_body: vec![
+                    Stmt::Eval(containers::checked_fixed_value(
+                        value,
+                        &storage.layout,
+                        size,
+                    )),
+                    Stmt::Return(return_var.clone().map(Expr::Ident)),
+                ],
+                else_body: Vec::new(),
+            });
+        }
+    }
+    // Output formals and results start with an allocated fixed array, once
+    // per activation for automatic subroutines and once per scope for statics.
+    let mut static_array_defaults = Vec::new();
+    for name in lowered_params
+        .iter()
+        .filter(|p| p.direction == ParamDirection::Output)
+        .map(|p| &p.name)
+        .chain(return_var.iter())
+    {
+        if let Some(storage) = formal_types[name].container().filter(|s| s.fixed.is_some()) {
+            let init = Stmt::Assign {
+                lhs: LValue::Ident(name.clone()),
+                rhs: containers::fixed_default(storage),
+                nonblocking: false,
+            };
+            if builder.automatic {
+                aggregate_prologue.push(init);
+            } else {
+                static_array_defaults.push((name.clone(), init));
+            }
+        }
+    }
     let mut aggregate_epilogue = Vec::new();
     // A result of unpacked structure type assigned through the function's
     // name is assembled from its members when the body ends without
@@ -1459,7 +1524,7 @@ pub(in crate::ast) fn lower_subroutine(
             .map(|param| param.name.clone())
             .chain(subroutine.return_var.clone())
             .collect::<Vec<_>>();
-        let (mut kept, mut initializers) = lifetimes::keep_static_locals(
+        let (mut kept, initializers) = lifetimes::keep_static_locals(
             tree,
             builder.session,
             &retained_types,
@@ -1513,15 +1578,53 @@ pub(in crate::ast) fn lower_subroutine(
                 }
             }
         }
-        for initializer in &mut initializers {
-            qualify_stmt(item, initializer);
+        // A declaration initializer may call the subroutine before a static
+        // local's explicit initializer runs. Its default storage already exists.
+        for name in &kept {
+            if let Some(storage) = static_types
+                .get(name)
+                .and_then(Type::container)
+                .filter(|s| s.fixed.is_some())
+            {
+                static_array_defaults.push((
+                    name.clone(),
+                    Stmt::Assign {
+                        lhs: LValue::Ident(name.clone()),
+                        rhs: containers::fixed_default(storage),
+                        nonblocking: false,
+                    },
+                ));
+            }
+        }
+        for (name, mut init) in static_array_defaults {
+            if !kept.contains(&name) {
+                kept.push(name);
+            }
+            qualify_stmt(item, &mut init);
+            builder
+                .state
+                .static_initializers
+                .push(StaticInitializer::StorageDefault(init));
+        }
+        for mut initializer in initializers {
+            if matches!(
+                &initializer,
+                Stmt::Assign { lhs: LValue::Ident(name), .. } if builder.static_array_locals.contains(name)
+            ) {
+                continue;
+            }
+            qualify_stmt(item, &mut initializer);
             substitute_stmt_constants(
                 tree,
                 builder.session,
-                initializer,
+                &mut initializer,
                 declaration_env,
                 literals,
             );
+            builder
+                .state
+                .static_initializers
+                .push(StaticInitializer::Declaration(initializer));
         }
         for name in &kept {
             let ty = static_types
@@ -1530,7 +1633,6 @@ pub(in crate::ast) fn lower_subroutine(
                 .expect("function storage has a local type");
             builder.state.statics.push((name.clone(), ty.clone()));
         }
-        builder.state.static_initializers.extend(initializers);
         subroutine.persistent_locals = kept;
     }
     Ok(subroutine)

@@ -11,6 +11,10 @@
       "title": "The dimension count for a fixed array type omits its terminal string and selected strings report storage bounds",
       "standard": "IEEE 1800-2023 6.16, 20.7, 20.7.1"
     },
+    "sv_fixed_record_string_copy": {
+      "title": "String members lose their values when copying fixed arrays of unpacked structures",
+      "standard": "IEEE 1800-2023 7.6, 13.5.1"
+    },
     "sv_fixed_string_array_bit_stream_size": {
       "title": "$bits of a fixed array of strings ignores current element lengths",
       "standard": "IEEE 1800-2023 6.24.3, 11.4.11, 20.6.2"
@@ -5903,6 +5907,22 @@
       "classification": "xezim_bug",
       "bug": "sv_rest-X80",
       "note": "b = a.level > 5 ? a : b with a.level = 6 keeps b (\"-1:five!\") instead of copying a (\"6:five\"). Reproduced by verification/repros/sv_xezim_unpacked_structs.sv."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::fixed_string_record_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_record_string_copy",
+      "note": "Copying both records to an array with different bounds preserves the three-character label and two-character author in declaration order. The later write to the source changes only its label. xezim returns zero for the combined lengths."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::fixed_string_record_array_formals",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_record_string_copy",
+      "note": "The function copies its input array and changes one label. Its result contains four characters and the original retains two. xezim returns zero for the combined lengths."
     },
     {
       "suite": "sv",
