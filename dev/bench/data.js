@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796514170235,
+  "lastUpdate": 1796515277359,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -479049,6 +479049,32 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-celox-tiered/heliodor_suite_66_smp_linux_boot_2hart_end_to_end",
             "unit": "ms",
             "value": 712268.981203
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "ca122c61f73af16bcec0a9619897788838e75675",
+          "message": "fix(sv): reject dimension queries on string type identifiers (#5193)",
+          "timestamp": "2026-12-05T11:04:26Z",
+          "url": "https://github.com/celox-sim/celox/commit/ca122c61f73af16bcec0a9619897788838e75675"
+        },
+        "date": 1796515277359,
+        "cpu": "AMD EPYC 9V74",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-veryl-tiered-x86_64/heliodor_suite_66_smp_linux_boot_2hart_end_to_end",
+            "unit": "ms",
+            "value": 1064675.838962
           }
         ]
       }
