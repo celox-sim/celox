@@ -15,3 +15,5 @@ rev 1 (initial) 2026-12-02 21:12 UTC
 Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.
 
 Adjust retained failure locations to the corresponding unchanged assertions after integrating master.
+
+Provide default storage for explicitly initialized static record arrays before executing user declaration initializers (review r4815857906).
