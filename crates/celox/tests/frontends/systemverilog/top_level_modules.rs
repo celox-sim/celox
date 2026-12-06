@@ -789,25 +789,89 @@ fn configuration_binds_cells_in_work() {
 }
 
 #[test]
-fn configuration_rejects_instance_liblist_before_applying_cell_replacement() {
-    let cell = "cell Base use Replacement;";
-    let instance = "instance Top.u liblist work;";
-    for rules in [format!("{cell} {instance}"), format!("{instance} {cell}")] {
+fn configuration_work_search_binds_the_written_cell_of_the_selected_instance() {
+    let rtl = "
+        module Base #(parameter int P=1)(output int y); assign y=P; endmodule
+        module Replacement #(parameter int P=2)(output int y); assign y=10+P; endmodule
+        module Pair(output int a,b,c); Base u(a), v(b), w(c); endmodule
+        module Top(output int a,b,c,d,e,f); Pair left(a,b,c), right(d,e,f); endmodule";
+    for search in ["liblist work", "liblist"] {
+        let cell = "cell Base use Replacement #(.P(5));";
+        let clauses = [
+            cell.to_owned(),
+            format!("instance Top.left.u {search};"),
+            "instance Top.left.v use #(.P(3));".into(),
+            format!("instance Top.left.w {search};"),
+            "instance Top.left.w use Replacement #(.P(7));".into(),
+        ];
+        for rules in [
+            clauses.join(" "),
+            clauses.into_iter().rev().collect::<Vec<_>>().join(" "),
+        ] {
+            let config = format!("config Run; design Top; {rules} endconfig");
+            let mut sim = celox::Simulator::from_sv_sources(
+                vec![
+                    (rtl, Path::new("cells.sv")),
+                    (&config, Path::new("bindings.sv")),
+                ],
+                "Run:config",
+            )
+            .build_interpreter()
+            .unwrap();
+            sim.eval_comb().unwrap();
+            for (signal, expected) in [
+                ("a", 1u32),
+                ("b", 3),
+                ("c", 17),
+                ("d", 15),
+                ("e", 15),
+                ("f", 15),
+            ] {
+                assert_eq!(sim.get(sim.signal(signal)), expected.into(), "{signal}");
+            }
+        }
+    }
+}
+
+#[test]
+fn configuration_validates_work_search_selectors() {
+    for (rules, message) in [
+        (
+            "instance Top.missing liblist work;",
+            "does not name an instance",
+        ),
+        (
+            "instance Other.u liblist work;",
+            "must start at a design top",
+        ),
+        (
+            "instance Top.u liblist work; instance Top.u liblist;",
+            "duplicate configuration liblist",
+        ),
+        (
+            "default liblist work; default liblist;",
+            "duplicate default liblist",
+        ),
+        (
+            "cell Base liblist work; cell Base liblist;",
+            "duplicate configuration liblist",
+        ),
+        ("cell work.Base liblist work;", "cannot qualify the cell"),
+        (
+            "instance Top.u liblist external_lib;",
+            "outside the work library",
+        ),
+    ] {
         let source = format!(
-            "module Base; endmodule module Replacement; endmodule
-             module Top; Base u(); endmodule
-             config Run; design Top; {rules} endconfig"
+            "module Base; endmodule module Top; Base u(); endmodule config Run; design Top; {rules} endconfig"
         );
-        let result =
+        let error =
             celox::Simulator::from_sv_sources(vec![(&source, Path::new("rules.sv"))], "Run:config")
-                .build_interpreter();
-        let error = result.expect_err("instance liblist must not be ignored");
-        assert!(
-            error
-                .to_string()
-                .contains("per-instance configuration liblist"),
-            "{error}"
-        );
+                .build_interpreter()
+                .expect_err("invalid library search");
+        let diagnostic = error.to_string().replace('│', " ");
+        let words = diagnostic.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(message), "{rules}: {error}");
     }
 }
 
