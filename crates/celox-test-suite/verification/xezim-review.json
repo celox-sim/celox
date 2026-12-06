@@ -99,6 +99,10 @@
       "title": "Nested fixed rows in a dynamic container lose their dimensions and contents",
       "standard": "IEEE 1800-2023 7.4.5, 7.6, 12.7.3, 20.7"
     },
+    "sv_multidimensional_fixed_variable_copies": {
+      "title": "Copying fixed unpacked grids between variables and container elements loses their values",
+      "standard": "IEEE 1800-2023 7.6, 13.5.1"
+    },
     "sv_high_impedance_drive_strength": {
       "title": "Three-state gate drive strengths do not distinguish driven and high-impedance outputs",
       "standard": "IEEE 1800-2023 28.5, 28.12"
@@ -6051,6 +6055,14 @@
       "classification": "xezim_bug",
       "bug": "sv_multidimensional_fixed_container_elements",
       "note": "The nested fixed row ranges are [2:1] and [-1:0]. xezim 0.11.3 reports [7:0] for both, prints x for known copied elements, and reports zero for the loop accumulators."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::multidimensional_fixed_variable_copies",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_multidimensional_fixed_variable_copies",
+      "note": "The copy holds the 72-bit value a5cafe123456789abc and the adjacent elements 2 and 3. xezim 0.11.3 returns x, 0 and x, and the by-value subroutine check subsequently fails."
     },
     {
       "suite": "sv",
