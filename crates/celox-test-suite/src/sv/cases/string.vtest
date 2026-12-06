@@ -702,3 +702,41 @@ endmodule"#)
   endmodule"#)
   (top Top) (run_until 0) (assert_eq matched 1) (assert_eq selected 1)
   (run_until 2) (assert_eq matched 0) (assert_eq selected 0))
+
+(case fixed_string_array_inside
+  (source "strings.sv" #"
+module Top(output bit ok);
+  string words[4:5] = '{"mercury", "V"};
+  initial begin
+    string s = "mercury";
+    bit match_word;
+    ok = (s inside {words}) && (8'h56 inside {words});
+    case (8'h56) inside
+      words: match_word = 1;
+      default: match_word = 0;
+    endcase
+    words[5] = "venus";
+    ok = ok && match_word && !(8'h56 inside {words}) && ("venus" inside {words});
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
+(case fixed_string_subarray_inside
+  (source "string_rows.sv" #"
+module Top(output bit [2:0] result);
+  string rows[2][2];
+  int row;
+  initial begin
+    rows[0][1] = "H"; rows[1][0] = "cat";
+    result[0] = 8'h48 inside {rows[row]};
+    row = 1;
+    result[1] = 8'h48 inside {rows[row]};
+    case ("cat") inside
+      rows[row]: result[2] = 1;
+      default: result[2] = 0;
+    endcase
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq result 5))

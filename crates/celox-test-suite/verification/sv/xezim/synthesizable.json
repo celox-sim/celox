@@ -2,6 +2,50 @@
   "cases": [
     {
       "category": "Combinational",
+      "detail": "synthesizable::fixed_array_inside_constant at 967:13: assert_eq a: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_array_inside_constant",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "synthesizable::fixed_array_inside_membership at 936:29: assert_eq found: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_array_inside_membership",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "synthesizable::fixed_array_inside_wildcard at 950:27: assert_eq found: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_array_inside_wildcard",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "synthesizable::fixed_subarray_inside_membership at 982:41: assert_eq found: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_subarray_inside_membership",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::always_star_and_edge_sensitive_always_match_the_systemverilog_keywords",

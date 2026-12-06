@@ -34,6 +34,7 @@ struct CaseState {
     chandles: bool,
     /// Whether it compares strings (see [`BodyState::case_header`]).
     strings: bool,
+    fill_width: Option<usize>,
     items: Vec<CaseItemBase<Expr, LValue>>,
     default: Option<Vec<Stmt>>,
 }
@@ -741,8 +742,34 @@ impl BodyBuilder<'_, '_, '_> {
                             })
                             .flatten()
                             .collect::<Vec<_>>();
-                        let (effects, kind, selector, chandles, strings) =
+                        let (effects, kind, mut selector, chandles, strings) =
                             self.case_header(keyword, mode.as_deref(), *value, &labels, &bounds)?;
+                        // 12.5 sizes the selector and all labels together, across arms.
+                        let fill_width = if kind == CaseKind::Inside && !strings {
+                            let bounded = bounds.iter().filter(|id| {
+                                !expression_binding::unbounded_endpoint(**id, native, &self.dims)
+                            });
+                            std::iter::once(value)
+                                .chain(&labels)
+                                .chain(bounded)
+                                .try_fold(1usize, |width, &id| {
+                                    let ty = expression_binding::inside_element_type(
+                                        &self.tree,
+                                        self.session,
+                                        id,
+                                        native,
+                                        &self.dims,
+                                    )?;
+                                    Some(width.max(expression_binding::inside_packed_width(
+                                        self.session.types.data(ty),
+                                    )?))
+                                })
+                        } else {
+                            None
+                        };
+                        if let Some(width) = fill_width {
+                            expression_binding::size_inside_fill(&mut selector, width);
+                        }
                         output.extend(effects);
                         jobs.push(Job::CaseNext(CaseState {
                             id,
@@ -751,6 +778,7 @@ impl BodyBuilder<'_, '_, '_> {
                             selector,
                             chandles,
                             strings,
+                            fill_width,
                             items: Vec::new(),
                             default: None,
                         }));
@@ -1646,12 +1674,26 @@ impl BodyBuilder<'_, '_, '_> {
                         let labels = if arm.default {
                             None
                         } else {
-                            Some(self.native_case_labels(
+                            let mut labels = self.native_case_labels(
                                 &arm.matches,
                                 state.kind == CaseKind::Inside,
                                 state.chandles,
                                 state.strings,
-                            )?)
+                            )?;
+                            if let Some(width) = state.fill_width {
+                                for label in &mut labels {
+                                    match label {
+                                        CaseLabel::Value(value) => {
+                                            expression_binding::size_inside_fill(value, width)
+                                        }
+                                        CaseLabel::Range { low, high } => {
+                                            expression_binding::size_inside_fill(low, width);
+                                            expression_binding::size_inside_fill(high, width);
+                                        }
+                                    }
+                                }
+                            }
+                            Some(labels)
                         };
                         jobs.push(Job::CaseBranch {
                             state,
@@ -2032,7 +2074,18 @@ impl BodyBuilder<'_, '_, '_> {
         let selector_string = !chandles && self.string_typed(value);
         let mut strings = selector_string;
         for &item in labels.iter().chain(bounds) {
-            strings = strings || !chandles && self.string_typed(item);
+            strings |= !chandles
+                && if kind == CaseKind::Inside {
+                    expression_binding::inside_string(
+                        &self.tree,
+                        self.session,
+                        item,
+                        native,
+                        &self.dims,
+                    )
+                } else {
+                    self.string_typed(item)
+                };
         }
         let selector = if strings && !selector_string {
             expression_binding::string_call(StringOp::FromBits, vec![selector])
@@ -2064,18 +2117,36 @@ impl BodyBuilder<'_, '_, '_> {
         if labels.is_empty() {
             return Err(AnalyzerError::Parse("native case arm has no labels".into()));
         }
-        labels
-            .iter()
-            .map(|label| match label {
-                // An unpacked array in the set of a `case inside` item
-                // stands for its elements (11.4.13), which is not
-                // implemented; a `case` item is singular (12.5).
+        let mut result = Vec::new();
+        for label in labels {
+            let label = match label {
                 celox_sv_syntax::CaseMatch::Expression(id) if self.unpacked_array_typed(*id) => {
-                    Err(unsupported(if inside {
-                        "an unpacked array in the set of inside"
-                    } else {
-                        "an unpacked array as a case item"
-                    }))
+                    if !inside {
+                        return Err(unsupported("an unpacked array as a case item"));
+                    }
+                    let layout = expression_binding::InsideArray::of(
+                        *id,
+                        &self.tree,
+                        self.session,
+                        &self.dims,
+                    )?;
+                    let array = self.native_value(*id)?;
+                    let convert = strings
+                        && !expression_binding::inside_string(
+                            &self.tree,
+                            self.session,
+                            *id,
+                            self.tree.declarations(),
+                            &self.dims,
+                        );
+                    result.extend(layout.elements(array)?.map(|element| {
+                        CaseLabel::Value(if convert {
+                            expression_binding::string_call(StringOp::FromBits, vec![element])
+                        } else {
+                            element
+                        })
+                    }));
+                    continue;
                 }
                 celox_sv_syntax::CaseMatch::Expression(id) if chandles => {
                     self.native_chandle_value(*id).map(CaseLabel::Value)
@@ -2110,8 +2181,10 @@ impl BodyBuilder<'_, '_, '_> {
                     })
                 }
                 _ => Err(unsupported("pattern-matching case label")),
-            })
-            .collect()
+            }?;
+            result.push(label);
+        }
+        Ok(result)
     }
 }
 
