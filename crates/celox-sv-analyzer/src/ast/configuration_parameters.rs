@@ -1,13 +1,20 @@
 //! Parameter assignments in a configuration (IEEE 1800-2023 33.4.3).
 use super::*;
-use celox_sv_syntax::{Argument, ConfigSelector, Configuration, ExprId, ExprKind, ParameterKind};
+use celox_sv_syntax::{
+    Argument, ConfigSelector, Configuration, DimensionKind, ExprId, ExprKind, ParameterKind,
+};
 
 /// Empty resets every parameter. A named entry without a value resets only that parameter.
 pub(crate) type Assignments = Vec<(String, Option<ConfigurationValue>)>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ConfigurationValue {
-    QualifiedParent(String),
+    QualifiedParent {
+        name: String,
+        indices: Vec<ConstExpr>,
+        range: Option<selects::ParameterRange>,
+        scope: ConfigurationConstants,
+    },
     Expression {
         root: ExprId,
         scope: ConfigurationConstants,
@@ -126,14 +133,36 @@ impl ConfigurationConstants {
             .collect()
     }
 
+    /// An index in a hierarchical configuration name may refer to literals and
+    /// configuration localparams (33.4.3), regardless of the parent's bindings.
+    fn path_index(&self, id: ExprId) -> Converted<ConstExpr> {
+        let value = self.value(&ConfigSelector::Default, id)?.top_value()?;
+        if let Some(name) = unresolved_name(&value) {
+            return Err(invalid(format!(
+                "configuration path index refers to `{name}` outside the configuration"
+            )));
+        }
+        Ok(value)
+    }
+
     fn value(&self, selector: &ConfigSelector, root: ExprId) -> Converted<ConfigurationValue> {
         let native = self.0.syntax.declarations();
         let root = expression_binding::ungroup(root, native);
-        if let ExprKind::Member { separator, .. } = &native.expression(root).kind
+        let mut base = root;
+        let mut suffix = Vec::new();
+        while let ExprKind::Select {
+            expression,
+            dimension,
+        } = &native.expression(base).kind
+        {
+            suffix.push(&dimension.kind);
+            base = expression_binding::ungroup(*expression, native);
+        }
+        if let ExprKind::Member { separator, .. } = &native.expression(base).kind
             && separator == "."
         {
             let mut path = Vec::new();
-            let mut node = root;
+            let mut node = base;
             while let ExprKind::Member {
                 expression,
                 separator,
@@ -147,10 +176,13 @@ impl ConfigurationConstants {
                 node = *expression;
             }
             if let ExprKind::Name(name) = &native.expression(node).kind {
-                path.push(normalize_identifier(&name.spelling));
+                if name.spelling != "$root" {
+                    path.push(normalize_identifier(&name.spelling));
+                }
                 path.reverse();
                 if let (Some((parameter, parent)), ConfigSelector::Instance(instance)) =
                     (path.split_last(), selector)
+                    && !parent.is_empty()
                     && instance.len() == parent.len() + 1
                     && instance
                         .iter()
@@ -158,7 +190,42 @@ impl ConfigurationConstants {
                         .all(|(a, b)| normalize_identifier(&a.spelling) == *b)
                 {
                     // A qualified parent parameter bypasses any configuration localparam of its name.
-                    return Ok(ConfigurationValue::QualifiedParent(parameter.clone()));
+                    let mut indices = Vec::new();
+                    let mut range = None;
+                    for dimension in suffix.into_iter().rev() {
+                        if range.is_some() {
+                            return Err(unsupported(
+                                "configuration select following a part-select",
+                            ));
+                        }
+                        match dimension {
+                            DimensionKind::Index(id) => indices.push(self.path_index(*id)?),
+                            DimensionKind::Range { left, right } => {
+                                range = Some(selects::ParameterRange::Bounds(
+                                    self.path_index(*left)?,
+                                    self.path_index(*right)?,
+                                ))
+                            }
+                            DimensionKind::Indexed {
+                                base,
+                                operator,
+                                width,
+                            } => {
+                                range = Some(selects::ParameterRange::Indexed {
+                                    base: self.path_index(*base)?,
+                                    width: self.path_index(*width)?,
+                                    plus: operator == "+:",
+                                })
+                            }
+                            _ => return Err(unsupported("configuration parameter select")),
+                        }
+                    }
+                    return Ok(ConfigurationValue::QualifiedParent {
+                        name: parameter.clone(),
+                        indices,
+                        range,
+                        scope: self.clone(),
+                    });
                 }
             }
         }
@@ -200,7 +267,60 @@ impl ConfigurationValue {
         dimensions: &PackedDimensions,
     ) -> Converted<ConstExpr> {
         let (root, scope) = match self {
-            Self::QualifiedParent(name) => return Ok(ConstExpr::Ident(name.clone())),
+            Self::QualifiedParent {
+                name,
+                indices,
+                range,
+                scope,
+            } => {
+                if indices.is_empty() && range.is_none() {
+                    return Ok(ConstExpr::Ident(name.clone()));
+                }
+                let tree = AnalysisContext::unspecialized(&scope.0.syntax);
+                if !parent.contains_key(&parameters::unbounded_parameter_marker(name)) {
+                    return Err(invalid(format!(
+                        "configuration select of unresolved parent parameter `{name}`"
+                    )));
+                }
+                let mut context = dimensions.clone();
+                context.const_env = parent.to_shared();
+                let selects = (indices.len() + usize::from(range.is_some())) as i128;
+                if parent
+                    .get(&dimensions::parameter_rank_marker(name))
+                    .is_some_and(|rank| selects > *rank)
+                {
+                    return Err(invalid(format!(
+                        "configuration select exceeds the rank of parent parameter `{name}`"
+                    )));
+                }
+                // Untyped integral parameters have the ordinary [width-1:0]
+                // coordinates of their elaborated value and need no rebasing.
+                if let Some(mut shape) = context.get(name).cloned() {
+                    for dimension in &mut shape.packed {
+                        dimension.normalize_single = true;
+                    }
+                    context.insert(name.clone(), shape);
+                }
+                let selected = match range {
+                    Some(range) => selects::indexed_parameter_range(
+                        &tree,
+                        &session.types,
+                        name.clone(),
+                        indices.clone(),
+                        range.clone(),
+                        &context,
+                    )?,
+                    None => selects::indexed_parameter_indices(
+                        &tree,
+                        &session.types,
+                        name.clone(),
+                        indices.clone(),
+                        &context,
+                    )?,
+                };
+                return expr_to_index_const(&tree, session, selected, &context)
+                    .ok_or_else(|| unsupported("select of a qualified configuration parameter"));
+            }
             Self::Expression { root, scope } => (root, scope),
         };
         let tree = AnalysisContext::unspecialized(&scope.0.syntax);
