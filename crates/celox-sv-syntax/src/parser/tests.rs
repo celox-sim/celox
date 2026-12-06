@@ -3171,6 +3171,21 @@ fn specparam_retains_its_body_item_boundary() {
 }
 
 #[test]
+fn module_path_delay_lists_allow_outer_parentheses_or_bare_expressions() {
+    let native = parse(
+        "module M(input a, output y); assign y=a; specify (a=>y)=(1+2)*3,5; endspecify endmodule",
+    );
+    let BodyItemKind::Specify(block) = &native.body_item(native.units[0].items[1]).kind else {
+        panic!("expected a specify block");
+    };
+    assert_eq!(block.paths[0].delays.len(), 2);
+    assert_eq!(
+        native.token_text(native.expression(block.paths[0].delays[0]).tokens),
+        "(1+2)*3"
+    );
+}
+
+#[test]
 /// A deferred assertion as a module item is an `always_comb` procedure
 /// (IEEE 1800-2023 16.4.3), never a `final` one.
 fn module_deferred_assertions_become_always_comb_procedures() {
