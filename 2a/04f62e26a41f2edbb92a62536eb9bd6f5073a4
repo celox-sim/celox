@@ -1,3 +1,5 @@
 Place verification entries beside related cases so the independent pending PRs merge without conflicting catalogue insertions.
 
 Keep scalar NBA conversion distinct from bitwise staging of a whole unpacked structure with a single real member. The real_member_nonblocking_copy case exposed the distinction on all five backends.
+
+Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.
