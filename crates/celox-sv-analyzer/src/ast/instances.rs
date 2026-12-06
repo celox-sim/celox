@@ -318,32 +318,47 @@ fn instances_from_native_declaration(
     instances: &mut Vec<Instance>,
 ) -> Result<(), AnalyzerError> {
     validate_native_instances(native)?;
-    let module_name = normalize_identifier(&native.name.spelling);
-    let interface = interfaces.get(&module_name);
-    let mut parameter_overrides = parameter_overrides(
-        native.parameters.as_deref(),
-        syntax_tree,
-        session,
-        interface,
-        packed_dimensions,
-        false,
-    )?;
-    for override_ in &mut parameter_overrides {
-        resolve_override(
-            override_,
-            syntax_tree,
-            session,
-            const_env,
-            packed_dimensions,
-        )?;
-    }
+    let authored_module = normalize_identifier(&native.name.spelling);
     let condition =
         condition.map(|condition| substitute_const_expr_constants(condition, const_env));
-    let parameter_names: Vec<String> = parameter_overrides
-        .iter()
-        .map(|parameter| parameter.name().to_string())
-        .collect();
+    let mut last_parameters = None;
     for (index, authored) in native.instances.iter().enumerate() {
+        let configured = interfaces
+            .configured
+            .and_then(|(plan, parent)| plan.configured_children.get(parent)?.get(&(id, index)));
+        let module_name = configured.unwrap_or(&authored_module);
+        let interface = interfaces.get(module_name);
+        let mut parameter_overrides = if let Some((previous, overrides)) = &last_parameters
+            && previous == module_name
+        {
+            Vec::clone(overrides)
+        } else {
+            let mut parameter_overrides = parameter_overrides(
+                native.parameters.as_deref(),
+                syntax_tree,
+                session,
+                interface,
+                packed_dimensions,
+                false,
+            )?;
+            for override_ in &mut parameter_overrides {
+                resolve_override(
+                    override_,
+                    syntax_tree,
+                    session,
+                    const_env,
+                    packed_dimensions,
+                )?;
+            }
+            if native.instances.len() > 1 {
+                last_parameters = Some((module_name.clone(), parameter_overrides.clone()));
+            }
+            parameter_overrides
+        };
+        let mut parameter_names: Vec<String> = parameter_overrides
+            .iter()
+            .map(|parameter| parameter.name().to_string())
+            .collect();
         let name = normalize_identifier(&authored.name.spelling);
         let mut port_connections = port_connections(
             (id, index),
@@ -372,7 +387,7 @@ fn instances_from_native_declaration(
         // constant bounds. `my_t mem [N];` parses the same way but declares a
         // variable of a typedef'd type, and is dropped below.
         let array_range = if authored.dimensions.is_empty()
-            || packed_dimensions.type_aliases.contains_key(&module_name)
+            || packed_dimensions.type_aliases.contains_key(module_name)
         {
             None
         } else {
@@ -400,8 +415,6 @@ fn instances_from_native_declaration(
         };
         let imported = scope::imported(syntax_tree);
         let binding = imported.interface_instances.get(&(id, index));
-        let mut parameter_names = parameter_names.clone();
-        let mut parameter_overrides = parameter_overrides.clone();
         if let Some(binding) = binding {
             parameter_names.extend(
                 binding
@@ -413,7 +426,10 @@ fn instances_from_native_declaration(
         }
         instances.push(
             Instance::new(
-                binding.map_or_else(|| module_name.clone(), |binding| binding.module.clone()),
+                configured
+                    .or_else(|| binding.map(|binding| &binding.module))
+                    .unwrap_or(module_name)
+                    .clone(),
                 name,
                 parameter_names,
                 parameter_overrides,

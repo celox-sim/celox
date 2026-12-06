@@ -36,6 +36,13 @@ pub(in crate::ast) fn needs_assignment_context(root: ExprId, native: &Declaratio
     false
 }
 
+/// A system task/function name is a single system identifier. The first
+/// component of an absolute hierarchical call can also begin with a dollar.
+pub(super) fn is_system_callee(id: ExprId, native: &Declarations) -> bool {
+    matches!(&native.expression(ungroup(id, native)).kind,
+        ExprKind::Name(name) if name.spelling.starts_with('$'))
+}
+
 pub(in crate::ast) fn call_name(
     tree: &AnalysisContext<'_>,
     id: ExprId,

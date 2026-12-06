@@ -230,6 +230,7 @@ pub type ModuleInterfaces = HashMap<String, ModuleInterface>;
 
 /// Local declarations take precedence over interfaces supplied by other files.
 struct InterfaceLookup<'a> {
+    configured: Option<(&'a interfaces::NativeInterfacePlan, &'a str)>,
     local: &'a ModuleInterfaces,
     extra: &'a ModuleInterfaces,
 }

@@ -114,6 +114,7 @@ mod tests {
             .unwrap();
         let empty = ModuleInterfaces::default();
         let lookup = InterfaceLookup {
+            configured: None,
             local: &empty,
             extra: &empty,
         };
