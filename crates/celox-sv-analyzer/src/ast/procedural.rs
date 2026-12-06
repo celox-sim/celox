@@ -1469,6 +1469,25 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
         Ok(value)
     }
 
+    /// A scalar operand of a wait or concurrent assertion. Keep the
+    /// ordinary value binder for patterns and legal handle comparisons.
+    fn native_scalar_value(&mut self, id: celox_sv_syntax::ExprId) -> Converted<Expr> {
+        expression_binding::check_chandle_array_operand(
+            id,
+            self.syntax().declarations(),
+            &self.tree,
+            self.session,
+            &self.dims,
+        )?;
+        self.native_value(id)
+    }
+
+    fn native_condition(&mut self, id: celox_sv_syntax::ExprId) -> Converted<Expr> {
+        let mut value = expression_binding::condition(id, &self.tree, self.session, &self.dims)?;
+        self.rename_expr(&mut value);
+        Ok(value)
+    }
+
     /// The target `id` of a write, which may be a chandle if `chandle`.
     fn native_lvalue(
         &mut self,

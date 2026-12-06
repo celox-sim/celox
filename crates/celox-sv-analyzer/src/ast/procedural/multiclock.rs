@@ -373,7 +373,7 @@ impl BodyBuilder<'_, '_, '_> {
                     .iter()
                     .filter(|(at, _)| *at == age)
                     .map(|(_, expression)| {
-                        let condition = self.native_value(*expression)?;
+                        let condition = self.native_scalar_value(*expression)?;
                         self.concurrent_operand(&condition)?;
                         sampled_history(&condition)?;
                         Ok(procedural_truth_condition(assertions::sampled(condition)))

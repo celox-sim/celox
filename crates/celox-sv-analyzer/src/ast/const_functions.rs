@@ -1917,6 +1917,7 @@ fn simulation_state_readers(functions: &[Subroutine]) -> HashMap<String, Analyze
                 | Callee::Object(_)
                 | Callee::Checked { .. }
                 | Callee::Stream(_)
+                | Callee::ChandleConditional { .. }
                 | Callee::Lookup { .. } => {}
                 Callee::Subroutine(callee) => calls.push(callee.as_str()),
             }

@@ -91,7 +91,10 @@ impl Ff<'_, '_> {
                     | sv::ir::StringOp::Putc
                     | sv::ir::StringOp::Itoa(_),
                 ) => true,
-                Callee::String(_) | Callee::Lookup { .. } | Callee::Stream(_) => false,
+                Callee::String(_)
+                | Callee::ChandleConditional { .. }
+                | Callee::Lookup { .. }
+                | Callee::Stream(_) => false,
                 _ => true,
             }) {
                 return Err(unsupported(format!(

@@ -553,14 +553,15 @@ pub(in crate::ast) fn bind_native(
                 // A nondefault item receives the selected member or element's
                 // type (10.8). Bind a tagged union before querying its operand
                 // in isolation: its tag and payload require that context (11.9).
-                if !default
-                    && !pattern
-                    && shape.unpacked.is_empty()
-                    && shape.packed.len() == 1
-                    && shape
-                        .members
-                        .first()
-                        .is_some_and(packed_structs::PackedMember::is_tagged)
+                if !pattern
+                    && ((shape.chandle && !shape.unpacked.is_empty())
+                        || (!default
+                            && shape.unpacked.is_empty()
+                            && shape.packed.len() == 1
+                            && shape
+                                .members
+                                .first()
+                                .is_some_and(packed_structs::PackedMember::is_tagged)))
                 {
                     values.push(expression_binding::bind_value(
                         id,

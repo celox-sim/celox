@@ -74,6 +74,7 @@ impl ProcModule<'_> {
                     }
                     sv::ir::Callee::Object(_)
                     | sv::ir::Callee::Checked { .. }
+                    | sv::ir::Callee::ChandleConditional { .. }
                     | sv::ir::Callee::Lookup { .. }
                     | sv::ir::Callee::Stream(_) => {}
                 }
@@ -138,7 +139,9 @@ impl ProcModule<'_> {
                     continue;
                 }
                 // A lookup or a stream is a value of its operands.
-                sv::ir::Callee::Lookup { .. } | sv::ir::Callee::Stream(_) => continue,
+                sv::ir::Callee::ChandleConditional { .. }
+                | sv::ir::Callee::Lookup { .. }
+                | sv::ir::Callee::Stream(_) => continue,
                 // String operations use the simulator's heap.
                 sv::ir::Callee::String(_)
                 | sv::ir::Callee::Object(_)

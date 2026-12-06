@@ -489,7 +489,9 @@ fn conditional(
     }
     // 11.4.11: matching branch types preserve named enums/aggregates, arrays
     // and handles; no value or constant-predicate folding chooses a branch.
-    if table.matches(left, right) {
+    if table.matches(left, right)
+        || table.is_fixed_chandle_array(left) && table.equivalent(left, right)
+    {
         return Some(left);
     }
     match (table.data(left).clone(), table.data(right).clone()) {

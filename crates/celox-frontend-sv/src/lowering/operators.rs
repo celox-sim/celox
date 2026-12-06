@@ -136,6 +136,50 @@ pub(super) fn lower_stream<A: std::hash::Hash + Eq + Clone>(
     arena.alloc(SLTNode::Concat(parts)).ok()
 }
 
+/// Keep equal handles and default each unequal top-level element (11.4.11).
+/// A bitwise mux of two-state branches marks exactly their differing bits
+/// unknown when the predicate is ambiguous.
+pub(super) fn lower_chandle_conditional<A: std::hash::Hash + Eq + Clone>(
+    arena: &mut SLTNodeArena<A>,
+    value: NodeId,
+    width: usize,
+    element_width: usize,
+) -> Option<NodeId> {
+    let zero = arena
+        .alloc(SLTNode::Constant(
+            BigUint::default(),
+            BigUint::default(),
+            element_width,
+            false,
+        ))
+        .ok()?;
+    let mut elements = Vec::new();
+    for index in (0..width / element_width).rev() {
+        let lsb = index * element_width;
+        let element = arena
+            .alloc(SLTNode::Slice {
+                expr: value,
+                access: BitAccess::new(lsb, lsb + element_width - 1),
+            })
+            .ok()?;
+        let known_bits = arena
+            .alloc(SLTNode::Unary(UnaryOp::ToTwoState, element))
+            .ok()?;
+        let known = arena
+            .alloc(SLTNode::Binary(element, BinaryOp::EqCase, known_bits))
+            .ok()?;
+        let chosen = arena
+            .alloc(SLTNode::Mux {
+                cond: known,
+                then_expr: known_bits,
+                else_expr: zero,
+            })
+            .ok()?;
+        elements.push((chosen, element_width));
+    }
+    arena.alloc(SLTNode::Concat(elements)).ok()
+}
+
 /// A [`sv::ir::Callee::Lookup`] call as nested multiplexers of case
 /// equalities. The selector is lowered once and its node shared by every
 /// comparison, so nested lookups lower in linear time. `lower` lowers an

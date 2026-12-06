@@ -906,12 +906,6 @@ pub(super) fn type_with_unpacked_ranges(
     mut r#type: Type,
     ranges: Vec<UnpackedRange>,
 ) -> Result<Type, AnalyzerError> {
-    // UVM keeps chandles in scalars and dynamic containers only.
-    if r#type.is_chandle() && !ranges.is_empty() {
-        return Err(AnalyzerError::Unsupported(
-            "fixed-size unpacked array of chandle".into(),
-        ));
-    }
     // An array of queues, dynamic or associative arrays declared through a
     // typedef has no lowering yet; `int a [2][$]` is rejected as it is
     // parsed.

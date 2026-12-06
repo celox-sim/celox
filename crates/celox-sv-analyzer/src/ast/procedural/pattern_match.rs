@@ -577,7 +577,7 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
         let outer = std::mem::take(&mut self.pattern_prelude);
         let mut setup = self.effects(&[id])?;
         self.prepare_pattern_values(id)?;
-        let value = self.native_chandle_value(id)?;
+        let value = self.native_condition(id)?;
         setup.extend(std::mem::replace(&mut self.pattern_prelude, outer));
         let value = statements::simplify_condition(&self.tree, self.session, value, &self.dims);
         Ok((setup, value))

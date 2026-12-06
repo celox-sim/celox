@@ -123,13 +123,12 @@ impl BodyBuilder<'_, '_, '_> {
                 }
                 // The result of a call statement is discarded, which a
                 // chandle result may be (IEEE 1800-2023 6.14).
-                expression_binding::bind_chandle_value(
+                expression_binding::bind_discarded_value(
                     root,
                     native,
                     &self.tree,
                     self.session,
                     &self.dims,
-                    None,
                 )?
             }
             _ => {
