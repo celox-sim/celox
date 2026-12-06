@@ -995,6 +995,125 @@ fn configuration_selects_use_each_parents_declared_coordinates() {
 }
 
 #[test]
+fn configuration_qualified_selects_use_parent_values_and_configuration_indices() {
+    let rtl = "
+        module Leaf #(parameter int P=0, Q=0, R=0)(output int y); assign y=P*100+Q*10+R; endmodule
+        module Middle #(parameter bit [0:3] N=4'b1011, parameter int I=3)(output int y);
+            Leaf u(y);
+        endmodule
+        module Top(output int a,b); Middle m(a); Middle #(.N(4'b0100)) n(b); endmodule";
+    let config = "config Run; localparam int I=0; localparam int N=0; design Top;
+        instance Top.m.u use #(.P(Top.m.N[I]), .Q(Top.m.N[I+:2]), .R(Top.m.N[2:3]));
+        instance Top.n.u use #(.P($root.Top.n.N[I]), .Q($root.Top.n.N[I+:2]), .R($root.Top.n.N[2:3]));
+        endconfig";
+    let mut sim = celox::Simulator::from_sv_sources(
+        vec![
+            (rtl, Path::new("design.sv")),
+            (config, Path::new("config.sv")),
+        ],
+        "Run:config",
+    )
+    .build_interpreter()
+    .unwrap();
+    sim.eval_comb().unwrap();
+    assert_eq!(sim.get(sim.signal("a")), 123u32.into());
+    assert_eq!(sim.get(sim.signal("b")), 10u32.into());
+    let invalid = config.replace("localparam int I=0;", "");
+    let error = celox::Simulator::from_sv_sources(
+        vec![
+            (rtl, Path::new("design.sv")),
+            (&invalid, Path::new("config.sv")),
+        ],
+        "Run:config",
+    )
+    .build_interpreter()
+    .expect_err("a parent parameter is not a configuration index");
+    assert!(
+        error.to_string().contains("configuration path index"),
+        "{error}"
+    );
+}
+
+#[test]
+fn configuration_qualified_selects_follow_inferred_parameter_widths() {
+    let rtl = "
+        module Leaf #(parameter P=0, Q=0)(output int y);
+            assign y=10*P+Q;
+        endmodule
+        module Middle #(parameter N=4'b1011)(output int y); Leaf u(y); endmodule
+        module Top(output int a,b);
+            Middle m(a); Middle #(.N(8'b1000_0100)) n(b);
+        endmodule";
+    let config = "config Run; design Top;
+        instance Top.m.u use #(.P(Top.m.N[0]), .Q(Top.m.N[3-:2]));
+        instance Top.n.u use #(.P($root.Top.n.N[7]), .Q(Top.n.N[2+:2]));
+        endconfig";
+    let mut sim = celox::Simulator::from_sv_sources(
+        vec![
+            (rtl, Path::new("design.sv")),
+            (config, Path::new("config.sv")),
+        ],
+        "Run:config",
+    )
+    .build_interpreter()
+    .unwrap();
+    sim.eval_comb().unwrap();
+    assert_eq!(sim.get(sim.signal("a")), 12u32.into());
+    assert_eq!(sim.get(sim.signal("b")), 11u32.into());
+    for (target, select) in [
+        (rtl.to_owned(), "Top.m.N[0][0]"),
+        (
+            rtl.replace("parameter N=4'b1011", "parameter real N=1.0"),
+            "Top.m.N[1:0]",
+        ),
+    ] {
+        let config =
+            format!("config Run; design Top; instance Top.m.u use #(.P({select})); endconfig");
+        let error = celox::Simulator::from_sv_sources(
+            vec![
+                (&target, Path::new("design.sv")),
+                (&config, Path::new("config.sv")),
+            ],
+            "Run:config",
+        )
+        .build_interpreter()
+        .expect_err("the selection exceeds the packed rank");
+        assert!(
+            error.to_string().contains("parent parameter"),
+            "{select}: {error}"
+        );
+    }
+}
+
+#[test]
+fn configuration_qualified_selects_keep_packed_rows_and_reject_variables() {
+    let rtl = "
+        module Leaf #(parameter int P=0)(output int y); assign y=P; endmodule
+        module Top #(parameter logic [0:1][5:2] Rows=8'hb6)(output int y);
+            logic [7:0] signal;
+            Leaf u(y);
+        endmodule";
+    let config = "config Run; localparam int I=0; design Top;
+        instance Top.u use #(.P(Top.Rows[I][4+:2])); endconfig";
+    let sources = |config| {
+        vec![
+            (rtl, Path::new("design.sv")),
+            (config, Path::new("config.sv")),
+        ]
+    };
+    let mut sim = celox::Simulator::from_sv_sources(sources(config), "Run:config")
+        .build_interpreter()
+        .unwrap();
+    sim.eval_comb().unwrap();
+    assert_eq!(sim.get(sim.signal("y")), 2u32.into());
+    let invalid = config.replace("Top.Rows[I][4+:2]", "Top.signal[99]");
+    let error = celox::Simulator::from_sv_sources(sources(&invalid), "Run:config")
+        .build_interpreter()
+        .expect_err("a variable is not a parent parameter");
+    assert!(error.to_string().contains("parent parameter"), "{error}");
+}
+
+#[test]
 fn configuration_parameter_overrides_select_typical_values() {
     let source = "
         module Leaf #(parameter int P=0)(output int y); assign y=P; endmodule
@@ -1062,6 +1181,7 @@ fn configuration_rejects_invalid_parameter_sources() {
             "duplicate configuration localparam",
         ),
         ("", "Top.N + 1", "must be the whole expression"),
+        ("", "$root.Child.N", "outside the immediate parent"),
         ("", "f()", "user-defined function"),
         ("", "P", "unresolved parent constant"),
     ] {

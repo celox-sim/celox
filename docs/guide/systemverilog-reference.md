@@ -77,7 +77,10 @@ Each instance keeps its authored name and port connections. A named
 parameter assignment takes precedence over a `defparam` at the same level.
 Use `.WIDTH()` to restore one default or `#()` to restore every default
 (33.4.3). The configuration can reference its own literal local parameters
-and parameters of the immediate parent. A `min:typ:max` expression in an
+and parameters of the immediate parent. A qualified parent parameter can be
+selected in its declared packed coordinates, such as `Top.P[Idx+:2]` or `$root.Top.P[Idx+:2]`.
+Index expressions in that path use literals and configuration localparams.
+A `min:typ:max` expression in an
 override selects its typical value. An explicit `-G` value overrides a
 configuration assignment to the single top. Library mapping files, nested
 configurations and instance paths through generate blocks or arrays are unsupported.
