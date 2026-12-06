@@ -572,6 +572,7 @@ impl ScopeElaboration<'_> {
         Module {
             name: self.name,
             program: self.program,
+            generated_parameters: self.generated_parameters,
             interface_scope_names,
             interface_handles,
             home_handles,

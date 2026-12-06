@@ -458,12 +458,13 @@ impl ScopeElaboration<'_> {
         }
         // The array parameters of the generate blocks, whose conditions may
         // read the elements published above.
-        let local = array_parameters::generate_array_parameters(
+        let (local, generated_parameters) = array_parameters::generate_array_parameters(
             syntax_tree,
             session,
             &self.const_env,
             &self.type_aliases,
         )?;
+        self.generated_parameters = generated_parameters;
         for parameter in &local {
             self.const_env.insert(
                 parameters::unbounded_parameter_marker(&parameter.signal.name),
@@ -580,13 +581,15 @@ impl ScopeElaboration<'_> {
                         &self.type_aliases,
                         &self.parameters,
                     )?;
-                    self.array_parameters
-                        .extend(array_parameters::generate_array_parameters(
+                    let (local, generated_parameters) =
+                        array_parameters::generate_array_parameters(
                             syntax_tree,
                             session,
                             &self.const_env,
                             &self.type_aliases,
-                        )?);
+                        )?;
+                    self.generated_parameters = generated_parameters;
+                    self.array_parameters.extend(local);
                     let parameter_values = parameter_value_env_with_imported(
                         syntax_tree,
                         session,
