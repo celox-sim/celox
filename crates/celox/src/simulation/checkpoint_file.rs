@@ -27,7 +27,8 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // it replaced, and no longer the heap's container lookup, which a restored heap
 // fills again; earlier heaps do not decode as one of version 17.
 // Version 18 also keeps pending controlled named-event triggers in scheduler state.
-const VERSION: u32 = 18;
+// Version 19 records event observers, mixed waits, and writes preceding queued triggers.
+const VERSION: u32 = 19;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {

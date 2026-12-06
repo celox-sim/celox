@@ -106,6 +106,7 @@ impl Ff<'_, '_> {
     pub(in crate::lowering::ff) fn property_event(
         &mut self,
         items: &[sv::ir::EventItem],
+        named_items: &[sv::ir::EventItem],
     ) -> Result<bool, sv::AnalyzerError> {
         let exprs: Vec<sv::ir::Expr> = items
             .iter()
@@ -405,12 +406,23 @@ impl Ff<'_, '_> {
             terms.push(term);
             gates.push(Some(gate));
         }
+        let mut samples = Vec::new();
+        let named = self.named_terms(named_items, &mut terms, &mut gates, &mut samples)?;
+        for (target, sample) in samples {
+            self.assign(&sv::ir::LValue::Ident(target), &sample)?;
+        }
         if gates.iter().all(Option::is_none) {
             gates.clear();
         }
-        let site = self.wait_site(terms, gates);
+        let has_named = !named.is_empty();
+        let site = self.wait_event_site(terms, gates, named);
         let point = self.suspend_at(site, false)?;
-        let mut occurred: Option<RegisterId> = None;
+        let mut occurred = if has_named {
+            let matched = self.process_call(celox_design::ProcessOp::NamedWaitMatched, &[])?;
+            Some(self.eval(&matched, Some((1, false)))?)
+        } else {
+            None
+        };
         for (item, watched) in items.iter().zip(&watched) {
             let happened = self.watched_occurred(watched, item.edge)?;
             occurred = Some(match occurred {

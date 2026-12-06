@@ -253,7 +253,7 @@ impl Comb<'_, '_> {
         let signed = self.expr_signed(rhs);
         let from = floating::precision(rhs, self.m.variables, self.m.name_to_id);
         let target_var = self.m.id(lhs.name()).map(|id| self.m.var(id));
-        let to = target_var.and_then(|v| v.float);
+        let to = target_var.and_then(|v| floating::target_precision(v, lhs, width));
         let target_signed = target_var.is_some_and(|v| v.signed);
         let (mut node, sources) = self
             .eval(

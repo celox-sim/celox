@@ -125,6 +125,8 @@ impl<A: Copy + Eq> ProcessModel<A> {
 /// One term of a wait site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TermModel<A> {
+    #[serde(default)]
+    pub named: bool,
     pub signal: A,
     pub kind: CounterKind,
     /// Design code may write the signal. Otherwise only the host and the
@@ -160,6 +162,7 @@ impl<A: Copy + Eq + std::hash::Hash> ScheduleModel<A> {
                 .map(|(index, &(signal, kind))| {
                     let gate = site.gate(index);
                     TermModel {
+                        named: site.named.contains(&index),
                         signal,
                         kind,
                         // A gate without counters is judged at checks

@@ -1252,6 +1252,7 @@ fn state_files_reject_queued_assignments_outside_their_target() {
         .nba_queue
         .push(celox_runtime::NbaRecord {
             target: "q".into(),
+            string_ids: false,
             lsb: 4,
             width: u64::MAX,
             value: vec![1],

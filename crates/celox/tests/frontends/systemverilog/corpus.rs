@@ -95,24 +95,22 @@ fn compiled_scheduler_coverage() {
 /// which a function unit runs: an inlined body cannot call itself.
 const RECURSIVE_CASES: &[&str] = &[
     "clocking::synchronous_drives_of_recursive_functions",
+    "event_nba::recursive_task_ref_signal_writes",
+    "event_nba::recursive_task_signal_writes",
     "timing::delayed_nonblocking_assignments_of_recursive_functions",
 ];
 
-/// Without the test switch `force_out_of_line_calls`, every subroutine
-/// stays inlined in a design without classes: no suite case that declares
-/// one and no class lowers to a function unit, so such designs keep the
-/// SIR, and the code, they had before calls. (Members of classes go out of
-/// line over a few statements.)
+/// With the default call policy, only the recursive cases in this corpus
+/// need a function unit. Class methods have a separate size-based policy.
 ///
 /// A design with a covergroup is left out. The registration of a covergroup
 /// type that is constructed holds the descriptor of the type and is a
 /// function unit whatever is forced
 /// (`coverage_calls_keep_the_plan_of_the_design` in the simulator builder
-/// pins that). So are the cases of [`RECURSIVE_CASES`], whose recursion runs
-/// out of line.
+/// pins that).
 #[test]
 fn subroutines_stay_inlined_without_the_switch() {
-    let (checked, out_of_line) = std::thread::scope(|scope| {
+    let (checked, mut out_of_line) = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn_scoped(scope, || {
@@ -120,9 +118,6 @@ fn subroutines_stay_inlined_without_the_switch() {
                 let mut out_of_line = Vec::new();
                 for case in celox_test_suite::sv::cases() {
                     let design = case.design();
-                    if RECURSIVE_CASES.contains(&case.name) {
-                        continue;
-                    }
                     if !design.sources.iter().any(|source| {
                         source.text.contains("function") || source.text.contains("task")
                     }) || design.sources.iter().any(|source| {
@@ -167,5 +162,6 @@ fn subroutines_stay_inlined_without_the_switch() {
         checked > 100,
         "only {checked} cases with subroutines compile"
     );
-    assert!(out_of_line.is_empty(), "function units in {out_of_line:?}");
+    out_of_line.sort_unstable();
+    assert_eq!(out_of_line, RECURSIVE_CASES, "cases with function units");
 }

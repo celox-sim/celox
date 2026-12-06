@@ -827,6 +827,26 @@
       "title": "A single-event ordered wait misses a persistent trigger in the current time slot",
       "standard": "IEEE 1800-2023 15.5.3, 15.5.4"
     },
+    "sv_event_controlled_nba_trigger_time": {
+      "title": "An event-controlled assignment updates at the wrong time",
+      "standard": "IEEE 1800-2023 9.4.5, 10.4.2"
+    },
+    "sv_event_nba_same_source_order": {
+      "title": "Updates issued by one block for the same event are applied out of order",
+      "standard": "IEEE 1800-2023 4.6, 9.4.5, 10.4.2"
+    },
+    "sv_wide_repeat_event_control": {
+      "title": "Nonpositive or unknown wide repeat counts do not complete immediately",
+      "standard": "IEEE 1800-2023 9.4.5, 12.7.2"
+    },
+    "sv_conditional_named_event_wait": {
+      "title": "A named event fails to wake a matching guarded waiter",
+      "standard": "IEEE 1800-2023 9.4.2.3, 15.5.2"
+    },
+    "sv_event_nba_real_string_capture": {
+      "title": "Delayed real and string updates do not produce the captured values",
+      "standard": "IEEE 1800-2023 9.4.5, 10.4.2"
+    },
     "sv_fork-X1": {
       "title": "Compound events on automatic block locals wake before the expression changes or miss subsequent edges",
       "standard": "IEEE 1800-2023 9.4.2, Table 9-2"
@@ -1410,6 +1430,14 @@
     "sv_covergroup_ref_unpacked_array_elements": {
       "title": "A coverpoint of an element of an unpacked array that a covergroup takes as a ref argument counts no sample, and the simulation stops before the $finish that follows the coverage queries",
       "standard": "IEEE 1800-2023 19.3, 13.5.2"
+    },
+    "sv_repeat_event_nba_consecutive_writes": {
+      "title": "A nonblocking repeat event control misses consecutive clock edges in its issuing block",
+      "standard": "IEEE 1800-2023 9.4.5, 10.4.2"
+    },
+    "sv_nonblocking_real_array_slice": {
+      "title": "An NBA from an unpacked real array slice leaves the first destination element zero",
+      "standard": "IEEE 1800-2023 7.4.6, 7.6, 10.4.2"
     },
     "sv_timing_control_on_event_trigger": {
       "title": "Controlled nonblocking named-event triggers are rejected",
@@ -5427,6 +5455,158 @@
       "classification": "xezim_bug",
       "bug": "sv_wait_order_persistent_first",
       "note": "The first wait starts after a was triggered in the current time slot. Its single event must succeed immediately. single_done remains zero."
+    },
+    {
+      "suite": "sv",
+      "name": "timing::blocking_intra_assignment_wide_repeat",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_wide_repeat_event_control",
+      "note": "The signed repeat count is negative and requires no clock occurrences. The blocking assignment has not completed at the end of time zero."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::event_nba_issue_order",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_event_nba_same_source_order",
+      "note": "The two assignments of 2 and then 3 are issued by one sequential process and await f. After f is triggered q should contain 3, but contains 2."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::event_nba_named_and_edge",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_event_controlled_nba_trigger_time",
+      "note": "The assignment is armed before the following blocking trigger of pulse and has captured data=7. The NBA should have updated observed to 7 at the end of time zero, but it remains zero."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::event_nba_signal_and_unknown",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_wide_repeat_event_control",
+      "note": "The repeat count contains an X above bit 64, so the controlled assignment completes without waiting for a clock. The destination is still clear at the end of time zero."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::mixed_concurrent_tasks",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_conditional_named_event_wait",
+      "note": "Two concurrent tasks wait on their captured event or a clock edge. At time 2 a occurs with enabled set. The task waiting on a has not incremented ones."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::mixed_event_updates",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_timing_control_on_event_trigger",
+      "note": "The controlled trigger uses repeat(count) with a list of mixed event sources. xezim rejects repeat before the event expression."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::mixed_plain_sources",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_event_controlled_nba_trigger_time",
+      "note": "The assignment that waits on pulse or a rising clock must still be pending at time 1. The destination is already 7 before either event occurs."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::mixed_wait_and_iff",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_conditional_named_event_wait",
+      "note": "The first wait retains event a despite reassigning source to b. At time 2, a is triggered with both gates true but wakes remains zero."
+    },
+    {
+      "suite": "sv",
+      "name": "timing::nonblocking_intra_assignment_real_string",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_event_nba_real_string_capture",
+      "note": "The first delayed real and string updates must be visible at time 3 using the values captured before their sources changed. The combined first_ok check is false."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::recursive_task_ref_signal_writes",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_repeat_event_nba_consecutive_writes",
+      "note": "Three consecutive blocking assignments through a reference forwarded to the recursive task cause two positive edges. The independent repeat(2) event control must therefore schedule counted = 7. xezim 0.11.3 leaves counted at 0. IEEE 1800-2023 9.4.5, 10.4.2 and 13.5.2."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::recursive_task_signal_writes",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_repeat_event_nba_consecutive_writes",
+      "note": "Three consecutive blocking assignments to clk inside the recursive task cause two positive edges. The independent repeat(2) event control must therefore schedule counted = 7. xezim 0.11.3 leaves counted at 0. IEEE 1800-2023 9.4.5, 10.4.2."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::repeated_queued_triggers",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_event_controlled_nba_trigger_time",
+      "note": "The mixed assignment is issued at time 0 and waits for three occurrences of either e or f. Neither event is triggered until time 1, but xezim has already stored 12 at time 0. IEEE 1800-2023 9.4.5, 10.4.2, 15.5.1."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::nba_writes_interleave_with_named_event_gates",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_timing_control_on_event_trigger",
+      "note": "xezim 0.11.3 rejects the delay following ->> in the future-trigger portion. IEEE 1800-2023 15.5.1 permits this syntax; the trigger and the writes scheduled earlier for its time are NBA updates (4.6, 10.4.2)."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::whole_real_arrays_preserve_their_payloads",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "veryl-X9",
+      "note": "The blocking copies and deferred copy yield the expected binary64 values. The always_comb whole-array copy still returns zero at time 2 instead of the payload of 3.75. IEEE 1800-2023 7.6 and 9.2.2.2.1."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::repeat_counts_each_signal_write",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_repeat_event_nba_consecutive_writes",
+      "note": "With clk initially zero, the issuing block writes 1, 0, 1. Its repeat(2) @(posedge clk) update still reads zero at time 2; Icarus 13 produces 7. IEEE 1800-2023 9.4.5 and 10.4.2."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::copies_of_real_array_slices",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_nonblocking_real_array_slice",
+      "note": "The single-element blocking slice preserves 2.5. The NBA from values[2:1] into the two-element array reads back zero for element 0 at time 1 instead of the binary64 payload of -1.25. IEEE 1800-2023 7.4.6, 7.6 and 10.4.2."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::repeat_counts_each_nba_signal_write",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_hier-X34",
+      "note": "The three NBAs assign clk the values 1, 0, 1 in source order. The repeat(2) @(posedge clk) observer leaves direct at zero in xezim 0.11.3; it becomes 7 in Icarus 13 and Celox. IEEE 1800-2023 4.6, 9.4.5 and 10.4.2."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::repeat_samples_qualified_and_derived_signals",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_iff_order",
+      "note": "Only the first of three rising transitions occurs with gate == 0. The update guarded by repeat(2) @(posedge clk iff (gate == 0)) must still be pending. xezim 0.11.3 reports rejected = 1 instead. IEEE 1800-2023 9.4.2.3, 9.4.5 and 10.4.2."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::triggered_by_edge_and_signal",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_timing_control_on_event_trigger",
+      "note": "A nonblocking trigger may name its destination after an edge and iff control. xezim expects a semicolon before next_edge."
     },
     {
       "suite": "sv",
