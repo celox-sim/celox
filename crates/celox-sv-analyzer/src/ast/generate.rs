@@ -1736,11 +1736,16 @@ impl<'a> Elaborator<'a, '_> {
             }
             if !block_parameters.is_empty() {
                 for parameter in &scope.parameters {
-                    if !block_parameters.contains(parameter.name()) || parameter.floating.is_some()
-                    {
+                    if !block_parameters.contains(parameter.name()) {
                         continue;
                     }
-                    if let Some(layout) = parameter.packed_layout(&self.tree, &scope.env) {
+                    if let Some(value) =
+                        parameter.floating_value(scope.literals.get(parameter.name()), self.session)
+                    {
+                        self.scopes
+                            .floating
+                            .insert(Self::parameter_path(&scope, parameter.name()), value);
+                    } else if let Some(layout) = parameter.packed_layout(&self.tree, &scope.env) {
                         self.record_parameter(&scope, parameter.name(), layout);
                     }
                 }
@@ -1758,20 +1763,24 @@ impl<'a> Elaborator<'a, '_> {
         if let Some(Expr::Literal(literal)) = scope.literals.get(name)
             && literal.contains('\'')
         {
-            let mut path: Vec<String> = scope
-                .blocks
-                .iter()
-                .map(|component| component.replace(' ', ""))
-                .collect();
-            path.push(name.to_owned());
             self.scopes.parameters.insert(
-                path,
+                Self::parameter_path(scope, name),
                 crate::ir::GeneratedParameter {
                     literal: literal.clone(),
                     layout,
                 },
             );
         }
+    }
+
+    fn parameter_path(scope: &Scope, name: &str) -> Vec<String> {
+        let mut path: Vec<_> = scope
+            .blocks
+            .iter()
+            .map(|component| component.replace(' ', ""))
+            .collect();
+        path.push(name.to_owned());
+        path
     }
 }
 
