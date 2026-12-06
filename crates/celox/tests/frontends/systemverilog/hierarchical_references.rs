@@ -303,6 +303,46 @@ fn forced_targets_of_hierarchical_names_stay_forceable() {
 }
 
 #[test]
+fn an_empty_local_generate_scope_hides_its_ancestors_parameter() {
+    let error = build_error(
+        "
+        module Child(output int q);
+            if (1) begin : g end
+            assign q = g.P;
+        endmodule
+        module Top(output int q);
+            if (1) begin : g localparam int P = 7; end
+            Child u(q);
+        endmodule
+    ",
+    );
+    assert!(
+        error.contains("unresolved hierarchical reference `g.P`"),
+        "{error}"
+    );
+}
+
+// With no local g, 23.8(b,c) continues the search past an ancestor's
+// generate block that lacks P. The complete name matches in Top.
+#[test]
+fn upward_search_continues_past_an_ancestor_generate_block_without_the_item() {
+    let source = r#"
+        module Reader(output int y); assign y = g.P; endmodule
+        module Middle(output int y);
+            if (1) begin : g end
+            Reader r(y);
+        endmodule
+        module Top;
+            if (1) begin : g localparam int P = 7; end
+            wire [31:0] y;
+            Middle m(y);
+            initial #1 $display("ancestor %0d",y);
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["ancestor 7"]);
+}
+
+#[test]
 fn local_interface_scopes_block_upward_fallback_even_when_empty() {
     for body in ["", "logic other;"] {
         let source = format!(

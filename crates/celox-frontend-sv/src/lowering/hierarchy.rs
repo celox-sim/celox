@@ -44,6 +44,7 @@ pub(super) struct ElaboratedModule {
     /// among `constants`, with the sized literal of the value of each that
     /// the specialization gives one.
     parameters: HashMap<String, Option<String>>,
+    generated_parameters: sv::ir::GeneratedParameterLiterals,
     /// The parameters among `parameters` whose packed dimensions are other
     /// than one `[N-1:0]`, whose selects a literal of the value would not
     /// index as declared.
@@ -91,6 +92,7 @@ impl ElaboratedModule {
             constants,
             parameter_types,
             dimensioned,
+            generated_parameters: source.generated_parameters().clone(),
             parameters: source
                 .parameters()
                 .iter()
@@ -100,6 +102,10 @@ impl ElaboratedModule {
                 })
                 .collect(),
         })
+    }
+
+    fn generated_parameter(&self, components: &[String]) -> bool {
+        self.generated_parameters.literal(components).is_some()
     }
 
     pub(super) fn instances(&self) -> &[LoweredSvInstance] {
@@ -476,6 +482,9 @@ impl<'a> Hierarchy<'a> {
                 .walk(module, components, 0, lookup)?
                 .filter(|found| !found.path.is_empty()));
         }
+        if lookup == Lookup::Signal && elaborated.generated_parameter(components) {
+            return self.walk(module, components, 0, lookup);
+        }
         // Interface instances are flattened into the module's signals, rather
         // than retained as child modules. Their scopes still participate in
         // upwards lookup (IEEE 1800-2023 23.8).
@@ -768,6 +777,7 @@ fn follow(
         root_name(hierarchy, components, lookup)?
     } else if starts_at_instance(elaborated, components)
         || components[0] == hierarchy.authored_name(module)
+        || (lookup == Lookup::Signal && elaborated.generated_parameter(components))
     {
         hierarchy
             .downward(module, components, lookup)?
@@ -1374,6 +1384,7 @@ fn declares(module: &ElaboratedModule, name: &str) -> bool {
                 .is_some_and(|rest| rest.starts_with(['.', '[', '$']))
     };
     module.signals.iter().any(|(signal, _, _)| scoped(signal))
+        || module.generated_parameters.declares(name)
         || module.interface_scopes.iter().any(|scope| {
             scoped(scope)
                 || name
@@ -1418,7 +1429,13 @@ fn parameter(
     name: &[String],
 ) -> Result<Option<(String, sv::ast::Type)>, sv::AnalyzerError> {
     let [name] = name else {
-        return Ok(None);
+        let Some(literal) = module.generated_parameters.literal(name) else {
+            return Ok(None);
+        };
+        let Some((width, signed)) = sv::typecheck::integral_literal_type_metadata(literal) else {
+            return Ok(None);
+        };
+        return Ok(typed_literal(None, Some(literal), width, signed));
     };
     let Some(literal) = module.parameters.get(name) else {
         return Ok(None);
@@ -1434,8 +1451,7 @@ fn parameter(
         return Ok(None);
     };
     Ok(typed_literal(
-        module,
-        name,
+        module.constants.get(name).copied(),
         literal.as_deref(),
         width,
         signed,
@@ -1445,8 +1461,7 @@ fn parameter(
 /// The literal of the value of parameter `name` of `width` bits, of its
 /// signedness, and its type.
 fn typed_literal(
-    module: &ElaboratedModule,
-    name: &str,
+    value: Option<i128>,
     literal: Option<&str>,
     width: usize,
     signed: bool,
@@ -1458,11 +1473,7 @@ fn typed_literal(
             let signing = if signed { "s" } else { "" };
             format!("{width}'{signing}{digits}")
         }
-        None => sv::typecheck::format_typed_parameter_literal(
-            *module.constants.get(name)?,
-            width,
-            signed,
-        ),
+        None => sv::typecheck::format_typed_parameter_literal(value?, width, signed),
     };
     let width = i128::try_from(width).ok()?;
     let r#type = sv::ast::Type::resolved(
