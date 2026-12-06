@@ -1,0 +1,9 @@
+Revision history for #5166:
+
+rev 3 (content) 2026-12-06 05:38 UTC
+rev 2 (content) 2026-12-06 05:26 UTC — Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.  Remove the unused one-dimensional helper replaced by recursive fixed-array traversal.  Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.
+rev 1 (initial) 2026-12-06 05:26 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5166,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"59d386f08ca1422bc752458f19073a7efc3f4e0a","timestamp_iso":"2026-12-06T05:26:55Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"59d386f08ca1422bc752458f19073a7efc3f4e0a","new_sha":"6bf455a33b5e0808683bc02284a755e44e15198b","timestamp_iso":"2026-12-06T05:26:55Z","reason":"Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.\n\nRemove the unused one-dimensional helper replaced by recursive fixed-array traversal.\n\nIntegrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/59d386f08ca1422bc752458f19073a7efc3f4e0a...6bf455a33b5e0808683bc02284a755e44e15198b"},{"number":3,"change_type":"content","old_sha":"6bf455a33b5e0808683bc02284a755e44e15198b","new_sha":"7652dbb69777aff2b4a915df47b54b5f6b3ae574","timestamp_iso":"2026-12-06T05:38:13Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/6bf455a33b5e0808683bc02284a755e44e15198b...7652dbb69777aff2b4a915df47b54b5f6b3ae574"}]} -->
+
+Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.
