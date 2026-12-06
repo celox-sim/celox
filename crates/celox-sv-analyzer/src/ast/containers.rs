@@ -315,10 +315,8 @@ pub(super) fn fixed_storage(
     context: &PackedDimensions,
     what: &str,
 ) -> Converted<Arc<ContainerType>> {
-    let [range] = ty.unpacked_ranges.as_slice() else {
-        return Err(unsupported(format!(
-            "{what} with more than one unpacked dimension"
-        )));
+    let Some((range, inner_ranges)) = ty.unpacked_ranges.split_first() else {
+        return Err(unsupported(format!("{what} without an unpacked dimension")));
     };
     let bound = |expr: &ConstExpr| {
         eval_ast_const_expr(&tree.functions, expr, &context.const_env)
@@ -350,12 +348,18 @@ pub(super) fn fixed_storage(
         )));
     }
     let mut element = ty.clone();
-    element.unpacked_ranges_mut().clear();
-    // The element has the element type of the array (7.4).
+    *element.unpacked_ranges_mut() = inner_ranges.to_vec();
+    // Preserve the element's declared type even when a nested fixed row
+    // is stored as a container handle.
     if let Some(semantic_types::TyData::Array { element: id, .. }) =
         ty.binding.get(table).map(|id| table.data(id))
     {
         element.bind(table, *id);
+    }
+    if !inner_ranges.is_empty() {
+        let mut inner = (*fixed_storage(&element, table, tree, context, what)?).clone();
+        inner.binding = element.binding.clone();
+        element = of(inner);
     }
     // A container does not give its elements the initial values of their
     // members (see `unpacked_structs::record`).
@@ -470,11 +474,18 @@ impl ContainerType {
     /// The declared fixed-size array type and bounds of the container (7.4).
     pub(super) fn fixed_type(&self) -> Option<Type> {
         let (left, right) = self.fixed?;
-        let mut ty = self.element.clone();
-        ty.unpacked_ranges_mut().push(UnpackedRange::new(
-            parameters::const_expr_from_i128(left),
-            parameters::const_expr_from_i128(right),
-        ));
+        let mut ty = self
+            .element
+            .container()
+            .and_then(|inner| inner.fixed_type())
+            .unwrap_or_else(|| self.element.clone());
+        ty.unpacked_ranges_mut().insert(
+            0,
+            UnpackedRange::new(
+                parameters::const_expr_from_i128(left),
+                parameters::const_expr_from_i128(right),
+            ),
+        );
         ty.binding = self.binding.clone();
         Some(ty)
     }
@@ -1539,12 +1550,9 @@ fn check_fixed_compatible(
     context: &str,
 ) -> Converted<()> {
     let native = tree.declarations();
-    let (left, right) = target.fixed.expect("a fixed-size array");
     let source = expression_types::type_of(tree, session, id, native, dims)
         .map_err(|_| unsupported(format!("{context} from a value of unknown type")))?;
-    let literal = |value: i128| ConstExpr::Literal(value.to_string());
-    let mut ty = target.element.clone();
-    *ty.unpacked_ranges_mut() = vec![UnpackedRange::new(literal(left), literal(right))];
+    let ty = target.fixed_type().expect("a fixed-size array");
     let target = semantic_types::of_type(&mut session.types, &tree.functions, &ty, &dims.const_env)
         .ok_or_else(|| unsupported("type of a fixed-size array class property"))?;
     assignments::check_types(tree, session, dims, source, target, &|| context.into())
@@ -3011,10 +3019,6 @@ mod tests {
             (
                 "module Top; class C; int q[$]; endclass C c; initial begin c=new; c.q[0]<=1; end endmodule",
                 "nonblocking",
-            ),
-            (
-                "module Top; class C; int q[2][3]; endclass C c; initial c=new; endmodule",
-                "more than one unpacked dimension",
             ),
             (
                 "module Top; class C; static int q[2]; endclass C c; initial c=new; endmodule",
