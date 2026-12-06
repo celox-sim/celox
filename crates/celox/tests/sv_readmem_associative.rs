@@ -298,6 +298,42 @@ fn errors_end_a_load_at_run_time() {
     }
 }
 
+/// A file address is itself an enum index, including at EOF or immediately
+/// before another directive. It is checked before the remaining tokens.
+#[test]
+fn enum_index_directives_are_checked_when_encountered() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("enum.hex");
+    std::fs::write(&path, "@f a @e @1 b").unwrap();
+    let source = format!(
+        r#"module Top;
+        typedef enum bit signed [3:0] {{ LOW=-3, NEG=-1, ZERO=0, ONE=1 }} key_t;
+        typedef enum bit [3:0] {{ A=1, B=3 }} word_t;
+        bit [3:0] words[key_t];
+        word_t typed[int];
+        initial begin
+            $readmemh("{}", words);
+            $sreadmemb(words,0,1,"0010 @1");
+            $sreadmemh(words,LOW,ONE,"@0 c @e");
+            $sreadmemh(typed,0,4,"1 7");
+            $display("%0d %h %h %0d",words.num(),words[NEG],words[ZERO],typed.num());
+        end
+    endmodule"#,
+        path.display()
+    );
+    let (lines, reports) = run(&source, false, &[]);
+    assert_eq!(lines, ["2 a c 1"]);
+    assert_eq!(reports.len(), 3, "{reports:?}");
+    for ((severity, message), expected) in reports.iter().zip([
+        "address 14 is not a member of the enum index type",
+        "address 14 is not a member of the enum index type",
+        "value 7 is not a member of the enum element type",
+    ]) {
+        assert_eq!(*severity, celox::Severity::Error);
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
 /// The analyzer rejects what a load cannot store: an array whose index or
 /// element is not an integral value of at most 64 bits, an array a call or
 /// an operator gives, and an array selected with an effect, through which
