@@ -317,6 +317,10 @@ impl Item {
         )
     }
 
+    pub fn shadows(&self, name: &str) -> bool {
+        self.shadowed.contains(name)
+    }
+
     pub fn name(&self, name: &str) -> String {
         if let Some(name) = name.strip_prefix(OUTER_BINDING) {
             return name.to_string();
@@ -352,6 +356,7 @@ impl Item {
     pub fn dimensions(&self, dimensions: &PackedDimensions) -> PackedDimensions {
         let mut local = dimensions.clone();
         local.const_env = self.env.clone();
+        local.generate_shadowed = (!self.shadowed.is_empty()).then(|| self.shadowed.clone());
         // `%m` in the item names its generate blocks (IEEE 1800-2023
         // 21.2.1.5).
         if !self.scope.is_empty() {

@@ -429,6 +429,34 @@ pub(in crate::ast) fn body_scope(
     (dimensions, literals)
 }
 
+/// Whether a member belongs to a base class or one of its ancestors (8.13).
+/// The enclosing scope of a base does not contribute inherited declarations.
+pub(in crate::ast) fn has_member(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    name: &str,
+    member: &str,
+    dimensions: &PackedDimensions,
+) -> bool {
+    if lookup(session, name).is_none() && super::is_declared(tree, session, name) {
+        let _ = specialize_if_ready(tree, session, name, &[], dimensions);
+    }
+    let foreign = |base: &str| {
+        session.foreign.declarations(base).is_some_and(|scope| {
+            scope.env.contains_key(member)
+                || scope.types.contains_key(member)
+                || scope.nonconstant_members.contains(member)
+        })
+    };
+    foreign(name)
+        || lineage(session, name).iter().any(|class| {
+            class.declared_env.contains_key(member)
+                || class.declared_aliases.contains_key(member)
+                || class.nonconstant_members.contains(member)
+                || class.bases.iter().any(|base| foreign(base))
+        })
+}
+
 /// The value of parameter `parameter` of class `name`, as a literal.
 pub(in crate::ast) fn parameter(
     session: &mut Session,
