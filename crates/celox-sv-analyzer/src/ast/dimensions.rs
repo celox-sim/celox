@@ -602,7 +602,7 @@ pub(super) fn extend_const_env_with_variable_types<'a>(
     }
 }
 
-pub(super) fn insert_parameter_type_markers(
+pub(crate) fn insert_parameter_type_markers(
     const_env: &mut ConstEnv,
     name: &str,
     r#type: ExprType,

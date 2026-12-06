@@ -43,12 +43,8 @@ pub(super) struct ElaboratedModule {
     /// names can denote (IEEE 1800-2023 23.6), not the package parameters
     /// among `constants`, with the sized literal of the value of each that
     /// the specialization gives one.
-    parameters: HashMap<String, Option<String>>,
+    parameters: HashMap<String, (Option<String>, Option<sv::ir::PackedParameterLayout>)>,
     generated_parameters: sv::ir::GeneratedParameterLiterals,
-    /// The parameters among `parameters` whose packed dimensions are other
-    /// than one `[N-1:0]`, whose selects a literal of the value would not
-    /// index as declared.
-    dimensioned: HashSet<String>,
 }
 
 impl ElaboratedModule {
@@ -61,27 +57,6 @@ impl ElaboratedModule {
         let constants = module_constants_with_overrides(source, &[]);
         let mut instances = lower_instances(source, &constants, &parameter_types)?;
         propagate_force_signals(&mut instances, force_signals);
-        // The parameters whose packed dimensions are other than one
-        // `[N-1:0]`, which a select indexes as declared.
-        let dimensioned: HashSet<String> = source
-            .parameters()
-            .iter()
-            .filter(|parameter| match parameter.packed_ranges() {
-                [] => false,
-                [range] => {
-                    let eval = |expr| {
-                        sv::typecheck::eval_const_expr_with_types(
-                            expr,
-                            &constants,
-                            &parameter_types,
-                        )
-                    };
-                    eval(range.right()) != Some(0) || eval(range.left()).is_none_or(|left| left < 0)
-                }
-                _ => true,
-            })
-            .map(|parameter| parameter.name().to_string())
-            .collect();
         Ok(Self {
             name: source.name().to_string(),
             interface_handles: source.interface_handles().to_vec(),
@@ -91,14 +66,16 @@ impl ElaboratedModule {
             instances,
             constants,
             parameter_types,
-            dimensioned,
             generated_parameters: source.generated_parameters().clone(),
             parameters: source
                 .parameters()
                 .iter()
                 .map(|parameter| {
                     let literal = parameter.resolved_literal().map(str::to_owned);
-                    (parameter.name().to_string(), literal)
+                    (
+                        parameter.name().to_string(),
+                        (literal, parameter.packed_layout().cloned()),
+                    )
                 })
                 .collect(),
         })
@@ -1429,24 +1406,30 @@ fn parameter(
     name: &[String],
 ) -> Result<Option<(String, sv::ast::Type)>, sv::AnalyzerError> {
     let [name] = name else {
-        let Some(literal) = module.generated_parameters.literal(name) else {
+        let Some(parameter) = module.generated_parameters.parameter(name) else {
             return Ok(None);
         };
-        let Some((width, signed)) = sv::typecheck::integral_literal_type_metadata(literal) else {
+        let Some((width, signed)) =
+            sv::typecheck::integral_literal_type_metadata(&parameter.literal)
+        else {
             return Ok(None);
         };
-        return Ok(typed_literal(None, Some(literal), width, signed));
+        return Ok(typed_literal(
+            None,
+            Some(&parameter.literal),
+            width,
+            signed,
+            &parameter.layout,
+        ));
     };
-    let Some(literal) = module.parameters.get(name) else {
+    let Some((literal, layout)) = module.parameters.get(name) else {
         return Ok(None);
     };
-    // A select of the parameter indexes its declared dimensions.
-    if module.dimensioned.contains(name) {
-        return Err(sv::AnalyzerError::Unsupported(format!(
-            "hierarchical reference to parameter `{name}`, whose packed dimensions are other \
-             than one `[N-1:0]`"
-        )));
-    }
+    let layout = layout.as_ref().ok_or_else(|| {
+        sv::AnalyzerError::Unsupported(format!(
+            "unresolved packed dimensions of hierarchical parameter `{name}`"
+        ))
+    })?;
     let Some(&(width, signed)) = module.parameter_types.get(name) else {
         return Ok(None);
     };
@@ -1455,6 +1438,7 @@ fn parameter(
         literal.as_deref(),
         width,
         signed,
+        layout,
     ))
 }
 
@@ -1465,6 +1449,7 @@ fn typed_literal(
     literal: Option<&str>,
     width: usize,
     signed: bool,
+    layout: &sv::ir::PackedParameterLayout,
 ) -> Option<(String, sv::ast::Type)> {
     let literal = match literal {
         Some(text) => {
@@ -1475,15 +1460,7 @@ fn typed_literal(
         }
         None => sv::typecheck::format_typed_parameter_literal(value?, width, signed),
     };
-    let width = i128::try_from(width).ok()?;
-    let r#type = sv::ast::Type::resolved(
-        sv::ast::TypeKind::Logic,
-        signed,
-        None,
-        &[(width - 1, 0)],
-        &[],
-    );
-    Some((literal, r#type))
+    Some((literal, layout.value_type(width, signed)))
 }
 
 /// `name` without the constant index `[n]` that ends it, as the name scan

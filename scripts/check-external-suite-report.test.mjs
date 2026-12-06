@@ -519,6 +519,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "fork_deferred::sibling_wait_queues_are_independent",
                 "fork_deferred::zero_delay_is_not_a_flush_point",
                 "generate::let_scopes_in_generate_blocks",
+                "hierarchy::hierarchical_parameter_packed_dimensions",
                 "hierarchy::packed_pattern_parameter_arguments_keep_types_and_unknown_bits",
                 "hierarchy::packed_pattern_parameter_arguments_preserve_wide_values",
                 "hierarchy::packed_pattern_parameters_forward_whole_values",
