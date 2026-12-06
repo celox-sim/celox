@@ -132,6 +132,34 @@ fn dimensioned(
         _ => None,
     };
     let Some(kind) = kind else {
+        // The elements of a fixed outer dimension may each be a dynamic
+        // array or queue (7.4). Bind their type first, so the fixed array
+        // holds their handles and preserves the remaining dimensions.
+        if dims
+            .get(1)
+            .is_some_and(|dim| matches!(dim.kind, DimensionKind::Unsized | DimensionKind::Queue(_)))
+            || (dims.len() == 1
+                && base.container().is_some_and(|inner| {
+                    inner.fixed.is_none()
+                        && matches!(
+                            inner.layout.kind,
+                            ContainerKind::Dynamic | ContainerKind::Queue { .. }
+                        )
+                }))
+        {
+            let element = with_dimensions(base, &dims[1..], tree, session, context)?;
+            let range = constant_binding::bind_unpacked_dimension(first, tree, session, context)?;
+            let fixed = fixed_bounds(&range, tree, context, "array of dynamically sized arrays")?;
+            return container_type(
+                element,
+                ContainerKind::Dynamic,
+                None,
+                None,
+                Some(fixed),
+                tree,
+                context,
+            );
+        }
         return types::type_with_unpacked_ranges(
             base,
             constant_binding::bind_unpacked_ranges(dims, tree, session, context)?,
@@ -316,35 +344,7 @@ pub(super) fn fixed_storage(
     let Some((range, inner_ranges)) = ty.unpacked_ranges.split_first() else {
         return Err(unsupported(format!("{what} without an unpacked dimension")));
     };
-    let bound = |expr: &ConstExpr| {
-        eval_ast_const_expr(&tree.functions, expr, &context.const_env)
-            .ok_or_else(|| unsupported(format!("{what} with a range that is not constant")))
-    };
-    // The checks of every fixed-size unpacked dimension, then a count of
-    // elements a container holds.
-    types::validate_unpacked_dimension_sizes(
-        &tree.functions,
-        &ty.unpacked_ranges,
-        &context.const_env,
-    )?;
-    let fixed = (bound(range.left())?, bound(range.right())?);
-    // An index of the property is an `int`, as is a foreach index over it
-    // and one a locator method returns (IEEE 1800-2023 12.7.3, 7.12.1).
-    if i32::try_from(fixed.0).is_err() || i32::try_from(fixed.1).is_err() {
-        return Err(unsupported(format!(
-            "fixed-size array {what} with a bound outside int"
-        )));
-    }
-    if fixed
-        .0
-        .abs_diff(fixed.1)
-        .checked_add(1)
-        .is_none_or(|count| count > MAX_FIXED_PROPERTY_ELEMENTS)
-    {
-        return Err(unsupported(format!(
-            "fixed-size array {what} of more than {MAX_FIXED_PROPERTY_ELEMENTS} elements"
-        )));
-    }
+    let fixed = fixed_bounds(range, tree, context, what)?;
     let mut element = ty.clone();
     *element.unpacked_ranges_mut() = inner_ranges.to_vec();
     // Preserve the element's declared type even when a nested fixed row
@@ -379,6 +379,46 @@ pub(super) fn fixed_storage(
         context,
     )?;
     Ok(storage.container().cloned().expect("a container type"))
+}
+
+/// Bounds of a fixed-size container, within the limits of its heap storage
+/// and the integer indices that its array methods use.
+fn fixed_bounds(
+    range: &UnpackedRange,
+    tree: &AnalysisContext<'_>,
+    context: &PackedDimensions,
+    what: &str,
+) -> Converted<(i128, i128)> {
+    let bound = |expr: &ConstExpr| {
+        eval_ast_const_expr(&tree.functions, expr, &context.const_env)
+            .ok_or_else(|| unsupported(format!("{what} with a range that is not constant")))
+    };
+    // The checks of every fixed-size unpacked dimension, then a count of
+    // elements a container holds.
+    types::validate_unpacked_dimension_sizes(
+        &tree.functions,
+        std::slice::from_ref(range),
+        &context.const_env,
+    )?;
+    let fixed = (bound(range.left())?, bound(range.right())?);
+    // An index of the property is an `int`, as is a foreach index over it
+    // and one a locator method returns (IEEE 1800-2023 12.7.3, 7.12.1).
+    if i32::try_from(fixed.0).is_err() || i32::try_from(fixed.1).is_err() {
+        return Err(unsupported(format!(
+            "fixed-size array {what} with a bound outside int"
+        )));
+    }
+    if fixed
+        .0
+        .abs_diff(fixed.1)
+        .checked_add(1)
+        .is_none_or(|count| count > MAX_FIXED_PROPERTY_ELEMENTS)
+    {
+        return Err(unsupported(format!(
+            "fixed-size array {what} of more than {MAX_FIXED_PROPERTY_ELEMENTS} elements"
+        )));
+    }
+    Ok(fixed)
 }
 
 impl ContainerType {
@@ -467,6 +507,18 @@ impl ContainerType {
         table: &semantic_types::TyTable,
     ) -> Option<Arc<str>> {
         id.and_then(|id| table.handle_class(id)).cloned()
+    }
+
+    /// Whether the unpacked dimensions include both fixed and variable sizes.
+    pub(super) fn mixed_dimensions(&self) -> bool {
+        let mut level = self;
+        while let Some(inner) = level.element.container() {
+            if inner.fixed.is_some() != self.fixed.is_some() {
+                return true;
+            }
+            level = inner;
+        }
+        false
     }
 
     /// The declared fixed-size array type and bounds of the container (7.4).
@@ -1267,7 +1319,8 @@ pub(super) fn fixed_assignment(
                         "assignment between fixed-size array class properties of differently held elements",
                     ));
                 }
-                return expression_binding::array_value(root, native, tree, session, dims);
+                let value = expression_binding::array_value(root, native, tree, session, dims)?;
+                return Ok(inner_levels(value, target));
             }
             None => {
                 check_fixed_compatible(
@@ -1976,7 +2029,7 @@ pub(super) fn value(
     dims: &PackedDimensions,
     statement: bool,
 ) -> Converted<Option<Expr>> {
-    if let Some(query) = query(id, native, tree, session, dims)? {
+    if let Some(query) = query(id, native, tree, session, dims, |_| true)? {
         return Ok(Some(query));
     }
     match &native.expression(id).kind {
@@ -2465,6 +2518,7 @@ pub(super) fn query(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dims: &PackedDimensions,
+    applies: impl FnOnce(&ContainerType) -> bool,
 ) -> Converted<Option<Expr>> {
     let ExprKind::Call {
         expression,
@@ -2486,6 +2540,9 @@ pub(super) fn query(
     let Some(target) = native_type(base, native, tree, session, dims)? else {
         return Ok(None);
     };
+    if !applies(&target) {
+        return Ok(None);
+    }
     if arguments
         .iter()
         .any(|arg| arg.name.is_some() || arg.value.is_none())
@@ -2494,7 +2551,9 @@ pub(super) fn query(
     }
     // A fixed-size array property is of its type, however it is held: the
     // queries of that type answer for it (IEEE 1800-2023 20.7).
+    let mixed = target.mixed_dimensions();
     if target.fixed.is_some()
+        && !mixed
         && !(name.spelling == "$bits"
             && target
                 .element_id(&session.types)
@@ -2502,7 +2561,10 @@ pub(super) fn query(
     {
         return Ok(None);
     }
-    if function != SystemFunction::Bits && session.constant_query == Some(id) {
+    if target.fixed.is_none()
+        && function != SystemFunction::Bits
+        && session.constant_query == Some(id)
+    {
         return Err(AnalyzerError::InvalidSystemTfCall {
             name: function.name().into(),
             detail: "a constant array query requires a fixed-size operand type".into(),
@@ -2643,6 +2705,20 @@ fn outer_query(
     session: &mut Session,
     dims: &PackedDimensions,
 ) -> Converted<Option<Expr>> {
+    if let Some((left, right)) = target.fixed {
+        let value = match function {
+            SystemFunction::ArrayQuery(query) => query.at_bounds(left, right),
+            SystemFunction::Size => left
+                .max(right)
+                .checked_sub(left.min(right))
+                .and_then(|distance| distance.checked_add(1))
+                .ok_or_else(|| unsupported("fixed array dimension too large"))?,
+            _ => unreachable!(),
+        };
+        return Ok(Some(Expr::Literal(format_typed_parameter_literal(
+            value, 32, true,
+        ))));
+    }
     let largest_index = if let ContainerKind::Associative {
         key_width, signed, ..
     } = target.layout.kind

@@ -24,6 +24,10 @@ pub(super) const GROUPS: &[Group] = &[
         text: include_str!("containers.vtest"),
     },
     Group {
+        file: "src/sv/cases/mixed_array_dimensions.vtest",
+        text: include_str!("mixed_array_dimensions.vtest"),
+    },
+    Group {
         file: "src/sv/cases/array_locators.vtest",
         text: include_str!("array_locators.vtest"),
     },
