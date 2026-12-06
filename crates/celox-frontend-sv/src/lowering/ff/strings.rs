@@ -28,6 +28,11 @@ impl Ff<'_, '_> {
         if let StringOp::Format { options } = &op {
             return self.format_string(options, &args);
         }
+        if let StringOp::BitSize { elements } = op
+            && elements > 1
+        {
+            return self.fixed_string_array_bits(&args[0], elements);
+        }
         if args.iter().any(|arg| self.m.calls(arg)) {
             for (index, arg) in args.iter_mut().enumerate() {
                 let context = match op {
@@ -106,10 +111,15 @@ impl Ff<'_, '_> {
                 };
                 self.heap_call(code, &[left, right])
             }
-            StringOp::Len | StringOp::BitSize => {
-                let string = self.handle(&args[0])?;
+            StringOp::Len | StringOp::BitSize { .. } => {
+                let string = self.hoist(&args[0])?;
+                let raw = self.eval(&string, Some((celox_design::HANDLE_WIDTH, false)))?;
+                let handle = self.extend_integer(raw, celox_design::HANDLE_WIDTH, false);
+                // An ambiguous conditional keeps matching string elements
+                // and gives each differing element the empty string (11.4.11).
+                let string = self.zero_if_unknown(handle, raw);
                 let bytes = self.heap_call(ops::LEN, &[string]);
-                if op == StringOp::BitSize {
+                if matches!(op, StringOp::BitSize { .. }) {
                     let shift = self.constant64(3);
                     let bits = self.b.alloc_bit(64, false);
                     self.b
@@ -271,6 +281,10 @@ impl Ff<'_, '_> {
     ) -> Result<RegisterId, sv::AnalyzerError> {
         let expr = self.hoist(expr)?;
         let value = self.eval(&expr, Some((width, signed)))?;
+        Ok(self.extend_integer(value, width, signed))
+    }
+
+    fn extend_integer(&mut self, value: RegisterId, width: usize, signed: bool) -> RegisterId {
         let known = self.b.alloc_bit(width, signed);
         self.b
             .emit(SIRInstruction::Unary(known, UnaryOp::ToTwoState, value));
@@ -278,7 +292,7 @@ impl Ff<'_, '_> {
         let operand = self.b.alloc_bit(64, false);
         self.b
             .emit(SIRInstruction::Unary(operand, UnaryOp::Ident, known));
-        Ok(operand)
+        operand
     }
 
     /// `buffer` extended by the bytes of integral `expr`, most significant
