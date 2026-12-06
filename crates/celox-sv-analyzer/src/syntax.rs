@@ -381,6 +381,28 @@ mod tests {
     }
 
     #[test]
+    fn module_paths_reject_drivers_requiring_additional_timing_rules() {
+        for (driver, paths, reason) in [
+            (
+                "assign y=a|b;",
+                "(a=>y)=2;",
+                "inputs outside its declared paths",
+            ),
+            ("assign y=a|b;", "(a=>y)=2; (b=>y)=3;", "unequal delays"),
+            ("assign #1 y=a;", "(a=>y)=2;", "distributed driver delay"),
+        ] {
+            let code = format!(
+                "module M(input wire a,b, output wire y); {driver} specify {paths} endspecify endmodule"
+            );
+            let err = crate::analyze_source(&code, Path::new("paths.sv")).unwrap_err();
+            assert!(
+                matches!(&err, AnalyzerError::Unsupported(text) if text.contains(reason)),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
     fn specparams_cannot_initialize_value_parameters() {
         let path = Path::new("specparams.sv");
         let code = "module M; specparam delay=50; endmodule";

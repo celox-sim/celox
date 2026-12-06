@@ -46,6 +46,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "specparams::module_path_inertial at 161:18: assert_eq y: expected 0x0, got 0x1",
+      "expectation": "Simulation",
+      "name": "specparams::module_path_inertial",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:24:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__DELAY’; did you mean ‘celox_suite_tb__DOT__dut__DOT__a’?\nVdut__Syms__Slow.cpp:32:40: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__DELAY’; did you mean ‘celox_suite_tb__DOT__dut__DOT__a’?",
+      "expectation": "Simulation",
+      "name": "specparams::module_path_rounding",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:17:54: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut___024root__0.cpp:18:36: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__E’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut___024root__0__Slow.cpp:18:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut___024root__0__Slow.cpp:19:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__E’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut___024root__0__Slow.cpp:20:52: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut__Syms__Slow.cpp:25:36: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut__Syms__Slow.cpp:26:36: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__E’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?",
       "expectation": "Simulation",
       "name": "specparams::real_and_mintypmax",
@@ -145,6 +167,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_internal_module_path_source",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_internal_module_path_source",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_module_path_delay_count",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_module_path_delay_count",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:14:19: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’\nVdut__Syms__Slow.cpp:16:36: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’",
       "expectation": "CompilationError",
       "name": "specparams::reject_nonconstant_mintypmax_arm",
@@ -181,6 +225,17 @@
       "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:14:19: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’\nVdut___024root__0__Slow.cpp:25:19: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’\nVdut__Syms__Slow.cpp:16:36: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’",
       "expectation": "CompilationError",
       "name": "specparams::reject_procedural_write",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:23:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__dut__DOT__BASE’\nVdut___024root__0__Slow.cpp:24:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__dut__DOT__SLOW’\nVdut___024root__0__Slow.cpp:25:32: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__dut__DOT__BASE’\nVdut__Syms__Slow.cpp:40:39: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__dut__DOT__BASE’\nVdut__Syms__Slow.cpp:41:39: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__dut__DOT__SLOW’",
+      "expectation": "Simulation",
+      "name": "specparams::scalar_module_paths",
       "phase": "compile",
       "status": "compile_error",
       "stronger_than_sv": false,
