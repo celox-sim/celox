@@ -5,6 +5,8 @@ use super::*;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct PackedDimensions {
     pub(super) variables: ScopedMap<VariableDimensions>,
+    /// Outer value names hidden in the selected generate item.
+    pub(super) generate_shadowed: Option<Arc<HashSet<String>>>,
     pub(super) const_env: SharedEnv,
     pub(super) type_aliases: SharedAliases,
     /// The names of every type visible in the scope of a typedef being
@@ -136,6 +138,7 @@ impl PackedDimensions {
         Self {
             variables: variables.into(),
             const_env: const_env.to_shared(),
+            generate_shadowed: None,
             type_aliases: type_aliases.to_shared(),
             type_declarations: None,
             function_return_types: SharedMap::default(),

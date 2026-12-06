@@ -232,6 +232,14 @@ pub(super) const GROUPS: &[Group] = &[
         text: include_str!("file_io.vtest"),
     },
     Group {
+        file: "src/sv/cases/specparam_imports.vtest",
+        text: include_str!("specparam_imports.vtest"),
+    },
+    Group {
+        file: "src/sv/cases/specparams.vtest",
+        text: include_str!("specparams.vtest"),
+    },
+    Group {
         file: "src/sv/cases/system_functions.vtest",
         text: include_str!("system_functions.vtest"),
     },
