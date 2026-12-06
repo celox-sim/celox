@@ -3,3 +3,5 @@ Preserve the stack while placing simulator review entries beside related finding
 Restore access to the specparam initializer ranges for skipped parameter validation.
 
 Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.
+
+Format the restored initializer-range lookup.
