@@ -2,6 +2,39 @@ use super::*;
 
 sv_backends! {
 
+    fn runtime_inside_fills_match_constant_binding(sim) {
+        @setup { let source = r#"
+            module Top(input logic [7:0] word, output logic [2:0] result, output logic [2:0] cases);
+                wire [7:0] words[1];
+                assign words[0] = word;
+                always_comb begin
+                    case ('1) inside
+                        words, 4'hf: cases[0] = 1;
+                        default: cases[0] = 0;
+                    endcase
+                    case (4'hf) inside
+                        '1: cases[1] = 1;
+                        words: cases[1] = 1;
+                        default: cases[1] = 0;
+                    endcase
+                    case (4'hf) inside
+                        words, ['1:$]: cases[2] = 1;
+                        default: cases[2] = 0;
+                    endcase
+                end
+                localparam bit FOLDED = '1 inside {8'h00, 4'hf};
+                assign result = {FOLDED, '1 inside {words, 4'hf}, 4'hf inside {words, ['1:$]}};
+            endmodule
+        "#; }
+        @build Simulator::from_sv_sources(vec![(source, Path::new("inside_width.sv"))], "Top").four_state(true);
+        for (word, expected, cases) in [(0u8, 0u8, 0u8), (255, 2, 1), (15, 1, 6)] {
+            sim.set(sim.signal("word"), word);
+            sim.eval_comb().unwrap();
+            assert_eq!(sim.get_four_state(sim.signal("cases")), (cases.into(), 0u8.into()));
+            assert_eq!(sim.get_four_state(sim.signal("result")), (expected.into(), 0u8.into()));
+        }
+    }
+
     // Compare cached runtime calls with elaboration-time constants through
     // Celox's four-state API, including the payload and mask of unknown bits.
     fn constant_function_inside_unknowns(sim) {
@@ -186,18 +219,13 @@ fn replication_counts_of_unresolved_parameters_are_rejected() {
 }
 
 /// An unpacked array in the set of `inside` stands for its elements (IEEE
-/// 1800-2023 11.4.13), which is not implemented: such a set is rejected
-/// rather than compared with the array as one value, for fixed-size arrays,
-/// queues, dynamic and associative arrays, and class properties, in `inside`
+/// 1800-2023 11.4.13). Heap-backed arrays are still rejected: queues,
+/// dynamic and associative arrays, and class properties, in `inside`
 /// expressions and `case inside` items. The left operand of `inside`, and a
 /// `case` item, is singular. A set of elements of arrays is taken.
 #[test]
-fn unpacked_arrays_in_inside_sets_are_rejected() {
+fn unsupported_inside_array_operands_are_rejected() {
     for (body, want) in [
-        (
-            "int a[4]; initial x = 3 inside {a};",
-            "an unpacked array in the set of inside",
-        ),
         (
             "int q[$]; initial x = 3 inside {1, q};",
             "an unpacked array in the set of inside",
@@ -217,10 +245,6 @@ fn unpacked_arrays_in_inside_sets_are_rejected() {
         (
             "int a[2]; initial x = a inside {1};",
             "an unpacked array as the operand of inside",
-        ),
-        (
-            "int a[2]; int v; initial case (v) inside a: x = 1; default: x = 0; endcase",
-            "an unpacked array in the set of inside",
         ),
         (
             "int a[2]; int v; initial case (v) a: x = 1; default: x = 0; endcase",

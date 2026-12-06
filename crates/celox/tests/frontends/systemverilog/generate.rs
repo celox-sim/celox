@@ -1064,17 +1064,13 @@ fn set_membership_tests_of_constants_fill_unsized_literals() {
     }
 }
 
-// A set membership test is not folded to a constant when an unbased unsized
-// literal sits beside a constant function call, whose width sizes the whole
-// test (IEEE 1800-2023 5.7.1, 11.4.13; Verilator 5.054 prints `011`), or when
-// an item is an unpacked array, which matches by its elements (Verilator
-// prints `101`). Folding either one by pairwise comparisons would give
-// `111` and `000`; such a test stays unsupported.
+// A constant function result sizes an unbased fill across the entire set.
+// A fixed unpacked array contributes its individual elements (11.4.13).
 #[test]
-fn set_membership_tests_of_calls_and_arrays_beside_fills_are_not_folded() {
+fn constant_set_membership_sizes_fills_and_searches_array_elements() {
     let fill = r#"
         `timescale 1ns/1ns
-        module Top;
+        module Top(output bit [2:0] result);
             function automatic logic [11:0] wide(input logic [11:0] a);
                 return a;
             endfunction
@@ -1082,29 +1078,34 @@ fn set_membership_tests_of_calls_and_arrays_beside_fills_are_not_folded() {
             localparam bit Wide = V inside {'1, wide(12'h3)};
             localparam bit Ones = 12'hfff inside {'1, wide(12'h3)};
             localparam bit Hit = V inside {wide(12'h0ff), '0};
-            initial #1 $display("%b%b%b", Wide, Ones, Hit);
+            assign result = {Wide, Ones, Hit};
         endmodule
     "#;
     let array = r#"
         `timescale 1ns/1ns
-        module Top;
+        module Top(output bit [2:0] result);
             localparam int A [3] = '{1, 2, 5};
             localparam bit Two = 2 inside {A};
             localparam bit Four = 4 inside {A, 7};
             localparam bit Five = 5 inside {0, A};
-            initial #1 $display("%b%b%b", Two, Four, Five);
+            assign result = {Two, Four, Five};
         endmodule
     "#;
-    for (name, source) in [("fill_call.sv", fill), ("inside_array.sv", array)] {
+    for (name, source, expected) in [
+        ("fill_call.sv", fill, 0b011u8),
+        ("inside_array.sv", array, 0b101),
+    ] {
         for four_state in [false, true] {
-            let error = celox::Simulation::from_sv_sources(vec![(source, Path::new(name))], "Top")
-                .four_state(four_state)
-                .build()
-                .err()
-                .unwrap_or_else(|| panic!("{name} four-state {four_state} was folded"));
-            assert!(
-                format!("{error:?}").contains("Unsupported"),
-                "{name} four-state {four_state}: {error:?}"
+            let mut sim =
+                celox::Simulation::from_sv_sources(vec![(source, Path::new(name))], "Top")
+                    .four_state(four_state)
+                    .build()
+                    .unwrap();
+            sim.run_until(1).unwrap();
+            assert_eq!(
+                sim.get(sim.signal("result")),
+                expected.into(),
+                "{name} four-state {four_state}"
             );
         }
     }

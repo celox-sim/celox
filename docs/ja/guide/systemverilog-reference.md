@@ -31,7 +31,7 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 - **検証・設計構造ブロック:** `checker`、`config`、`specify` ブロック。clocking ブロックは一部に対応します。[clocking ブロック](#clocking-blocks)を参照してください。covergroup は一部に対応します。[カバーグループ](#covergroups)を参照してください。
 - **union と配列・コンテナの混在型:** `tagged` union、unpacked union、packed union の代入パターン、`chandle` の固定長 unpacked 配列（`chandle a[4]`、typedef 経由を含む）、動的コンテナの固定長 unpacked 配列（`int a[2][$]`、typedef 経由を含む）、多次元固定長 unpacked 配列を要素とする動的コンテナ（`int a[][2][3]`）。
 - **制御フロー:** task や別インスタンス内のブロックを対象とする `disable` 文。宣言初期化子、`final`、`always_comb`、`always_ff` 内の `fork`（これらの文脈にはスケジューラ用のプロセス基盤がありません）。
-- **集合帰属:** 制約以外の `inside` 式・`case inside` 項目の集合に置いた unpacked 配列（`x inside {arr}`。`arr` の要素を表す、11.4.13）。配列の要素（`x inside {arr[0]}`）と、制約内の配列プロパティは対応しています。
+- **集合帰属（11.4.13）**：`inside` 式と `case inside` 項目では、packed 整数または文字列を要素とする固定長 unpacked 配列や、多次元配列から選択した行を集合に指定できます（1配列あたり65,536要素まで）。上限・下限の片方を開いた範囲 `[$:high]` と `[low:$]` にも対応します。制約外では、動的配列、キュー、連想配列、配列プロパティ、副作用を伴う配列式は未対応です。
 - **時刻・システムタスク:** 未実装の IEEE 1800-2023 / Annex D システムタスク・関数。Celox は標準が定義する全タスク・関数名を認識しており、未対応のものは未使用パラメータや関数本体に書かれた場合も含め名前付きで報告します（例: `$q_initialize`）。
 
 ## 部分対応の機能 {#partial-support}
