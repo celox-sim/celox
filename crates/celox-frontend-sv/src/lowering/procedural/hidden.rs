@@ -174,6 +174,7 @@ impl ProcModule<'_> {
         variable.activation_scratch = false;
         variable.domain_kind = DomainKind::Other;
         if two_state {
+            variable.float = None;
             variable.is_4state = false;
             variable.type_kind = PortTypeKind::Bit;
         }

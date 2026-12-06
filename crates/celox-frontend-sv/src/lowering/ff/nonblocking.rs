@@ -41,22 +41,27 @@ impl Ff<'_, '_> {
     /// the NBA region.
     pub(super) fn nonblocking(
         &mut self,
-        parts: &[sv::ir::LValue],
-        rhs: &sv::ir::Expr,
-    ) -> Result<(), sv::AnalyzerError> {
-        self.nonblocking_delayed(parts, rhs, (0, None), false)
-    }
-
-    /// [`Self::nonblocking`] with an intra-assignment delay of `delay`
-    /// ticks or the value captured in `delay_slot`, whose update happens in the Re-NBA region if `re_nba` (a
-    /// synchronous drive, IEEE 1800-2023 14.16).
-    pub(super) fn nonblocking_delayed(
-        &mut self,
-        parts: &[sv::ir::LValue],
-        rhs: &sv::ir::Expr,
+        assignment: &sv::ir::Stmt,
         (delay, delay_slot): (u64, Option<SourceVarId>),
         re_nba: bool,
     ) -> Result<(), sv::AnalyzerError> {
+        let (parts, rhs, scalar) = match assignment {
+            sv::ir::Stmt::Assign {
+                lhs,
+                rhs,
+                nonblocking: true,
+            } => (
+                std::slice::from_ref(lhs),
+                rhs,
+                matches!(lhs, sv::ir::LValue::Ident(_)),
+            ),
+            sv::ir::Stmt::AssignConcat {
+                parts,
+                rhs,
+                nonblocking: true,
+            } => (parts.as_slice(), rhs, false),
+            _ => return Err(unsupported("nonblocking assignment target")),
+        };
         let mut targets = Vec::with_capacity(parts.len());
         for part in parts {
             let part = self.propagate_lvalue(part);
@@ -65,7 +70,14 @@ impl Ff<'_, '_> {
         }
         let total: usize = targets.iter().map(|target| target.width).sum();
         let four_state = targets.iter().any(|target| self.m.var(target.id).is_4state);
-        let (_, value_name) = self.m.temp("nba", total, false, four_state);
+        let (value_id, value_name) = self.m.temp("nba", total, false, four_state);
+        // A whole structure takes the bits of its concatenated leaves, even
+        // when it contains a single real member. Only scalar assignment
+        // converts the right-hand side to the target's precision.
+        if scalar {
+            let precision = self.m.var(targets[0].id).float;
+            self.m.variables.get_mut(&value_id).unwrap().float = precision;
+        }
         self.assign(&sv::ir::LValue::Ident(value_name.clone()), rhs)?;
         // The parts, most significant first, take consecutive bits of the
         // value.
