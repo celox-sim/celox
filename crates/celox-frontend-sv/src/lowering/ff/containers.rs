@@ -751,7 +751,30 @@ impl Ff<'_, '_> {
         };
         let code = encode(heap::FILLED, self.container_parameter(&fixed.layout));
         let count = self.constant64(u64::from(fixed.count));
-        self.heap_call(code, &[element, count])
+        if fixed.layout.fixed_elements.is_none() {
+            return self.heap_call(code, &[element, count]);
+        }
+        // A present row already has its full shape. Construct the default
+        // tree only on the missing-row path, sharing the same immutable
+        // inner row among all elements of each level.
+        let zero = self.constant64(0);
+        let present = self.b.alloc_bit(1, false);
+        self.b
+            .emit(SIRInstruction::Binary(present, element, BinaryOp::Ne, zero));
+        let missing = self.b.new_block();
+        let result = self.b.alloc_bit(64, false);
+        let join = self.b.new_block_with(vec![result]);
+        self.b.seal_block(SIRTerminator::Branch {
+            cond: present,
+            true_block: (join, vec![element]),
+            false_block: (missing, Vec::new()),
+        });
+        self.b.switch_to_block(missing);
+        let row = self.heap_call(code, &[zero, count]);
+        let full = self.fill_fixed_elements(&fixed.layout, row);
+        self.b.seal_block(SIRTerminator::Jump(join, vec![full]));
+        self.b.switch_to_block(join);
+        result
     }
 
     /// Container `container` of `layout` with its null elements filled as
