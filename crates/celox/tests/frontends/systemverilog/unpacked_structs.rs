@@ -4,6 +4,77 @@ use super::*;
 
 sv_backends! {
 
+    fn nba_stages_real_struct_members_at_their_own_precision(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+            module Top(output logic [63:0] wide_bits, output logic [31:0] narrow_bits);
+                struct { real wide; shortreal narrow; } s;
+                initial begin
+                    s.wide <= 1.5;
+                    s.narrow <= -2.25;
+                    #1;
+                    wide_bits = $realtobits(s.wide);
+                    narrow_bits = $shortrealtobits(s.narrow);
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("real_nba.sv"))], "Top");
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get(sim.signal("wide_bits")), BigUint::from(1.5f64.to_bits()));
+        assert_eq!(sim.get(sim.signal("narrow_bits")), BigUint::from((-2.25f32).to_bits()));
+    }
+
+    fn edge_nba_masks_cover_every_bit_of_real_members(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+            module Top(output logic [63:0] wide_bits, output logic [31:0] narrow_bits);
+                struct { real wide; shortreal narrow; } s;
+                bit clk;
+                initial #1 clk=1;
+                always @(posedge clk) begin
+                    s.wide = -7.0;
+                    s.narrow = 4.5;
+                    s.wide <= 1.5;
+                    s.narrow <= -2.25;
+                end
+                assign wide_bits = $realtobits(s.wide);
+                assign narrow_bits = $shortrealtobits(s.narrow);
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("edge_real_nba.sv"))], "Top");
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("wide_bits")), BigUint::from(1.5f64.to_bits()));
+        assert_eq!(sim.get(sim.signal("narrow_bits")), BigUint::from((-2.25f32).to_bits()));
+    }
+
+    fn comb_output_and_inout_copy_the_bits_of_a_single_real_member(sim) {
+        @setup {
+            let source = r#"module Top(input int i, output logic [63:0] filled, bumped);
+                typedef struct { real v; } S;
+                S dst;
+                function automatic void fill(input int value, output S s);
+                    s = '{value + 0.5};
+                endfunction
+                function automatic void bump(inout S s);
+                    s.v = s.v + 0.25;
+                endfunction
+                always_comb begin
+                    fill(i, dst);
+                    filled = $realtobits(dst.v);
+                    bump(dst);
+                    bumped = $realtobits(dst.v);
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("real_output.sv"))], "Top");
+        let input = sim.signal("i");
+        for value in [1u8, 7] {
+            sim.modify(|io| io.set(input, value)).unwrap();
+            assert_eq!(sim.get(sim.signal("filled")), BigUint::from((f64::from(value) + 0.5).to_bits()));
+            assert_eq!(sim.get(sim.signal("bumped")), BigUint::from((f64::from(value) + 0.75).to_bits()));
+        }
+    }
+
     fn unpacked_struct_top_level_member_ports(sim) {
         @setup {
             let source = r#"

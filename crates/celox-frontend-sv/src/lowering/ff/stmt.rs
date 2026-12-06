@@ -150,38 +150,17 @@ impl Ff<'_, '_> {
                     self.store(slot, SIROffset::Static(0), PROCESS_DELAY_WIDTH, ticks);
                     (0, Some(slot))
                 };
-                match assignment.as_ref() {
-                    sv::ir::Stmt::Assign {
-                        lhs,
-                        rhs,
-                        nonblocking: true,
-                    } => {
-                        self.nonblocking_delayed(std::slice::from_ref(lhs), rhs, delay, *re_nba)?
-                    }
-                    sv::ir::Stmt::AssignConcat {
-                        parts,
-                        rhs,
-                        nonblocking: true,
-                    } => self.nonblocking_delayed(parts, rhs, delay, *re_nba)?,
-                    _ => return Err(unsupported("nonblocking delayed assignment target")),
-                }
+                self.nonblocking(assignment, delay, *re_nba)?;
                 Ok(true)
             }
             // A unit stages the update at a function NBA site.
             sv::ir::Stmt::Assign {
-                lhs,
-                rhs,
-                nonblocking: true,
-            } if self.kernel.is_some() || self.frame.is_some() => {
-                self.nonblocking(std::slice::from_ref(lhs), rhs)?;
-                Ok(true)
+                nonblocking: true, ..
             }
-            sv::ir::Stmt::AssignConcat {
-                parts,
-                rhs,
-                nonblocking: true,
+            | sv::ir::Stmt::AssignConcat {
+                nonblocking: true, ..
             } if self.kernel.is_some() || self.frame.is_some() => {
-                self.nonblocking(parts, rhs)?;
+                self.nonblocking(stmt, (0, None), false)?;
                 Ok(true)
             }
             sv::ir::Stmt::Assign { lhs, rhs, .. } => {
