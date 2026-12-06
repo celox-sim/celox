@@ -5910,6 +5910,14 @@
     },
     {
       "suite": "sv",
+      "name": "unpacked_structs::dynamic_string_records_to_fixed_arrays",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_struct_arrays_to_fixed",
+      "note": "The two records returned by get_rows() are copied left to right into local_rows[8:7]. Their string and integer fields yield 235 even after the dynamic source changes. xezim 0.11.3 reads 0 for that result. IEEE 1800-2023 7.6."
+    },
+    {
+      "suite": "sv",
       "name": "unpacked_structs::fixed_string_record_array",
       "status": "mismatch",
       "classification": "xezim_bug",

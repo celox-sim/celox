@@ -1192,28 +1192,13 @@ pub(in crate::ast) fn lower_subroutine(
         if let Some(storage) = formal_types[&param.name].container()
             && let Some(size) = storage.fixed_size()
         {
-            let value = Expr::Ident(param.name.clone());
-            let length = containers::call(
-                ContainerOp::Size,
-                storage.layout.clone(),
-                vec![value.clone()],
-            );
-            aggregate_prologue.push(Stmt::If {
-                condition: Expr::Binary {
-                    left: Box::new(length),
-                    op: BinaryOp::Ne,
-                    right: Box::new(Expr::Literal(size.to_string())),
-                },
-                then_body: vec![
-                    Stmt::Eval(containers::checked_fixed_value(
-                        value,
-                        &storage.layout,
-                        size,
-                    )),
-                    Stmt::Return(return_var.clone().map(Expr::Ident)),
-                ],
-                else_body: Vec::new(),
-            });
+            aggregate_prologue.push(containers::guard_fixed_size(
+                Expr::Ident(param.name.clone()),
+                &storage.layout,
+                size,
+                Vec::new(),
+                vec![Stmt::Return(return_var.clone().map(Expr::Ident))],
+            ));
         }
     }
     // Output formals and results start with an allocated fixed array, once

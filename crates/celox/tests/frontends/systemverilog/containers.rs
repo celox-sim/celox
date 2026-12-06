@@ -294,6 +294,75 @@ sv_backends! {
     }
 }
 
+sv_backends! {
+    fn wrong_size_record_copies_leave_local_and_property_arrays_intact(sim) {
+        @setup {
+            let source = r#"typedef struct {string label;} row_t;
+                typedef row_t list_t[];
+                class Boxed; row_t rows[3:2]; endclass
+                module Top(output int kept, calls, receivers);
+                  row_t q[$];
+                  Boxed box[1];
+                  function automatic int selected();
+                    receivers++;
+                    return 0;
+                  endfunction
+                  function automatic list_t missing();
+                    list_t empty;
+                    calls++;
+                    return empty;
+                  endfunction
+                  initial begin
+                    row_t local_rows[2], x;
+                    box[0]=new;
+                    local_rows[0].label="abc"; local_rows[1].label="d";
+                    box[0].rows[3].label="hi"; box[0].rows[2].label="wxyz";
+                    x.label="overwritten"; q={x,x,x};
+                    local_rows=missing();
+                    box[selected()].rows=q;
+                    kept=local_rows[0].label.len()*1000+local_rows[1].label.len()*100+
+                         box[0].rows[3].label.len()*10+box[0].rows[2].label.len();
+                  end
+                endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_copy.sv"))], "Top");
+        let error = sim.run_until(0).unwrap_err().to_string();
+        assert!(error.contains("differ in size"), "{error}");
+        assert_eq!(sim.get(sim.signal("calls")), BigUint::from(1u8));
+        assert_eq!(sim.get(sim.signal("receivers")), BigUint::from(1u8));
+        assert_eq!(sim.get(sim.signal("kept")), BigUint::from(3124u32));
+    }
+}
+
+#[test]
+fn fixed_record_array_copy_checks_source_element_type_and_kind() {
+    for (decl, dest) in [
+        ("other_t rhs[];", "local_rows"),
+        ("row_t rhs[int];", "box.rows"),
+    ] {
+        let source = format!(
+            "typedef struct {{string label;}} row_t;
+            typedef struct {{string label;}} other_t;
+            class Boxed; row_t rows[2]; endclass
+            module Top;
+              row_t local_rows[2]; Boxed box; {decl}
+              initial begin box=new; {dest}=rhs; end
+            endmodule"
+        );
+        let error = celox::Simulation::from_sv_sources(
+            vec![(source.as_str(), Path::new("record_copy_types.sv"))],
+            "Top",
+        )
+        .build()
+        .expect_err(decl)
+        .to_string();
+        assert!(
+            error.contains("not assignment compatible"),
+            "{decl}: {error}"
+        );
+    }
+}
+
 #[test]
 fn dollar_indices_reject_receivers_with_side_effects() {
     // `$` reads the queue's size through the receiver again; with a call in

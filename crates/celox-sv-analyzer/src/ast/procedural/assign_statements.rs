@@ -361,8 +361,8 @@ impl BodyBuilder<'_, '_, '_> {
         if let Some(stmt) = self.string_character_assignment(op, nonblocking, left, right)? {
             return Ok(vec![stmt]);
         }
-        if let Some(stmt) = self.property_assignment(op, nonblocking, left, right)? {
-            return Ok(vec![stmt]);
+        if let Some(stmts) = self.property_assignment(op, nonblocking, left, right)? {
+            return Ok(stmts);
         }
         if let Some(stmt) = self.virtual_member_assignment(op, nonblocking, left, right)? {
             return Ok(vec![stmt]);
@@ -377,6 +377,20 @@ impl BodyBuilder<'_, '_, '_> {
             self.reject_tagged_integral_target(left)?;
         }
         let (mut written, _) = self.native_lvalue(left, op == "=")?;
+        if op == "="
+            && !nonblocking
+            && let LValue::Ident(name) = &written
+            && let Some(storage) = self
+                .dims
+                .get(name)
+                .and_then(|shape| shape.container())
+                .cloned()
+            && let Some(stmts) = self.fixed_array_copy(right, &storage, |this, value, _| {
+                this.emit_assign(written.clone(), value, false)
+            })?
+        {
+            return Ok(stmts);
+        }
         // An assignment operator reads its target before its value is
         // evaluated, and writes the target it read: the address of a place
         // is evaluated once, before both (IEEE 1800-2023 11.4.1).
@@ -781,6 +795,51 @@ impl BodyBuilder<'_, '_, '_> {
         .map(Some)
     }
 
+    /// A dynamic array or queue can replace a stored fixed-size array only
+    /// when their lengths match (7.6). Capture the source before looking up
+    /// its size, and execute the destination store only on the matching path.
+    fn fixed_array_copy(
+        &mut self,
+        right: celox_sv_syntax::ExprId,
+        target: &ContainerType,
+        store: impl FnOnce(&mut Self, Expr, &mut Vec<Stmt>) -> Converted<Vec<Stmt>>,
+    ) -> Converted<Option<Vec<Stmt>>> {
+        let Some(size) = target.fixed_size() else {
+            return Ok(None);
+        };
+        let native = self.syntax().declarations();
+        let Some(source) =
+            containers::native_type(right, native, &self.tree, self.session, &self.dims)?
+                .filter(|source| source.fixed.is_none())
+        else {
+            return Ok(None);
+        };
+        containers::check_fixed_compatible(
+            right,
+            &self.tree,
+            self.session,
+            &self.dims,
+            target,
+            "fixed-size array assignment",
+        )?;
+        let value = self.native_value(right)?;
+        let (_, saved) = self.hidden(containers::of((*source).clone()));
+        let handle = Expr::Ident(saved.clone());
+        let mut body = vec![Stmt::Local {
+            name: saved,
+            init: Some(value),
+        }];
+        let assigned = store(self, containers::convert(handle.clone(), target), &mut body)?;
+        body.push(containers::guard_fixed_size(
+            handle,
+            &source.layout,
+            size,
+            assigned,
+            Vec::new(),
+        ));
+        Ok(Some(body))
+    }
+
     /// An assignment to a property of a class object: `h.p = v`, or `p = v`
     /// inside a method of its class (IEEE 1800-2023 8.5).
     pub(super) fn property_assignment(
@@ -789,7 +848,7 @@ impl BodyBuilder<'_, '_, '_> {
         nonblocking: bool,
         left: celox_sv_syntax::ExprId,
         right: celox_sv_syntax::ExprId,
-    ) -> Result<Option<Stmt>, AnalyzerError> {
+    ) -> Result<Option<Vec<Stmt>>, AnalyzerError> {
         let native = self.syntax().declarations();
         let Some((property, receiver)) = expression_binding::object_property(
             &self.tree,
@@ -860,9 +919,31 @@ impl BodyBuilder<'_, '_, '_> {
                     "compound assignment to an unpacked array property",
                 ));
             }
+            if let Some(stmts) = self.fixed_array_copy(right, storage, |this, value, before| {
+                // The assignment evaluates a receiver with side effects once,
+                // even when its fixed property cannot take the source length.
+                let receiver = if inlining::effectful(&handle) {
+                    let ty = classes::handle(&mut this.session.types, &property.owner);
+                    let (_, name) = this.hidden(ty);
+                    let mut receiver = handle.clone();
+                    this.rename_expr(&mut receiver);
+                    before.push(Stmt::Local {
+                        name: name.clone(),
+                        init: Some(receiver),
+                    });
+                    Expr::Ident(name)
+                } else {
+                    handle.clone()
+                };
+                Ok(vec![this.property_store(&property, receiver, op, value)?])
+            })? {
+                return Ok(Some(stmts));
+            }
             let value =
                 containers::fixed_assignment(right, &self.tree, self.session, &self.dims, storage)?;
-            return self.property_store(&property, handle, op, value).map(Some);
+            return Ok(Some(vec![
+                self.property_store(&property, handle, op, value)?,
+            ]));
         }
         if let Some(container) = property.r#type.container().map(|c| &**c) {
             if op != "=" {
@@ -870,7 +951,9 @@ impl BodyBuilder<'_, '_, '_> {
             }
             let value =
                 containers::assignment(right, &self.tree, self.session, &self.dims, container)?;
-            return self.property_store(&property, handle, op, value).map(Some);
+            return Ok(Some(vec![
+                self.property_store(&property, handle, op, value)?,
+            ]));
         }
         let mut value = match property.r#type.class_in(&self.session.types) {
             Some(class) if op == "=" => {
@@ -906,7 +989,9 @@ impl BodyBuilder<'_, '_, '_> {
             }
             value = expression_binding::string_operand(value, &self.dims);
         }
-        self.property_store(&property, handle, op, value).map(Some)
+        Ok(Some(vec![
+            self.property_store(&property, handle, op, value)?,
+        ]))
     }
 
     /// An assignment to a member of the interface instance that a virtual
