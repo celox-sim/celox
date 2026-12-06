@@ -1,1 +1,6 @@
-Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.
+Revision history for #5100:
+
+rev 2 (content) 2026-12-06 01:36 UTC — Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.
+rev 1 (initial) 2026-12-06 01:36 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5100,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"5f3ca01f6fbb18d082bb9d74f03b34dae3fa740e","timestamp_iso":"2026-12-06T01:36:15Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"5f3ca01f6fbb18d082bb9d74f03b34dae3fa740e","new_sha":"0e3a9188e6bf7fbf03cf6d503142c2ae14748324","timestamp_iso":"2026-12-06T01:36:15Z","reason":"Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/5f3ca01f6fbb18d082bb9d74f03b34dae3fa740e...0e3a9188e6bf7fbf03cf6d503142c2ae14748324"}]} -->
