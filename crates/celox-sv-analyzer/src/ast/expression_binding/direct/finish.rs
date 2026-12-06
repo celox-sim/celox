@@ -34,11 +34,33 @@ pub(super) fn finish_value(
             let operand = operands.pop().ok_or_else(disagreement)?;
             if matches!(
                 native.expression(argument).kind,
-                ExprKind::Conditional { .. } | ExprKind::Cast { .. } | ExprKind::Call { .. }
-            ) && let Some(elements) =
-                strings::array_elements(argument, tree, session, dimensions)?
-            {
-                return strings::bit_size(elements, argument, operand, tree, session, dimensions);
+                ExprKind::Conditional { .. }
+                    | ExprKind::Cast { .. }
+                    | ExprKind::Call { .. }
+                    | ExprKind::Pattern { .. }
+            ) {
+                if let Some(elements) =
+                    strings::array_elements(argument, tree, session, dimensions)?
+                {
+                    return strings::bit_size(
+                        elements, argument, operand, tree, session, dimensions,
+                    );
+                }
+                if let Some(aggregate) =
+                    unpacked_structs::value_struct(argument, native, tree, session, dimensions)
+                        .and_then(|ty| session.types.unpacked_struct(ty))
+                        .cloned()
+                    && let Some(size) = dimensions::structure_bit_size(
+                        &aggregate,
+                        argument,
+                        Some(&operand),
+                        tree,
+                        session,
+                        dimensions,
+                    )?
+                {
+                    return Ok(size);
+                }
             }
             if strings::string_value(&operand, dimensions)
                 || matches!(native.expression(argument).kind, ExprKind::Call { .. })

@@ -1706,3 +1706,63 @@ endmodule
     endmodule
   "#)
   (top Top) (run_until 0) (assert_eq aliased 1))
+
+
+(case runtime_bit_stream_size
+  (source "runtime_bit_stream_size.sv" #"
+module Top(output int empty_bits, full_bits, nested_bits, other_bits, cond_bits, live_bits);
+  typedef struct { bit[2:0] tag; string label; byte data[]; } entry_t;
+  typedef struct { entry_t item; string suffix; } outer_t;
+  outer_t a, b;
+
+  bit pick;
+  assign live_bits = $bits(a);
+  initial begin
+    empty_bits = $bits(a);
+    a.item.label = "abc";
+    a.item.data = new[2];
+    a.suffix = "xy";
+    full_bits = $bits(a);
+    nested_bits = $bits(a.item);
+    b.item.data = new[3];
+    other_bits = $bits(b);
+    pick = 1;
+    cond_bits = $bits(pick ? a : b);
+    a.suffix = "";
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq empty_bits 3)
+  (assert_eq full_bits 59)
+  (assert_eq nested_bits 43)
+  (assert_eq other_bits 27)
+  (assert_eq cond_bits 59)
+  (assert_eq live_bits 43))
+
+(case conditional_bit_stream_size
+  (source "conditional_bit_stream_size.sv" #"
+module Top(output int unequal_bits, equal_bits, changed_bits, true_bits);
+  typedef struct {logic [2:0] tag; string name; byte values[];} entry_t;
+  entry_t a, b;
+  logic [1:0] choose;
+  initial begin
+    a.name="ab"; b.name="ab";
+    a.values=new[2]; b.values=new[2];
+    a.values[0]=3; b.values[0]=7;
+    choose=2'b0x;
+    unequal_bits=$bits(choose ? a : b);
+    b.values[0]=3;
+    equal_bits=$bits(choose ? a : b);
+    b.name="abcdef";
+    changed_bits=$bits(choose ? a : b);
+    choose=2'b1x;
+    true_bits=$bits(choose ? a : b);
+  end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 0)
+  (assert_eq unequal_bits 3)
+  (assert_eq equal_bits 35)
+  (assert_eq changed_bits 3)
+  (assert_eq true_bits 35))

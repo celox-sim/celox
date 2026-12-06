@@ -118,14 +118,38 @@ pub(in crate::ast) fn bit_size(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<Expr> {
+    reject_dynamic_size_calls(argument, tree, session, dimensions)?;
+    if !rereadable(&value) {
+        return Err(unsupported(
+            "$bits of a dynamically sized string expression with side effects",
+        ));
+    }
+    if let Some(storage) =
+        containers::native_type(argument, tree.declarations(), tree, session, dimensions)?
+        && storage.fixed.is_some()
+    {
+        return containers::bit_size(&storage, value, &session.types);
+    }
+    Ok(call(StringOp::BitSize { elements }, vec![value]))
+}
+
+/// Check the authored operand before binding folds a call such as `$typename`
+/// into a literal. Section 20.6.2 also applies inside patterns and conditionals.
+pub(in crate::ast) fn reject_dynamic_size_calls(
+    argument: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<()> {
     let native = tree.declarations();
-    // Inspect the authored calls before a constant result, such as
-    // `$typename` inside a concatenation, loses its callee in the bound IR.
     let mut pending = vec![argument];
     while let Some(id) = pending.pop() {
         let dynamic_call = match &native.expression(id).kind {
             ExprKind::Call { .. } => {
-                id == argument || native_string(tree, session, id, native, dimensions)
+                id == argument
+                    || native_string(tree, session, id, native, dimensions)
+                    || expression_types::type_of(tree, session, id, native, dimensions)
+                        .is_ok_and(|ty| session.types.bit_stream(ty) == Some(None))
             }
             ExprKind::Member { .. } => {
                 method(tree, session, id, native, dimensions)
@@ -138,22 +162,12 @@ pub(in crate::ast) fn bit_size(
         if dynamic_call {
             return Err(AnalyzerError::InvalidSystemTfCall {
                 name: "$bits".into(),
-                detail: "a function returning a string has a dynamically sized result".into(),
+                detail: "an enclosed function has a dynamically sized result".into(),
             });
         }
         pending.extend(parameters::skipped::children(id, native));
     }
-    if !super::rereadable(&value) {
-        return Err(unsupported(
-            "$bits of a dynamically sized string expression with side effects",
-        ));
-    }
-    if let Some(storage) = containers::native_type(argument, native, tree, session, dimensions)?
-        && storage.fixed.is_some()
-    {
-        return containers::bit_size(&storage, value, &session.types);
-    }
-    Ok(call(StringOp::BitSize { elements }, vec![value]))
+    Ok(())
 }
 
 /// A call of string operation `op`.
