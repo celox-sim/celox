@@ -578,7 +578,7 @@ endprimitive
 module Top(output bit ok);
   reg [1:0] d;
   wire [1:0] q;
-  pass #4 drivers[1:0](q,d);
+  pass #(4,2) drivers[1:0](q,d);
   initial begin
     ok = 1;
     d = 0;
@@ -586,10 +586,13 @@ module Top(output bit ok);
     #3 d = 3;
     #2 if (q !== 2'b01) ok = 0;
     #3 if (q !== 2'b11) ok = 0;
+    d = 0;
+    #1 if (q !== 2'b11) ok = 0;
+    #2 if (q !== 2'b00) ok = 0;
   end
 endmodule
 "#)
-  (top Top) (run_until 16) (assert_eq ok 1))
+  (top Top) (run_until 18) (assert_eq ok 1))
 
 ; IEEE 1800-2023 28.10 and 28.12. A gate's strength competes with each
 ; constant pull driver, including default pull and explicit overrides.
@@ -710,17 +713,18 @@ endmodule
   (source "turn_on.sv" #"
 module Top(output bit ok);
   bit gate;
-  wire l,r;
+  wire l,r,s;
   assign l=1;
-  tranif1 #3 pass(l,r,gate);
+  tranif1 #(3,2) high(l,r,gate);
+  tranif0 #(3,2) low(l,s,~gate);
   initial begin
-    #4 ok = r===1'bz;
+    #4 ok = {r,s}===2'bzz;
     gate=1;
-    #2 ok &= r===1'bz;
-    #2 ok &= r===1'b1;
+    #2 ok &= {r,s}===2'bzz;
+    #2 ok &= {r,s}===2'b11;
     gate=0;
-    #2 ok &= r===1'b1;
-    #2 ok &= r===1'bz;
+    #1 ok &= {r,s}===2'b11;
+    #2 ok &= {r,s}===2'bzz;
   end
 endmodule
 "#)

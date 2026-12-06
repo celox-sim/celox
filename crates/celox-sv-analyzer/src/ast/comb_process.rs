@@ -185,7 +185,7 @@ fn comb_processes_from_item(
                 })?;
                 processes.push(process);
             }
-            if delay.is_some_and(|ticks| ticks != 0) {
+            if delay.is_some_and(|ticks| !ticks.is_zero()) {
                 // An uninitialized declarator delays the net, rather than
                 // declaring a driver. Resolve this private marker once the
                 // module's complete set of local drivers has been collected.
@@ -280,11 +280,11 @@ fn logic_gate_processes(
     {
         return primitive_processes(primitive, gate, tree, session, dimensions);
     }
-    if gate.delay.is_some() {
-        return Err(unsupported(
-            "gate primitive instantiation with a propagation delay",
-        ));
-    }
+    let delay = gate
+        .delay
+        .as_ref()
+        .map(|delay| continuous_delays::ticks(delay, tree, session, dimensions))
+        .transpose()?;
     let n_output = matches!(gate.kind.as_str(), "buf" | "not");
     let mut processes = Vec::new();
     for instance in &gate.instances {
@@ -438,6 +438,9 @@ fn logic_gate_processes(
                 &mut processes,
             )?;
         }
+    }
+    for process in &mut processes {
+        process.delay = delay.map(|delay| delay.per_bit());
     }
     Ok(processes)
 }

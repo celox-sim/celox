@@ -79,6 +79,10 @@
       "title": "The parser rejects a drive strength on a UDP instance",
       "standard": "IEEE 1800-2023 29.8"
     },
+    "sv_udp_array_transition_delays": {
+      "title": "A UDP instance array shares pending events and uses its rise delay for falling outputs",
+      "standard": "IEEE 1800-2023 29.8, 28.3.6, 28.16"
+    },
     "sv_udp_instance_arrays": {
       "title": "UDP instance arrays do not preserve each lane\u2019s port and state semantics",
       "standard": "IEEE 1800-2023 28.3.5, 29.8"
@@ -98,6 +102,10 @@
     "sv_bidirectional_switch_network": {
       "title": "Bidirectional and resistive switches fail to propagate or resolve drivers between channel terminals",
       "standard": "IEEE 1800-2023 28.8, 28.12"
+    },
+    "sv_bidir_switch_control_delays": {
+      "title": "Bidirectional switch controls ignore their turn-on and turn-off delays",
+      "standard": "IEEE 1800-2023 28.8"
     },
     "E": {
       "title": "An input port's signedness is taken from the connected actual, not from the formal's declaration",
@@ -1291,6 +1299,10 @@
       "title": "A wildcard bin array has one bin for all the values its value stands for: wildcard bins a[] = { 4'b11?? } is one bin, where it is a bin for each of 12, 13, 14 and 15",
       "standard": "IEEE 1800-2023 19.5.4"
     },
+    "sv_gate_array_inertial": {
+      "title": "Updating a second bit of a gate instance array postpones the first bit of a pending transition",
+      "standard": "IEEE 1800-2023 28.3.6, 28.16"
+    },
     "sv_coverpoint_with_filter_keeps_no_value": {
       "title": "A bin of the values of its coverpoint that a with expression keeps has no value: bins func[] = b with (myfunc(item)) is never covered, where it has a bin for each value of b for which the function returns true",
       "standard": "IEEE 1800-2023 19.5.1.1"
@@ -1314,6 +1326,10 @@
     "sv_definition_options_read_as_x": {
       "title": "An option member that the definition assigns reads as x in a procedure: option.weight = w of the covergroup and option.goal = 80 of a coverpoint read through c.option.weight and c.ca.option.goal",
       "standard": "IEEE 1800-2023 19.7, 19.10"
+    },
+    "sv_delayed_continuous_concat": {
+      "title": "A delayed continuous assignment to a concatenation leaves its output unknown",
+      "standard": "IEEE 1800-2023 10.3.3, 11.4.12"
     },
     "sv_item_type_option_weight_ignored": {
       "title": "With type_option.merge_instances, the coverage of the type does not weigh its coverpoints by their type_option.weight",
@@ -1366,6 +1382,10 @@
     "sv_transition_repetition_counts": {
       "title": "Transition bins with repetitions count other samples than 19.5.2 gives: the bins of the example sg count more hits than the clause states, bins of consecutive, goto and nonconsecutive repetitions with counts make a coverpoint of no bins, and bins whose values and counts are arguments of the covergroup count nothing",
       "standard": "IEEE 1800-2023 19.5.2, 19.5"
+    },
+    "sv_tristate_gate_turnoff": {
+      "title": "A three-state gate misses its turn-off before a pending rise would arrive",
+      "standard": "IEEE 1800-2023 28.6, 28.16, Table 28-9"
     },
     "sv_transition_arrays_and_removal": {
       "title": "A transition bin array does not have a bin for each length of a consecutive repetition range, and an ignored transition neither removes the matches of other bins that contain it nor empties a bin all of whose sequences contain it",
@@ -2656,6 +2676,14 @@
     },
     {
       "suite": "sv",
+      "name": "logic_gates::bidirectional_switch_control_delay",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_bidir_switch_control_delays",
+      "note": "The active-high and active-low switches connect immediately at tick 4 and disconnect immediately at tick 8. Their control delays require connection at tick 7 and disconnection at tick 10."
+    },
+    {
+      "suite": "sv",
       "name": "logic_gates::bidirectional_switch_generated_bus",
       "status": "mismatch",
       "classification": "xezim_bug",
@@ -2733,6 +2761,14 @@
       "classification": "xezim_bug",
       "bug": "sv_udp_instance_strength",
       "note": "The instance of the escaped UDP name has a weak0/supply1 drive-strength pair. xezim diagnoses weak0 as an expression."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::udp_delayed_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_udp_array_transition_delays",
+      "note": "The low bit stays at zero at tick 11 after an independent input rise at tick 6 with delay four. Both outputs fall at tick 18 after the tick 14 input change despite the two-tick fall delay."
     },
     {
       "suite": "sv",
@@ -5143,6 +5179,22 @@
     },
     {
       "suite": "sv",
+      "name": "timing::delayed_concatenated_outputs",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_delayed_continuous_concat",
+      "note": "After d has driven 0 for four ticks, hi still contains unknown bits. The concatenated target of the assignment has a two-tick fall delay."
+    },
+    {
+      "suite": "sv",
+      "name": "timing::delayed_mixed_state_concatenation",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_delayed_continuous_concat",
+      "note": "In the standalone trace, the delayed concatenations stay at their initial values. At tick 16 the all-bit destination is still 00 and the mixed bit/logic destination is still 0x. Both should have received 01 at tick 15."
+    },
+    {
+      "suite": "sv",
       "name": "procedural::static_function_unpacked_scratch_bits_at_element_boundaries",
       "status": "mismatch",
       "classification": "xezim_bug",
@@ -6355,6 +6407,22 @@
       "classification": "xezim_bug",
       "bug": "sv_static_task_implicit_local",
       "note": "In the static task count, `int seen;` is static (6.21) and shared by all calls (13.3.1), so the call from time 0 reads at 2 ns the value 2 that the overlapping call at 1 ns wrote, giving a = 2 as Verilator 5.052, Icarus 13.0 and Celox do. xezim 0.11.3 keeps a copy per call and gives a = 1, while the same local declared `static` is shared. See verification/repros/sv_static_task_implicit_local_xezim.json."
+    },
+    {
+      "suite": "sv",
+      "name": "timing::gate_array_independent_pending_transitions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_gate_array_inertial",
+      "note": "Two buf instances have a rise delay of five. Bit zero rises at tick 5 and bit one at tick 7, so the outputs are 01 at tick 10. The array still reads 00."
+    },
+    {
+      "suite": "sv",
+      "name": "timing::gate_transition_delays",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_tristate_gate_turnoff",
+      "note": "After a scheduled five-tick rise, disabling bufif1 cancels that rise and schedules Z with a two-tick turn-off. The output reads 0 when Z is due."
     },
     {
       "suite": "sv",
