@@ -3308,3 +3308,28 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq done 1)
   (expect_output "index 1 first a5cafe123456789abc next 2 3\nequal 1 0 1\npop 0 1\n"))
+
+(case fixed_array_sequence_operands
+  (source "sequence_operands.sv" #"
+module Top(output bit extended, combined, shrunk, copied);
+    typedef bit [79:0] word_t;
+    localparam word_t HI = 80'd1 << 75;
+    word_t descending[5:3], ascending[-2:0], values[], q[$];
+    initial begin
+        descending = '{HI+3, HI+5, HI+7};
+        ascending = '{11, 13, 17};
+        values = new[4](descending);
+        extended = values.size()==4 && values[0]==HI+3 && values[2]==HI+7 && values[3]==0;
+        q = {ascending, word_t'(19), descending};
+        combined = q.size()==7 && q[0]==11 && q[2]==17 && q[3]==19 && q[4]==HI+3 && q[6]==HI+7;
+        values = new[2](ascending);
+        ascending[-2] = 0;
+        shrunk = values.size()==2 && values[0]==11 && values[1]==13;
+        q = descending;
+        descending[5] = 0;
+        copied = q.size()==3 && q[0]==HI+3 && q[1]==HI+5 && q[2]==HI+7;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq extended 1) (assert_eq combined 1)
+  (assert_eq shrunk 1) (assert_eq copied 1))

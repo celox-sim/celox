@@ -369,6 +369,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:209:21: error: no match for ‘operator=’ (operand types are ‘VlQueue<VlWide<3>, 0>’ and ‘VlUnpacked<VlWide<3>, 3>’)",
+      "expectation": "Simulation",
+      "name": "containers::fixed_array_sequence_operands",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
