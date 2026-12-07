@@ -29,6 +29,10 @@ Do not refresh checked-in verification JSON, summary tables or proof manifests
 as routine validation. Normal results belong under `target/`; change retained
 evidence only when the task changes a reviewed failure or coverage contract.
 
+Run xezim verification with `nix develop .#xezim --command` to use the release
+pinned in this checkout. Historical report versions identify past runs. Use the
+current pin when rechecking them.
+
 When a task has a clear requested outcome, pursue it without waiting for
 step-by-step instructions. Inspect the repository, make reasonable assumptions,
 implement the change, and continue while a safe, in-scope next step remains.

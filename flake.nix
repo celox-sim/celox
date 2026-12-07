@@ -15,7 +15,7 @@
     # The xezim reference simulator for the shared test suite, pinned by
     # release tag. Updatecli refreshes the tag and both lockfiles together.
     xezim = {
-      url = "github:aionhw/xezim/0.11.4";
+      url = "github:aionhw/xezim/0.11.7";
       flake = false;
     };
   };
@@ -62,7 +62,14 @@
           };
           mbx = nix-packages.packages.${system}.mbx;
           mergify-cli = pkgs.callPackage ./nix/mergify-cli.nix { };
-          xezim-simulator = pkgs.callPackage ./nix/xezim { src = xezim; };
+          xezimRust = pkgs.rust-bin.stable.${toolchain.channel}.minimal;
+          xezim-simulator = pkgs.callPackage ./nix/xezim {
+            src = xezim;
+            rustPlatform = pkgs.makeRustPlatform {
+              cargo = xezimRust;
+              rustc = xezimRust;
+            };
+          };
           verilator = pkgs.callPackage ./nix/verilator.nix { };
           # mbx recognizes a symlink named cargo and preserves Cargo's CLI,
           # including --version. Real Cargo must remain later on PATH.

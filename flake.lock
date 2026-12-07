@@ -68,16 +68,16 @@
     "xezim": {
       "flake": false,
       "locked": {
-        "lastModified": 1793440056,
-        "narHash": "sha256-EgW6uRMgMJ8TDeEB1mNHSwcDg4wdRGmvz2yc/qscET8=",
+        "lastModified": 1795306520,
+        "narHash": "sha256-MR1M+K02Cuxce3HRz/kzUtHuR9lvwQEUZHk6yr6Hq5s=",
         "owner": "aionhw",
         "repo": "xezim",
-        "rev": "e8266416d52b0bed45c0b78b8b7db39098221391",
+        "rev": "76251c0944e711b69c714ae98bee1e0fe636d98d",
         "type": "github"
       },
       "original": {
         "owner": "aionhw",
-        "ref": "0.11.4",
+        "ref": "0.11.7",
         "repo": "xezim",
         "type": "github"
       }
