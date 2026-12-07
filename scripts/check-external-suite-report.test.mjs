@@ -728,6 +728,8 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unpacked_structs::structure_array_dimensions",
                 "unpacked_structs::structure_dimension_bounds",
                 "virtual_interfaces::unit_import_package_variables",
+                "wide_container_elements::four_state_reductions",
+                "wide_container_elements::integral_reductions",
               ]
             : [
                 "checkers::compilation_unit_event_and_data",
@@ -971,6 +973,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "unpacked_structs::reference_formals",
                 "unpacked_structs::runtime_bit_stream_size",
                 "unpacked_structs::structure_array_dimensions",
+                "wide_container_elements::integral_reductions",
               ],
         );
       } else {
