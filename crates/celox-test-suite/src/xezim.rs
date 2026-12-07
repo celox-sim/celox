@@ -192,6 +192,22 @@ pub fn is_source_rejection(code: Option<i32>, log: &str, sources: &[PathBuf]) ->
 
 /// The source diagnostics that establish a language rejection.
 fn is_reviewed_rejection(error: &str) -> bool {
+    // In 11.5.1 both bounds of a fixed part-select and the width of an
+    // indexed part-select must be constant expressions.
+    if matches!(
+        error,
+        "the width of an indexed part-select must be a constant expression (IEEE 1800-2017 §11.5.1)"
+            | "the bounds of a part-select `[l:r]` must be constant expressions; use `[base +: width]` or `[base -: width]` for a variable base (IEEE 1800-2017 §11.5.1)"
+    ) {
+        return true;
+    }
+    if error.starts_with("instance '")
+        && error.contains("' of module '")
+        && error.contains("' names '")
+        && error.ends_with("', which is not an overridable parameter (IEEE 1800-2017 §23.10.2): a parameter declared in the body of a module with a parameter port list is local (§6.20.1); --no-strict accepts it")
+    {
+        return true;
+    }
     // Constant assignment and override rules (6.20, 6.20.5, 23.10.1).
     if (error.starts_with("cannot override '") || error.starts_with("defparam cannot override '"))
         && error.contains("' of module '")
