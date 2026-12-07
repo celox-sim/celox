@@ -178,11 +178,11 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "",
+      "detail": "hierarchy::test_inactive_instance_input_output_call_adds_no_parent_driver at 207:3: assert_eq seen_o: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "hierarchy::test_inactive_instance_input_output_call_adds_no_parent_driver",
       "phase": "execute",
-      "status": "passed",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -211,22 +211,22 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::test_instance_input_function_output_writeback reads seen_o with unknown bits in a two-state run",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::test_instance_input_function_output_writeback",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::test_instance_input_port_assignment_width_context at 368:3: assert_eq o_s16: expected 0xff80, got 0x80",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::test_instance_input_port_assignment_width_context",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -266,22 +266,22 @@
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::test_instance_unpacked_array_slice_input at 48:3: assert_eq o_data: expected 0x3412, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::test_instance_unpacked_array_slice_input",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Hierarchy",
-      "detail": "hierarchy::test_instance_unpacked_array_slice_output at 69:3: assert_eq o_data: expected 0x3412, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::test_instance_unpacked_array_slice_output",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

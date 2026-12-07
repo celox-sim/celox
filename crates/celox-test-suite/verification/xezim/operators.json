@@ -306,11 +306,11 @@
     },
     {
       "category": "Operators",
-      "detail": "operators::test_signed_arithmetic_shift_right at 80:3: assert_eq o_sar: expected 0xe0, got 0x20",
+      "detail": "",
       "expectation": "Simulation",
       "name": "operators::test_signed_arithmetic_shift_right",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -328,11 +328,11 @@
     },
     {
       "category": "Operators",
-      "detail": "operators::test_signed_comparison_and_extension at 147:3: assert_eq o_lt: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "operators::test_signed_comparison_and_extension",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -350,11 +350,11 @@
     },
     {
       "category": "Operators",
-      "detail": "operators::test_symbolic_store_preserves_declared_state_signedness at 350:3: assert_eq signed_cmp: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "operators::test_symbolic_store_preserves_declared_state_signedness",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -416,11 +416,11 @@
     },
     {
       "category": "Operators",
-      "detail": "operators::test_unsigned_type_cast_does_not_inherit_source_signedness at 380:3: assert_eq cmp: expected 0x0, got 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "operators::test_unsigned_type_cast_does_not_inherit_source_signedness",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

@@ -27,7 +27,8 @@ actions:
         Updatecli updates flake.nix, regenerates flake.lock and
         nix/xezim/Cargo.lock, and verifies the Nix build and executable version
         before opening this PR. No manual lockfile regeneration is required.
-        Review external simulator differences before adoption.
+        Run both shared suites with the new release, review the retained failure
+        evidence and verify a second fresh run with the daily comparison before merging.
       labels:
         - dependencies
       mergemethod: squash

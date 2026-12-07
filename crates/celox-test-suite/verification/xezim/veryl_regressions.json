@@ -79,7 +79,7 @@
     },
     {
       "category": "Regression",
-      "detail": "veryl_regressions::wide_shift_count_preserves_unknowns_and_sign_fill at 233:7: assert_eq arithmetic: expected 0xc2, got 0x42 (arithmetic)",
+      "detail": "veryl_regressions::wide_shift_count_preserves_unknowns_and_sign_fill at 231:7: assert_eq left: expected 0x0, got 0xaa (left)",
       "expectation": "Simulation",
       "name": "veryl_regressions::wide_shift_count_preserves_unknowns_and_sign_fill",
       "phase": "execute",

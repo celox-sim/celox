@@ -2,11 +2,22 @@
   "cases": [
     {
       "category": "Sequential",
-      "detail": "clocking::drives_through_virtual_interfaces_mature_at_the_event at 148:20: assert_eq v6: expected 0x3, got 0x0",
+      "detail": "clocking::drives_before_an_event_mature_in_their_order at 104:36: assert_eq f6: expected 0x0, got 0x5",
+      "expectation": "Simulation",
+      "name": "clocking::drives_before_an_event_mature_in_their_order",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
       "expectation": "Simulation",
       "name": "clocking::drives_through_virtual_interfaces_mature_at_the_event",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -18,6 +29,17 @@
       "name": "clocking::interface_clocking_blocks_through_virtual_interfaces",
       "phase": "execute",
       "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "clocking::synchronous_drives_of_recursive_functions",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

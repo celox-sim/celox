@@ -125,17 +125,13 @@ fn retained_reports_are_valid_historical_evidence_for_the_live_catalogue() {
     }
 }
 
-/// Confirm the precise phase and diagnostic of each external specparam failure.
-fn specparam_failure(tool: &str, name: &str) -> Option<(&'static str, &'static str, &'static str)> {
+/// Confirm the expected status, phase and diagnostic for external specparam cases.
+fn specparam_result(tool: &str, name: &str) -> Option<(&'static str, &'static str, &'static str)> {
     if name == "specparam_imports::assignment_pattern_keys" {
         return match tool {
             "icarus" => Some(("compile_error", "compile", "syntax error")),
             "verilator" => Some(("compile_error", "compile", "has no member named")),
-            "xezim" => Some((
-                "mismatch",
-                "execute",
-                "reads constant_value with unknown bits",
-            )),
+            "xezim" => Some(("passed", "execute", "")),
             _ => None,
         };
     }
@@ -336,11 +332,13 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
             let name = row["name"].as_str().unwrap();
             let case = celox_test_suite::sv::case(name).unwrap();
             let status = row["status"].as_str().unwrap();
-            if let Some((expected, phase, diagnostic)) = specparam_failure(tool, name) {
+            if let Some((expected, phase, diagnostic)) = specparam_result(tool, name) {
                 assert_eq!(status, expected, "{name}");
                 assert_eq!(row["phase"], phase, "{name}");
                 if status == "unexpected_accept" {
                     assert_eq!(row["detail"], format!("{diagnostic}{name}"));
+                } else if status == "passed" {
+                    assert_eq!(row["detail"], "");
                 } else {
                     assert!(
                         row["detail"].as_str().unwrap().contains(diagnostic),
@@ -428,18 +426,30 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                     assert!(!row["detail"].as_str().unwrap().is_empty(), "{name}");
                     assert!(row.get("known_issue").is_none(), "{name}");
                     let (phase, expectation) = match status {
+                        // xezim rejects these as required, with a diagnostic
+                        // that names no source location.
                         "compile_error"
-                            if matches!(
-                                name,
+                            if let Some(diagnostic) = match name {
                                 "types::ranged_enum_reject_unknown_bound"
-                                    | "types::ranged_enum_reject_zero_count"
-                            ) =>
+                                | "types::ranged_enum_reject_zero_count" => {
+                                    Some("error: enum name sequence 'Unused'")
+                                }
+                                "program::programs_reject_always_procedures" => Some(
+                                    "error: an always procedure is not allowed in a program block",
+                                ),
+                                "program::programs_reject_instances" => Some(
+                                    "error: a module instantiation is not allowed in a program block",
+                                ),
+                                "timing::blocking_intra_assignment_rejects_net"
+                                | "timing::blocking_intra_assignment_rejects_net_port_select" => {
+                                    Some("error: net 'w' is the target of a procedural assignment")
+                                }
+                                _ => None,
+                            } =>
                         {
                             assert!(
-                                row["detail"]
-                                    .as_str()
-                                    .unwrap()
-                                    .contains("error: enum name sequence 'Unused'")
+                                row["detail"].as_str().unwrap().contains(diagnostic),
+                                "{name}"
                             );
                             ("compile", celox_test_suite::Expectation::CompilationError)
                         }

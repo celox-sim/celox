@@ -13,11 +13,11 @@
     },
     {
       "category": "Sequential",
-      "detail": "flip_flop::test_ff_array_literal_default_expression at 1333:5: assertion failed: 0x0 != 0x55",
+      "detail": "",
       "expectation": "Simulation",
       "name": "flip_flop::test_ff_array_literal_default_expression",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -947,33 +947,33 @@
     },
     {
       "category": "Sequential",
-      "detail": "flip_flop::test_ff_function_call_restores_array_literal_view_after_reentrant_call at 2677:3: assert_eq out_q: expected 0x11, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "flip_flop::test_ff_function_call_restores_array_literal_view_after_reentrant_call",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Sequential",
-      "detail": "flip_flop::test_ff_function_call_restores_initialized_forwarded_alias_view at 2550:5: assert_eq out_q: expected 0x98, got 0xca",
+      "detail": "",
       "expectation": "Simulation",
       "name": "flip_flop::test_ff_function_call_restores_initialized_forwarded_alias_view",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Sequential",
-      "detail": "flip_flop::test_ff_function_call_restores_nearest_array_view_after_deep_reentrant_call at 2702:3: assert_eq out_q: expected 0x11, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "flip_flop::test_ff_function_call_restores_nearest_array_view_after_deep_reentrant_call",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1620,11 +1620,11 @@
     },
     {
       "category": "Sequential",
-      "detail": "flip_flop::test_ff_runtime_for_signed_inclusive_range_preserves_negative_bounds at 987:3: assert_eq q_last: expected 0x1, got 0xdeadbeef",
+      "detail": "",
       "expectation": "Simulation",
       "name": "flip_flop::test_ff_runtime_for_signed_inclusive_range_preserves_negative_bounds",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1714,22 +1714,22 @@
     },
     {
       "category": "Sequential",
-      "detail": "flip_flop::test_ff_runtime_reverse_min_i32_end_wraps_before_range_check at 941:3: assert_eq q: expected 0x7fffffff, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "flip_flop::test_ff_runtime_reverse_min_i32_end_wraps_before_range_check",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Sequential",
-      "detail": "xezim testbench failed: exit status: 124; see runtime.log and protocol.log\n[INIT-REG] initialized 1 register signals to 0\n[xezim] interrupted at time 2 — finalizing waveform dumps\n",
+      "detail": "",
       "expectation": "Simulation",
       "name": "flip_flop::test_ff_runtime_reverse_step_matches_emitted_sv_order",
       "phase": "execute",
-      "status": "runtime_error",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1765,11 +1765,11 @@
     },
     {
       "category": "Sequential",
-      "detail": "flip_flop::test_ff_signed_xor_step_uses_loop_counter_width at 763:3: assert_eq q: expected 0x7ffffff8, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "flip_flop::test_ff_signed_xor_step_uses_loop_counter_width",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -1870,11 +1870,11 @@
     },
     {
       "category": "Sequential",
-      "detail": "flip_flop::test_ff_struct_constructor_signed_member_extension at 1295:3: assert_eq out_pad: expected 0xffff, got 0xff",
+      "detail": "",
       "expectation": "Simulation",
       "name": "flip_flop::test_ff_struct_constructor_signed_member_extension",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

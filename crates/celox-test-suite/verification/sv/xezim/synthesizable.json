@@ -2,50 +2,6 @@
   "cases": [
     {
       "category": "Combinational",
-      "detail": "synthesizable::fixed_array_inside_constant at 967:13: assert_eq a: expected 0x1, got 0x0",
-      "expectation": "Simulation",
-      "name": "synthesizable::fixed_array_inside_constant",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Combinational",
-      "detail": "synthesizable::fixed_array_inside_membership at 936:29: assert_eq found: expected 0x1, got 0x0",
-      "expectation": "Simulation",
-      "name": "synthesizable::fixed_array_inside_membership",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Combinational",
-      "detail": "synthesizable::fixed_array_inside_wildcard at 950:27: assert_eq found: expected 0x1, got 0x0",
-      "expectation": "Simulation",
-      "name": "synthesizable::fixed_array_inside_wildcard",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Combinational",
-      "detail": "synthesizable::fixed_subarray_inside_membership at 982:41: assert_eq found: expected 0x1, got 0x0",
-      "expectation": "Simulation",
-      "name": "synthesizable::fixed_subarray_inside_membership",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::always_star_and_edge_sensitive_always_match_the_systemverilog_keywords",
@@ -125,6 +81,17 @@
       "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
+      "name": "synthesizable::continuous_assignment_targets_declare_implicit_nets",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "synthesizable::enum_members_without_values_follow_their_predecessor",
       "phase": "execute",
       "status": "passed",
@@ -139,6 +106,50 @@
       "name": "synthesizable::exponentiation_works_in_constant_expressions",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "synthesizable::fixed_array_inside_constant at 967:13: assert_eq a: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_array_inside_constant",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "synthesizable::fixed_array_inside_membership at 936:29: assert_eq found: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_array_inside_membership",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "synthesizable::fixed_array_inside_wildcard at 950:27: assert_eq found: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_array_inside_wildcard",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "synthesizable::fixed_subarray_inside_membership at 982:41: assert_eq found: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "synthesizable::fixed_subarray_inside_membership",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -288,11 +299,11 @@
     },
     {
       "category": "Combinational",
-      "detail": "synthesizable::named_calls_respect_generate_signatures at 701:3: assert_eq outer_y: expected 0x4, got 0xa",
+      "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::named_calls_respect_generate_signatures",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -387,22 +398,22 @@
     },
     {
       "category": "Combinational",
-      "detail": "synthesizable::type_parameter_bindings_use_caller_scope at 810:5: assert_eq literal_width: expected 0x8, got 0x2",
+      "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::type_parameter_bindings_use_caller_scope",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Combinational",
-      "detail": "synthesizable::type_parameters_are_bound_by_instantiations at 444:5: assert_eq signed_neg: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "synthesizable::type_parameters_are_bound_by_instantiations",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

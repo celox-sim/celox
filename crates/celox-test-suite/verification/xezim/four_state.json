@@ -277,11 +277,11 @@
     },
     {
       "category": "FourState",
-      "detail": "four_state::test_four_state_initial_and_set at 49:3: assertion failed: 0xff != 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "four_state::test_four_state_initial_and_set",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -530,11 +530,11 @@
     },
     {
       "category": "FourState",
-      "detail": "four_state::test_four_state_sar_x_shift_amount at 1031:3: 0x80 >>> 2 = 0xE0 (sign extend): 0x20 != 0xe0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "four_state::test_four_state_sar_x_shift_amount",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -585,11 +585,11 @@
     },
     {
       "category": "FourState",
-      "detail": "four_state::test_four_state_signed_comparison_with_x at 879:3: signed: -1 < 1 should be true: 0x0 != 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "four_state::test_four_state_signed_comparison_with_x",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -794,22 +794,22 @@
     },
     {
       "category": "FourState",
-      "detail": "four_state::test_four_state_wide_signed at 631:3: SAR sign extension should propagate X: 0xffffffffffffffff != 0xffffffffffffffffffffffffffffffff",
+      "detail": "",
       "expectation": "Simulation",
       "name": "four_state::test_four_state_wide_signed",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "FourState",
-      "detail": "four_state::test_four_state_wide_signed_comparison_with_x at 2133:3: Wide signed: -1 < 1 should be true: 0x0 != 0x1",
+      "detail": "",
       "expectation": "Simulation",
       "name": "four_state::test_four_state_wide_signed_comparison_with_x",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

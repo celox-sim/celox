@@ -2,7 +2,7 @@
   "cases": [
     {
       "category": "Regression",
-      "detail": "veryl_context_regressions::case_compares_each_label_as_an_if_does at 517:3: assert_eq y2: expected 0x1, got 0x0 (output y2)",
+      "detail": "veryl_context_regressions::case_compares_each_label_as_an_if_does at 518:3: assert_eq y3: expected 0x1, got 0x0 (output y3)",
       "expectation": "Simulation",
       "name": "veryl_context_regressions::case_compares_each_label_as_an_if_does",
       "phase": "execute",
@@ -24,7 +24,7 @@
     },
     {
       "category": "Regression",
-      "detail": "veryl_context_regressions::constant_case_on_signed_target at 234:3: assert_eq y1: expected 0x3, got 0x0 (output y1)",
+      "detail": "veryl_context_regressions::constant_case_on_signed_target at 233:3: assert_eq y0: expected 0x1, got 0x0 (output y0)",
       "expectation": "Simulation",
       "name": "veryl_context_regressions::constant_case_on_signed_target",
       "phase": "execute",
@@ -178,11 +178,11 @@
     },
     {
       "category": "Regression",
-      "detail": "veryl_context_regressions::signed_struct_member_sign_extends at 87:3: assert_eq y0: expected 0xfffe, got 0xfe (output y0)",
+      "detail": "",
       "expectation": "Simulation",
       "name": "veryl_context_regressions::signed_struct_member_sign_extends",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

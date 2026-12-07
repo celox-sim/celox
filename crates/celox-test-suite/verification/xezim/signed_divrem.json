@@ -2,11 +2,11 @@
   "cases": [
     {
       "category": "Operators",
-      "detail": "signed_divrem::signed_divrem_always_ff at 201:3: assert_eq q: expected 0xfd, got 0x7c",
+      "detail": "",
       "expectation": "Simulation",
       "name": "signed_divrem::signed_divrem_always_ff",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -24,18 +24,18 @@
     },
     {
       "category": "Operators",
-      "detail": "signed_divrem::signed_divrem_four_state_zero_divisor at 335:13: assert_eq sq8: expected 0xf2, got 0x16 (sq8)",
+      "detail": "",
       "expectation": "Simulation",
       "name": "signed_divrem::signed_divrem_four_state_zero_divisor",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Operators",
-      "detail": "signed_divrem::signed_divrem_i128 at 152:3: assert_eq q: expected 0xfffffffffffffffffffffffffffffff2, got 0x24924924924924924924924924924916",
+      "detail": "signed_divrem::signed_divrem_i128 reads q with unknown bits in a two-state run",
       "expectation": "Simulation",
       "name": "signed_divrem::signed_divrem_i128",
       "phase": "execute",
@@ -50,22 +50,22 @@
     },
     {
       "category": "Operators",
-      "detail": "signed_divrem::signed_divrem_i64 at 117:3: assert_eq q: expected 0xfffffffffffffffe, got 0x3ffffffffffffffd",
+      "detail": "",
       "expectation": "Simulation",
       "name": "signed_divrem::signed_divrem_i64",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Operators",
-      "detail": "signed_divrem::signed_divrem_i8 at 47:3: assert_eq q: expected 0xfd, got 0x7c",
+      "detail": "",
       "expectation": "Simulation",
       "name": "signed_divrem::signed_divrem_i8",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

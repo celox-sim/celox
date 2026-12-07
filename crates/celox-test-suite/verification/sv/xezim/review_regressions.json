@@ -2,11 +2,33 @@
   "cases": [
     {
       "category": "Regression",
-      "detail": "invalid design was accepted: review_regressions::body_parameters_are_local_with_a_parameter_port_list",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "review_regressions::blocking_write_preserves_extracted_snapshot",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "review_regressions::blocking_write_preserves_extracted_snapshot_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 2 file(s): 2 descriptions, 0 errors, 0 warnings\n<case>/parameters.sv:3:10: error: instance 'dut' of module 'Top' names 'P', which is not an overridable parameter (IEEE 1800-2017 §23.10.2): a parameter declared in the body of a module with a parameter port list is local (§6.20.1); --no-strict accepts it\n    3 |   Top #(.P(205)) dut ();\n      |          ^\n",
       "expectation": "CompilationError",
       "name": "review_regressions::body_parameters_are_local_with_a_parameter_port_list",
-      "phase": "execute",
-      "status": "unexpected_accept",
+      "phase": "compile",
+      "status": "rejected",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -24,11 +46,33 @@
     },
     {
       "category": "Regression",
-      "detail": "review_regressions::default_pattern_fills_each_element_of_unpacked_subarrays at 484:3: assert_eq z00: expected 0x20, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "review_regressions::default_pattern_fills_each_element_of_unpacked_subarrays",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "review_regressions::exhaustive_case_preserves_fixed_selector_bits",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Regression",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "review_regressions::fixed_case_bits_preserve_unknown_input_fallback",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -46,22 +90,22 @@
     },
     {
       "category": "Regression",
-      "detail": "review_regressions::int_parameters_are_signed_in_comparisons_and_loop_bounds at 525:3: assert_eq lt_s: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "review_regressions::int_parameters_are_signed_in_comparisons_and_loop_bounds",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Regression",
-      "detail": "review_regressions::lowers_parameter_casts_in_conditional_generate at 219:5: assert_eq comb_y: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "review_regressions::lowers_parameter_casts_in_conditional_generate",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -145,22 +189,22 @@
     },
     {
       "category": "Regression",
-      "detail": "review_regressions::preserves_four_state_shift_and_bit_select_constants at 326:7: assert_eq y1: expected 0x1, got 0xX (y1)",
+      "detail": "",
       "expectation": "Simulation",
       "name": "review_regressions::preserves_four_state_shift_and_bit_select_constants",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Regression",
-      "detail": "",
+      "detail": "review_regressions::preserves_size_cast_dimensions_in_declarations_and_selections at 96:5: assert_eq y: expected 0x80, got 0x0",
       "expectation": "Simulation",
       "name": "review_regressions::preserves_size_cast_dimensions_in_declarations_and_selections",
       "phase": "execute",
-      "status": "passed",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -178,11 +222,11 @@
     },
     {
       "category": "Regression",
-      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 2 file(s): 2 descriptions, 0 errors, 0 warnings\n<case>/source_0.sv:19:46: error: Undeclared identifier 'x'\n    19 |                         input nibble_t [2:1] x;\n       |                                              ^\n",
+      "detail": "review_regressions::preserves_use_site_dimensions_in_function_alias_types at 75:5: assert_eq sizes: expected 0x3ff, got 0x1ff",
       "expectation": "Simulation",
       "name": "review_regressions::preserves_use_site_dimensions_in_function_alias_types",
-      "phase": "compile",
-      "status": "compile_error",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -200,11 +244,11 @@
     },
     {
       "category": "Regression",
-      "detail": "review_regressions::resolves_generate_local_alias_casts_for_all_processes at 124:5: assert_eq comb_y: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "review_regressions::resolves_generate_local_alias_casts_for_all_processes",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
