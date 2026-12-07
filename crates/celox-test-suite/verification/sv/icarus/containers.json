@@ -953,6 +953,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:9: assert: elab_expr.cc:4593: failed assertion ntype->type_compatible(net->net_type())\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "containers::fixed_array_sequence_operands",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

@@ -1128,10 +1128,7 @@ pub(super) fn assignment_value(
             {
                 assignment(id, tree, session, dims, target)?
             }
-            Some(id) => {
-                check_compatible(id, native, tree, session, dims, target, true)?;
-                expression_binding::array_value(id, native, tree, session, dims)?
-            }
+            Some(id) => sequence_value(id, tree, session, dims, target)?,
             None => Expr::Literal("0".into()),
         };
         // The elements copied from `src` are assigned to the elements of
@@ -1230,6 +1227,13 @@ pub(super) fn assignment_value(
                     )?);
                 }
                 None if concatenation
+                    && let Some(value) =
+                        fixed_sequence_operand(id, tree, session, dims, target)? =>
+                {
+                    parts.push(Some(target.layout.clone()));
+                    values.push(value);
+                }
+                None if concatenation
                     && let Some(value) = expression_binding::fixed_chandle_item(
                         id, tree, session, dims, target,
                     )? =>
@@ -1257,11 +1261,51 @@ pub(super) fn assignment_value(
         }
         return Ok(call(ContainerOp::Literal, target.layout.clone(), values));
     }
-    check_compatible(root, native, tree, session, dims, target, true)?;
     Ok(convert(
-        expression_binding::array_value(root, native, tree, session, dims)?,
+        sequence_value(root, tree, session, dims, target)?,
         target,
     ))
+}
+
+/// Read a sequence once for assignment or as the initializer of new[].
+fn sequence_value(
+    id: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+    target: &ContainerType,
+) -> Converted<Expr> {
+    if let Some(value) = fixed_sequence_operand(id, tree, session, dims, target)? {
+        return Ok(value);
+    }
+    let native = tree.declarations();
+    check_compatible(id, native, tree, session, dims, target, true)?;
+    expression_binding::array_value(id, native, tree, session, dims)
+}
+
+/// Materialize an ordinary fixed array's elements in declaration order only
+/// when the source is assignment-compatible with the whole sequence (7.6).
+/// Otherwise a concatenation may need to treat the array as one element.
+fn fixed_sequence_operand(
+    id: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+    target: &ContainerType,
+) -> Converted<Option<Expr>> {
+    let Some(shape) = array_variable_name(id, tree).and_then(|name| dims.get(&name)) else {
+        return Ok(None);
+    };
+    if shape.unpacked.is_empty()
+        || shape.container().is_some()
+        || !array_item(id, tree.declarations(), tree, session, dims, target)
+    {
+        return Ok(None);
+    }
+    let declared = type_names::declared_type(shape)
+        .ok_or_else(|| unsupported("type of a fixed array sequence operand"))?;
+    let storage = fixed_storage(declared, &session.types, tree, dims, "sequence operand")?;
+    fixed_array_literal(id, tree, &session.types, dims, &storage).map(Some)
 }
 
 /// The value received by the container `target` holds of a fixed-size
