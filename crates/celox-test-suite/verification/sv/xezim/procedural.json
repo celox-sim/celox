@@ -1077,6 +1077,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "procedural::randsequence_weight_code at 2636:3: assert_eq result: expected 0x25, got 0x0",
+      "expectation": "Simulation",
+      "name": "procedural::randsequence_weight_code",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

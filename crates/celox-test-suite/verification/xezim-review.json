@@ -19,6 +19,10 @@
       "title": "String members lose their values when copying fixed arrays of unpacked structures",
       "standard": "IEEE 1800-2023 7.6, 13.5.1"
     },
+    "sv_randsequence_trailing_weight_block": {
+      "title": "The code block following the weight of a selected randsequence rule is skipped",
+      "standard": "IEEE 1800-2023 18.17.1, 18.17.7"
+    },
     "sv_fixed_string_array_bit_stream_size": {
       "title": "$bits of a fixed array of strings ignores current element lengths",
       "standard": "IEEE 1800-2023 6.24.3, 11.4.11, 20.6.2"
@@ -4908,6 +4912,14 @@
       "classification": "xezim_bug",
       "bug": "sv_bits_fixed_string_member_arrays",
       "note": "The case checks the bit-stream size of the current record contents after assignment. A fixed storage width gives a different result. On 0.11.7: assert_eq whole_bits: expected 0x2a, got 0x1002."
+    },
+    {
+      "suite": "sv",
+      "name": "procedural::randsequence_weight_code",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_randsequence_trailing_weight_block",
+      "note": "xezim 0.11.7 returns 0 instead of 37. In an isolated single-rule probe the production sets n to 1 and its trailing action should set n to 12. Placing that block before := 1 yields 12, while placing it after := 1 leaves n at 1. The GenQueue example in 18.17.7 uses a trailing block to consume the selected production result."
     },
     {
       "suite": "sv",

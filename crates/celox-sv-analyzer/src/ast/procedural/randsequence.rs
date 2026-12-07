@@ -432,21 +432,17 @@ impl BodyBuilder<'_, '_, '_> {
                         })
                     } else {
                         loop {
-                            let Some(item) = rule.items.get(*next) else {
-                                if let Some(units) = units {
-                                    break Step::FinishUnits(std::mem::take(units));
-                                }
-                                let mut body = std::mem::take(prelude);
-                                if let Some((_, flag)) = exit {
-                                    body.push(set(flag, false));
-                                }
-                                body.append(output);
-                                body.append(epilogue);
-                                break Step::Finish(body);
+                            let item = rule.items.get(*next);
+                            let trailing = if *next == rule.items.len() {
+                                rule.weight_code.as_ref()
+                            } else {
+                                None
                             };
                             *next += 1;
-                            match item {
-                                RsProd::Code(block) => {
+                            match (item, trailing) {
+                                // A selected rule's code after its weight can read its
+                                // production results (18.17.7, GenQueue example).
+                                (Some(RsProd::Code(block)), _) | (None, Some(block)) => {
                                     let (breaks, returns) = code_exits(native, *block)?;
                                     if !breaks.is_empty() && statement_exit.is_none() {
                                         statement_exit = Some(exit_flag(self));
@@ -497,15 +493,30 @@ impl BodyBuilder<'_, '_, '_> {
                                     output.extend(guard(body, *armed, &flags));
                                     *armed |= !flags.is_empty();
                                 }
-                                RsProd::Item(item) => break Step::Enter(*item),
+                                (None, None) => {
+                                    if let Some(units) = units {
+                                        break Step::FinishUnits(std::mem::take(units));
+                                    }
+                                    let mut body = std::mem::take(prelude);
+                                    if let Some((_, flag)) = exit {
+                                        body.push(set(flag, false));
+                                    }
+                                    body.append(output);
+                                    body.append(epilogue);
+                                    break Step::Finish(body);
+                                }
+                                (Some(RsProd::Item(item)), _) => break Step::Enter(*item),
                                 // A production control (18.17.2-18.17.4) behaves
                                 // as the statement of its name around its
                                 // productions.
-                                RsProd::If {
-                                    condition,
-                                    then,
-                                    otherwise,
-                                } => {
+                                (
+                                    Some(RsProd::If {
+                                        condition,
+                                        then,
+                                        otherwise,
+                                    }),
+                                    _,
+                                ) => {
                                     let (prelude, condition) = self.scoped(&locals, |this| {
                                         Ok::<_, AnalyzerError>((
                                             this.effects(&[*condition])?,
@@ -522,7 +533,7 @@ impl BodyBuilder<'_, '_, '_> {
                                 }
                                 // Its count is evaluated once, before the first
                                 // repetition.
-                                RsProd::Repeat { count, item } => {
+                                (Some(RsProd::Repeat { count, item }), _) => {
                                     let (mut prelude, value, saved) =
                                         self.scoped(&locals, |this| {
                                             Ok::<_, AnalyzerError>((
@@ -543,7 +554,7 @@ impl BodyBuilder<'_, '_, '_> {
                                     break Step::Within(frame, *item);
                                 }
                                 // As the case statement is (18.17.3, 12.5).
-                                RsProd::Case { selector, items } => {
+                                (Some(RsProd::Case { selector, items }), _) => {
                                     let labels = items
                                         .iter()
                                         .flat_map(|item| item.labels.iter().copied())
@@ -1537,8 +1548,8 @@ fn check(
                     "randsequence rand join of fewer than two production items".into(),
                 ));
             }
-            if rule.weight_code.is_some() {
-                return Err(unsupported("randsequence weight code block"));
+            if let Some(block) = rule.weight_code {
+                check_code(native, block, &name, valued)?;
             }
             for item in &rule.items {
                 match item {

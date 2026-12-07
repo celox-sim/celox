@@ -279,6 +279,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "ControlFlow",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:7:13: Unsupported: randsequence production function variable\n    7 |             int branch : value(3) value(7) := 1 { return value[1] * 10 + value[2]; }\n      |             ^~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.054\n%Error-UNSUPPORTED: <case>/source_0.sv:9:13: Unsupported: randsequence production function variable\n    9 |             int value(int n) : { branches++; return n; };\n      |             ^~~\n%Error: <case>/source_0.sv:6:38: Found definition of 'branch' as a RSPROD but expected a variable\n    6 |             main : branch { result = branch; } pair;\n      |                                      ^~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: <case>/source_0.sv:7:58: Found definition of 'value' as a RSPROD but expected a variable\n    7 |             int branch : value(3) value(7) := 1 { return value[1] * 10 + value[2]; }\n      |                                                          ^~~~~\n%Error: <case>/source_0.sv:7:74: Found definition of 'value' as a RSPROD but expected a variable\n    7 |             int branch : value(3) value(7) := 1 { return value[1] * 10 + value[2]; }\n      |                                                                          ^~~~~\n%Error: <case>/source_0.sv:8:66: Found definition of 'value' as a RSPROD but expected a variable\n    8 |                        | value(9) := 0 { branches += 100; return value; };\n      |                                                                  ^~~~~\n%Error: Exiting due to 6 error(s)\n",
+      "expectation": "Simulation",
+      "name": "procedural::randsequence_weight_code",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
