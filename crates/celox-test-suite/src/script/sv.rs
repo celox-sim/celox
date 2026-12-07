@@ -1348,7 +1348,11 @@ pub fn testbench(case: &ScriptCase, design: &DesignInfo) -> Result<String, Unsup
   endtask
 
   function automatic logic signed [{w}:0] fourstate(input logic signed [{w}:0] p, input logic signed [{w}:0] m);
-    for (int i = 0; i < {width}; i++) fourstate[i] = m[i] ? (p[i] ? 1'bx : 1'bz) : p[i];
+    // In xezim 0.11.7 an indexed write to the function result turns Z into X.
+    // Assemble the packed value from whole-vector assignments to preserve both states.
+    fourstate = '0;
+    for (int i = 0; i < {width}; i++)
+      fourstate = {{m[i] ? (p[i] ? 1'bx : 1'bz) : p[i], fourstate[{w}:1]}};
   endfunction
 
   function automatic logic signed [{w}:0] payload(input logic signed [{w}:0] v);

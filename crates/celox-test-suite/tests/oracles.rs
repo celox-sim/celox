@@ -501,6 +501,20 @@ fn xezim_early_finish_and_event_exhaustion_do_not_skip_script_checks() {
     );
 }
 
+#[cfg(feature = "xezim")]
+#[test]
+#[ignore = "requires xezim and timeout on PATH"]
+fn xezim_stimulus_keeps_x_and_z_distinct() {
+    let design = "module Top(input logic [3:0] a, output logic [3:0] y);
+                  assign y = a;
+                  endmodule";
+    // From MSB to LSB the stimulus contains 1, 0, X and Z.
+    let script = "(modify (set a (fourstate 10 3)))
+                  (assert (== (payload (get y)) 10))
+                  (assert (== (xmask (get y)) 3))";
+    assert_eq!(xezim_script("mixed_xz", design, script), Ok(()));
+}
+
 /// A two-state run starts all storage at zero, but xezim leaves variables
 /// that no flip-flop or memory initialization covers at X. Reading one fails
 /// the run instead of letting `!==`, conditions and `&&`/`||` decide on X.
