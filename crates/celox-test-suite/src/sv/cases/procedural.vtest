@@ -2614,3 +2614,23 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq d 4)
   (expect_output "4 abab\n"))
+
+(case randsequence_weight_code
+  (source "weight_code.sv" #"
+module Top(output int result, branches, joined);
+    initial begin
+        branches = 0; joined = 0;
+        randsequence(main)
+            main : branch { result = branch; } pair;
+            int branch : value(3) value(7) := 1 { return value[1] * 10 + value[2]; }
+                       | value(9) := 0 { branches += 100; return value; };
+            int value(int n) : { branches++; return n; };
+            pair : rand join left_p right_p := 1 { joined = joined * 10 + 3; };
+            left_p : { joined += 1; };
+            right_p : { joined += 1; };
+        endsequence
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq result 37) (assert_eq branches 2) (assert_eq joined 23))

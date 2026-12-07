@@ -2736,6 +2736,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("verilator", "procedural::disable_block_in_concurrent_task") => {
                             ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
                         }
+                        ("icarus", "procedural::randsequence_weight_code") => {
+                            ("compile_error", "compile", "source_0.sv:5: syntax error")
+                        }
+                        ("verilator", "procedural::randsequence_weight_code") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: randsequence production function variable",
+                        ),
                         ("icarus", "procedural::randcase_weights") => {
                             ("compile_error", "compile", "source_0.sv:7: syntax error")
                         }

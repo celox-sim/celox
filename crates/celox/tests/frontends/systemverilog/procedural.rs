@@ -1466,8 +1466,8 @@ fn randsequence_forms_not_expanded_are_named() {
             "randsequence case production with more than one default",
         ),
         (
-            "main : a := 1 {}; a : {};",
-            "randsequence weight code block",
+            "main : a := 1 { return 1; }; a : {};",
+            "return with a value in void randsequence production `main`",
         ),
         (
             "main : { continue; };",
