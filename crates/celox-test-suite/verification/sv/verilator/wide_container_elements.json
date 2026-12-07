@@ -55,6 +55,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nverilated_types.h:1045:17: error: no matching function for call to ‘VlWide<3>::VlWide(int)’\nverilated_types.h:1057:37: error: no matching function for call to ‘VlWide<3>::VlWide(int)’\nverilated_types.h:1058:23: error: no matching function for call to ‘VlWide<3>::VlWide(int)’",
+      "expectation": "Simulation",
+      "name": "wide_container_elements::integral_reductions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "four-state expectations",
+      "expectation": "Simulation",
+      "name": "wide_container_elements::four_state_reductions",
+      "phase": "compile",
+      "status": "unsupported",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

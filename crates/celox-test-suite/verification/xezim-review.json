@@ -1463,6 +1463,10 @@
       "title": "Array reduction methods of 4-state elements drop x and z bits: for '{4'b0x1z, 4'b1010}, or() gives 4'b1010, xor() 4'b1000, sum() 4'b1100 and product() 4'b0100 instead of 4'b1x1x, 4'b1x0x, 4'bxxxx and 4'bxxxx",
       "standard": "IEEE 1800-2023 7.12.3, 11.4.3, 11.4.8"
     },
+    "sv_wide_reduction_result_signedness": {
+      "title": "A reduction of signed wide queue elements loses the signedness of its result",
+      "standard": "IEEE 1800-2023 7.12.3"
+    },
     "sv_gate_array_scalar_terminal": {
       "title": "In an array of logic gates (and, nand, nor, ...), a one-bit terminal reaches only the instance that takes bit 0; the other instances take 0 instead of the same bit",
       "standard": "IEEE 1800-2023 28.3.6"
@@ -6760,6 +6764,22 @@
       "classification": "xezim_bug",
       "bug": "sv_fixed_array_methods_declared_range",
       "note": "Earlier review: byte ascending[-2:1] = '{1, 2, 3, 4} gives ascending.sum = 7 and product = 12 (only ascending[0] and ascending[1]), and descending[5:2] = '{1, 3, 5, 7} gives and = 5 and sum = 12 (only descending[3] and descending[2]); flags 0xa0 instead of 0xff. 7.12.3 reduces all the array elements, whatever the declared range (sum 10, product 24, and 1, sum 16). The 129-bit wide.xor() and wide.and() also come back as 32-bit values (3 and 0) and wide.sum() loses bit 128, where 7.12.3 gives a result of the element type. On 0.11.7: assert_eq flags: expected 0xff, got 0xe0."
+    },
+    {
+      "suite": "sv",
+      "name": "wide_container_elements::integral_reductions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_wide_reduction_result_signedness",
+      "note": "xezim 0.11.7 returns the expected 96-bit sum ffff00000000000000000003, but comparing the result with zero reports it as nonnegative. The result type inherits the signed queue element type."
+    },
+    {
+      "suite": "sv",
+      "name": "wide_container_elements::four_state_reductions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_four_state_array_reductions",
+      "note": "xezim 0.11.7 preserves the expected unknown bit in and(), but gives ff77fffffffffffffffe for sum() of the same 80-bit queue. An x or z operand bit makes the arithmetic result unknown."
     },
     {
       "suite": "sv",

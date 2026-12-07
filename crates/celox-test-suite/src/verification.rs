@@ -835,11 +835,19 @@ fn compiler_excerpt(log: &str) -> String {
                 || line.contains(": fatal error: ")
                 || line.contains("internal compiler error:")
         })
+        .map(|line| {
+            // Verilator's generated code can instantiate an unsupported C++
+            // operation in its runtime header. Keep the diagnostic independent
+            // of the installed toolchain's absolute path.
+            line.split_once(": ")
+                .filter(|(location, _)| location.contains("/verilator/include/verilated_types.h:"))
+                .and_then(|_| line.split_once("/verilator/include/"))
+                .map_or(line, |(_, header)| header)
+        })
         .collect();
-    if errors
-        .iter()
-        .any(|line| line.starts_with("Vdut") && line.contains(".cpp:"))
-    {
+    if errors.iter().any(|line| {
+        line.starts_with("Vdut") && line.contains(".cpp:") || line.starts_with("verilated_types.h:")
+    }) {
         errors.join("\n").chars().take(LIMIT).collect()
     } else {
         log.chars().take(LIMIT).collect()
@@ -1090,6 +1098,9 @@ mod incremental_tests {
         }
         let infrastructure = format!("{}\ntimeout during build", "command ".repeat(850));
         assert_eq!(compiler_excerpt(&infrastructure), infrastructure[..6000]);
+        let header = "verilated_types.h:42:7: error: no matching constructor";
+        let installed = format!("compiler warnings\n/opt/verilator/include/{header}");
+        assert_eq!(compiler_excerpt(&installed), header);
         let hdl = "%Error: source.sv:1:2: Unknown identifier";
         assert_eq!(compiler_excerpt(hdl), hdl);
     }
