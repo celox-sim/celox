@@ -79,11 +79,11 @@
     },
     {
       "category": "Arrays",
-      "detail": "",
+      "detail": "array_literal::test_array_literal_repeat_plus_default at 241:3: assert_eq o1: expected 0xcc, got 0xdd",
       "expectation": "Simulation",
       "name": "array_literal::test_array_literal_repeat_plus_default",
       "phase": "execute",
-      "status": "passed",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

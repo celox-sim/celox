@@ -46,11 +46,11 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "recovered_unrolled_fold::recovered_unrolled_store_forward_selects_older_entry at 135:5: assert_eq mask: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "recovered_unrolled_fold::recovered_unrolled_store_forward_selects_older_entry",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

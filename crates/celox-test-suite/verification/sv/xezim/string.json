@@ -2,28 +2,6 @@
   "cases": [
     {
       "category": "Types",
-      "detail": "string::fixed_string_array_inside at 723:27: assert_eq ok: expected 0x1, got 0x0",
-      "expectation": "Simulation",
-      "name": "string::fixed_string_array_inside",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "string::fixed_string_subarray_inside at 742:27: assert_eq result: expected 0x5, got 0x0",
-      "expectation": "Simulation",
-      "name": "string::fixed_string_subarray_inside",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "string::assignment_and_display",
@@ -35,7 +13,7 @@
     },
     {
       "category": "Types",
-      "detail": "string::casts_from_integral_values at 118:3: expect_output: expected [99, 97, 115, 116, 61, 91, 65, 66, 67, 93, 32, 108, 101, 110, 61, 51, 10, 110, 117, 108, 61, 91, 120, 121, 93, 32, 108, 101, 110, 61, 50, 10], got [99, 97, 115, 116, 61, 91, 65, 66, 67, 93, 32, 108, 101, 110, 61, 51, 10, 110, 117, 108, 61, 91, 120, 0, 121, 93, 32, 108, 101, 110, 61, 51, 10]",
+      "detail": "string::casts_from_integral_values at 363:3: expect_output: expected [99, 97, 115, 116, 61, 91, 65, 66, 67, 93, 32, 108, 101, 110, 61, 51, 10, 110, 117, 108, 61, 91, 120, 121, 93, 32, 108, 101, 110, 61, 50, 10], got [99, 97, 115, 116, 61, 91, 65, 66, 67, 93, 32, 108, 101, 110, 61, 51, 10, 110, 117, 108, 61, 91, 120, 0, 121, 93, 32, 108, 101, 110, 61, 51, 10]",
       "expectation": "Simulation",
       "name": "string::casts_from_integral_values",
       "phase": "execute",
@@ -90,104 +68,280 @@
     },
     {
       "category": "Types",
+      "detail": "string::current_string_array_queries at 607:50: assert_eq selected_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::current_string_array_queries",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::current_string_array_queries_invalid_dimension at 628:23: assert_eq past: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::current_string_array_queries_invalid_dimension",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::fixed_array_bit_stream_size at 779:28: assert_eq whole_bits: expected 0x40, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_bit_stream_size",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::fixed_array_bit_stream_size_conditional at 805:3: assert_eq chosen: expected 0x50, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_bit_stream_size_conditional",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_continuous_elements",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_dynamic_indices",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "Xezim 0.11.4 evaluates words[1][0][1] of a multidimensional string array containing \"BC\" as 1 instead of character \"C\" (67), and returns unknown bits when comparing an out-of-bounds string-array element to the empty string. IEEE 1800-2023 6.16 defines string character indexing and 7.4.5 specifies the empty string for an invalid array index. Array copies and slices satisfy their assertions before the character check fails.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-arrays-xezim.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_xezim_fixed_string_array_selects",
+        "observed_version": "xezim version 0.11.4",
+        "phase": "execute",
+        "reason": "Xezim 0.11.4 evaluates words[1][0][1] of a multidimensional string array containing \"BC\" as 1 instead of character \"C\" (67), and returns unknown bits when comparing an out-of-bounds string-array element to the empty string. IEEE 1800-2023 6.16 defines string character indexing and 7.4.5 specifies the empty string for an invalid array index. Array copies and slices satisfy their assertions before the character check fails.",
+        "upstream": []
+      },
       "name": "string::fixed_array_invalid_indices",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_xezim_fixed_string_array_selects",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "xezim version 0.11.4",
-        "reason": "Xezim 0.11.4 evaluates words[1][0][1] of a multidimensional string array containing \"BC\" as 1 instead of character \"C\" (67), and returns unknown bits when comparing an out-of-bounds string-array element to the empty string. IEEE 1800-2023 6.16 defines string character indexing and 7.4.5 specifies the empty string for an invalid array index. Array copies and slices satisfy their assertions before the character check fails.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-arrays-xezim.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_loops_and_copy",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Xezim 0.11.4 evaluates words[1][0][1] of a multidimensional string array containing \"BC\" as 1 instead of character \"C\" (67), and returns unknown bits when comparing an out-of-bounds string-array element to the empty string. IEEE 1800-2023 6.16 defines string character indexing and 7.4.5 specifies the empty string for an invalid array index. Array copies and slices satisfy their assertions before the character check fails.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-arrays-xezim.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_xezim_fixed_string_array_selects",
+        "observed_version": "xezim version 0.11.4",
+        "phase": "execute",
+        "reason": "Xezim 0.11.4 evaluates words[1][0][1] of a multidimensional string array containing \"BC\" as 1 instead of character \"C\" (67), and returns unknown bits when comparing an out-of-bounds string-array element to the empty string. IEEE 1800-2023 6.16 defines string character indexing and 7.4.5 specifies the empty string for an invalid array index. Array copies and slices satisfy their assertions before the character check fails.",
+        "upstream": []
+      },
       "name": "string::fixed_array_multidimensional_slices",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_xezim_fixed_string_array_selects",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "xezim version 0.11.4",
-        "reason": "Xezim 0.11.4 evaluates words[1][0][1] of a multidimensional string array containing \"BC\" as 1 instead of character \"C\" (67), and returns unknown bits when comparing an out-of-bounds string-array element to the empty string. IEEE 1800-2023 6.16 defines string character indexing and 7.4.5 specifies the empty string for an invalid array index. Array copies and slices satisfy their assertions before the character check fails.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-arrays-xezim.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_mutating_methods",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Xezim 0.11.4 evaluates each of the two authored select_word() calls twice and also increments a postfix array index twice while updating string-array elements. The standalone probe prints calls=4 index=2 words=ZXQ,12 instead of calls=2 index=1 words=12,def. IEEE 1800-2023 6.16.2 makes putc equivalent to a character assignment; lowering its read and write must preserve the effects of evaluating the selected destination.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-array-mutations-xezim.json",
+          "verification/repros/sv_string_array_mutations_indices.sv",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_xezim_fixed_string_array_mutations",
+        "observed_version": "xezim version 0.11.4",
+        "phase": "execute",
+        "reason": "Xezim 0.11.4 evaluates each of the two authored select_word() calls twice and also increments a postfix array index twice while updating string-array elements. The standalone probe prints calls=4 index=2 words=ZXQ,12 instead of calls=2 index=1 words=12,def. IEEE 1800-2023 6.16.2 makes putc equivalent to a character assignment; lowering its read and write must preserve the effects of evaluating the selected destination.",
+        "upstream": []
+      },
       "name": "string::fixed_array_mutation_indices",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_xezim_fixed_string_array_mutations",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "xezim version 0.11.4",
-        "reason": "Xezim 0.11.4 evaluates each of the two authored select_word() calls twice and also increments a postfix array index twice while updating string-array elements. The standalone probe prints calls=4 index=2 words=ZXQ,12 instead of calls=2 index=1 words=12,def. IEEE 1800-2023 6.16.2 makes putc equivalent to a character assignment; lowering its read and write must preserve the effects of evaluating the selected destination.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-array-mutations-xezim.json",
-          "verification/repros/sv_string_array_mutations_indices.sv",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_mutations",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_mutations_invalid_indices",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     },
     {
       "category": "Types",
       "detail": "Xezim 0.11.4 returns 0 instead of 1 for the checks after copying existing rows into multidimensional string-array assignment patterns. The case exercises row-valued items, an array-valued default, row replication and singleton rows. IEEE 1800-2023 10.9.1 evaluates each item as an assignment to its corresponding element or subarray type. Celox and Verilator pass the case.",
       "expectation": "Simulation",
+      "known_issue": {
+        "category": "simulator_disagreement",
+        "evidence": [
+          "verification/sv/limitations/string-array-review-xezim.json",
+          "LIMITATIONS.md#systemverilog-suite"
+        ],
+        "id": "sv_xezim_string_array_row_patterns",
+        "observed_version": "xezim version 0.11.4",
+        "phase": "execute",
+        "reason": "Xezim 0.11.4 returns 0 instead of 1 for the checks after copying existing rows into multidimensional string-array assignment patterns. The case exercises row-valued items, an array-valued default, row replication and singleton rows. IEEE 1800-2023 10.9.1 evaluates each item as an assignment to its corresponding element or subarray type. Celox and Verilator pass the case.",
+        "upstream": []
+      },
       "name": "string::fixed_array_pattern_rows",
       "phase": "skip",
       "status": "ignored",
       "stronger_than_sv": false,
       "tag_reasons": {},
-      "tags": [],
-      "known_issue": {
-        "id": "sv_xezim_string_array_row_patterns",
-        "category": "simulator_disagreement",
-        "phase": "execute",
-        "observed_version": "xezim version 0.11.4",
-        "reason": "Xezim 0.11.4 returns 0 instead of 1 for the checks after copying existing rows into multidimensional string-array assignment patterns. The case exercises row-valued items, an array-valued default, row replication and singleton rows. IEEE 1800-2023 10.9.1 evaluates each item as an assignment to its corresponding element or subarray type. Celox and Verilator pass the case.",
-        "upstream": [],
-        "evidence": [
-          "verification/sv/limitations/string-array-review-xezim.json",
-          "LIMITATIONS.md#systemverilog-suite"
-        ]
-      }
+      "tags": []
     },
     {
       "category": "Types",
-      "detail": "string::foreach_iterates_the_characters at 399:74: assert_eq before_b: expected 0x2, got 0x1",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_ports_and_local_lifetime",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_survives_heap_collections",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_unknown_indices",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::fixed_string_array_inside at 723:27: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::fixed_string_array_inside",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::fixed_string_subarray_inside at 742:27: assert_eq result: expected 0x5, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::fixed_string_subarray_inside",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::foreach_iterates_the_characters at 472:74: assert_eq before_b: expected 0x2, got 0x1",
       "expectation": "Simulation",
       "name": "string::foreach_iterates_the_characters",
       "phase": "execute",
       "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::local_bindings_shadow_imported_string_types",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -205,7 +359,40 @@
     },
     {
       "category": "Types",
-      "detail": "string::string_inside_ranges at 622:27: assert_eq result: expected 0x1ff, got 0x142",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::real_conversions",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::runtime_bit_stream_size at 652:28: assert_eq live_bits: expected 0x18, got 0x400",
+      "expectation": "Simulation",
+      "name": "string::runtime_bit_stream_size",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "string::string_case_statements",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::string_inside_ranges at 689:27: assert_eq result: expected 0x1ff, got 0x142",
       "expectation": "Simulation",
       "name": "string::string_inside_ranges",
       "phase": "execute",
@@ -216,9 +403,20 @@
     },
     {
       "category": "Types",
-      "detail": "string::string_inside_ranges_combinational at 636:27: assert_eq matched: expected 0x1, got 0x0",
+      "detail": "string::string_inside_ranges_combinational at 703:27: assert_eq matched: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "string::string_inside_ranges_combinational",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::string_inside_sets at 584:3: expect_output: expected [49, 32, 48, 32, 49, 10, 49, 32, 49, 32, 49, 10, 49, 32, 49, 10, 99, 97, 115, 101, 32, 110, 117, 108, 10], got [49, 32, 48, 32, 49, 10, 49, 32, 49, 32, 49, 10, 49, 32, 48, 10, 99, 97, 115, 101, 32, 110, 111, 110, 101, 10]",
+      "expectation": "Simulation",
+      "name": "string::string_inside_sets",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,
@@ -254,61 +452,6 @@
       "name": "string::strings_survive_heap_collections",
       "phase": "execute",
       "status": "passed",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "string::current_string_array_queries at 607:50: assert_eq selected_ok: expected 0x1, got 0x0",
-      "expectation": "Simulation",
-      "name": "string::current_string_array_queries",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "string::current_string_array_queries_invalid_dimension at 628:23: assert_eq past: expected 0x1, got 0x0",
-      "expectation": "Simulation",
-      "name": "string::current_string_array_queries_invalid_dimension",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "string::runtime_bit_stream_size at 609:3: assert_eq empty_bits: expected 0x0, got 0x400",
-      "expectation": "Simulation",
-      "name": "string::runtime_bit_stream_size",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "string::fixed_array_bit_stream_size at 779:3: assert_eq empty_bits: expected 0x0, got 0x1800",
-      "expectation": "Simulation",
-      "name": "string::fixed_array_bit_stream_size",
-      "phase": "execute",
-      "status": "mismatch",
-      "stronger_than_sv": false,
-      "tag_reasons": {},
-      "tags": []
-    },
-    {
-      "category": "Types",
-      "detail": "string::fixed_array_bit_stream_size_conditional at 805:3: assert_eq chosen: expected 0x50, got 0x1",
-      "expectation": "Simulation",
-      "name": "string::fixed_array_bit_stream_size_conditional",
-      "phase": "execute",
-      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

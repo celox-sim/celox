@@ -123,33 +123,33 @@
     },
     {
       "category": "Operators",
-      "detail": "wide_operators::test_wide_comb_sar at 413:3: assert_eq y: expected 0xfffffffffffffffffffffffffffffffc, got 0x3ffffffffffffffffffffffffffffffc",
+      "detail": "",
       "expectation": "Simulation",
       "name": "wide_operators::test_wide_comb_sar",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Operators",
-      "detail": "wide_operators::test_wide_comb_signed_gt at 462:3: assert_eq y: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "wide_operators::test_wide_comb_signed_gt",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Operators",
-      "detail": "wide_operators::test_wide_comb_signed_lt at 432:3: assert_eq y: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "wide_operators::test_wide_comb_signed_lt",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -211,11 +211,11 @@
     },
     {
       "category": "Operators",
-      "detail": "wide_operators::test_wide_signed_compare_non_chunk_aligned at 566:5: assert_eq lt65: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "wide_operators::test_wide_signed_compare_non_chunk_aligned",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

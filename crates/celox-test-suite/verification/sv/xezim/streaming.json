@@ -2,11 +2,22 @@
   "cases": [
     {
       "category": "Operators",
-      "detail": "streaming::streaming_arrays at 118:27: assert_eq flags: expected 0xff, got 0x1f",
+      "detail": "",
       "expectation": "Simulation",
       "name": "streaming::streaming_arrays",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "streaming::streaming_combinational",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -24,7 +35,18 @@
     },
     {
       "category": "Operators",
-      "detail": "streaming::streaming_dynamic_pack at 227:27: assert_eq flags: expected 0xff, got 0xe3",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "streaming::streaming_dynamic_alignment",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "streaming::streaming_dynamic_pack at 227:27: assert_eq flags: expected 0xff, got 0xfb",
       "expectation": "Simulation",
       "name": "streaming::streaming_dynamic_pack",
       "phase": "execute",
@@ -46,11 +68,11 @@
     },
     {
       "category": "Operators",
-      "detail": "streaming::streaming_dynamic_with at 292:27: assert_eq flags: expected 0x3, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "streaming::streaming_dynamic_with",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -62,6 +84,28 @@
       "name": "streaming::streaming_operand_types",
       "phase": "execute",
       "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "streaming::streaming_pack_alignment",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "streaming::streaming_reorder",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

@@ -240,6 +240,10 @@ pub(super) const GROUPS: &[Group] = &[
         text: include_str!("file_io.vtest"),
     },
     Group {
+        file: "src/sv/cases/mintypmax.vtest",
+        text: include_str!("mintypmax.vtest"),
+    },
+    Group {
         file: "src/sv/cases/specparam_imports.vtest",
         text: include_str!("specparam_imports.vtest"),
     },

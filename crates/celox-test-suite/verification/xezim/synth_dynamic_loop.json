@@ -181,11 +181,11 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "synth_dynamic_loop::test_runtime_bounds_signed_inclusive_range_preserves_negative_bounds at 372:3: assert_eq hits: expected 0x3, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "synth_dynamic_loop::test_runtime_bounds_signed_inclusive_range_preserves_negative_bounds",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -280,22 +280,22 @@
     },
     {
       "category": "ControlFlow",
-      "detail": "xezim testbench failed: exit status: 124, without $finish; see runtime.log and protocol.log\n",
+      "detail": "",
       "expectation": "Simulation",
       "name": "synth_dynamic_loop::test_runtime_reverse_step_matches_emitted_sv_order",
       "phase": "execute",
-      "status": "runtime_error",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "ControlFlow",
-      "detail": "synth_dynamic_loop::test_signed_xor_step_uses_loop_counter_width at 196:3: assert_eq last: expected 0x7ffffff8, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "synth_dynamic_loop::test_signed_xor_step_uses_loop_counter_width",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

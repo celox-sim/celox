@@ -13,6 +13,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "specparams::conditional_module_path_unknown_guard",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "specparams::expression_ranges",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "specparams::isolated_specify_blocks at 106:27: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "specparams::isolated_specify_blocks",
@@ -35,11 +57,55 @@
     },
     {
       "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "specparams::module_body_timing_constants",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "specparams::module_path_cancelled_leading_edge at 271:41: assert_eq ok: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "specparams::module_path_cancelled_leading_edge",
       "phase": "execute",
       "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "specparams::module_path_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "specparams::module_path_inertial",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "specparams::module_path_rounding",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -101,6 +167,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 1 file(s): 2 descriptions, 0 errors, 0 warnings\nStrict check failed in '<case>/source_0.sv' (file 1 of 1):\n<case>/source_0.sv:1:72: error: defparam cannot override 'D' of module 'Child' — not an overridable parameter (IEEE 1800-2017 §23.10.1)\n    1 | module Child; specparam D=2; endmodule module Top; Child c(); defparam c.D=3; endmodule\n      |                                                                        ^~~\n",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_defparam_override",
+      "phase": "compile",
+      "status": "rejected",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 1 file(s): 1 descriptions, 0 errors, 0 warnings\nSimulation error: duplicate declaration of 'N' in the same scope\n  first declaration (parameter/localparam) is at <case>/source_0.sv:1:31\n  duplicate parameter declaration is at <case>/source_0.sv:1:46\n  'N' is already declared as a parameter/localparam in this scope\n  while elaborating 'Top'\n  hint: rename one declaration, or pass --no-strict to downgrade this to a warning\n",
       "expectation": "CompilationError",
       "name": "specparams::reject_duplicate_block_constant",
@@ -128,6 +205,17 @@
       "name": "specparams::reject_forward_usage",
       "phase": "execute",
       "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 1 file(s): 2 descriptions, 0 errors, 0 warnings\nStrict check failed in '<case>/source_0.sv' (file 1 of 1):\n<case>/source_0.sv:1:61: error: cannot override 'D' of module 'Child' — not an overridable parameter\n    1 | module Child; specparam D=2; endmodule module Top; Child #(.D(3)) c(); endmodule\n      |                                                             ^\n",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_instance_override",
+      "phase": "compile",
+      "status": "rejected",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -172,6 +260,50 @@
       "name": "specparams::reject_other_block_reference",
       "phase": "execute",
       "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:1:41: error: parameter/localparam 'P' may not be initialized with the specify parameter 'D' (IEEE 1800-2017 §6.20.5)\n    1 | module Top; specparam D=2; localparam P=D+1; endmodule\n      |                                         ^~~\nParsed 1 file(s): 1 descriptions, 1 errors, 0 warnings\n",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_parameter_dependency",
+      "phase": "compile",
+      "status": "rejected",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 1 file(s): 1 descriptions, 0 errors, 0 warnings\nerror: <case>/source_0.sv:1:36: 'D' is a parameter or other constant, not a variable, and cannot be assigned (IEEE 1800-2017 §6.20)\n",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_procedural_write",
+      "phase": "compile",
+      "status": "rejected",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "specparams::scalar_module_paths",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "specparams::shadowed_uses",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

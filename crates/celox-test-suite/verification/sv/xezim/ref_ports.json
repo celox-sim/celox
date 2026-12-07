@@ -1,0 +1,92 @@
+{
+  "cases": [
+    {
+      "category": "Hierarchy",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:1:16: error: expected identifier, found KwConst 'const'\n    1 | module Counter(const ref logic clk, ref logic [7:0] cnt, input logic [7:0] step);\n      |                ^~~~~\n<case>/source_0.sv:1:16: error: expected RParen, found KwConst 'const'\n    1 | module Counter(const ref logic clk, ref logic [7:0] cnt, input logic [7:0] step);\n      |                ^~~~~\n<case>/source_0.sv:1:16: error: expected Semicolon, found KwConst 'const'\n    1 | module Counter(const ref logic clk, ref logic [7:0] cnt, input logic [7:0] step);\n      |                ^~~~~\n<case>/source_0.sv:1:22: error: expected identifier, found KwRef 'ref'\n    1 | module Counter(const ref logic clk, ref logic [7:0] cnt, input logic [7:0] step);\n      |                      ^~~\n<case>/source_0.sv:1:22: error: expected Semicolon, found KwRef 'ref'\n    1 | module Counter(const ref logic clk, ref logic [7:0] cnt, input logic [7:0] step);\n      |                      ^~~\n<case>/source_0.sv:1:37: error: expected identifier, found KwRef 'ref'\n    1 | module Counter(const ref logic clk, ref logic [7:0] cnt, input logic [7:0] step);\n      |                                     ^~~\n<case>/source_0.sv:1:37: error: expected Semicolon, found KwRef 'ref'\n    1 | module Counter(const ref logic clk, ref logic [7:0] cnt, input logic [7:0] step);\n      |                                     ^~~\n<case>/source_0.sv:1:58: error: expected identifier, found KwInput 'input'\n    1 | module Counter(const ref logic clk, ref logic [7:0] cnt, input logic [7:0] step);\n      |                                                          ^~~~~\n<case>/source_0.sv:1:58: error: expected Semicolon, found KwInput 'input'\n    1 | module Counter(const ref logic clk, ref logic [7:0] cnt, input logic [7:0] step);\n      |                                                          ^~~~~\n<case>/source_0.sv:1:80: error: expected Semicolon, found RParen ')'\n    1 | module Counter(const ref logic clk, ref logic [7:0] cnt, input logic [7:0] step);\n      |                                                                                ^\n<case>/source_0.sv:1:80: error: unexpected: \")\"\n    1 | module Counter(const ref logic clk, ref logic [7:0] cnt, input logic [7:0] step);\n      |                                                                                ^\nParsed 2 file(s): 3 descriptions, 11 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "ref_ports::always_ff_with_const_ref_clock_and_initializer",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:5:8: error: expected identifier, found KwRef 'ref'\n    5 |  const ref logic [7:0] a;\n      |        ^~~\n<case>/source_0.sv:5:8: error: expected Semicolon, found KwRef 'ref'\n    5 |  const ref logic [7:0] a;\n      |        ^~~\nParsed 3 file(s): 5 descriptions, 2 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "ref_ports::ansi_and_non_ansi_ref_and_const_ref_aliasing",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:4:17: error: expected identifier, found KwConst 'const'\n    4 | module LeafRead(const ref int x, output int y);\n      |                 ^~~~~\n<case>/source_0.sv:4:17: error: expected RParen, found KwConst 'const'\n    4 | module LeafRead(const ref int x, output int y);\n      |                 ^~~~~\n<case>/source_0.sv:4:17: error: expected Semicolon, found KwConst 'const'\n    4 | module LeafRead(const ref int x, output int y);\n      |                 ^~~~~\n<case>/source_0.sv:4:23: error: expected identifier, found KwRef 'ref'\n    4 | module LeafRead(const ref int x, output int y);\n      |                       ^~~\n<case>/source_0.sv:4:23: error: expected Semicolon, found KwRef 'ref'\n    4 | module LeafRead(const ref int x, output int y);\n      |                       ^~~\n<case>/source_0.sv:4:34: error: expected identifier, found KwOutput 'output'\n    4 | module LeafRead(const ref int x, output int y);\n      |                                  ^~~~~~\n<case>/source_0.sv:4:34: error: expected Semicolon, found KwOutput 'output'\n    4 | module LeafRead(const ref int x, output int y);\n      |                                  ^~~~~~\n<case>/source_0.sv:4:46: error: expected Semicolon, found RParen ')'\n    4 | module LeafRead(const ref int x, output int y);\n      |                                              ^\n<case>/source_0.sv:4:46: error: unexpected: \")\"\n    4 | module LeafRead(const ref int x, output int y);\n      |                                              ^\n<case>/source_0.sv:7:24: error: expected identifier, found KwConst 'const'\n    7 | module Mid(ref int rw, const ref int ro, output int seen);\n      |                        ^~~~~\n<case>/source_0.sv:7:24: error: expected RParen, found KwConst 'const'\n    7 | module Mid(ref int rw, const ref int ro, output int seen);\n      |                        ^~~~~\n<case>/source_0.sv:7:24: error: expected Semicolon, found KwConst 'const'\n    7 | module Mid(ref int rw, const ref int ro, output int seen);\n      |                        ^~~~~\n<case>/source_0.sv:7:30: error: expected identifier, found KwRef 'ref'\n    7 | module Mid(ref int rw, const ref int ro, output int seen);\n      |                              ^~~\n<case>/source_0.sv:7:30: error: expected Semicolon, found KwRef 'ref'\n    7 | module Mid(ref int rw, const ref int ro, output int seen);\n      |                              ^~~\n<case>/source_0.sv:7:42: error: expected identifier, found KwOutput 'output'\n    7 | module Mid(ref int rw, const ref int ro, output int seen);\n      |                                          ^~~~~~\n<case>/source_0.sv:7:42: error: expected Semicolon, found KwOutput 'output'\n    7 | module Mid(ref int rw, const ref int ro, output int seen);\n      |                                          ^~~~~~\n<case>/source_0.sv:7:57: error: expected Semicolon, found RParen ')'\n    7 | module Mid(ref int rw, const ref int ro, output int seen);\n      |                                                         ^\n<case>/source_0.sv:7:57: error: unexpected: \")\"\n    7 | module Mid(ref int rw, const ref int ro, output int seen);\n      |                                                         ^\nParsed 3 file(s): 6 descriptions, 18 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "ref_ports::chained_ref_and_const_ref_ports",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "ref_ports::package_variable_through_ref_port",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "ref_ports::packed_and_unpacked_array_ref_ports at 120:49: assert_eq a0: expected 0xb, got 0x1",
+      "expectation": "Simulation",
+      "name": "ref_ports::packed_and_unpacked_array_ref_ports",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:4:12: error: expected identifier, found KwConst 'const'\n    4 | module Obs(const ref int x, output int y, input int bias);\n      |            ^~~~~\n<case>/source_0.sv:4:12: error: expected RParen, found KwConst 'const'\n    4 | module Obs(const ref int x, output int y, input int bias);\n      |            ^~~~~\n<case>/source_0.sv:4:12: error: expected Semicolon, found KwConst 'const'\n    4 | module Obs(const ref int x, output int y, input int bias);\n      |            ^~~~~\n<case>/source_0.sv:4:18: error: expected identifier, found KwRef 'ref'\n    4 | module Obs(const ref int x, output int y, input int bias);\n      |                  ^~~\n<case>/source_0.sv:4:18: error: expected Semicolon, found KwRef 'ref'\n    4 | module Obs(const ref int x, output int y, input int bias);\n      |                  ^~~\n<case>/source_0.sv:4:29: error: expected identifier, found KwOutput 'output'\n    4 | module Obs(const ref int x, output int y, input int bias);\n      |                             ^~~~~~\n<case>/source_0.sv:4:29: error: expected Semicolon, found KwOutput 'output'\n    4 | module Obs(const ref int x, output int y, input int bias);\n      |                             ^~~~~~\n<case>/source_0.sv:4:43: error: expected identifier, found KwInput 'input'\n    4 | module Obs(const ref int x, output int y, input int bias);\n      |                                           ^~~~~\n<case>/source_0.sv:4:43: error: expected Semicolon, found KwInput 'input'\n    4 | module Obs(const ref int x, output int y, input int bias);\n      |                                           ^~~~~\n<case>/source_0.sv:4:57: error: expected Semicolon, found RParen ')'\n    4 | module Obs(const ref int x, output int y, input int bias);\n      |                                                         ^\n<case>/source_0.sv:4:57: error: unexpected: \")\"\n    4 | module Obs(const ref int x, output int y, input int bias);\n      |                                                         ^\nParsed 3 file(s): 5 descriptions, 11 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "ref_ports::separate_instances_and_const_ref_fanout",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "ref_ports::string_queue_and_event_via_ref_ports",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:12:16: error: expected identifier, found KwConst 'const'\n    12 | module SumPair(const ref p::pair_t s, output int total);\n       |                ^~~~~\n<case>/source_0.sv:12:16: error: expected RParen, found KwConst 'const'\n    12 | module SumPair(const ref p::pair_t s, output int total);\n       |                ^~~~~\n<case>/source_0.sv:12:16: error: expected Semicolon, found KwConst 'const'\n    12 | module SumPair(const ref p::pair_t s, output int total);\n       |                ^~~~~\n<case>/source_0.sv:12:22: error: expected identifier, found KwRef 'ref'\n    12 | module SumPair(const ref p::pair_t s, output int total);\n       |                      ^~~\n<case>/source_0.sv:12:22: error: expected Semicolon, found KwRef 'ref'\n    12 | module SumPair(const ref p::pair_t s, output int total);\n       |                      ^~~\n<case>/source_0.sv:12:39: error: expected identifier, found KwOutput 'output'\n    12 | module SumPair(const ref p::pair_t s, output int total);\n       |                                       ^~~~~~\n<case>/source_0.sv:12:39: error: expected Semicolon, found KwOutput 'output'\n    12 | module SumPair(const ref p::pair_t s, output int total);\n       |                                       ^~~~~~\n<case>/source_0.sv:12:55: error: expected Semicolon, found RParen ')'\n    12 | module SumPair(const ref p::pair_t s, output int total);\n       |                                                       ^\n<case>/source_0.sv:12:55: error: unexpected: \")\"\n    12 | module SumPair(const ref p::pair_t s, output int total);\n       |                                                       ^\nParsed 3 file(s): 6 descriptions, 9 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "ref_ports::unpacked_struct_ref_ports",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}
