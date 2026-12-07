@@ -882,13 +882,19 @@ impl Ff<'_, '_> {
         receiver: &sv::ir::Expr,
         parameter: u64,
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
-        let width = layout.width as usize;
-        let four_state = !layout.two_state && self.m.four_state;
+        let field = match op {
+            ContainerOp::WideReduction { field, .. } => Some(field),
+            _ => None,
+        };
+        let (width, signed) = op.result_type(&layout);
+        let four_state = self.m.four_state && field.map_or(!layout.two_state, |f| f.four_state);
+        let operator = op.reduction().expect("a reduction method");
+        let binary = binary_op_from_sv(operator, signed).expect("a reduction operator");
         let alloc = |b: &mut SIRBuilder<Addr>| {
             if four_state {
                 b.alloc_logic(width)
             } else {
-                b.alloc_bit(width, layout.signed)
+                b.alloc_bit(width, signed)
             }
         };
         let code = |opcode| encode(opcode, parameter);
@@ -904,11 +910,9 @@ impl Ff<'_, '_> {
             zero
         };
         let seed = alloc(&mut self.b);
-        let identity = match op {
-            ContainerOp::ReduceProduct | ContainerOp::LegacyReduceProduct => BigUint::from(1u8),
-            ContainerOp::ReduceAnd | ContainerOp::LegacyReduceAnd => {
-                (BigUint::from(1u8) << width) - BigUint::from(1u8)
-            }
+        let identity = match binary {
+            BinaryOp::Mul => BigUint::from(1u8),
+            BinaryOp::And => (BigUint::from(1u8) << width) - BigUint::from(1u8),
             _ => BigUint::zero(),
         };
         self.b
@@ -933,17 +937,14 @@ impl Ff<'_, '_> {
         });
         self.b.switch_to_block(body);
         let raw = self.heap_call(code(heap::GET), &[handle, key, zero]);
-        let mask = self.heap_call(code(heap::GET_MASK), &[handle, key, zero]);
-        let element = self.container_join(raw, mask, width, four_state);
-        let combined = alloc(&mut self.b);
-        let binary = match op {
-            ContainerOp::ReduceSum => BinaryOp::Add,
-            ContainerOp::ReduceProduct | ContainerOp::LegacyReduceProduct => BinaryOp::Mul,
-            ContainerOp::ReduceAnd | ContainerOp::LegacyReduceAnd => BinaryOp::And,
-            ContainerOp::ReduceOr => BinaryOp::Or,
-            ContainerOp::ReduceXor => BinaryOp::Xor,
-            _ => unreachable!("reduction method"),
+        let element = match field {
+            Some(field) => self.load_field(raw, field),
+            None => {
+                let mask = self.heap_call(code(heap::GET_MASK), &[handle, key, zero]);
+                self.container_join(raw, mask, width, four_state)
+            }
         };
+        let combined = alloc(&mut self.b);
         self.b.emit(SIRInstruction::Binary(
             combined,
             accumulator,
@@ -968,7 +969,12 @@ impl Ff<'_, '_> {
         // legacy compatibility replaces an empty product/AND with zero.
         let value = if matches!(
             op,
-            ContainerOp::LegacyReduceProduct | ContainerOp::LegacyReduceAnd
+            ContainerOp::LegacyReduceProduct
+                | ContainerOp::LegacyReduceAnd
+                | ContainerOp::WideReduction {
+                    legacy_empty_zero: true,
+                    ..
+                }
         ) {
             let empty = self.b.alloc_bit(1, false);
             self.b
@@ -983,9 +989,7 @@ impl Ff<'_, '_> {
         } else {
             result
         };
-        let (temp, name) = self
-            .m
-            .temp("array_reduction", width, layout.signed, four_state);
+        let (temp, name) = self.m.temp("array_reduction", width, signed, four_state);
         self.store(temp, SIROffset::Static(0), width, value);
         Ok(sv::ir::Expr::Ident(name))
     }
@@ -1359,11 +1363,29 @@ fn operand(op: ContainerOp, index: usize, count: usize) -> Operand {
         First | Last | Next | Prev => Operand::Receiver,
         _ if index == 0 => Operand::Receiver,
         Set | Insert | PushFront | PushBack if index + 1 == count => Operand::Element,
-        Shuffle | Reverse | Sort | Rsort | ReduceSum | ReduceProduct | ReduceAnd
-        | LegacyReduceProduct | LegacyReduceAnd | ReduceOr | ReduceXor | Size | Get | Set
-        | Clear | Delete | Insert | PushFront | PushBack | PopFront | PopBack | Exists => {
-            Operand::Key
-        }
+        Shuffle
+        | Reverse
+        | Sort
+        | Rsort
+        | ReduceSum
+        | ReduceProduct
+        | ReduceAnd
+        | LegacyReduceProduct
+        | LegacyReduceAnd
+        | ReduceOr
+        | ReduceXor
+        | WideReduction { .. }
+        | Size
+        | Get
+        | Set
+        | Clear
+        | Delete
+        | Insert
+        | PushFront
+        | PushBack
+        | PopFront
+        | PopBack
+        | Exists => Operand::Key,
     }
 }
 

@@ -113,6 +113,10 @@ pub(super) fn expr_is_two_state(
                 op: ContainerOp::LowestKey | ContainerOp::HighestKey,
                 ..
             } => false,
+            ObjectOp::Container {
+                op: ContainerOp::WideReduction { field, .. },
+                ..
+            } => !field.four_state,
             ObjectOp::Container { op, layout } => {
                 // The elements of handles may be those of inner containers or
                 // of records, whose X and Z bits make an equality unknown.
