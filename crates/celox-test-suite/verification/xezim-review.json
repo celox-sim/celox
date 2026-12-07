@@ -1666,6 +1666,10 @@
     "sv_class_multidimensional_queue_property": {
       "title": "Queue elements under two fixed dimensions of a class property lose writes",
       "standard": "IEEE 1800-2023 7.4.4, 7.6, 7.10, 8.3"
+    },
+    "sv_dynamic_new_from_fixed_wide_array": {
+      "title": "A dynamic array constructor loses wide elements copied from a fixed array",
+      "standard": "IEEE 1800-2023 7.5.1, 7.6"
     }
   },
   "cases": [
@@ -7745,6 +7749,14 @@
       "classification": "xezim_bug",
       "bug": "sv_class_multidimensional_queue_property",
       "note": "In a standalone 0.11.7 run, push_back stores 9 in a module matrix but reads back 0 for both 7 and 1 in the corresponding class property. The copied rows also read 0. Verilator 5.054 passes the shared case, including the read after mutating the original."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::fixed_array_sequence_operands",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_new_from_fixed_wide_array",
+      "note": "A standalone run on 0.11.7 fails both constructor checks (growing from three elements to four and shrinking to two). Concatenation and whole-array assignment of the same 80-bit elements both pass."
     }
   ]
 }
