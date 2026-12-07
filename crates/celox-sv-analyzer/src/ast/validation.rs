@@ -224,7 +224,7 @@ fn validate_procedure(
     procedure: &celox_sv_syntax::Procedure,
     native: &celox_sv_syntax::Declarations,
 ) -> Converted<()> {
-    use celox_sv_syntax::{EventControl, ProcedureKind, StatementKind, TimingControlKind};
+    use celox_sv_syntax::{ProcedureKind, StatementKind, TimingControlKind};
     let kind = match procedure.kind {
         ProcedureKind::Initial => return Ok(()),
         ProcedureKind::Final => return validate_final(procedure.body, native),
@@ -246,13 +246,17 @@ fn validate_procedure(
             | StatementKind::Assignment {
                 timing_control: Some(control),
                 ..
-            } if kind == AlwaysKind::Ff => {
-                if let TimingControlKind::Event(EventControl::Items(items)) =
-                    &native.timing_control(*control).kind
-                    && items.iter().any(|item| item.iff.is_some())
-                {
-                    return Err(unsupported("iff-qualified always_ff event"));
-                }
+            } if procedure.kind == ProcedureKind::AlwaysFf
+                && id != procedure.body
+                && matches!(
+                    native.timing_control(*control).kind,
+                    TimingControlKind::Event(_)
+                ) =>
+            {
+                return Err(AnalyzerError::TimingControlOutsideProcess {
+                    construct: "timing control",
+                    context: "an always_comb or always_ff body",
+                });
             }
             _ => {}
         }

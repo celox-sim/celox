@@ -2143,7 +2143,7 @@ fn uses_the_first_always_ff_event_as_a_negedge_clock() {
 }
 
 #[test]
-fn rejects_ambiguous_multi_event_always_ff_roles() {
+fn ambiguous_always_ff_clocks_require_a_simulation() {
     for source in [
         r#"
         module Top(input logic clk, input logic rst, input logic d, output logic q);
@@ -2160,7 +2160,7 @@ fn rejects_ambiguous_multi_event_always_ff_roles() {
     ] {
         let error = cranelift_build_error(source);
         assert!(
-            error.contains("always_ff event control"),
+            error.contains("build a Simulation instead"),
             "unexpected error: {error}"
         );
     }
@@ -5658,7 +5658,7 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
-            "always_ff event control",
+            "build a Simulation instead",
             r#"
             module Top(input logic a, b, d, output logic q);
                 always_ff @(posedge a or posedge b) q <= d;
@@ -5666,7 +5666,7 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
-            "always_ff event control",
+            "build a Simulation instead",
             r#"
             module Top(input logic clk, sample, output logic q);
                 always_ff @(posedge clk or posedge sample) q <= clk;
@@ -5817,7 +5817,7 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
-            "iff-qualified always_ff event",
+            "build a Simulation instead",
             r#"
             module Top(input logic clk, enable, d, output logic q);
                 always_ff @(posedge clk iff enable) q <= d;
@@ -7501,7 +7501,7 @@ fn preserves_wide_unsigned_parameters_in_generate_conditions() {
 }
 
 #[test]
-fn rejects_multi_bit_always_ff_event_signals() {
+fn wide_always_ff_clocks_require_a_simulation() {
     let error = cranelift_build_error(
         r#"
         module Top(input logic [1:0] clk, input logic d, output logic q);
@@ -7510,7 +7510,7 @@ fn rejects_multi_bit_always_ff_event_signals() {
         "#,
     );
     assert!(
-        error.contains("multi-bit always_ff event signal"),
+        error.contains("build a Simulation instead"),
         "unexpected error: {error}"
     );
 }

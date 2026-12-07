@@ -112,7 +112,7 @@ fn native_timing_event_membership_and_delay_roles_are_authoritative() {
     assert!(Source::from_syntax(&tree).is_err());
 }
 #[test]
-fn native_timing_preserves_existing_restrictions_including_ff_iff_validation() {
+fn native_event_controls_preserve_always_ff_body_restrictions() {
     for (body, diagnostic) in [
         ("always_comb #1 q=d;", "delay control"),
         // An `always_ff` whose event is not an edge of a variable runs as a
@@ -131,12 +131,10 @@ fn native_timing_preserves_existing_restrictions_including_ff_iff_validation() {
         assert!(error.to_string().contains(diagnostic), "{body}: {error}");
     }
     for body in [
+        "always_ff @(posedge clk iff en) q<=d;",
         "always_ff @(edge clk) q<=d;",
         "always_ff @(posedge (clk&en)) q<=d;",
     ] {
         assert!(Source::from_syntax(&parsed(body)).is_ok(), "{body}");
     }
-    let tree = parsed("always_ff @(posedge clk iff en) q<=d;");
-    let error = Source::from_syntax(&tree).unwrap_err();
-    assert!(error.to_string().contains("iff-qualified always_ff event"));
 }

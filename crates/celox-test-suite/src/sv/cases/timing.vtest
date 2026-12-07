@@ -4519,3 +4519,57 @@ endmodule
   (run_until 2) (assert_eq small_done 0) (assert_eq large_done 0) (assert_eq iterations 1)
   (run_until 4) (assert_eq small_done 1) (assert_eq large_done 0)
   (run_until 6) (assert_eq large_done 0) (assert_eq iterations 3))
+
+(case always_ff_guarded_event_list
+  ; Each iff qualifies its own event (9.2.2.4, 9.4.2.3). Changing only the
+  ; qualifier does not wake the procedure, even while the clock is high.
+  (source "guarded_ff.sv" #"
+    module Top(output bit [7:0] q);
+      bit clk, enable, reset;
+      always_ff @(posedge clk iff enable or posedge reset)
+        if (reset) q <= 0; else q <= q + 1;
+      initial begin
+        #1 clk = 1;
+        #1 enable = 1;
+        #1 clk = 0;
+        #1 clk = 1;
+        #1 enable = 0;
+        #1 reset = 1;
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq q 0)
+  (run_until 2)
+  (assert_eq q 0)
+  (run_until 4)
+  (assert_eq q 1)
+  (run_until 6)
+  (assert_eq q 0))
+
+(case always_ff_vector_and_independent_edges
+  ; A change to just the high bit is not a posedge. Either of the two
+  ; listed signals can wake the procedure without acting as a reset.
+  (source "independent_ff.sv" #"
+    module Top(output bit [7:0] q);
+      bit [1:0] bus;
+      bit pulse;
+      always_ff @(posedge bus or posedge pulse) q <= q + 1;
+      initial begin
+        #1 bus = 2;
+        #1 pulse = 1;
+        #1 bus = 3;
+        #1 bus = 1;
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 1)
+  (assert_eq q 0)
+  (run_until 2)
+  (assert_eq q 1)
+  (run_until 3)
+  (assert_eq q 2)
+  (run_until 4)
+  (assert_eq q 2))

@@ -158,7 +158,8 @@ fn ff_event_control_and_body(
     let mut events = Vec::with_capacity(items.len());
     for item in items {
         if item.iff.is_some() {
-            return Err(unsupported("iff-qualified always_ff event"));
+            // A guard samples at the event, before the procedure runs (9.4.2.3).
+            return Ok(None);
         }
         let edge = match item.edge {
             TimingEdge::Pos => FfEdge::Pos,
