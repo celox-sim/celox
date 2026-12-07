@@ -557,6 +557,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "mailboxes::strings_and_class_handles",
                 "mailboxes::try_methods_do_not_block",
                 "mixed_array_dimensions::fixed_array_of_queues",
+                "mixed_array_dimensions::fixed_arrays_of_associative_arrays",
                 "mixed_array_dimensions::fixed_dynamic_fixed_dimensions",
                 "operators::let_captures_generate_parameters_and_signals",
                 "operators::let_captures_module_signals_in_shadowing_blocks",

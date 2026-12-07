@@ -50,3 +50,40 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq copied 394) (assert_eq independent 435) (assert_eq sizes 210))
+
+(case fixed_arrays_of_associative_arrays
+  ; 7.4, 7.6 and 7.8. Fixed rows hold independent associative arrays and
+  ; copying the outer array copies the contents of each row.
+  (source "associative_rows.sv" #"
+    typedef string key_t;
+    typedef int map_t[key_t];
+    typedef map_t rows_t[7:6];
+    class Store; rows_t rows; endclass
+    module Top(output int initial_sizes, values, copied, erased, bounds);
+      int numbers[2][int];
+      Store obj;
+      initial begin
+        rows_t saved;
+        obj = new;
+        initial_sizes = numbers[0].num() + obj.rows[6].num();
+        numbers[0][-2] = 9;
+        numbers[1][-2] = 3;
+        obj.rows[6]["red"] = 11;
+        obj.rows[7]["red"] = 17;
+        saved = obj.rows;
+        obj.rows[7].delete("red");
+        obj.rows[6]["red"] = 1;
+        values = 10 * numbers[0][-2] + numbers[1][-2];
+        copied = 100 * saved[7]["red"] + saved[6]["red"];
+        erased = 10 * obj.rows[7].exists("red") + obj.rows[6]["red"];
+        bounds = 10 * $left(saved) + $right(saved);
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_until 0)
+  (assert_eq initial_sizes 0)
+  (assert_eq values 93)
+  (assert_eq copied 1711)
+  (assert_eq erased 1)
+  (assert_eq bounds 76))
