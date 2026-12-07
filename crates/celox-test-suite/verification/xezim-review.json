@@ -1662,6 +1662,10 @@
     "sv_class_fixed_rows_of_associative_arrays": {
       "title": "A string-keyed associative array in a fixed-size class property loses its entries",
       "standard": "IEEE 1800-2023 7.4, 7.6, 7.8, 8.3"
+    },
+    "sv_class_multidimensional_queue_property": {
+      "title": "Queue elements under two fixed dimensions of a class property lose writes",
+      "standard": "IEEE 1800-2023 7.4.4, 7.6, 7.10, 8.3"
     }
   },
   "cases": [
@@ -7733,6 +7737,14 @@
       "classification": "xezim_bug",
       "bug": "sv_class_fixed_rows_of_associative_arrays",
       "note": "A standalone 0.11.7 run reads 17 after writing a module array row, but reads X immediately after writing 19 to the same key in a class property row. A copy of the property then reads 0 before and after deletion from the original. Verilator 5.054 reads 19 at all three checks. The shared case expects the copied rows to retain 17 and 11."
+    },
+    {
+      "suite": "sv",
+      "name": "mixed_array_dimensions::multiple_fixed_outer_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_multidimensional_queue_property",
+      "note": "In a standalone 0.11.7 run, push_back stores 9 in a module matrix but reads back 0 for both 7 and 1 in the corresponding class property. The copied rows also read 0. Verilator 5.054 passes the shared case, including the read after mutating the original."
     }
   ]
 }

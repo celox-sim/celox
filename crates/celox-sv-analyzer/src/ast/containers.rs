@@ -18,7 +18,16 @@ pub(super) fn with_dimensions(
     if dims.is_empty() {
         return Ok(base);
     }
-    let mut ty = dimensioned(base, dims, tree, session, context)?;
+    let ty = dimensioned(base, dims, tree, session, context)?;
+    Ok(bind_dimensions(ty, tree, session, context))
+}
+
+fn bind_dimensions(
+    mut ty: Type,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
+) -> Type {
     semantic_types::bind_declared(
         &mut session.types,
         &tree.functions,
@@ -31,7 +40,7 @@ pub(super) fn with_dimensions(
         container.binding = ty.binding.clone();
         ty.keep_container(Some(Arc::new(container)));
     }
-    Ok(ty)
+    ty
 }
 
 fn associative_index_type(
@@ -139,24 +148,39 @@ fn dimensioned(
         _ => None,
     };
     let Some(kind) = kind else {
-        // A fixed-size array may hold any variable-size array (7.4).
-        // Identify a typed associative dimension separately from a fixed
-        // size written as a single expression, e.g. [int] versus [N].
-        let variable_elements = match dims.get(1).map(|dim| &dim.kind) {
-            Some(DimensionKind::Unsized | DimensionKind::Queue(_) | DimensionKind::Wildcard) => {
-                true
+        // Fixed dimensions outside a variable-size dimension each hold
+        // independently indexed container values (7.4). Keep ordinary
+        // fixed arrays in their usual unpacked-range representation.
+        let mut fixed_count = 1;
+        for dim in &dims[1..] {
+            let variable = match dim.kind {
+                DimensionKind::Unsized | DimensionKind::Queue(_) | DimensionKind::Wildcard => true,
+                DimensionKind::Index(id) => {
+                    associative_index_type(id, tree, session, context)?.is_some()
+                }
+                _ => false,
+            };
+            if variable {
+                break;
             }
-            Some(DimensionKind::Index(id)) => {
-                associative_index_type(*id, tree, session, context)?.is_some()
-            }
-            None => base.container().is_some_and(|inner| inner.fixed.is_none()),
-            _ => false,
-        };
-        if variable_elements {
-            let element = with_dimensions(base, &dims[1..], tree, session, context)?;
-            let range = constant_binding::bind_unpacked_dimension(first, tree, session, context)?;
+            fixed_count += 1;
+        }
+        let (fixed_dims, suffix) = dims.split_at(fixed_count);
+        if suffix.is_empty()
+            && !base
+                .container()
+                .is_some_and(|c| c.fixed.is_none() || c.mixed_dimensions())
+        {
+            return types::type_with_unpacked_ranges(
+                base,
+                constant_binding::bind_unpacked_ranges(dims, tree, session, context)?,
+            );
+        }
+        let mut element = with_dimensions(base, suffix, tree, session, context)?;
+        for (index, dim) in fixed_dims.iter().enumerate().rev() {
+            let range = constant_binding::bind_unpacked_dimension(dim, tree, session, context)?;
             let fixed = fixed_bounds(&range, tree, context, "array of dynamically sized arrays")?;
-            return container_type(
+            element = container_type(
                 element,
                 ContainerKind::Dynamic,
                 None,
@@ -164,12 +188,12 @@ fn dimensioned(
                 Some(fixed),
                 tree,
                 context,
-            );
+            )?;
+            if index != 0 {
+                element = bind_dimensions(element, tree, session, context);
+            }
         }
-        return types::type_with_unpacked_ranges(
-            base,
-            constant_binding::bind_unpacked_ranges(dims, tree, session, context)?,
-        );
+        return Ok(element);
     };
     // `T a[x][y]`: each element of `a` is a container `T [y]` (IEEE
     // 1800-2023 7.4.5, 7.8), held by its handle like any container value.
