@@ -192,6 +192,38 @@ endmodule
         }
     }
 
+    /// A real-parameter skew rounds at the declaring scope's precision,
+    /// before scaling to the finer global tick (3.14.1, 14.4).
+    fn real_skews_round_at_the_clocking_scope_precision(sim) {
+        @setup {
+            let source = r#"
+module Top(output bit [3:0] sampled, before_drive, after_drive);
+    timeunit 1ps / 1ps;
+    Driver #(.SKEW(0.54)) dut(.*);
+endmodule
+module Driver #(parameter real SKEW = 1.0)(output bit [3:0] sampled, before_drive, after_drive);
+    timeunit 1ns / 100ps;
+    bit clk;
+    bit [3:0] d, q;
+    clocking cb @(posedge clk);
+        default input #SKEW output #(SKEW + 0.04);
+        input d;
+        output q;
+    endclocking
+    initial #5 clk = 1;
+    initial begin #4.5 d = 3; #0.1 d = 7; end
+    initial begin @(cb); sampled = cb.d; cb.q <= 9; end
+    initial begin #5.5 before_drive = q; #0.2 after_drive = q; end
+endmodule
+"#;
+        }
+        @build simulation(source);
+        sim.run_until(6000).unwrap();
+        for (name, value) in [("sampled", 3u32), ("before_drive", 0), ("after_drive", 9)] {
+            assert_eq!(sim.get(sim.signal(name)), BigUint::from(value), "{name}");
+        }
+    }
+
     /// 14.16, 9.6: a synchronous drive executed between clocking events is
     /// scheduler work of its own, which neither `disable fork` cancels nor
     /// `wait fork` waits for.

@@ -1,0 +1,15 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "clocking::real_constant_skews at 206:3: assert_eq sampled: expected 0x3, got 0x7",
+      "expectation": "Simulation",
+      "name": "clocking::real_constant_skews",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

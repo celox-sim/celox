@@ -631,33 +631,9 @@ pub(super) fn delay_ticks(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<u64> {
-    let native = tree.declarations();
-    let mut id = expression_binding::ungroup(value, native);
-    if let celox_sv_syntax::ExprKind::MinTypMax { typical, .. } = native.expression(id).kind {
-        id = typical;
-    }
-    if let celox_sv_syntax::ExprKind::Literal(text) = &native.expression(id).kind {
-        if let Some(ticks) = timescales::delay_literal(id, text, tree)? {
-            return Ok(ticks);
-        }
-        if let Some(ticks) = timescales::fixed_point_delay(id, text, tree)? {
-            return Ok(ticks);
-        }
-    }
-    let Some(value) = constant_binding::bind_in(id, native, tree, session, dimensions)?
-        .and_then(|expr| eval_ast_const_expr(&tree.functions, &expr, &dimensions.const_env))
-    else {
-        // A real-valued constant other than a literal has no integral value.
-        return Err(unsupported(
-            "clocking skew that is neither an integral constant nor a time or fixed-point literal",
-        ));
-    };
-    u64::try_from(value)
-        .ok()
-        .and_then(|value| value.checked_mul(timescales::time_divisor(id, tree).ok()?))
-        .ok_or_else(|| {
-            invalid("a clocking skew shall be a constant, non-negative delay (IEEE 1800-2023 14.4)")
-        })
+    timescales::constant_delay(value, tree, session, dimensions, || {
+        invalid("a clocking skew shall be a constant, non-negative delay (IEEE 1800-2023 14.4)")
+    })
 }
 
 /// The names of the variables clocking block `block` declares (see the

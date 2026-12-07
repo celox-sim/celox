@@ -93,11 +93,6 @@ fn unsupported_clocking_constructs_name_themselves() {
             "generate block",
         ),
         (
-            &"parameter real D = 0.5; clocking cb @(posedge clk); input #D d; endclocking"
-                .to_string(),
-            "neither an integral constant",
-        ),
-        (
             &"typedef struct { logic a; } s_t; s_t s; clocking cb @(posedge clk); input s; endclocking"
                 .to_string(),
             "unpacked structure",
@@ -123,6 +118,16 @@ fn illegal_clockvar_uses_are_errors() {
         // 14.3: an input clockvar is not written, an output one not read.
         (&format!("{BLOCK} initial cb.d <= 1;"), "no output clockvar"),
         (&format!("{BLOCK} initial d = cb.q;"), "no input clockvar"),
+        (
+            &"real delay_var; clocking cb @(posedge clk); input #delay_var d; endclocking"
+                .to_string(),
+            "constant, non-negative delay",
+        ),
+        (
+            &"parameter real D = -0.01; clocking cb @(posedge clk); output #D q; endclocking initial cb.q <= 1;"
+                .to_string(),
+            "constant, non-negative delay",
+        ),
         // 14.16: a clockvar is written by synchronous drives alone.
         (&format!("{BLOCK} initial cb.q = 1;"), "synchronous drive"),
         (&format!("{BLOCK} assign cb.q = 1;"), "synchronous drive"),
