@@ -115,7 +115,10 @@ pub(super) fn expr_static_width(
             ..
         } => Some(op.result_type().0),
         Expr::Call {
-            callee: Callee::Checked { width, .. } | Callee::Lookup { width, .. },
+            callee:
+                Callee::Checked { width, .. }
+                | Callee::Lookup { width, .. }
+                | Callee::ChandleConditional { width, .. },
             ..
         } => Some(*width),
         Expr::Call {

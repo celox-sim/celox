@@ -163,47 +163,13 @@ impl Ff<'_, '_> {
                 },
                 [Some(container), Some(index)],
             ) if layout.handle.is_none() || select.is_none() => {
-                // A container variable names its elements; the container
-                // of a property is the one of the property's object.
-                let container = match container {
-                    Expr::Ident(_) => container.clone(),
-                    Expr::Call {
-                        callee: Callee::Object(load),
-                        args,
-                        arg_order,
-                    } if matches!(**load, ObjectOp::Load(_)) => {
-                        let [Some(handle)] = args.as_slice() else {
-                            return Err(unsupported("container property receiver"));
-                        };
-                        Expr::Call {
-                            callee: Callee::Object(load.clone()),
-                            args: vec![Some(self.capture_handle(handle)?)],
-                            arg_order: arg_order.clone(),
-                        }
-                    }
-                    _ => return Err(unsupported("output actual of a selected container")),
-                };
-                let index = self.hoist(index)?;
-                let index_width = self
-                    .m
-                    .comparison_width(&index, &index)
-                    .ok_or_else(|| unsupported("container index output actual"))?;
-                let index_signed = self.expr_signed(&index);
-                let (id, name) = self.request_temp(
-                    "actual_index",
-                    index_width,
-                    index_signed,
-                    self.m.four_state,
-                    celox_design::ValueKind::Bits,
-                )?;
-                let value = self.eval(&index, Some((index_width, index_signed)))?;
-                self.store(id, SIROffset::Static(0), index_width, value);
+                let address = self.capture_output_element(container, index, layout)?;
                 (
                     ObjectOp::Container {
                         op: ContainerOp::Set,
                         layout: layout.clone(),
                     },
-                    vec![container, Expr::Ident(name)],
+                    address,
                     layout.width as usize,
                     !layout.two_state && self.m.four_state,
                 )
@@ -289,6 +255,70 @@ impl Ff<'_, '_> {
             },
             read,
         )))
+    }
+
+    /// Capture the owner and every index now, keeping the storage location
+    /// so that later changes to other elements survive the output write.
+    fn capture_output_element(
+        &mut self,
+        receiver: &sv::ir::Expr,
+        index: &sv::ir::Expr,
+        layout: &sv::ir::ContainerLayout,
+    ) -> Result<Vec<sv::ir::Expr>, sv::AnalyzerError> {
+        use celox_design::ValueKind;
+        use sv::ir::{Callee, ContainerKind, ContainerOp, Expr, ObjectOp};
+        let receiver = match receiver {
+            Expr::Ident(_) => receiver.clone(),
+            Expr::Call {
+                callee: Callee::Object(op),
+                args,
+                arg_order,
+            } => {
+                let address = match (op.as_ref(), args.as_slice()) {
+                    (ObjectOp::Load(_), [Some(owner)]) => vec![self.capture_handle(owner)?],
+                    (
+                        ObjectOp::Container {
+                            op: ContainerOp::Get,
+                            layout,
+                        },
+                        [Some(outer), Some(key)],
+                    ) => self.capture_output_element(outer, key, layout)?,
+                    _ => return Err(unsupported("output actual of a selected container")),
+                };
+                Expr::Call {
+                    callee: Callee::Object(op.clone()),
+                    args: address.into_iter().map(Some).collect(),
+                    arg_order: arg_order.clone(),
+                }
+            }
+            _ => return Err(unsupported("output actual of a selected container")),
+        };
+        let index = self.hoist(index)?;
+        let context = super::containers::key_context(layout.kind, ContainerOp::Get);
+        let (width, signed) = match context {
+            Some(index_type) => index_type,
+            None => (
+                self.m
+                    .comparison_width(&index, &index)
+                    .ok_or_else(|| unsupported("container index output actual"))?,
+                self.expr_signed(&index),
+            ),
+        };
+        let kind = match layout.kind {
+            ContainerKind::Associative { string: true, .. } => ValueKind::StrRef,
+            ContainerKind::Associative { object: true, .. } => ValueKind::ObjRef,
+            _ => ValueKind::Bits,
+        };
+        let (id, name) = self.request_temp(
+            "actual_index",
+            width,
+            signed,
+            self.m.four_state && kind == ValueKind::Bits,
+            kind,
+        )?;
+        let value = self.eval(&index, Some((width, signed)))?;
+        self.store(id, SIROffset::Static(0), width, value);
+        Ok(vec![receiver, Expr::Ident(name)])
     }
 
     /// A class handle evaluated now into a temporary that keeps its object.

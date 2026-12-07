@@ -190,6 +190,7 @@ fn body_written_names<'s>(
     let mut seen_defaults = procedural::SeenDefaults::default();
     while let Some((callee, args)) = calls.pop() {
         if let sv::ir::Callee::Object(op) = &callee {
+            names.extend(procedural::property_store_counter(op, &args));
             names.extend(
                 procedural::written_object_arguments(op, &args)
                     .iter()
@@ -208,6 +209,7 @@ fn body_written_names<'s>(
             sv::ir::Callee::String(_)
             | sv::ir::Callee::Object(_)
             | sv::ir::Callee::Checked { .. }
+            | sv::ir::Callee::ChandleConditional { .. }
             | sv::ir::Callee::Lookup { .. }
             | sv::ir::Callee::Stream(_) => continue,
             sv::ir::Callee::Subroutine(name) => name,
@@ -332,6 +334,14 @@ impl WrittenNames {
             own,
             calls,
         }
+    }
+
+    /// Writes in this call-graph component. The out-of-line policy combines
+    /// the effects of its callees separately.
+    pub(super) fn directly_writes_any(&self, subroutine: &str, names: &HashSet<String>) -> bool {
+        self.component
+            .get(subroutine)
+            .is_some_and(|&component| !self.own[component].is_disjoint(names))
     }
 
     /// Whether subroutine `subroutine` writes `name`, directly or in the
@@ -580,6 +590,7 @@ impl<'a> DriverScan<'a> {
                 sv::ir::Callee::String(_)
                 | sv::ir::Callee::Object(_)
                 | sv::ir::Callee::Checked { .. }
+                | sv::ir::Callee::ChandleConditional { .. }
                 | sv::ir::Callee::Lookup { .. }
                 | sv::ir::Callee::Stream(_) => continue,
                 sv::ir::Callee::Subroutine(name) => name,

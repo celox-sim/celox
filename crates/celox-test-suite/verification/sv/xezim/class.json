@@ -956,6 +956,61 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "class::fixed_class_handle_array_dimensions at 8221:28: assert_eq unpacked_rank: expected 0x2, got 0x1",
+      "expectation": "Simulation",
+      "name": "class::fixed_class_handle_array_dimensions",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "class::scalar_class_handle_dimensions at 8249:3: assert_eq types_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "class::scalar_class_handle_dimensions",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "class::fixed_property_negative_bounds at 8278:3: assert_eq found: expected 0xffffffff, got 0x0",
+      "expectation": "Simulation",
+      "name": "class::fixed_property_negative_bounds",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "class::fixed_property_index_width at 8320:3: assert_eq wide_ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "class::fixed_property_index_width",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "class::multidimensional_fixed_properties at 8348:3: assert_eq count: expected 0x6, got 0x1",
+      "expectation": "Simulation",
+      "name": "class::multidimensional_fixed_properties",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

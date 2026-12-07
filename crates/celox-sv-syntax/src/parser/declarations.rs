@@ -304,6 +304,8 @@ impl Parser<'_> {
                 Some(BodyItemKind::TypeAlias(self.type_alias()?))
             } else if matches!(self.peek(), "timeunit" | "timeprecision") {
                 Some(BodyItemKind::Time(self.time_declaration()?))
+            } else if delimiters.is_empty() && self.peek() == "specparam" {
+                return Err(self.error("specparam declaration outside a module"));
             } else if delimiters.is_empty() && matches!(self.peek(), "parameter" | "localparam") {
                 Some(BodyItemKind::Parameter(self.parameter_declaration()?))
             } else if root
@@ -837,7 +839,35 @@ impl Parser<'_> {
                 frames.push(self.unit_header()?);
                 continue;
             }
-            if frame.delimiters.is_empty() && matches!(self.peek(), "parameter" | "localparam") {
+            if frame.item_start && frame.delimiters.is_empty() && self.peek() == "specify" {
+                if frame.unit.kind != UnitKind::Module
+                    || !frame.element_item()
+                    || !frame.scopes.is_empty()
+                {
+                    return Err(self.error("specify block outside a module body"));
+                }
+                let start = self.at;
+                self.expect("specify")?;
+                let block = self.specify_block()?;
+                frame.record(self, start, BodyItemKind::Specify(block))?;
+                frame.conditional = frame.builder.active();
+                frame.prototype = false;
+                frame.item_start = true;
+                frames.push(frame);
+                continue;
+            }
+            let specparam = self.peek() == "specparam" && !frame.scopes.contains(&"endspecify");
+            if frame.delimiters.is_empty()
+                && (specparam || matches!(self.peek(), "parameter" | "localparam"))
+            {
+                if specparam {
+                    if !frame.builder.element_scope() {
+                        return Err(self.error("specparam declaration in a generate block"));
+                    }
+                    if frame.unit.kind != UnitKind::Module || !frame.element_item() {
+                        return Err(self.error("specparam declaration outside a module body"));
+                    }
+                }
                 let direct = frame.scopes.is_empty() && !frame.conditional;
                 let start = self.at;
                 let id = self.parameter_declaration()?;
@@ -1326,9 +1356,149 @@ impl Parser<'_> {
         unreachable!("unit parser begins with a header")
     }
 
+    fn specify_block(&mut self) -> Result<SpecifyBlock> {
+        let mut block = SpecifyBlock::default();
+        while !self.eat("endspecify") {
+            if self.directive()? {
+                continue;
+            }
+            let start = self.at;
+            let item = match self.peek() {
+                "specparam" => self
+                    .parameter_declaration()
+                    .map(|id| block.declarations.push(id)),
+                "(" | "if" | "ifnone" => {
+                    self.simple_module_path().map(|path| block.paths.push(path))
+                }
+                "pulsestyle_onevent"
+                | "pulsestyle_ondetect"
+                | "showcancelled"
+                | "noshowcancelled" => Err(self.unsupported("specify block with pulse control")),
+                token if token.starts_with('$') => {
+                    Err(self.unsupported("specify block with a system timing check"))
+                }
+                _ => return Err(self.error("expected a specify item or endspecify")),
+            };
+            if let Err(error) = item {
+                if error.kind != ParseErrorKind::UnsupportedSyntax {
+                    return Err(error);
+                }
+                block.unsupported.get_or_insert(error.diagnostic.message);
+                self.at = start;
+                self.skip_specify_item()?;
+            }
+        }
+        Ok(block)
+    }
+
+    /// Retain an unsupported timing item for an elaboration-time diagnostic.
+    /// An unused library module must still have parseable declaration syntax.
+    fn skip_specify_item(&mut self) -> Result<()> {
+        let mut closing = Vec::new();
+        loop {
+            match self.peek() {
+                ";" if closing.is_empty() => {
+                    self.at += 1;
+                    return Ok(());
+                }
+                "(" => closing.push(")"),
+                "[" => closing.push("]"),
+                "{" => closing.push("}"),
+                token if closing.last().copied() == Some(token) => {
+                    closing.pop();
+                }
+                ")" | "]" | "}" | "" | "endspecify" | "endmodule" => {
+                    return Err(self.error("unterminated specify item"));
+                }
+                _ => {}
+            }
+            self.at += 1;
+        }
+    }
+
+    fn simple_module_path(&mut self) -> Result<ModulePath> {
+        let condition = if self.eat("if") {
+            self.expect("(")?;
+            let condition = self.expression(0)?;
+            self.expect(")")?;
+            ModulePathCondition::If(condition)
+        } else if self.eat("ifnone") {
+            ModulePathCondition::IfNone
+        } else {
+            ModulePathCondition::Unconditional
+        };
+        self.expect("(")?;
+        if matches!(self.peek(), "posedge" | "negedge" | "edge") {
+            return Err(self.unsupported("specify block with an edge-sensitive module path"));
+        }
+        let source = self.name()?;
+        if !(self.eat("=>") || self.eat("*>")) {
+            return Err(self
+                .unsupported("module path with selected, multiple or polarized source terminals"));
+        }
+        if self.peek() == "(" {
+            return Err(self.unsupported("specify block with an edge-sensitive module path"));
+        }
+        let destination = self.name()?;
+        if !self.eat(")") {
+            return Err(
+                self.unsupported("module path with selected or multiple destination terminals")
+            );
+        }
+        self.expect("=")?;
+        // Parentheses around one expression are ordinary expression syntax.
+        // Strip the outer pair only for a list, so (A+B)*C still parses.
+        let mut grouped_list = false;
+        if self.peek() == "(" {
+            let mut depth = 0;
+            for &index in &self.indices[self.at..] {
+                match self.tokens[index].text.as_str() {
+                    "(" | "{" | "[" => depth += 1,
+                    ")" | "}" | "]" => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    "," if depth == 1 => {
+                        grouped_list = true;
+                        break;
+                    }
+                    ";" => break,
+                    _ => {}
+                }
+            }
+        }
+        if grouped_list {
+            self.expect("(")?;
+        }
+        let mut delays = vec![self.constant_parameter_expression()?];
+        while self.eat(",") {
+            delays.push(self.constant_parameter_expression()?);
+        }
+        if grouped_list {
+            self.expect(")")?;
+        }
+        if !matches!(delays.len(), 1 | 2 | 3 | 6 | 12) {
+            return Err(self.error("module path requires 1, 2, 3, 6 or 12 delay expressions"));
+        }
+        self.expect(";")?;
+        Ok(ModulePath {
+            condition,
+            source,
+            destination,
+            delays,
+        })
+    }
+
     pub(super) fn parameter_declaration(&mut self) -> Result<ParameterDeclarationId> {
         let start = self.at;
-        let parameters = self.parameters(";")?;
+        let specparam = self.eat("specparam");
+        let parameters = if specparam {
+            self.specparam_assignments()?
+        } else {
+            self.parameters(";")?
+        };
         // Only a parameter port list may omit a default value (IEEE
         // 1800-2023 6.20.1, Syntax 6-6).
         if let Some(parameter) = parameters.iter().find(|parameter| {
@@ -1347,10 +1517,53 @@ impl Parser<'_> {
         }
         let id = ParameterDeclarationId(self.parameter_declarations.len());
         self.parameter_declarations.push(ParameterDeclaration {
+            specparam,
             parameters,
             tokens: self.range(start),
         });
         Ok(id)
+    }
+
+    /// specparam [packed_dimension] name = constant_mintypmax_expression, ...
+    fn specparam_assignments(&mut self) -> Result<Vec<Parameter>> {
+        let start = self.at;
+        let data_type = self.implicit_type()?;
+        if self.peek() == "[" {
+            let range = self.dimension()?;
+            if !matches!(range.kind, DimensionKind::Range { .. }) {
+                return Err(self.error_at(range.tokens, "expected a packed range for specparam"));
+            }
+            self.types[data_type.0].tokens = self.range(start);
+            self.types[data_type.0].packed_dimensions.push(range);
+        }
+        let mut parameters = Vec::new();
+        loop {
+            let start = self.at;
+            let name = self.name()?;
+            if name.value().starts_with("PATHPULSE$") {
+                return Err(self.unsupported("PATHPULSE$ specify parameter"));
+            }
+            self.expect("=")?;
+            let value = self.constant_parameter_expression()?;
+            let id = ParameterId(self.next_parameter_id);
+            self.next_parameter_id += 1;
+            parameters.push(Parameter {
+                id,
+                name,
+                local: true,
+                kind: ParameterKind::Value {
+                    data_type,
+                    dimensions: Vec::new(),
+                    default: Some(value),
+                },
+                tokens: self.range(start),
+            });
+            if self.eat(";") {
+                break;
+            }
+            self.expect(",")?;
+        }
+        Ok(parameters)
     }
 
     pub(super) fn parameters(&mut self, end: &str) -> Result<Vec<Parameter>> {

@@ -41,22 +41,23 @@ impl Ff<'_, '_> {
     /// the NBA region.
     pub(super) fn nonblocking(
         &mut self,
-        parts: &[sv::ir::LValue],
-        rhs: &sv::ir::Expr,
-    ) -> Result<(), sv::AnalyzerError> {
-        self.nonblocking_delayed(parts, rhs, (0, None), false)
-    }
-
-    /// [`Self::nonblocking`] with an intra-assignment delay of `delay`
-    /// ticks or the value captured in `delay_slot`, whose update happens in the Re-NBA region if `re_nba` (a
-    /// synchronous drive, IEEE 1800-2023 14.16).
-    pub(super) fn nonblocking_delayed(
-        &mut self,
-        parts: &[sv::ir::LValue],
-        rhs: &sv::ir::Expr,
+        assignment: &sv::ir::Stmt,
         (delay, delay_slot): (u64, Option<SourceVarId>),
         re_nba: bool,
     ) -> Result<(), sv::AnalyzerError> {
+        let (parts, rhs, scalar) = match assignment {
+            sv::ir::Stmt::Assign {
+                lhs,
+                rhs,
+                nonblocking: true,
+            } => (std::slice::from_ref(lhs), rhs, true),
+            sv::ir::Stmt::AssignConcat {
+                parts,
+                rhs,
+                nonblocking: true,
+            } => (parts.as_slice(), rhs, false),
+            _ => return Err(unsupported("nonblocking assignment target")),
+        };
         let mut targets = Vec::with_capacity(parts.len());
         for part in parts {
             let part = self.propagate_lvalue(part);
@@ -65,7 +66,25 @@ impl Ff<'_, '_> {
         }
         let total: usize = targets.iter().map(|target| target.width).sum();
         let four_state = targets.iter().any(|target| self.m.var(target.id).is_4state);
-        let (_, value_name) = self.m.temp("nba", total, false, four_state);
+        // A single scalar target converts the RHS to its type before the
+        // scheduler captures its payload (IEEE 1800-2023 10.4.2).
+        let (value_id, value_name) = self.m.temp("nba", total, false, four_state);
+        if scalar && let ([part], [target]) = (parts, targets.as_slice()) {
+            let variable = self.m.var(target.id);
+            let precision = floating::target_precision(variable, part, total);
+            let string = variable.value_kind == celox_design::ValueKind::StrRef
+                && variable.array_dims.is_empty()
+                && matches!(part, sv::ir::LValue::Ident(_));
+            let temp = self
+                .m
+                .variables
+                .get_mut(&value_id)
+                .expect("a new temporary");
+            temp.float = precision;
+            if string {
+                temp.value_kind = celox_design::ValueKind::StrRef;
+            }
+        }
         self.assign(&sv::ir::LValue::Ident(value_name.clone()), rhs)?;
         // The parts, most significant first, take consecutive bits of the
         // value.

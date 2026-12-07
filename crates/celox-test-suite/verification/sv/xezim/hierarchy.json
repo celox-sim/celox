@@ -2,6 +2,39 @@
   "cases": [
     {
       "category": "Hierarchy",
+      "detail": "hierarchy::hierarchical_shortreal_parameters at 2274:27: assert_eq rounded: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "hierarchy::hierarchical_shortreal_parameters",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "hierarchy::hierarchical_parameter_packed_dimensions reads checks with unknown bits in a two-state run",
+      "expectation": "Simulation",
+      "name": "hierarchy::hierarchical_parameter_packed_dimensions",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 3 file(s): 4 descriptions, 0 errors, 0 warnings\nerror: <case>/source_0.sv:24:19: error: hierarchical name 'a.row[1].i' does not resolve: 'i' is not declared in 'celox_suite_tb.dut.a.row[1]' (searched from 'celox_suite_tb.dut'; IEEE 1800-2023 §23.8)\n<case>/source_0.sv:25:25: error: hierarchical name 'b.unused_scope[2].j' does not resolve: 'unused_scope' is not declared in 'celox_suite_tb.dut.b' (searched from 'celox_suite_tb.dut'; IEEE 1800-2023 §23.8)\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::reads_parameters_of_generated_blocks",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "hierarchy::array_parameter_elements_forward_generated_values reads numbers with unknown bits in a two-state run",
       "expectation": "Simulation",
       "name": "hierarchy::array_parameter_elements_forward_generated_values",
@@ -623,6 +656,17 @@
       "name": "hierarchy::treats_child_outputs_as_explicit_net_drivers",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:5:1: error: unexpected token: \"config\"\n    5 | config Other;\n      | ^~~~~~\n<case>/source_0.sv:5:8: error: unexpected token: \"Other\"\n    5 | config Other;\n      |        ^~~~~\n<case>/source_0.sv:7:3: error: unexpected token: \"design\"\n    7 |   design work.Top;\n      |   ^~~~~~\n<case>/source_0.sv:7:10: error: unexpected token: \"work\"\n    7 |   design work.Top;\n      |          ^~~~\n<case>/source_0.sv:7:14: error: unexpected token: \".\"\n    7 |   design work.Top;\n      |              ^\n<case>/source_0.sv:7:15: error: unexpected token: \"Top\"\n    7 |   design work.Top;\n      |               ^~~\n<case>/source_0.sv:8:3: error: unexpected token: \"default\"\n    8 |   default liblist work;\n      |   ^~~~~~~\n<case>/source_0.sv:8:11: error: unexpected token: \"liblist\"\n    8 |   default liblist work;\n      |           ^~~~~~~\n<case>/source_0.sv:8:19: error: unexpected token: \"work\"\n    8 |   default liblist work;\n      |                   ^~~~\n<case>/source_0.sv:9:3: error: unexpected token: \"instance\"\n    9 |   instance Top.u use Alternate .V(V);\n      |   ^~~~~~~~\n<case>/source_0.sv:9:12: error: unexpected token: \"Top\"\n    9 |   instance Top.u use Alternate .V(V);\n      |            ^~~\n<case>/source_0.sv:9:15: error: unexpected token: \".\"\n    9 |   instance Top.u use Alternate .V(V);\n      |               ^\n<case>/source_0.sv:9:16: error: unexpected token: \"u\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                ^\n<case>/source_0.sv:9:18: error: unexpected token: \"use\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                  ^~~\n<case>/source_0.sv:9:22: error: unexpected token: \"Alternate\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                      ^~~~~~~~~\n<case>/source_0.sv:9:32: error: unexpected token: \".\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                                ^\n<case>/source_0.sv:9:33: error: unexpected token: \"V\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                                 ^\n<case>/source_0.sv:9:34: error: unexpected token: \"(\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                                  ^\n<case>/source_0.sv:9:35: error: unexpected token: \"V\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                                   ^\n<case>/source_0.sv:9:36: error: unexpected token: \")\"\n    9 |   instance Top.u use Alternate .V(V);\n      |                                    ^\n... 3 more error(s) in '<case>/source_0.sv' not shown\nParsed 2 file(s): 5 descriptions, 23 errors, 0 warnings\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::unselected_configuration",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

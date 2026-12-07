@@ -2,6 +2,28 @@
   "cases": [
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 6; see <case>/build.log\n<case>/source_0.sv:5: warning: Static variable initialization requires explicit lifetime in this context.\n<case>/source_0.sv:7: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:7: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:8: syntax error\n<case>/source_0.sv:9: error: Incomprehensible case expression.\n<case>/source_0.sv:13: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:13: sorry: \"inside\" expressions not supported yet.\n",
+      "expectation": "Simulation",
+      "name": "string::fixed_string_array_inside",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:7: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:9: sorry: \"inside\" expressions not supported yet.\n<case>/source_0.sv:10: syntax error\n<case>/source_0.sv:11: error: Incomprehensible case expression.\n",
+      "expectation": "Simulation",
+      "name": "string::fixed_string_subarray_inside",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "string::assignment_and_display",
@@ -471,6 +493,28 @@
       "detail": "string::runtime_bit_stream_size at 609:3: assert_eq empty_bits: expected 0x0, got 0x1",
       "expectation": "Simulation",
       "name": "string::runtime_bit_stream_size",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::fixed_array_bit_stream_size at 779:3: assert_eq empty_bits: expected 0x0, got 0x6",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_bit_stream_size",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::fixed_array_bit_stream_size_conditional at 805:3: assert_eq chosen: expected 0x50, got 0x2",
+      "expectation": "Simulation",
+      "name": "string::fixed_array_bit_stream_size_conditional",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,

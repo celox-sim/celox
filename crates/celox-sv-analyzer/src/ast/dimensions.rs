@@ -9,9 +9,11 @@ pub(super) use discovery::local_constants;
 pub(super) use discovery::same_tables;
 pub(super) use discovery::specialization_return_types;
 mod query_binding;
+mod structure_bits;
 pub(super) use discovery::query_operand_dimensions_id;
 #[cfg(test)]
 pub(super) use query_binding::QUERY_CONTEXT_VARIABLES;
+pub(super) use structure_bits::structure_bit_size;
 mod queries;
 pub(super) use query_binding::{
     query_context_for_operand, query_value, shape as operand_shape, validate_data_operand,
@@ -602,7 +604,7 @@ pub(super) fn extend_const_env_with_variable_types<'a>(
     }
 }
 
-pub(super) fn insert_parameter_type_markers(
+pub(crate) fn insert_parameter_type_markers(
     const_env: &mut ConstEnv,
     name: &str,
     r#type: ExprType,

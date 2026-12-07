@@ -159,7 +159,12 @@ impl BodyBuilder<'_, '_, '_> {
                 if signal.is_const {
                     return Err(unsupported("const variable of unpacked structure type"));
                 }
-                signal.r#type = unpacked_structs::array_storage(signal.r#type)?;
+                signal.r#type = unpacked_structs::array_storage(
+                    signal.r#type,
+                    &self.tree,
+                    &self.session.types,
+                    &self.dims,
+                )?;
             }
             // A declaration may not repeat a name of its own scope, such as
             // a subroutine argument (IEEE 1800-2023 6.21).
@@ -231,6 +236,11 @@ impl BodyBuilder<'_, '_, '_> {
                     self.rename_expr(&mut init);
                     Some(init)
                 }
+                None if let Some(storage) =
+                    signal.r#type.container().filter(|ty| ty.fixed.is_some()) =>
+                {
+                    Some(containers::fixed_default(storage))
+                }
                 // Each declaration of an event creates a synchronization
                 // object (IEEE 1800-2023 15.5).
                 None if events::is_event(signal.r#type()) => Some(events::new_event()),
@@ -239,7 +249,7 @@ impl BodyBuilder<'_, '_, '_> {
                 }
                 None => None,
             };
-            let implicit_event = assignment.value.is_none() && init.is_some();
+            let implicit_default = assignment.value.is_none() && init.is_some();
             // An array of structures was replaced by its storage above,
             // which has no semantic type.
             if signal.r#type().is_unpacked_struct_in(&self.session.types)
@@ -272,9 +282,11 @@ impl BodyBuilder<'_, '_, '_> {
                 self.dims.insert(signal.name().to_string(), shape);
             }
             if !automatic {
-                // A static event is created once, before any procedure runs,
-                // whatever the procedure that declares it.
-                if native.lifetime.as_deref() == Some("static") || implicit_event {
+                if self.subroutine && implicit_default && signal.r#type.container().is_some() {
+                    self.static_array_locals.insert(name.clone());
+                }
+                // Implicit storage allocation runs once for a static variable.
+                if native.lifetime.as_deref() == Some("static") || implicit_default {
                     self.state.explicit_statics.insert(name.clone());
                 }
                 let r#type = scoped_type(signal.r#type().clone(), &self.dims.const_env);

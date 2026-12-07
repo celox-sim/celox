@@ -136,6 +136,50 @@ pub(super) fn lower_stream<A: std::hash::Hash + Eq + Clone>(
     arena.alloc(SLTNode::Concat(parts)).ok()
 }
 
+/// Keep equal handles and default each unequal top-level element (11.4.11).
+/// A bitwise mux of two-state branches marks exactly their differing bits
+/// unknown when the predicate is ambiguous.
+pub(super) fn lower_chandle_conditional<A: std::hash::Hash + Eq + Clone>(
+    arena: &mut SLTNodeArena<A>,
+    value: NodeId,
+    width: usize,
+    element_width: usize,
+) -> Option<NodeId> {
+    let zero = arena
+        .alloc(SLTNode::Constant(
+            BigUint::default(),
+            BigUint::default(),
+            element_width,
+            false,
+        ))
+        .ok()?;
+    let mut elements = Vec::new();
+    for index in (0..width / element_width).rev() {
+        let lsb = index * element_width;
+        let element = arena
+            .alloc(SLTNode::Slice {
+                expr: value,
+                access: BitAccess::new(lsb, lsb + element_width - 1),
+            })
+            .ok()?;
+        let known_bits = arena
+            .alloc(SLTNode::Unary(UnaryOp::ToTwoState, element))
+            .ok()?;
+        let known = arena
+            .alloc(SLTNode::Binary(element, BinaryOp::EqCase, known_bits))
+            .ok()?;
+        let chosen = arena
+            .alloc(SLTNode::Mux {
+                cond: known,
+                then_expr: known_bits,
+                else_expr: zero,
+            })
+            .ok()?;
+        elements.push((chosen, element_width));
+    }
+    arena.alloc(SLTNode::Concat(elements)).ok()
+}
+
 /// A [`sv::ir::Callee::Lookup`] call as nested multiplexers of case
 /// equalities. The selector is lowered once and its node shared by every
 /// comparison, so nested lookups lower in linear time. `lower` lowers an
@@ -186,6 +230,24 @@ pub(super) fn lower_lookup<A: std::hash::Hash + Eq + Clone>(
     Some(result)
 }
 
+/// A fixed-size array in an inside set can contribute thousands of terms.
+/// Preserve evaluation order while bounding the depth of the lowered tree.
+pub(super) fn any_match(mut terms: impl ExactSizeIterator<Item = sv::ir::Expr>) -> sv::ir::Expr {
+    fn build(terms: &mut impl Iterator<Item = sv::ir::Expr>, count: usize) -> sv::ir::Expr {
+        match count {
+            0 => sv::ir::Expr::Literal("1'b0".into()),
+            1 => terms.next().expect("iterator has its declared length"),
+            _ => sv::ir::Expr::Binary {
+                left: Box::new(build(terms, count / 2)),
+                op: sv::ir::BinaryOp::LogicOr,
+                right: Box::new(build(terms, count - count / 2)),
+            },
+        }
+    }
+    let count = terms.len();
+    build(&mut terms, count)
+}
+
 /// `expr inside { items }` as the comparisons the language defines: a value
 /// matches by wildcard equality, a range by an inclusive bounds check.
 pub(super) fn inside_as_comparisons(
@@ -211,27 +273,23 @@ pub(super) fn inside_as_comparisons(
             compare(expr.clone(), op, value.clone())
         }
     };
-    items
-        .iter()
-        .map(|item| match item {
-            sv::ir::InsideItem::Value(value) => {
-                compare(expr.clone(), sv::ir::BinaryOp::EqWildcard, value.clone())
+    any_match(items.iter().map(|item| match item {
+        sv::ir::InsideItem::Value(value) => {
+            compare(expr.clone(), sv::ir::BinaryOp::EqWildcard, value.clone())
+        }
+        sv::ir::InsideItem::Range { low, high } => {
+            match (low.is_unbounded_endpoint(), high.is_unbounded_endpoint()) {
+                (false, false) => compare(
+                    bound(sv::ir::BinaryOp::Ge, low),
+                    sv::ir::BinaryOp::LogicAnd,
+                    bound(sv::ir::BinaryOp::Le, high),
+                ),
+                (true, false) => bound(sv::ir::BinaryOp::Le, high),
+                (false, true) => bound(sv::ir::BinaryOp::Ge, low),
+                (true, true) => compare(expr.clone(), sv::ir::BinaryOp::Eq, expr.clone()),
             }
-            sv::ir::InsideItem::Range { low, high } => {
-                match (low.is_unbounded_endpoint(), high.is_unbounded_endpoint()) {
-                    (false, false) => compare(
-                        bound(sv::ir::BinaryOp::Ge, low),
-                        sv::ir::BinaryOp::LogicAnd,
-                        bound(sv::ir::BinaryOp::Le, high),
-                    ),
-                    (true, false) => bound(sv::ir::BinaryOp::Le, high),
-                    (false, true) => bound(sv::ir::BinaryOp::Ge, low),
-                    (true, true) => compare(expr.clone(), sv::ir::BinaryOp::Eq, expr.clone()),
-                }
-            }
-        })
-        .reduce(|left, right| compare(left, sv::ir::BinaryOp::LogicOr, right))
-        .unwrap_or_else(|| sv::ir::Expr::Literal("1'b0".to_string()))
+        }
+    }))
 }
 
 // IEEE 1800-2023 20.9: bit vector functions return known counts/predicates.

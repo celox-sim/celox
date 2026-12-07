@@ -53,7 +53,8 @@ pub fn parse_memory_range(
     start: i128,
     finish: i128,
 ) -> Result<RangedMemoryWrites, MemoryFileError> {
-    let (writes, warning, error) = scan_memory_range(content, radix, width, start, finish);
+    let (writes, warning, error) =
+        scan_memory_range(content, radix, width, Some((start, finish)), None);
     match error {
         Some(error) => Err(error),
         None => Ok(RangedMemoryWrites { writes, warning }),
@@ -67,12 +68,18 @@ fn scan_memory_range(
     content: &str,
     radix: u32,
     width: usize,
-    start: i128,
-    finish: i128,
+    range: Option<(i128, i128)>,
+    element_type: Option<&MemoryFileLoad>,
 ) -> (ParsedMemoryWrites, Option<String>, Option<MemoryFileError>) {
-    let low = start.min(finish);
-    let high = start.max(finish);
+    let (start, finish) = range.unwrap_or((0, -1));
+    let (low, high) = range.map_or((0, -1), |(a, b)| (a.min(b), a.max(b)));
     let step = if start <= finish { 1 } else { -1 };
+    let destination = || {
+        range.map_or_else(
+            || "empty destination".to_owned(),
+            |(a, b)| format!("requested range [{a}:{b}]"),
+        )
+    };
     let mut address = Some(start);
     let mut runs = Vec::new();
     let mut words = 0usize;
@@ -92,7 +99,8 @@ fn scan_memory_range(
             };
             if index < low || index > high {
                 error = Some(MemoryFileError::destination(format!(
-                    "address {index} is outside requested range [{start}:{finish}]"
+                    "address {index} is outside {}",
+                    destination()
                 )));
                 break;
             }
@@ -108,6 +116,12 @@ fn scan_memory_range(
         };
         words += 1;
         if let Some(index) = address.filter(|index| *index >= low && *index <= high) {
+            if element_type.is_some_and(|load| !valid_enum_word(load, &value, &mask)) {
+                error = Some(MemoryFileError::destination(format!(
+                    "value {value} is not a member of the enum element type"
+                )));
+                break;
+            }
             let Some(offset) = usize::try_from(index.abs_diff(low))
                 .ok()
                 .and_then(|index| index.checked_mul(width))
@@ -126,12 +140,32 @@ fn scan_memory_range(
             address = index.checked_add(step);
         }
     }
-    let expected = start.abs_diff(finish).checked_add(1);
+    let expected = range.map_or(Some(0), |(a, b)| a.abs_diff(b).checked_add(1));
     let warning = (error.is_none() && !directives && expected != Some(words as u128)).then(|| format!(
-        "file contains {words} words for requested range [{start}:{finish}] ({} words); excess words are ignored and missing words leave memory unchanged",
+        "file contains {words} words for {} ({} words); excess words are ignored and missing words leave memory unchanged",
+        destination(),
         expected.map_or_else(|| "too many".to_string(), |count| count.to_string()),
     ));
     (ParsedMemoryWrites { runs, words }, warning, error)
+}
+
+fn valid_enum_word(load: &MemoryFileLoad, value: &BigUint, mask: &BigUint) -> bool {
+    let Some(members) = &load.word_members else {
+        return true;
+    };
+    let width = load.element_width;
+    if width <= 64 {
+        return celox_design::enum_word_chunks(value, mask, width)
+            .next()
+            .is_some_and(|word| members.contains(&word));
+    }
+    if matches!(load.addressing, MemoryFileAddressing::EnumRange { .. }) {
+        let pattern: Vec<_> = celox_design::enum_word_chunks(value, mask, width).collect();
+        return members
+            .chunks_exact(pattern.len())
+            .any(|entry| entry == pattern);
+    }
+    mask.bits() == 0 && u128::try_from(value).is_ok_and(|v| members.contains(&v))
 }
 
 /// Parse a memory file of `radix` (2 or 16) into writes of `width`-bit
@@ -254,14 +288,23 @@ pub struct MemoryFileWord {
 /// represent is an error of the destination.
 fn scan_memory_words(
     content: &str,
-    radix: u32,
-    width: usize,
+    load: &MemoryFileLoad,
     address_bits: u32,
     signed: bool,
     start: Option<i128>,
     finish: Option<i128>,
 ) -> (Vec<MemoryFileWord>, Option<String>, Option<MemoryFileError>) {
     let address_bits = address_bits.min(64);
+    let invalid_key = |pattern: u128| {
+        load.index_members
+            .as_ref()
+            .filter(|members| !members.contains(&pattern))
+            .map(|_| {
+                MemoryFileError::destination(format!(
+                    "address {pattern} is not a member of the enum index type"
+                ))
+            })
+    };
     let (index_low, index_high): (i128, i128) = match (signed, address_bits) {
         (_, 0) => (0, 0),
         (true, bits) => (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1),
@@ -316,10 +359,14 @@ fn scan_memory_words(
                 )));
                 break;
             }
+            if let Some(key_error) = invalid_key(pattern) {
+                error = Some(key_error);
+                break;
+            }
             address = Some(index);
             continue;
         }
-        let (value, mask) = match parse_memory_word(&token, radix, width) {
+        let (value, mask) = match parse_memory_word(&token, load.radix, load.element_width) {
             Ok(word) => word,
             Err(word_error) => {
                 error = Some(word_error);
@@ -342,6 +389,16 @@ fn scan_memory_words(
         if let Some(index) = address.filter(|index| (low..=high).contains(index)) {
             // The index's bit pattern, of its width.
             let pattern = (index as u64) & (u64::MAX >> (64 - address_bits.max(1)));
+            if let Some(key_error) = invalid_key(u128::from(pattern)) {
+                error = Some(key_error);
+                break;
+            }
+            if !valid_enum_word(load, &value, &mask) {
+                error = Some(MemoryFileError::destination(format!(
+                    "value {value} is not a member of the enum element type"
+                )));
+                break;
+            }
             words.push(MemoryFileWord {
                 address: pattern,
                 value,
@@ -420,10 +477,31 @@ pub fn decode_descriptor(
             start: s,
             finish: f,
             ..
+        }
+        | MemoryFileAddressing::EnumRange {
+            start: s,
+            finish: f,
+            ..
         },
     ) = (range, &mut load.addressing)
     {
         (*s, *f) = (start.into(), finish.into());
+    }
+    if let (
+        Some((start, finish)),
+        MemoryFileAddressing::Sequence {
+            start: s,
+            finish: f,
+            ..
+        },
+    ) = (range, &mut load.addressing)
+    {
+        if s.is_some() {
+            *s = Some(start.into());
+        }
+        if f.is_some() {
+            *f = Some(finish.into());
+        }
     }
     Some(load)
 }
@@ -508,12 +586,27 @@ pub fn load_memory_text(load: &MemoryFileLoad, task: &str, text: &str) -> Memory
 }
 
 fn invalid_memory_range(load: &MemoryFileLoad, task: &str) -> Option<MemoryLoad> {
+    if let MemoryFileAddressing::Sequence { start, finish, .. } = load.addressing
+        && (start.is_some() || finish.is_some())
+    {
+        return Some(MemoryLoad {
+            error: Some(format!("{task}: address is outside the empty destination")),
+            ..Default::default()
+        });
+    }
     // The addresses the range of the call names must be the array's.
     if let MemoryFileAddressing::Range {
         left,
         right,
         start,
         finish,
+    }
+    | MemoryFileAddressing::EnumRange {
+        left,
+        right,
+        start,
+        finish,
+        ..
     } = load.addressing
     {
         let (low, high) = (left.min(right), left.max(right));
@@ -542,9 +635,20 @@ fn parse_memory_content(
             start,
             finish,
             ..
+        }
+        | MemoryFileAddressing::EnumRange {
+            left,
+            start,
+            finish,
+            ..
         } => {
-            let (writes, warning, error) =
-                scan_memory_range(content, load.radix, width, start, finish);
+            let (writes, warning, error) = scan_memory_range(
+                content,
+                load.radix,
+                width,
+                Some((start, finish)),
+                Some(load),
+            );
             // Offsets count from the lowest address read; the destination
             // places a word by its distance from the left bound.
             let low = start.min(finish);
@@ -557,6 +661,12 @@ fn parse_memory_content(
             }
             (runs, warning, error)
         }
+        MemoryFileAddressing::Sequence { .. } => {
+            // Nonempty sequences have already resolved to a Range at execution.
+            let (writes, warning, error) =
+                scan_memory_range(content, load.radix, width, None, None);
+            (writes.runs, warning, error)
+        }
         MemoryFileAddressing::Offset { start, depth } => {
             let (writes, error) = scan_memory_write_runs(content, load.radix, width, start, depth);
             (writes.runs, None, error)
@@ -567,49 +677,8 @@ fn parse_memory_content(
             start,
             finish,
         } => {
-            let (mut words, warning, mut error) = scan_memory_words(
-                content,
-                load.radix,
-                width,
-                address_bits,
-                signed,
-                start,
-                finish,
-            );
-            // An address that is not a member of the enumerated index type
-            // names no element, and a word that is not a member of the
-            // enumerated element type is no value of one (6.19): the load
-            // ends before it.
-            let foreign = words.iter().position(|word| {
-                load.index_members
-                    .as_ref()
-                    .is_some_and(|members| !members.contains(&u128::from(word.address)))
-                    || load.word_members.as_ref().is_some_and(|members| {
-                        u128::try_from(&word.value)
-                            .ok()
-                            .filter(|_| word.mask.bits() == 0)
-                            .is_none_or(|value| !members.contains(&value))
-                    })
-            });
-            if let Some(position) = foreign {
-                let word = &words[position];
-                let index_foreign = load
-                    .index_members
-                    .as_ref()
-                    .is_some_and(|members| !members.contains(&u128::from(word.address)));
-                error = Some(MemoryFileError::destination(if index_foreign {
-                    format!(
-                        "address {} is not a member of the enum index type",
-                        word.address
-                    )
-                } else {
-                    format!(
-                        "value {} is not a member of the enum element type",
-                        word.value
-                    )
-                }));
-                words.truncate(position);
-            }
+            let (words, warning, error) =
+                scan_memory_words(content, load, address_bits, signed, start, finish);
             return MemoryLoad {
                 warning: warning.map(|detail| format!("{task} reading {source}: {detail}")),
                 error: error.map(|error| format!("{task} reading {source}: {}", error.message)),
@@ -801,12 +870,31 @@ mod tests {
     #[test]
     fn associative_loads_read_addresses_as_index_patterns() {
         let addresses = |content: &str, signed, start, finish| {
-            let (words, warning, error) =
-                scan_memory_words(content, 16, 8, 16, signed, start, finish);
+            let load = MemoryFileLoad {
+                radix: 16,
+                file: String::new(),
+                base: None,
+                base_key: None,
+                element_width: 8,
+                addressing: MemoryFileAddressing::Associative {
+                    address_bits: 16,
+                    signed,
+                    start,
+                    finish,
+                },
+                location: None,
+                index_members: None,
+                word_members: None,
+            };
+            let outcome = load_memory_text(&load, "$sreadmemh", content);
             (
-                words.iter().map(|word| word.address).collect::<Vec<_>>(),
-                warning.is_some(),
-                error.map(|error| error.message),
+                outcome
+                    .keyed
+                    .iter()
+                    .map(|word| word.address)
+                    .collect::<Vec<_>>(),
+                outcome.warning.is_some(),
+                outcome.error,
             )
         };
         assert_eq!(

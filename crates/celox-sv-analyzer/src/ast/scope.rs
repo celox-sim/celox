@@ -68,7 +68,7 @@ pub(super) struct ScopeSymbols {
     pub interface_members: HashMap<String, String>,
     /// The hierarchical names of parameters of other instances, and the
     /// typed literals of their values (IEEE 1800-2023 23.6).
-    pub hierarchical_constants: HashMap<String, String>,
+    pub hierarchical_constants: HashMap<String, (String, Type)>,
     /// The hierarchical names of the bodies of the scope's interface
     /// instances that their bodies do not declare, by instance handle, as
     /// the scope resolved them (IEEE 1800-2023 23.8; see
@@ -282,9 +282,11 @@ impl ScopeSymbols {
     ) -> Option<Cow<'_, str>> {
         let name = self.interface_members.get(path)?;
         if self.local_aliases.contains(path) {
-            let qualified = format!("{QUALIFIED_MODULE_SIGNAL}{name}");
-            if dimensions.get(&qualified).is_some() {
-                return Some(Cow::Owned(qualified));
+            for prefix in [generate::OUTER_BINDING, QUALIFIED_MODULE_SIGNAL] {
+                let qualified = format!("{prefix}{name}");
+                if dimensions.get(&qualified).is_some() {
+                    return Some(Cow::Owned(qualified));
+                }
             }
         }
         Some(Cow::Borrowed(name))

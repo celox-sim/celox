@@ -34,6 +34,7 @@ struct CaseState {
     chandles: bool,
     /// Whether it compares strings (see [`BodyState::case_header`]).
     strings: bool,
+    fill_width: Option<usize>,
     items: Vec<CaseItemBase<Expr, LValue>>,
     default: Option<Vec<Stmt>>,
 }
@@ -562,13 +563,18 @@ impl BodyBuilder<'_, '_, '_> {
                                     prologue = stmts;
                                     (LoopKind::For, None, false)
                                 }
-                                None => (
-                                    LoopKind::While,
-                                    Some(self.native_chandle_value(*value)?),
-                                    false,
-                                ),
+                                None => {
+                                    (LoopKind::While, Some(self.native_condition(*value)?), false)
+                                }
                             },
                             LoopSyntax::Repeat(value) => {
+                                expression_binding::check_chandle_array_operand(
+                                    *value,
+                                    native,
+                                    &self.tree,
+                                    self.session,
+                                    &self.dims,
+                                )?;
                                 // The count is evaluated once (12.7.2).
                                 output.extend(self.effects(&[*value])?);
                                 let mut count = self.native_value(*value)?;
@@ -741,8 +747,34 @@ impl BodyBuilder<'_, '_, '_> {
                             })
                             .flatten()
                             .collect::<Vec<_>>();
-                        let (effects, kind, selector, chandles, strings) =
+                        let (effects, kind, mut selector, chandles, strings) =
                             self.case_header(keyword, mode.as_deref(), *value, &labels, &bounds)?;
+                        // 12.5 sizes the selector and all labels together, across arms.
+                        let fill_width = if kind == CaseKind::Inside && !strings {
+                            let bounded = bounds.iter().filter(|id| {
+                                !expression_binding::unbounded_endpoint(**id, native, &self.dims)
+                            });
+                            std::iter::once(value)
+                                .chain(&labels)
+                                .chain(bounded)
+                                .try_fold(1usize, |width, &id| {
+                                    let ty = expression_binding::inside_element_type(
+                                        &self.tree,
+                                        self.session,
+                                        id,
+                                        native,
+                                        &self.dims,
+                                    )?;
+                                    Some(width.max(expression_binding::inside_packed_width(
+                                        self.session.types.data(ty),
+                                    )?))
+                                })
+                        } else {
+                            None
+                        };
+                        if let Some(width) = fill_width {
+                            expression_binding::size_inside_fill(&mut selector, width);
+                        }
                         output.extend(effects);
                         jobs.push(Job::CaseNext(CaseState {
                             id,
@@ -751,6 +783,7 @@ impl BodyBuilder<'_, '_, '_> {
                             selector,
                             chandles,
                             strings,
+                            fill_width,
                             items: Vec::new(),
                             default: None,
                         }));
@@ -829,7 +862,7 @@ impl BodyBuilder<'_, '_, '_> {
                                     verdict.unwrap_or_else(|| Expr::Literal("1'b1".into())),
                                 )
                             } else {
-                                let value = self.native_value(*condition)?;
+                                let value = self.native_scalar_value(*condition)?;
                                 (std::mem::take(&mut self.pattern_prelude), value)
                             };
                             let mut reads_triggered = events::reads_triggered(&condition);
@@ -1021,7 +1054,8 @@ impl BodyBuilder<'_, '_, '_> {
                                     let mut monitor = self.sequence_stages(*sequence)?;
                                     let disable = disable
                                         .map(|id| {
-                                            self.native_value(id).map(procedural_truth_condition)
+                                            self.native_scalar_value(id)
+                                                .map(procedural_truth_condition)
                                         })
                                         .transpose()?;
                                     if let Some(disable) = &disable {
@@ -1038,12 +1072,12 @@ impl BodyBuilder<'_, '_, '_> {
                                     stages = Some(monitor);
                                     (Expr::Literal("1'b1".into()), &None, Some(disable))
                                 } else {
-                                    let mut operand = self.native_value(*condition)?;
+                                    let mut operand = self.native_scalar_value(*condition)?;
                                     self.concurrent_operand(&operand)?;
                                     // `p iff q` holds when both are true or
                                     // both false; X/Z is false (16.12.8).
                                     if let Some(equivalent) = equivalent {
-                                        let equivalent = self.native_value(*equivalent)?;
+                                        let equivalent = self.native_scalar_value(*equivalent)?;
                                         self.concurrent_operand(&equivalent)?;
                                         operand = Expr::Binary {
                                             left: Box::new(procedural_truth_condition(operand)),
@@ -1052,7 +1086,7 @@ impl BodyBuilder<'_, '_, '_> {
                                         };
                                     }
                                     if let Some(antecedent) = antecedent {
-                                        let antecedent = self.native_value(*antecedent)?;
+                                        let antecedent = self.native_scalar_value(*antecedent)?;
                                         self.concurrent_operand(&antecedent)?;
                                         // A Boolean sequence matches only when true.
                                         // X/Z antecedents have no match (16.12.7).
@@ -1073,7 +1107,8 @@ impl BodyBuilder<'_, '_, '_> {
                                     });
                                     let disable = disable
                                         .map(|id| {
-                                            self.native_value(id).map(procedural_truth_condition)
+                                            self.native_scalar_value(id)
+                                                .map(procedural_truth_condition)
                                         })
                                         .transpose()?;
                                     if let Some(disable) = &disable {
@@ -1646,12 +1681,26 @@ impl BodyBuilder<'_, '_, '_> {
                         let labels = if arm.default {
                             None
                         } else {
-                            Some(self.native_case_labels(
+                            let mut labels = self.native_case_labels(
                                 &arm.matches,
                                 state.kind == CaseKind::Inside,
                                 state.chandles,
                                 state.strings,
-                            )?)
+                            )?;
+                            if let Some(width) = state.fill_width {
+                                for label in &mut labels {
+                                    match label {
+                                        CaseLabel::Value(value) => {
+                                            expression_binding::size_inside_fill(value, width)
+                                        }
+                                        CaseLabel::Range { low, high } => {
+                                            expression_binding::size_inside_fill(low, width);
+                                            expression_binding::size_inside_fill(high, width);
+                                        }
+                                    }
+                                }
+                            }
+                            Some(labels)
                         };
                         jobs.push(Job::CaseBranch {
                             state,
@@ -1939,7 +1988,7 @@ impl BodyBuilder<'_, '_, '_> {
                         });
                         continue;
                     }
-                    let condition = self.native_chandle_value(native)?;
+                    let condition = self.native_condition(native)?;
                     output.push(Stmt::Loop {
                         kind: LoopKind::DoWhile,
                         init: Vec::new(),
@@ -1981,6 +2030,15 @@ impl BodyBuilder<'_, '_, '_> {
         bounds: &[celox_sv_syntax::ExprId],
     ) -> Converted<(Vec<Stmt>, CaseKind, Expr, bool, bool)> {
         let native = self.syntax().declarations();
+        for operand in std::iter::once(&value).chain(bounds) {
+            expression_binding::check_chandle_array_operand(
+                *operand,
+                native,
+                &self.tree,
+                self.session,
+                &self.dims,
+            )?;
+        }
         // A case statement compares with `===` (IEEE 1800-2023 12.5).
         let operator = match (mode, keyword) {
             (Some("inside"), _) => "inside",
@@ -2032,7 +2090,18 @@ impl BodyBuilder<'_, '_, '_> {
         let selector_string = !chandles && self.string_typed(value);
         let mut strings = selector_string;
         for &item in labels.iter().chain(bounds) {
-            strings = strings || !chandles && self.string_typed(item);
+            strings |= !chandles
+                && if kind == CaseKind::Inside {
+                    expression_binding::inside_string(
+                        &self.tree,
+                        self.session,
+                        item,
+                        native,
+                        &self.dims,
+                    )
+                } else {
+                    self.string_typed(item)
+                };
         }
         let selector = if strings && !selector_string {
             expression_binding::string_call(StringOp::FromBits, vec![selector])
@@ -2064,18 +2133,36 @@ impl BodyBuilder<'_, '_, '_> {
         if labels.is_empty() {
             return Err(AnalyzerError::Parse("native case arm has no labels".into()));
         }
-        labels
-            .iter()
-            .map(|label| match label {
-                // An unpacked array in the set of a `case inside` item
-                // stands for its elements (11.4.13), which is not
-                // implemented; a `case` item is singular (12.5).
+        let mut result = Vec::new();
+        for label in labels {
+            let label = match label {
                 celox_sv_syntax::CaseMatch::Expression(id) if self.unpacked_array_typed(*id) => {
-                    Err(unsupported(if inside {
-                        "an unpacked array in the set of inside"
-                    } else {
-                        "an unpacked array as a case item"
-                    }))
+                    if !inside {
+                        return Err(unsupported("an unpacked array as a case item"));
+                    }
+                    let layout = expression_binding::InsideArray::of(
+                        *id,
+                        &self.tree,
+                        self.session,
+                        &self.dims,
+                    )?;
+                    let array = self.native_value(*id)?;
+                    let convert = strings
+                        && !expression_binding::inside_string(
+                            &self.tree,
+                            self.session,
+                            *id,
+                            self.tree.declarations(),
+                            &self.dims,
+                        );
+                    result.extend(layout.elements(array)?.map(|element| {
+                        CaseLabel::Value(if convert {
+                            expression_binding::string_call(StringOp::FromBits, vec![element])
+                        } else {
+                            element
+                        })
+                    }));
+                    continue;
                 }
                 celox_sv_syntax::CaseMatch::Expression(id) if chandles => {
                     self.native_chandle_value(*id).map(CaseLabel::Value)
@@ -2110,8 +2197,10 @@ impl BodyBuilder<'_, '_, '_> {
                     })
                 }
                 _ => Err(unsupported("pattern-matching case label")),
-            })
-            .collect()
+            }?;
+            result.push(label);
+        }
+        Ok(result)
     }
 }
 
@@ -2484,7 +2573,7 @@ impl BodyBuilder<'_, '_, '_> {
                     at: offset,
                     before: order,
                 };
-                let condition = self.native_value(step.expression)?;
+                let condition = self.native_scalar_value(step.expression)?;
                 self.concurrent_operand(&condition)?;
                 let condition = self.sequence_value(&condition, point, &locals, &mut registers)?;
                 let mut calls = Vec::new();
@@ -2959,7 +3048,7 @@ impl BodyBuilder<'_, '_, '_> {
     ) -> Converted<Vec<(u32, Expr, bool)>> {
         let mut steps = Vec::new();
         let mut step = |this: &mut Self, offset: u32, id, antecedent| -> Converted<()> {
-            let value = this.native_value(id)?;
+            let value = this.native_scalar_value(id)?;
             this.concurrent_operand(&value)?;
             steps.push((
                 offset,
@@ -2977,9 +3066,9 @@ impl BodyBuilder<'_, '_, '_> {
                     // `p iff q` holds when both are true or both false
                     // (16.12.8).
                     Some(equivalent) => {
-                        let left = self.native_value(property.condition)?;
+                        let left = self.native_scalar_value(property.condition)?;
                         self.concurrent_operand(&left)?;
-                        let right = self.native_value(equivalent)?;
+                        let right = self.native_scalar_value(equivalent)?;
                         self.concurrent_operand(&right)?;
                         steps.push((
                             0,

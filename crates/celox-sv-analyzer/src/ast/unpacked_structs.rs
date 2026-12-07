@@ -15,7 +15,8 @@
 //! storage cell per element. Their member offsets reuse selection lowering,
 //! while their unpacked nominal identity remains available to semantic checks.
 //! Defaulted and non-integral members require distinct element storage and
-//! invalid-index defaults and are not supported in this representation.
+//! invalid-index defaults. Arrays containing strings use managed records whose
+//! string fields are traced for the lifetime of the array.
 
 use super::*;
 use celox_sv_syntax::{ExprId, ExprKind};
@@ -57,6 +58,36 @@ impl Leaf {
     /// The name of this leaf of the variable `base`.
     pub(in crate::ast) fn name(&self, base: &str) -> String {
         leaf_name(base, &self.path)
+    }
+
+    fn real_precision(&self) -> Option<TypeKind> {
+        match self.r#type.kind {
+            kind @ (TypeKind::Real | TypeKind::Shortreal) if self.r#type.container().is_none() => {
+                Some(kind)
+            }
+            _ => None,
+        }
+    }
+
+    /// The typed leaf value represented by a part of a flat structure value.
+    pub(in crate::ast) fn typed_value(&self, bits: Expr) -> Expr {
+        // Variables and object properties carry their leaf type, including real precision.
+        if matches!(&bits, Expr::Ident(_))
+            || matches!(&bits, Expr::Call { callee: Callee::Object(op), .. }
+                if matches!(op.as_ref(), ObjectOp::Load(field) if field.real))
+        {
+            return bits;
+        }
+        let function = match self.real_precision() {
+            Some(TypeKind::Real) => SystemFunction::Bitstoreal,
+            Some(TypeKind::Shortreal) => SystemFunction::Bitstoshortreal,
+            _ => return bits,
+        };
+        Expr::Call {
+            callee: Callee::System(function),
+            args: vec![Some(bits)],
+            arg_order: Vec::new(),
+        }
     }
 }
 
@@ -167,7 +198,7 @@ impl UnpackedStruct {
     }
 }
 
-/// Capture an integral member's constant initializer at the declared width.
+/// Capture a numeric member's constant initializer at the declared precision.
 /// A later use of a typedef must not resolve its names in the use-site scope.
 pub(in crate::ast) fn member_default(
     root: ExprId,
@@ -177,6 +208,12 @@ pub(in crate::ast) fn member_default(
     session: &mut Session,
     dims: &PackedDimensions,
 ) -> Converted<Option<Expr>> {
+    if matches!(ty.kind, TypeKind::Real | TypeKind::Shortreal) && ty.unpacked_ranges.is_empty() {
+        let constant = constant_binding::bind(root, tree, session, dims)?;
+        return Ok(constant.and_then(|value| {
+            parameters::real_literal(&value, ty.kind, &dims.const_env, &dims.parameter_values)
+        }));
+    }
     // A member's type is read while its structure is bound, before the
     // member has a semantic type of its own.
     if ty.enumeration().is_some()
@@ -261,14 +298,19 @@ pub(in crate::ast) fn native_type(
                 })
                 .filter(|member| member.default.is_none());
             }
+            if matches!(ty.kind, TypeKind::Real | TypeKind::Shortreal) {
+                return ty.unpacked_ranges.is_empty().then(|| Member {
+                    width: if ty.kind == TypeKind::Real { 64 } else { 32 },
+                    name,
+                    r#type: ty,
+                    default,
+                });
+            }
             // A chandle is no packed array element (IEEE 1800-2023 6.14).
             if (ty.is_chandle() && ty.packed_ranges.len() > 1)
                 // Each event member would need its own synchronization
                 // object (IEEE 1800-2023 15.5).
-                || matches!(
-                    ty.kind,
-                    TypeKind::Real | TypeKind::Shortreal | TypeKind::Event
-                )
+                || ty.kind == TypeKind::Event
             {
                 return None;
             }
@@ -285,7 +327,6 @@ pub(in crate::ast) fn native_type(
             } else {
                 if ty.unpacked_struct().is_some()
                     || !ty.members.is_empty()
-                    || ty.is_chandle()
                     || ty.enumeration().is_some()
                     || !matches!(
                         ty.kind,
@@ -354,9 +395,44 @@ pub(in crate::ast) fn native_type(
     Some(r#type)
 }
 
-/// Fixed arrays use one flat integral cell per structure. Keep scalar structures
-/// on their existing leaf-variable representation, including handle roots.
-pub(in crate::ast) fn array_storage(ty: Type) -> Converted<Type> {
+/// A stored string handle must stay reachable for the lifetime of its array.
+fn holds_strings(ty: &Type) -> bool {
+    !ty.unpacked_ranges.is_empty()
+        && ty.unpacked_struct().is_some_and(|aggregate| {
+            aggregate
+                .leaves()
+                .iter()
+                .any(|leaf| leaf.r#type.kind() == TypeKind::String)
+        })
+}
+
+pub(in crate::ast) fn string_array_storage(
+    ty: Type,
+    tree: &AnalysisContext<'_>,
+    table: &semantic_types::TyTable,
+    dims: &PackedDimensions,
+) -> Converted<Type> {
+    if !holds_strings(&ty) {
+        return Ok(ty);
+    }
+    let mut storage =
+        (*containers::fixed_storage(&ty, table, tree, dims, "structure array")?).clone();
+    storage.binding = ty.binding.clone();
+    Ok(containers::of(storage))
+}
+
+/// Integral records occupy a flat cell per element. Records with strings
+/// live in a container that traces the handles in its elements.
+pub(in crate::ast) fn array_storage(
+    ty: Type,
+    tree: &AnalysisContext<'_>,
+    table: &semantic_types::TyTable,
+    dims: &PackedDimensions,
+) -> Converted<Type> {
+    let ty = string_array_storage(ty, tree, table, dims)?;
+    if ty.container().is_some() {
+        return Ok(ty);
+    }
     let aggregate = ty.unpacked_struct().expect("an unpacked structure");
     let leaves = aggregate.leaves();
     let two_state = leaves
@@ -432,6 +508,20 @@ pub(in crate::ast) fn array_storage(ty: Type) -> Converted<Type> {
         }
     }
     Ok(values.pop().expect("one array storage type"))
+}
+
+/// Convert a numeric pattern element to the IEEE encoding of its declared
+/// precision for transport alongside the other structure members (6.12).
+pub(in crate::ast) fn real_bits(short: bool, value: Expr) -> Expr {
+    Expr::Call {
+        callee: Callee::System(if short {
+            SystemFunction::Shortrealtobits
+        } else {
+            SystemFunction::Realtobits
+        }),
+        args: vec![Some(value)],
+        arg_order: Vec::new(),
+    }
 }
 
 /// The flat value of the variable or member `name` of unpacked structure
@@ -723,7 +813,10 @@ fn struct_of(
 ) -> Converted<Option<semantic_types::TyId>> {
     // Every shape keeps its structure metadata until declarations bind
     // their types.
-    let metadata = shape.structure_declaration().is_some() && shape.container().is_none();
+    if shape.container().is_some() {
+        return Ok(None);
+    }
+    let metadata = shape.structure_declaration().is_some();
     let Some(mut ty) = shape.type_id(table, functions, env) else {
         return match metadata {
             true => Err(unsupported(
@@ -830,7 +923,23 @@ pub(in crate::ast) fn check_operands(
                 let right_type = value_struct(*right, native, tree, session, dims);
                 return match (left_type, right_type) {
                     (None, None) => Ok(()),
-                    (Some(left), Some(right)) if session.types.matches(left, right) => Ok(()),
+                    (Some(left), Some(right)) if session.types.matches(left, right) => {
+                        if session
+                            .types
+                            .unpacked_struct(left)
+                            .is_some_and(|aggregate| {
+                                aggregate
+                                    .leaves()
+                                    .iter()
+                                    .any(|leaf| leaf.real_precision().is_some())
+                            })
+                        {
+                            return Err(unsupported(
+                                "whole-structure equality with real or shortreal members",
+                            ));
+                        }
+                        Ok(())
+                    }
                     _ => Err(unsupported(format!(
                         "operator `{operator}` comparing an unpacked structure with a value of another type"
                     ))),
@@ -858,6 +967,18 @@ pub(in crate::ast) fn check_operands(
 /// made of one part per member (a pattern or a whole variable), with nested
 /// structure members split in turn; `None` otherwise.
 pub(in crate::ast) fn leaf_parts(aggregate: &UnpackedStruct, value: &Expr) -> Option<Vec<Expr>> {
+    let parts = flat_leaf_parts(aggregate, value)?;
+    Some(
+        aggregate
+            .leaves()
+            .iter()
+            .zip(parts)
+            .map(|(leaf, bits)| leaf.typed_value(bits))
+            .collect(),
+    )
+}
+
+fn flat_leaf_parts(aggregate: &UnpackedStruct, value: &Expr) -> Option<Vec<Expr>> {
     let Expr::Concat(parts) = value else {
         return None;
     };
@@ -867,7 +988,7 @@ pub(in crate::ast) fn leaf_parts(aggregate: &UnpackedStruct, value: &Expr) -> Op
         let mut leaves = Vec::new();
         for (member, part) in aggregate.members.iter().zip(parts) {
             match member.r#type.unpacked_struct() {
-                Some(inner) => match leaf_parts(inner, part) {
+                Some(inner) => match flat_leaf_parts(inner, part) {
                     Some(inner_parts) => leaves.extend(inner_parts),
                     // A whole variable member with one leaf is that leaf.
                     None if inner.leaves().len() == 1 => leaves.push(part.clone()),
@@ -902,6 +1023,11 @@ pub(in crate::ast) fn record(
         ));
     }
     let leaves = aggregate.leaves();
+    if leaves.iter().any(|leaf| leaf.real_precision().is_some()) {
+        return Err(unsupported(
+            "dynamic container of an unpacked structure with real or shortreal members",
+        ));
+    }
     let two_state = |leaf: &Leaf| {
         matches!(
             leaf.r#type.kind,
@@ -1011,6 +1137,26 @@ pub(super) fn declaration_of<'a>(
 mod shape_struct_tests {
     use super::*;
 
+    #[test]
+    fn real_structure_diagnostics_preserve_numeric_semantics() {
+        for (use_site, reason) in [
+            (
+                "sample a, b; wire equal = a == b;",
+                "whole-structure equality",
+            ),
+            ("sample queue[$];", "dynamic container"),
+        ] {
+            let source =
+                format!("module Top; typedef struct {{real value;}} sample; {use_site} endmodule");
+            let error =
+                crate::analyze_source(&source, std::path::Path::new("real.sv")).unwrap_err();
+            assert!(
+                matches!(&error, AnalyzerError::Unsupported(message) if message.contains(reason)),
+                "{error}"
+            );
+        }
+    }
+
     /// Structure `S` of one bit member `a` with initial value `default`.
     fn one_bit(default: Option<Expr>) -> Arc<UnpackedStruct> {
         Arc::new(UnpackedStruct {
@@ -1050,6 +1196,7 @@ mod shape_struct_tests {
         let enumeration = |name: &str| {
             VariableDimensions::new(bits.clone()).with_enumeration(
                 semantic_types::EnumBinding::new(semantic_types::EnumDeclaration {
+                    exact: None,
                     name: Some(name.into()),
                     named: true,
                     scope: None,

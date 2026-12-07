@@ -141,6 +141,11 @@ pub enum AnalyzerError {
     Parse(String),
     #[error("Unsupported SystemVerilog construct: {0}")]
     Unsupported(String),
+    /// A use excluded by the rules for specify parameters (IEEE 1800-2023 6.20.5).
+    #[error("specparam `{name}` {reason} (IEEE 1800-2023 6.20.5)")]
+    InvalidSpecparamUse { name: String, reason: &'static str },
+    #[error("invalid module path terminal `{name}`: {reason} (IEEE 1800-2023 30.4.1)")]
+    InvalidModulePathTerminal { name: String, reason: &'static str },
     /// IEEE 1800-2023 Table 10-1: a procedural assignment needs a variable.
     #[error("procedural assignment to net `{name}`")]
     ProceduralNetAssignment { name: String },

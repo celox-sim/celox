@@ -17,7 +17,7 @@ pub(super) use scope_views::ScopeViews;
 // Temporary identifiers protect definition-site bindings while functions are
 // inlined into a generate scope. They are removed when that item's names are
 // qualified, and never reach the public analyzer IR.
-const OUTER_BINDING: &str = "\0generate_outer:";
+pub(super) const OUTER_BINDING: &str = "\0generate_outer:";
 
 /// Component `name` of a hierarchical name as one spells it: an escaped
 /// identifier keeps the white space that ends it (IEEE 1800-2023 5.6.1).
@@ -317,6 +317,10 @@ impl Item {
         )
     }
 
+    pub fn shadows(&self, name: &str) -> bool {
+        self.shadowed.contains(name)
+    }
+
     pub fn name(&self, name: &str) -> String {
         if let Some(name) = name.strip_prefix(OUTER_BINDING) {
             return name.to_string();
@@ -352,6 +356,7 @@ impl Item {
     pub fn dimensions(&self, dimensions: &PackedDimensions) -> PackedDimensions {
         let mut local = dimensions.clone();
         local.const_env = self.env.clone();
+        local.generate_shadowed = (!self.shadowed.is_empty()).then(|| self.shadowed.clone());
         // `%m` in the item names its generate blocks (IEEE 1800-2023
         // 21.2.1.5).
         if !self.scope.is_empty() {
@@ -651,6 +656,12 @@ impl Scope {
     }
 }
 
+#[derive(Clone, Default)]
+pub(super) struct ElaboratedItems {
+    pub items: Vec<Item>,
+    pub parameters: crate::ir::GeneratedParameterLiterals,
+}
+
 struct Elaborator<'a, 'b> {
     /// The context of the scope being elaborated, whose constant functions
     /// change with the imports of each generate block.
@@ -662,6 +673,8 @@ struct Elaborator<'a, 'b> {
     remaining: usize,
     functions: HashMap<String, Function>,
     items: Vec<Item>,
+    scopes: crate::ir::GenerateScopes,
+    keep_parameters: bool,
 }
 
 /// Elaborations of the module being analyzed, see [`memoize`].
@@ -673,6 +686,15 @@ pub(super) fn items(
     env: &ConstEnv,
     aliases: &TypeAliases,
 ) -> Result<Vec<Item>, AnalyzerError> {
+    Ok(items_and_parameters(tree, session, env, aliases)?.items)
+}
+
+pub(super) fn items_and_parameters(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    env: &ConstEnv,
+    aliases: &TypeAliases,
+) -> Result<ElaboratedItems, AnalyzerError> {
     items_with_literal_use(tree, session, env, aliases, LiteralUse::All)
 }
 
@@ -684,7 +706,7 @@ pub(super) fn subroutine_items(
     env: &ConstEnv,
     aliases: &TypeAliases,
 ) -> Result<Vec<Item>, AnalyzerError> {
-    items_with_literal_use(
+    Ok(items_with_literal_use(
         tree,
         session,
         env,
@@ -694,7 +716,8 @@ pub(super) fn subroutine_items(
         } else {
             LiteralUse::Subroutines
         },
-    )
+    )?
+    .items)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -710,7 +733,7 @@ fn items_with_literal_use(
     env: &ConstEnv,
     aliases: &TypeAliases,
     literal_use: LiteralUse,
-) -> Result<Vec<Item>, AnalyzerError> {
+) -> Result<ElaboratedItems, AnalyzerError> {
     memo::items(tree, session, env, aliases, literal_use, |session| {
         elaborate(tree, session, env, aliases, literal_use)
     })
@@ -722,7 +745,7 @@ fn elaborate(
     env: &ConstEnv,
     aliases: &TypeAliases,
     literal_use: LiteralUse,
-) -> Result<Vec<Item>, AnalyzerError> {
+) -> Result<ElaboratedItems, AnalyzerError> {
     let parameters = parameters_from_scope(tree, session, aliases, env, &tree.parameter_overrides)?;
     let references = parameter_literal_references(tree, literal_use)?;
     let mut literals = parameters::parameter_value_env_for_references(
@@ -755,6 +778,8 @@ fn elaborate(
         remaining: MAX_GENERATE_LOOP_EXPANSION,
         functions,
         items: Vec::new(),
+        scopes: Default::default(),
+        keep_parameters: literal_use == LiteralUse::All,
     };
     let is_package = tree
         .scope_handle()
@@ -767,7 +792,10 @@ fn elaborate(
     } else {
         elaborator.elaborate_root(scope, literal_use)?;
     }
-    Ok(elaborator.items)
+    Ok(ElaboratedItems {
+        items: elaborator.items,
+        parameters: Arc::new(elaborator.scopes),
+    })
 }
 
 fn parameter_literal_references(
@@ -1705,7 +1733,59 @@ impl<'a> Elaborator<'a, '_> {
                 );
             }
         }
+        if self.keep_parameters {
+            // Each active loop block declares a localparam named after its
+            // genvar, including a block with no items (IEEE 1800-2023 27.4).
+            if let Some((name, _)) = index {
+                self.record_parameter(&scope, name, Default::default());
+            }
+            if !block_parameters.is_empty() {
+                for parameter in &scope.parameters {
+                    if !block_parameters.contains(parameter.name()) {
+                        continue;
+                    }
+                    if let Some(value) =
+                        parameter.floating_value(scope.literals.get(parameter.name()), self.session)
+                    {
+                        self.scopes
+                            .floating
+                            .insert(Self::parameter_path(&scope, parameter.name()), value);
+                    } else if let Some(layout) = parameter.packed_layout(&self.tree, &scope.env) {
+                        self.record_parameter(&scope, parameter.name(), layout);
+                    }
+                }
+            }
+        }
         Ok(scope)
+    }
+
+    fn record_parameter(
+        &mut self,
+        scope: &Scope,
+        name: &str,
+        layout: crate::ir::PackedParameterLayout,
+    ) {
+        if let Some(Expr::Literal(literal)) = scope.literals.get(name)
+            && literal.contains('\'')
+        {
+            self.scopes.parameters.insert(
+                Self::parameter_path(scope, name),
+                crate::ir::GeneratedParameter {
+                    literal: literal.clone(),
+                    layout,
+                },
+            );
+        }
+    }
+
+    fn parameter_path(scope: &Scope, name: &str) -> Vec<String> {
+        let mut path: Vec<_> = scope
+            .blocks
+            .iter()
+            .map(|component| component.replace(' ', ""))
+            .collect();
+        path.push(name.to_owned());
+        path
     }
 }
 

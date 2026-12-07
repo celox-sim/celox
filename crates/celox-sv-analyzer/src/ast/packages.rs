@@ -537,6 +537,16 @@ impl Packages {
             .map_or(name, |plan| plan.original.as_str())
     }
 
+    /// Authored cell name for a path-specific configuration specialization.
+    pub fn configured_module_name(&self, name: &str) -> Option<&str> {
+        self.interface_plan
+            .configured_children
+            .contains_key(name)
+            .then(|| self.interface_plan.modules.get(name))
+            .flatten()
+            .map(|plan| plan.original.as_str())
+    }
+
     /// The virtual interfaces the packages were analyzed with.
     pub fn virtual_interfaces(&self) -> Option<&Arc<virtual_interfaces::VirtualInterfaces>> {
         self.virtual_interfaces.as_ref()
@@ -549,11 +559,15 @@ impl Packages {
 
     /// Resolved local time unit and precision of a module or package.
     pub fn scope_time_scale(&self, name: &str) -> Option<(i32, i32)> {
-        self.timescales.scope_scale(name)
+        self.timescales
+            .scope_scale(self.configured_module_name(name).unwrap_or(name))
     }
 
     /// Use interface bindings supplied by the hierarchy's selected roots.
     pub fn set_interface_plan(&mut self, plan: interfaces::NativeInterfacePlan) {
+        if !plan.configured_children.is_empty() {
+            Arc::make_mut(&mut self.timescales).bind_configuration(&plan);
+        }
         self.interface_plan = Arc::new(plan);
     }
 
@@ -903,19 +917,20 @@ impl Packages {
         trees: &[(&SyntaxTree, &Path)],
         roots: Option<&[&str]>,
     ) -> Result<Self, AnalyzerError> {
-        Self::analyze_with_options(trees, roots, crate::AnalysisOptions::default())
+        Self::analyze_with_options(trees, roots, crate::AnalysisOptions::default(), None)
     }
 
     pub(crate) fn analyze_with_options(
         trees: &[(&SyntaxTree, &Path)],
         roots: Option<&[&str]>,
         options: crate::AnalysisOptions,
+        plan: Option<&interfaces::NativeInterfacePlan>,
     ) -> Result<Self, AnalyzerError> {
         let mut warnings = Vec::new();
         for (tree, _) in trees {
             super::warnings::append(&mut warnings, super::warnings::packages(tree));
         }
-        match Self::analyze_with_roots_impl(trees, roots, None, options, false) {
+        match Self::analyze_with_roots_impl(trees, roots, None, options, false, plan) {
             Ok(packages) => Ok(packages.with_warnings(warnings)),
             Err(error) => Err(error.with_warnings(warnings)),
         }
@@ -948,6 +963,7 @@ impl Packages {
             Some((needed, units)),
             options,
             declarations_only,
+            None,
         ) {
             Ok(packages) => Ok(packages.with_warnings(warnings)),
             Err(error) => Err(error.with_warnings(warnings)),
@@ -960,12 +976,16 @@ impl Packages {
         needed: Option<(&HashSet<String>, &HashSet<std::path::PathBuf>)>,
         options: crate::AnalysisOptions,
         declarations_only: bool,
+        plan: Option<&interfaces::NativeInterfacePlan>,
     ) -> Result<Self, AnalyzerError> {
         let mut timescales = timescales::Timescales::collect_with_options(trees, options.clone())?;
         if let Some(roots) = roots {
             timescales.select_roots(roots);
         }
         let defaulted_timescales = timescales.defaulted_elements();
+        if let Some(plan) = plan.filter(|plan| !plan.configured_children.is_empty()) {
+            timescales.bind_configuration(plan);
+        }
         let timescales = Arc::new(timescales);
         let session = &mut Session {
             virtual_interfaces: options.virtual_interfaces.clone(),
@@ -1331,6 +1351,7 @@ fn analyze_package(
     session: &mut Session,
 ) -> Result<Package, AnalyzerError> {
     let context = AnalysisContext {
+        specify_index_checks: None,
         syntax_tree: tree,
         parameter_overrides: Cow::Owned(HashMap::default()),
         imported: Arc::default(),
@@ -1370,6 +1391,7 @@ fn analyze_package(
 /// The context packages are analyzed in (see `analyze_package`).
 fn package_context<'t>(tree: &'t SyntaxTree) -> AnalysisContext<'t> {
     AnalysisContext {
+        specify_index_checks: None,
         syntax_tree: tree,
         parameter_overrides: Cow::Owned(HashMap::default()),
         imported: Arc::default(),
@@ -1803,6 +1825,7 @@ pub(super) fn analyze_package_or_specializations(
             "",
             &HashMap::default(),
             &InterfaceLookup {
+                configured: None,
                 local: &ModuleInterfaces::default(),
                 extra: &ModuleInterfaces::default(),
             },

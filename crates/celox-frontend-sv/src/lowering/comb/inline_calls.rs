@@ -131,13 +131,14 @@ impl Comb<'_, '_> {
                 continue;
             }
             if param.direction.is_written() {
+                let concat = matches!(actual, Some(sv::ir::Expr::Concat(_)));
                 let actual = actual.as_ref().and_then(lvalue_from_expr).ok_or_else(|| {
                     unsupported(format!(
                         "output argument `{}` of `{name}`",
                         param.source_name
                     ))
                 })?;
-                outputs.push((id, actual));
+                outputs.push((id, actual, concat));
             }
             if param.direction.is_read() {
                 let actual = actual.ok_or_else(|| {
@@ -250,12 +251,14 @@ impl Comb<'_, '_> {
         }
         *store = result?;
         // Copy the outputs back.
-        for (id, lvalues) in outputs {
+        for (id, lvalues, concat) in outputs {
             let width = self.m.var(id).width;
             let signed = self.m.var(id).signed;
             let (mut node, sources) = self.read(store, id, full(width))?;
             let from = self.m.var(id).float;
-            if let [target] = lvalues.as_slice() {
+            if let [target] = lvalues.as_slice()
+                && !concat
+            {
                 let target_id = self
                     .m
                     .id(target.name())

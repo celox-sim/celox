@@ -73,6 +73,7 @@ mod expression_binding;
 mod expression_types;
 mod variable_dimensions;
 use variable_dimensions::{VariableDimensions, VariableShape};
+pub(crate) mod configuration_parameters;
 mod expressions;
 mod ff_process;
 mod function_returns;
@@ -162,10 +163,10 @@ use declarations::{
     module_interface_from_scope, parameters_from_scope, ports_from_scope, signals_from_body_item,
     signals_from_scope,
 };
+pub(crate) use dimensions::insert_parameter_type_markers;
 use dimensions::{
     enum_marker, extend_const_env_with_variable_types, function_packed_dimension_widths,
-    insert_parameter_type_markers, local_parameter_marker,
-    packed_dimensions_from_ports_and_signals, parameter_dimension_marker,
+    local_parameter_marker, packed_dimensions_from_ports_and_signals, parameter_dimension_marker,
     parameter_dimensions_marker, parameter_element_member_marker, parameter_element_members_marker,
     parameter_marker, parameter_member_chunk_marker, parameter_member_type_marker,
     parameter_member_value_marker, parameter_members_marker, parameter_packed_dimensions,
@@ -230,6 +231,7 @@ pub type ModuleInterfaces = HashMap<String, ModuleInterface>;
 
 /// Local declarations take precedence over interfaces supplied by other files.
 struct InterfaceLookup<'a> {
+    configured: Option<(&'a interfaces::NativeInterfacePlan, &'a str)>,
     local: &'a ModuleInterfaces,
     extra: &'a ModuleInterfaces,
 }
@@ -334,8 +336,8 @@ pub struct HierarchicalSignal {
     /// when `local`.
     pub aliased: Option<String>,
     /// The typed literal of the value of the parameter of another instance
-    /// that the names denote (IEEE 1800-2023 23.6), such as `32'sd12`:
-    /// they read that value, and no signal stands for them.
+    /// that the names denote (IEEE 1800-2023 23.6). A floating-point parameter
+    /// carries its IEEE bits, interpreted according to `r#type`.
     pub constant: Option<String>,
 }
 
@@ -368,6 +370,7 @@ pub struct Module {
     /// The package parameters the module sees, by qualified name and by the
     /// names its imports bind.
     imported_parameters: Vec<Parameter>,
+    generated_parameters: crate::ir::GeneratedParameterLiterals,
     /// Elaborated interface scopes, including those without data members.
     interface_scope_names: Vec<String>,
     /// The interface instances and ports a virtual interface may denote.
@@ -656,6 +659,47 @@ impl Type {
             .and_then(|enumeration| enumeration.domain.as_ref())
     }
 
+    /// Bit patterns of the resolved numeric members of a scalar enum, or of
+    /// the enum elements of an unpacked array. Signed members use the width
+    /// of the declared base, as do file words and associative keys.
+    pub fn enum_member_bits(&self) -> Option<Vec<u128>> {
+        let domain = self.enum_domain()?;
+        let mask = if domain.width == 128 {
+            u128::MAX
+        } else {
+            (1u128 << domain.width) - 1
+        };
+        Some(
+            domain
+                .members
+                .iter()
+                .map(|member| member.value as u128 & mask)
+                .collect(),
+        )
+    }
+
+    /// Resolved four-state patterns of a scalar enum outside the numeric domain.
+    pub fn exact_enum_words(&self) -> Option<&[celox_design::EnumWord]> {
+        self.enumeration()
+            .filter(|e| e.dims == self.packed_ranges.len())?
+            .exact
+            .as_deref()
+    }
+
+    /// Encoded members for a memory-file word or associative key. Heap words
+    /// and keys are at most 64 bits, so each value and mask fit in one chunk.
+    pub fn enum_file_words(&self, width: usize) -> Option<Vec<u128>> {
+        match self.exact_enum_words() {
+            Some(words) => Some(
+                words
+                    .iter()
+                    .flat_map(|word| celox_design::enum_word_chunks(&word.value, &word.mask, width))
+                    .collect(),
+            ),
+            None => self.enum_member_bits(),
+        }
+    }
+
     /// Bind the type to semantic type `id` of `table`, its elements to the
     /// type of an element of its unpacked dimensions, and its enumeration
     /// to that element if it is an enumerated type. A packed array of an
@@ -909,7 +953,7 @@ pub enum ObjectPlace {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CombProcess {
     /// Elaborated ticks, consumed by continuous_delays before IR publication.
-    delay: Option<u64>,
+    delay: Option<continuous_delays::PropagationDelay>,
     /// The value a delayed assignment drives before its first delay ends:
     /// the initial value of a sequential UDP's output (IEEE 1800-2023
     /// 29.3.3); x if `None`.

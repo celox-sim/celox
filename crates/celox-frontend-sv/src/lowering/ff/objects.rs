@@ -191,9 +191,11 @@ impl Ff<'_, '_> {
                     &[object, enabled],
                 )
             }
+            ObjectOp::ArrayDimension => unreachable!("handled by array_dimension"),
             ObjectOp::Container { .. } => unreachable!("handled by container_call"),
             ObjectOp::Locator(_) => unreachable!("handled by locator"),
             ObjectOp::Pattern(_) => unreachable!("handled by aggregate_pattern"),
+            ObjectOp::RecordArrayBits(_) => unreachable!("handled by record_array_bits"),
             ObjectOp::Concat(_) => unreachable!("handled by container_concat"),
             // Each declaration of an event creates a synchronization object
             // (IEEE 1800-2023 15.5).
@@ -454,9 +456,11 @@ impl Ff<'_, '_> {
         self.b.emit(SIRInstruction::Slice(value, result, 0, width));
         let (temp, name) = self.m.temp("object", width, signed, false);
         let kind = match op {
+            ObjectOp::ArrayDimension => unreachable!("handled by array_dimension"),
             ObjectOp::Container { .. } => unreachable!("handled by container_call"),
             ObjectOp::Locator(_) => unreachable!("handled by locator"),
             ObjectOp::Pattern(_) => unreachable!("handled by aggregate_pattern"),
+            ObjectOp::RecordArrayBits(_) => unreachable!("handled by record_array_bits"),
             ObjectOp::Concat(_) => unreachable!("handled by container_concat"),
             ObjectOp::Stream(_) => unreachable!("handled by stream_call"),
             ObjectOp::ScanFormat { .. } => return Err(unsupported("scan format outside a scan")),
@@ -595,7 +599,11 @@ impl Ff<'_, '_> {
 
     /// The value of `field` of the object in 64-bit `object`: a register of
     /// the field's width, 4-state for a 4-state field in 4-state simulation.
-    fn load_field(&mut self, object: RegisterId, field: sv::ir::ObjectField) -> RegisterId {
+    pub(super) fn load_field(
+        &mut self,
+        object: RegisterId,
+        field: sv::ir::ObjectField,
+    ) -> RegisterId {
         let opcode = if field.nullable {
             ops::OBJECT_LOAD_NULLABLE
         } else {

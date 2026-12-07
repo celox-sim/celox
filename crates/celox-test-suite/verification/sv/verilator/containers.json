@@ -358,6 +358,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-SIDEEFFECT: <case>/source_0.sv:20:18: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   20 |         copy=held[index()]; flat[2][0]=11;\n      |                  ^\n                     ... For warning description see https://verilator.org/warn/SIDEEFFECT?v=5.052\n                     ... Use \"/* verilator lint_off SIDEEFFECT */\" and lint_on around source to disable this message.\n%Warning-SIDEEFFECT: <case>/source_0.sv:23:38: Expression side effect may be mishandled\n                                             : ... note: In instance 'celox_suite_tb.dut'\n                                             : ... Suggest use a temporary variable in place of this expression\n   23 |         q.push_back(shifted); copy=q.pop_front();\n      |                                      ^~~~~~~~~\n%Warning-ZERODLY: <case>/testbench.sv:103:25: Value of # delay control statically unknown. Assuming it can be #0.\n                                            : ... If all # delays are non-zero at runtime,\n                                            : ... use '--no-sched-zero-delay' for improved performance.\n                                            : ... If a real #0 is expected at runtime,\n                                            : ... use '--sched-zero-delay' to suppress this warning.\n  103 |         if (t1 > $time) #(t1 - $time);\n      |                         ^\n                  ... For warning description see https://verilator.org/warn/ZERODLY?v=5.052\n                  ... Use \"/* verilator lint_off ZERODLY */\" and lint_on around source to disable this message.\n%Error: Internal Error: <case>/source_0.sv:20:18: ../V3Premit.cpp:64: Should have been ignored\n                                                : ... note: In instance 'celox_suite_tb.dut'\n   20 |         copy=held[index()]; flat[2][0]=11;\n      |                  ^\n                        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n",
+      "expectation": "Simulation",
+      "name": "containers::multidimensional_fixed_variable_copies",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

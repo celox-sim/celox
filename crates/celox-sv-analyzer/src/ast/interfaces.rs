@@ -3692,6 +3692,12 @@ impl ModuleDecl {
 /// Declaration bindings and port directions, independent of rewritten source.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeInterfacePlan {
+    /// Configured child cells of each path-specific parent specialization.
+    pub(crate) configured_children: HashMap<String, HashMap<(BodyId, usize), String>>,
+    /// Configuration parameter rules keyed by the authored cell or a bound parent's child.
+    pub(crate) cell_parameters: HashMap<String, configuration_parameters::Assignments>,
+    pub(crate) instance_parameters:
+        HashMap<String, HashMap<(BodyId, usize), Option<configuration_parameters::Assignments>>>,
     pub root_names: HashMap<String, String>,
     pub modules: HashMap<String, NativeModulePlan>,
 }

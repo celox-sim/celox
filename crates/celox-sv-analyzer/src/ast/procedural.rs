@@ -79,6 +79,13 @@ struct ScopeEntry {
     shadowed_static_member: Option<bool>,
 }
 
+/// Default storage must exist before a declaration initializer can use it.
+#[derive(Clone, Debug)]
+pub(super) enum StaticInitializer {
+    StorageDefault(Stmt),
+    Declaration(Stmt),
+}
+
 /// Per-module state shared by every body converted in that module.
 pub(super) struct BodyState<'a> {
     pub locals: &'a mut Vec<LocalVariable>,
@@ -102,7 +109,7 @@ pub(super) struct BodyState<'a> {
     /// `static_references`).
     pub subroutine_statics: HashMap<String, HashMap<String, (String, Type)>>,
     /// Function static declarations initialized once at time zero.
-    pub static_initializers: Vec<Stmt>,
+    pub static_initializers: Vec<StaticInitializer>,
     /// Constant calls get a fresh frame, even for static declarations (13.4.3).
     pub constant_evaluation: bool,
     /// The functions called in concurrent assertion operands, whose bodies
@@ -165,7 +172,7 @@ struct LoweredClass {
     locals: Vec<LocalVariable>,
     statics: Vec<(String, Type)>,
     explicit_statics: Vec<String>,
-    static_initializers: Vec<Stmt>,
+    static_initializers: Vec<StaticInitializer>,
     inline_randomizations: Vec<classes::constraints::Inline>,
 }
 
@@ -360,6 +367,8 @@ pub(super) struct BodyBuilder<'s, 't, 'a> {
     /// patterns take their shape from it (10.9) and streams align to it
     /// (11.4.14).
     return_shape: Option<VariableDimensions>,
+    /// Fixed arrays of this body whose static storage has an implicit default.
+    static_array_locals: HashSet<String>,
     /// The formals of the subroutine that are references (`ref`), which
     /// name the actual's storage rather than a local of their own (IEEE
     /// 1800-2023 13.5.2).
@@ -853,6 +862,7 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
             task_timing: false,
             delayed_nonblocking: false,
             return_shape: None,
+            static_array_locals: HashSet::default(),
             reference_formals: HashSet::default(),
             return_chandle: None,
             sensitivity_body: Vec::new(),
@@ -1465,6 +1475,25 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
             &self.dims,
             None,
         )?;
+        self.rename_expr(&mut value);
+        Ok(value)
+    }
+
+    /// A scalar operand of a wait or concurrent assertion. Keep the
+    /// ordinary value binder for patterns and legal handle comparisons.
+    fn native_scalar_value(&mut self, id: celox_sv_syntax::ExprId) -> Converted<Expr> {
+        expression_binding::check_chandle_array_operand(
+            id,
+            self.syntax().declarations(),
+            &self.tree,
+            self.session,
+            &self.dims,
+        )?;
+        self.native_value(id)
+    }
+
+    fn native_condition(&mut self, id: celox_sv_syntax::ExprId) -> Converted<Expr> {
+        let mut value = expression_binding::condition(id, &self.tree, self.session, &self.dims)?;
         self.rename_expr(&mut value);
         Ok(value)
     }

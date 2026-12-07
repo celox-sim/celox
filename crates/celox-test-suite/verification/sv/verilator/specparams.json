@@ -1,0 +1,268 @@
+{
+  "cases": [
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:18:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__c__DOT__R’; did you mean ‘celox_suite_tb__DOT__dut__DOT__c__DOT__a’?\nVdut___024root__0__Slow.cpp:19:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__c__DOT__F’; did you mean ‘celox_suite_tb__DOT__dut__DOT__c__DOT__a’?\nVdut__Syms__Slow.cpp:36:36: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__c__DOT__F’; did you mean ‘celox_suite_tb__DOT__dut__DOT__c__DOT__a’?\nVdut__Syms__Slow.cpp:37:36: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__c__DOT__R’; did you mean ‘celox_suite_tb__DOT__dut__DOT__c__DOT__a’?",
+      "expectation": "Simulation",
+      "name": "specparams::conditional_module_path_selection",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-REALCVT: <case>/source_0.sv:4:20: Implicit conversion of real to integer; expected integral input to REPLICATE\n                                         : ... note: In instance 'celox_suite_tb.dut'\n    4 |   assign repeated={TIMES{4'b1010}};\n      |                    ^~~~~\n                  ... For warning description see https://verilator.org/warn/REALCVT?v=5.052\n                  ... Use \"/* verilator lint_off REALCVT */\" and lint_on around source to disable this message.\n%Error: <case>/source_0.sv:4:25: Replication value isn't a constant.\n                               : ... note: In instance 'celox_suite_tb.dut'\n    4 |   assign repeated={TIMES{4'b1010}};\n      |                         ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Warning-WIDTHEXPAND: <case>/source_0.sv:4:18: Operator ASSIGNW expects 8 bits on the Assign RHS, but Assign RHS's REPLICATE generates 4 bits.\n                                             : ... note: In instance 'celox_suite_tb.dut'\n    4 |   assign repeated={TIMES{4'b1010}};\n      |                  ^\n                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=5.052\n                      ... Use \"/* verilator lint_off WIDTHEXPAND */\" and lint_on around source to disable this message.\n%Error: <case>/source_0.sv:5:28: First value of [a:b] isn't a constant, maybe you want +: or -:\n                               : ... note: In instance 'celox_suite_tb.dut'\n    5 |   assign selected=repeated[HIGH:3];\n      |                            ^~~~\n%Warning-SELRANGE: <case>/source_0.sv:5:27: [1:3] Slice range has ascending bit ordering, perhaps you wanted [3:1]\n                                          : ... note: In instance 'celox_suite_tb.dut'\n    5 |   assign selected=repeated[HIGH:3];\n      |                           ^\n                   ... For warning description see https://verilator.org/warn/SELRANGE?v=5.052\n                   ... Use \"/* verilator lint_off SELRANGE */\" and lint_on around source to disable this message.\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "Simulation",
+      "name": "specparams::expression_ranges",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-MINTYPMAXDLY: <case>/source_0.sv:8:26: Unsupported: minimum/typical/maximum delay expressions. Using the typical delay\n    8 |     specparam N=D+1, A=1:2:N, T=FRACTION+A;\n      |                          ^\n                       ... For warning description see https://verilator.org/warn/MINTYPMAXDLY?v=5.052\n                       ... Use \"/* verilator lint_off MINTYPMAXDLY */\" and lint_on around source to disable this message.\n%Error: <case>/source_0.sv:12:15: Duplicate declaration of signal: 'N'\n   12 |     specparam N=8, A=N+1, D=2*A;\n      |               ^\n        <case>/source_0.sv:8:15: ... Location of original declaration\n    8 |     specparam N=D+1, A=1:2:N, T=FRACTION+A;\n      |               ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:12:20: Duplicate declaration of signal: 'A'\n   12 |     specparam N=8, A=N+1, D=2*A;\n      |                    ^\n        <case>/source_0.sv:8:22: ... Location of original declaration\n    8 |     specparam N=D+1, A=1:2:N, T=FRACTION+A;\n      |                      ^\n%Error: <case>/source_0.sv:12:27: Duplicate declaration of signal: 'D'\n   12 |     specparam N=8, A=N+1, D=2*A;\n      |                           ^\n        <case>/source_0.sv:3:13: ... Location of original declaration\n    3 |   specparam D=4;\n      |             ^\n%Error: Exiting due to 3 error(s)\n",
+      "expectation": "Simulation",
+      "name": "specparams::isolated_specify_blocks",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:19:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__dut__DOT__named_ok’?\nVdut__Syms__Slow.cpp:26:36: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__dut__DOT__named_ok’?",
+      "expectation": "Simulation",
+      "name": "specparams::local_enumerators_shadow_later_specparam",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:553:31: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__d__DOT__N’; did you mean ‘celox_suite_tb__DOT__dut__DOT__d__DOT__P’?\nVdut___024root__0.cpp:554:40: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__d__DOT__MASK’; did you mean ‘celox_suite_tb__DOT__dut__DOT__d__DOT__P’?\nVdut___024root__0.cpp:557:72: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__d__DOT__LIMIT’; did you mean ‘celox_suite_tb__DOT__dut__DOT__d__DOT__ready’?\nVdut___024root__0__Slow.cpp:20:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__d__DOT__STEP’; did you mean ‘celox_suite_tb__DOT__dut__DOT__d__DOT__P’?\nVdut___024root__0__Slow.cpp:21:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__d__DOT__LIMIT’; did you mean ‘celox_suite_tb__DOT__dut__DOT__d__DOT__ready’?\nVdut___024root__0__Slow.cpp:22:32: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__d__DOT__STEP’; did you mean ‘celox_suite_tb__DOT__dut__DOT__d__DOT__P’?\nVdut___024root__0__Slow.cpp:23:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__d__DOT__N’; did you mean ‘celox_suite_tb__DOT__dut__DOT__d__DOT__P’?\nVdut___024root__0__Slow.cpp:24:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__d__DOT__MASK’; did you mean ‘celox_suite_tb__DOT__dut__DOT__d__DOT__P’?\nVdut__Syms__Slow.cpp:32:40: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__d__DOT__LIMIT’; did you mean ‘celox_suite_tb__DOT__dut__DOT__d__DOT__ready’?\nVdut__Syms__Slow.cpp:33:39: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__d__DOT__MASK’; did you mean ‘celox_suite_tb__DOT__dut__DOT__d__DOT__P’?\nVdut__Syms__Slow.cpp:34:36: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__d__DOT__N’; did you mean ‘celox_suite_tb__DOT__dut__DOT__d__DOT__P’?\nVdut__Syms__Slow.cpp:35:39: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__d__DOT__STEP’; did you mean ‘celox_suite_tb__DOT__dut__DOT__d__DOT__P’?",
+      "expectation": "Simulation",
+      "name": "specparams::module_body_timing_constants",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "specparams::module_path_inertial at 161:18: assert_eq y: expected 0x0, got 0x1",
+      "expectation": "Simulation",
+      "name": "specparams::module_path_inertial",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:24:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__DELAY’; did you mean ‘celox_suite_tb__DOT__dut__DOT__a’?\nVdut__Syms__Slow.cpp:32:40: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__DELAY’; did you mean ‘celox_suite_tb__DOT__dut__DOT__a’?",
+      "expectation": "Simulation",
+      "name": "specparams::module_path_rounding",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:17:54: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut___024root__0.cpp:18:36: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__E’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut___024root__0__Slow.cpp:18:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut___024root__0__Slow.cpp:19:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__E’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut___024root__0__Slow.cpp:20:52: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut__Syms__Slow.cpp:25:36: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut__Syms__Slow.cpp:26:36: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__E’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?",
+      "expectation": "Simulation",
+      "name": "specparams::real_and_mintypmax",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:1:83: Expecting expression to be constant, but variable isn't const: 'D'\n                               : ... note: In instance 'Top'\n    1 | module Child #(parameter int P=0)(); endmodule module Top; specparam D=2; Child #(D) c(); endmodule\n      |                                                                                   ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:1:83: Can't convert defparam value to constant: Param '__paramNumber1' of 'c'\n                               : ... note: In instance 'Top'\n    1 | module Child #(parameter int P=0)(); endmodule module Top; specparam D=2; Child #(D) c(); endmodule\n      |                                                                                   ^\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_assignment_to_instance_parameter",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:1:47: Expecting expression to be constant, but variable isn't const: 'D'\n                               : ... note: In instance 'Top'\n    1 | module Top; specify specparam D=2; specparam [D:0] N=1; endspecify endmodule\n      |                                               ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:1:47: left side of bit range isn't a two-state constant (IEEE 1800-2023 6.9.1)\n                               : ... note: In instance 'Top'\n    1 | module Top; specify specparam D=2; specparam [D:0] N=1; endspecify endmodule\n      |                                               ^\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_block_declaration_range",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:1:35: Expecting expression to be constant, but variable isn't const: 'D'\n                               : ... note: In instance 'Top'\n    1 | module Top; specparam D=2; logic [D:0] x; endmodule\n      |                                   ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: <case>/source_0.sv:1:35: left side of bit range isn't a two-state constant (IEEE 1800-2023 6.9.1)\n                               : ... note: In instance 'Top'\n    1 | module Top; specparam D=2; logic [D:0] x; endmodule\n      |                                   ^\n%Error: Exiting due to 2 error(s)\n",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_declaration_range",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:1:75: Instance attempts to override 'D' as a parameter, but it is a variable\n    1 | module Child; specparam D=2; endmodule module Top; Child c(); defparam c.D=3; endmodule\n      |                                                                           ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_defparam_override",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:1:46: Duplicate declaration of signal: 'N'\n    1 | module Top; specify specparam N=3; specparam N=5; endspecify endmodule\n      |                                              ^\n        <case>/source_0.sv:1:31: ... Location of original declaration\n    1 | module Top; specify specparam N=3; specparam N=5; endspecify endmodule\n      |                               ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_duplicate_block_constant",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:14:19: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__A’\nVdut___024root__0__Slow.cpp:14:50: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’\nVdut___024root__0__Slow.cpp:15:19: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’\nVdut__Syms__Slow.cpp:16:36: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__A’\nVdut__Syms__Slow.cpp:17:36: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_forward_module_specparam_in_specify",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:40:72: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’; did you mean ‘Top__DOT__x’?\nVdut___024root__0__Slow.cpp:14:19: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’; did you mean ‘Top__DOT__x’?\nVdut___024root__0__Slow.cpp:51:72: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’; did you mean ‘Top__DOT__x’?\nVdut__Syms__Slow.cpp:20:36: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’; did you mean ‘Top__DOT__x’?",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_forward_usage",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:1:61: Instance attempts to override 'D' as a parameter, but it is a variable\n    1 | module Child; specparam D=2; endmodule module Top; Child #(.D(3)) c(); endmodule\n      |                                                             ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_instance_override",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_internal_module_path_source",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_internal_module_path_source",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "invalid design was accepted: specparams::reject_module_path_delay_count",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_module_path_delay_count",
+      "phase": "execute",
+      "status": "unexpected_accept",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:14:19: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’\nVdut__Syms__Slow.cpp:16:36: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_nonconstant_mintypmax_arm",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:14:19: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__T’\nVdut___024root__0__Slow.cpp:15:19: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__U’\nVdut___024root__0__Slow.cpp:15:50: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__T’\nVdut__Syms__Slow.cpp:16:36: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__T’\nVdut__Syms__Slow.cpp:17:36: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__U’",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_other_block_reference",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:1:41: Expecting expression to be constant, but variable isn't const: 'D'\n                               : ... note: In instance 'Top'\n    1 | module Top; specparam D=2; localparam P=D+1; endmodule\n      |                                         ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_parameter_dependency",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:14:19: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’\nVdut___024root__0__Slow.cpp:25:19: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’\nVdut__Syms__Slow.cpp:16:36: error: ‘class Vdut___024root’ has no member named ‘Top__DOT__D’",
+      "expectation": "CompilationError",
+      "name": "specparams::reject_procedural_write",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0__Slow.cpp:23:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__dut__DOT__BASE’\nVdut___024root__0__Slow.cpp:24:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__dut__DOT__SLOW’\nVdut___024root__0__Slow.cpp:25:32: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__dut__DOT__BASE’\nVdut__Syms__Slow.cpp:40:39: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__dut__DOT__BASE’\nVdut__Syms__Slow.cpp:41:39: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__dut__DOT__SLOW’",
+      "expectation": "Simulation",
+      "name": "specparams::scalar_module_paths",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:55:45: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut___024root__0__Slow.cpp:18:19: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut___024root__0__Slow.cpp:60:45: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?\nVdut__Syms__Slow.cpp:25:36: error: ‘class Vdut___024root’ has no member named ‘celox_suite_tb__DOT__dut__DOT__D’; did you mean ‘celox_suite_tb__DOT__dut__DOT__ok’?",
+      "expectation": "Simulation",
+      "name": "specparams::shadowed_uses",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

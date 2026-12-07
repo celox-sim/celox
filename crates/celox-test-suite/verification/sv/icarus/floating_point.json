@@ -1,0 +1,26 @@
+{
+  "cases": [
+    {
+      "category": "Operators",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:8: error: the type of the variable 'values['sd3:'sd3]' doesn't match the context type.\n<case>/source_0.sv:8:      : variable type=real\n<case>/source_0.sv:8:      : context type=11netuarray_t\n<case>/source_0.sv:9: error: the type of the variable 'values['sd2:'sd1]' doesn't match the context type.\n<case>/source_0.sv:9:      : variable type=real\n<case>/source_0.sv:9:      : context type=11netuarray_t\n<case>/source_0.sv:10: error: the type of the variable 'halves['sd1:'sd1]' doesn't match the context type.\n<case>/source_0.sv:10:      : variable type=real\n<case>/source_0.sv:10:      : context type=11netuarray_t\n<case>/source_0.sv:16: error: the type of the variable 'values['sd3:'sd2]' doesn't match the context type.\n<case>/source_0.sv:16:      : variable type=real\n<case>/source_0.sv:16:      : context type=11netuarray_t\n4 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "floating_point::copies_of_real_array_slices",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "Icarus build exit status: 4; see <case>/build.log\n<case>/source_0.sv:6: error: the type of the variable 'one' doesn't match the context type.\n<case>/source_0.sv:6:      : variable type=real\n<case>/source_0.sv:6:      : context type=11netuarray_t\n<case>/source_0.sv:9: error: the type of the variable 'many' doesn't match the context type.\n<case>/source_0.sv:9:      : variable type=real\n<case>/source_0.sv:9:      : context type=11netuarray_t\n<case>/source_0.sv:10: error: the type of the variable 'many' doesn't match the context type.\n<case>/source_0.sv:10:      : variable type=real\n<case>/source_0.sv:10:      : context type=11netuarray_t\n<case>/source_0.sv:16: error: the type of the variable 'many' doesn't match the context type.\n<case>/source_0.sv:16:      : variable type=real\n<case>/source_0.sv:16:      : context type=11netuarray_t\n4 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "floating_point::whole_real_arrays_preserve_their_payloads",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}

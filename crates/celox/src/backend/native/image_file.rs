@@ -18,7 +18,8 @@ const TRAILER_MAGIC: &[u8; 8] = b"CELOXNPI";
 // Version 76 adds the pending register-event mask to the scheduler slots.
 // Version 77 adds the bits each partition reads to the settle objects.
 // Version 78 records a captured delay slot for nonblocking assignment sites.
-const CONTAINER_VERSION: u16 = 78;
+// Version 79 records captured named-event terms in wait and scheduler schemas.
+const CONTAINER_VERSION: u16 = 79;
 const TRAILER_SIZE: usize = 32;
 // This optional prefix descriptor does not change the Postcard payload. Older
 // readers ignore framing flags and continue to locate the payload at EOF.

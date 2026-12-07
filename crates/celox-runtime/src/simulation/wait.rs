@@ -66,6 +66,9 @@ impl<B: SimBackend> SimulationState<B> {
             .wait_sites
             .get(site)
             .ok_or_else(|| Self::site_error(process, site))?;
+        if let Some(activation) = self.process_state.activations.get_mut(process) {
+            activation.control.named_match = false;
+        }
         let driven = terms.iter().any(|term| term.driven);
         let gates = &self.model.wait_gates;
         let frame = &self.model.processes[process].frame;
@@ -82,9 +85,12 @@ impl<B: SimBackend> SimulationState<B> {
                         .extend(terms.iter().map(|_| Baseline::Value(Value::default())));
                 }
                 for (term, baseline) in terms.iter().zip(&mut waiter.baselines) {
-                    if frame.as_ref().is_some_and(|frame| {
-                        frame.locals.contains(&term.signal) || frame.private.contains(&term.signal)
-                    }) {
+                    if term.named
+                        || frame.as_ref().is_some_and(|frame| {
+                            frame.locals.contains(&term.signal)
+                                || frame.private.contains(&term.signal)
+                        })
+                    {
                         *baseline = Baseline::Value(read(backend, term.signal));
                         continue;
                     }
@@ -238,10 +244,17 @@ impl<B: SimBackend> SimulationState<B> {
         settled: bool,
     ) -> Result<(), Halt> {
         if self.model.wait_gates.is_empty() {
-            self.check_waits::<false>(backend, only, driven_only, settled)
+            self.check_waits::<false>(backend, only, driven_only, settled, None)
         } else {
-            self.check_waits::<true>(backend, only, driven_only, settled)
+            self.check_waits::<true>(backend, only, driven_only, settled, None)
         }
+    }
+
+    pub(super) fn observe_named_event(&mut self, backend: &mut B, handle: u32) -> Result<(), Halt> {
+        if self.model.has_named_waits {
+            self.check_waits::<true>(backend, None, false, true, Some(handle))?;
+        }
+        Ok(())
     }
 
     fn check_waits<const GATED: bool>(
@@ -250,6 +263,7 @@ impl<B: SimBackend> SimulationState<B> {
         only: Option<SignalRef>,
         driven_only: bool,
         settled: bool,
+        named: Option<u32>,
     ) -> Result<(), Halt> {
         let processes = &self.model.processes;
         let ProcessState {
@@ -269,6 +283,17 @@ impl<B: SimBackend> SimulationState<B> {
             let terms = &processes[process].wait_sites[waiter.site];
             let mut wake = false;
             for (index, term) in terms.iter().enumerate() {
+                if term.named != named.is_some() {
+                    continue;
+                }
+                if let Some(handle) = named {
+                    let Baseline::Value((saved, _)) = &waiter.baselines[index] else {
+                        unreachable!("named-event handle baseline")
+                    };
+                    if saved.iter_u32_digits().next().unwrap_or(0) != handle {
+                        continue;
+                    }
+                }
                 let gate = if GATED {
                     let kernel = activations.get(process).map_or(process, |a| a.kernel);
                     all_gates
@@ -339,6 +364,10 @@ impl<B: SimBackend> SimulationState<B> {
                         value.0.bit(0) && !value.1.bit(0)
                     }
                 };
+                if term.named {
+                    wake |= gate_holds;
+                    continue;
+                }
                 if let Some(probe) = processes[process].frame.as_ref().and_then(|frame| {
                     frame
                         .event_probes
@@ -403,6 +432,9 @@ impl<B: SimBackend> SimulationState<B> {
                 }
             }
             if wake {
+                if let Some(activation) = activations.get_mut(process) {
+                    activation.control.named_match = named.is_some();
+                }
                 wake_in_region(processes, ready, reactive, process);
             }
             !wake
@@ -592,7 +624,7 @@ impl<B: SimBackend> SimulationState<B> {
                 .zip(&mut waiter.baselines)
                 .enumerate()
             {
-                if term.signal != signal {
+                if term.named || term.signal != signal {
                     continue;
                 }
                 let gate_holds = match gates.get(index).copied().flatten() {

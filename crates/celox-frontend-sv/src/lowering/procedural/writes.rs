@@ -306,6 +306,35 @@ pub(in crate::lowering) fn written_dpi_arguments(
         .collect()
 }
 
+/// The shared change counter updated by a store to a class property.
+pub(in crate::lowering) fn property_store_counter(
+    op: &sv::ir::ObjectOp,
+    args: &[Option<sv::ir::Expr>],
+) -> Option<String> {
+    use sv::ir::{Callee, ChangeKey, Expr, ObjectOp};
+    let field = match op {
+        ObjectOp::Store(field) => field,
+        ObjectOp::Container { .. } if op.writes_argument(0) => {
+            let Expr::Call {
+                callee: Callee::Object(load),
+                ..
+            } = args.first()?.as_ref()?
+            else {
+                return None;
+            };
+            let ObjectOp::Load(field) = &**load else {
+                return None;
+            };
+            field
+        }
+        _ => return None,
+    };
+    match field.key {
+        ChangeKey::Property(key) => Some(super::super::ff::property_changes(key)),
+        _ => None,
+    }
+}
+
 /// State writes performed by heap container calls.
 pub(in crate::lowering) fn written_object_arguments(
     op: &sv::ir::ObjectOp,

@@ -384,13 +384,7 @@ fn bind_in_mode(
                             jobs.push(Job::Enter(*base));
                         } else {
                             let mut ty = builtin_type("int", None).unwrap();
-                            if matches!(mode, BindingMode::Use) {
-                                validate_enum_initializers(
-                                    id, native, tree, session, context, &ty,
-                                )?;
-                            }
-                            let domain = enum_values(id, native, tree, session, context, &ty);
-                            declare_enum(&mut ty, domain, id, native, tree, session, ranges);
+                            bind_enum(&mut ty, id, native, tree, session, context, ranges, mode)?;
                             values.push(ty);
                         }
                     }
@@ -538,11 +532,7 @@ fn bind_in_mode(
                 if let Some(detail) = types::illegal_enum_base(&ty) {
                     return types::invalid_enumeration(detail.into());
                 }
-                if matches!(mode, BindingMode::Use) {
-                    validate_enum_initializers(id, native, tree, session, context, &ty)?;
-                }
-                let domain = enum_values(id, native, tree, session, context, &ty);
-                declare_enum(&mut ty, domain, id, native, tree, session, ranges);
+                bind_enum(&mut ty, id, native, tree, session, context, ranges, mode)?;
                 values.push(ty);
             }
             Job::Aggregate {
@@ -749,15 +739,28 @@ fn declaration_position(
 /// the elaborated scope around it. The type keeps its declaration, and
 /// `ranges`, the packed dimensions that follow its members, make a packed
 /// array of it (7.4.1) that keeps it too.
-fn declare_enum(
+#[allow(clippy::too_many_arguments)]
+fn bind_enum(
     ty: &mut Type,
-    domain: Option<Arc<enums::EnumDomain>>,
     id: TypeId,
     native: &celox_sv_syntax::Declarations,
     tree: &AnalysisContext<'_>,
-    session: &Session,
+    session: &mut Session,
+    context: &PackedDimensions,
     ranges: Vec<PackedRange>,
-) {
+    mode: BindingMode,
+) -> Converted<()> {
+    let domain = enum_values(id, native, tree, session, context, ty);
+    let exact = if matches!(mode, BindingMode::Use) {
+        validate_enum_initializers(id, native, tree, session, context, ty, domain.is_none())?
+    } else if domain.is_none() {
+        // An alias can still await the values of its parameters.
+        validate_enum_initializers(id, native, tree, session, context, ty, true)
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     let data = native.data_type(id);
     let scope = types::declaring_scope(
         classes::enclosing_unit(native, data.tokens),
@@ -774,6 +777,7 @@ fn declare_enum(
             named: false,
             scope,
             typename: None,
+            exact,
             domain,
             dims,
         },
@@ -786,6 +790,7 @@ fn declare_enum(
                 .collect();
         });
     }
+    Ok(())
 }
 
 fn bind_ranges(
@@ -1095,7 +1100,8 @@ pub(in crate::ast) fn expression_type(
 }
 
 /// IEEE 1800-2023 6.19 imposes declaration rules even when no enum member
-/// is used. Keep these checks separate from best-effort randomization metadata.
+/// is used. When requested, keep the complete, base-width member patterns for
+/// consumers that need four-state values or words wider than 128 bits.
 pub(in crate::ast) fn validate_enum_initializers(
     id: TypeId,
     native: &celox_sv_syntax::Declarations,
@@ -1103,12 +1109,13 @@ pub(in crate::ast) fn validate_enum_initializers(
     session: &mut Session,
     context: &PackedDimensions,
     ty: &Type,
-) -> Converted<()> {
+    retain_words: bool,
+) -> Converted<Option<Arc<[celox_design::EnumWord]>>> {
     let DataTypeKind::Enum { base, items } = &native.data_type(id).kind else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(shape) = casts::expr_type_from_type(&tree.functions, ty, &context.const_env) else {
-        return Ok(());
+        return Ok(None);
     };
     let mut env = context.const_env.clone();
     let mut unknown_literals = HashMap::default();
@@ -1242,8 +1249,6 @@ pub(in crate::ast) fn validate_enum_initializers(
                 parameters::coerce_const_parameter_value(value, shape.width, shape.signed)
             });
         match (literal.as_ref(), next) {
-            // An X/Z value is not compared with the known ones.
-            _ if previous_unknown => values.unknown(),
             (Some(literal), _) => values.assign(&name, literal)?,
             // A value only the numeric evaluation resolves, such as that
             // of a constant function call.
@@ -1279,7 +1284,12 @@ pub(in crate::ast) fn validate_enum_initializers(
             next = value.checked_add(1);
         }
     }
-    Ok(())
+    if !retain_words || values.members.len() != items.len() {
+        return Ok(None);
+    }
+    let mut patterns: Vec<_> = values.members.into_keys().collect();
+    patterns.sort_unstable();
+    Ok(Some(patterns.into()))
 }
 
 /// The values of the members of an enumeration, as the bits of its base
@@ -1287,7 +1297,7 @@ pub(in crate::ast) fn validate_enum_initializers(
 struct EnumValues {
     width: usize,
     signed: bool,
-    members: HashMap<num_bigint::BigUint, String>,
+    members: HashMap<celox_design::EnumWord, String>,
     /// The value of the last member, if it is known and has no X/Z bits;
     /// before the first member, the value an implicit first member takes.
     last: Option<num_bigint::BigUint>,
@@ -1337,31 +1347,47 @@ impl EnumValues {
             }
             (last + 1u8) & self.keep()
         };
-        self.insert(name, value)
+        self.insert(
+            name,
+            celox_design::EnumWord {
+                value,
+                mask: Default::default(),
+            },
+        )
     }
 
     /// Member `name` of the value `literal` gives, cast to the base type.
     fn assign(&mut self, name: &str, literal: &typecheck::IntegralLiteral) -> Converted<()> {
         self.first = false;
-        let mut value = literal.value.clone();
-        if literal.signed
-            && literal.width > 0
-            && literal.width < self.width
-            && value.bit((literal.width - 1) as u64)
-        {
-            value |= ((num_bigint::BigUint::from(1u8) << (self.width - literal.width)) - 1u8)
-                << literal.width;
-        }
-        value &= self.keep();
-        self.insert(name, value)
+        let literal =
+            typecheck::resize_const_integral_literal(literal.clone(), self.width, self.signed);
+        self.insert(
+            name,
+            celox_design::EnumWord {
+                value: literal.value,
+                mask: literal.mask,
+            },
+        )
     }
 
-    fn insert(&mut self, name: &str, value: num_bigint::BigUint) -> Converted<()> {
-        if let Some(other) = self.members.get(&value) {
-            let shown = if self.signed && value.bit((self.width - 1) as u64) {
+    fn insert(&mut self, name: &str, word: celox_design::EnumWord) -> Converted<()> {
+        let value = &word.value;
+        if let Some(other) = self.members.get(&word) {
+            let shown = if word.mask.bits() != 0 {
+                resize_integral_literal_for_cast(
+                    typecheck::IntegralLiteral {
+                        width: self.width,
+                        signed: self.signed,
+                        value: value.clone(),
+                        mask: word.mask.clone(),
+                    },
+                    self.width,
+                    self.signed,
+                )
+            } else if self.signed && value.bit((self.width - 1) as u64) {
                 format!(
                     "-{}",
-                    (num_bigint::BigUint::from(1u8) << self.width) - &value
+                    (num_bigint::BigUint::from(1u8) << self.width) - value
                 )
             } else {
                 value.to_string()
@@ -1370,8 +1396,8 @@ impl EnumValues {
                 "members `{other}` and `{name}` have the same value {shown}"
             ));
         }
-        self.members.insert(value.clone(), name.to_owned());
-        self.last = Some(value);
+        self.last = (word.mask.bits() == 0).then(|| value.clone());
+        self.members.insert(word, name.to_owned());
         Ok(())
     }
 }
@@ -1471,6 +1497,16 @@ fn unpacked_member_defaults(
 ) -> Converted<Option<Vec<(String, Type, Option<Expr>)>>> {
     let mut bound = Vec::with_capacity(fields.len());
     for (name, ty, default) in fields {
+        // A null handle represents an empty dynamic member. A fixed outer
+        // array needs its own allocated storage inside every structure value.
+        if ty
+            .container()
+            .is_some_and(|c| c.fixed.is_some() && c.mixed_dimensions())
+        {
+            return Err(unsupported(
+                "fixed array of dynamic arrays or queues as an unpacked structure member",
+            ));
+        }
         let default = if let Some(root) = default {
             let Some(value) =
                 unpacked_structs::member_default(root, &ty, native, tree, session, context)?

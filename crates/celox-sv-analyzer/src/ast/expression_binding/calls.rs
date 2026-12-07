@@ -8,7 +8,7 @@ pub(super) fn callee_name(
 ) -> Converted<Option<String>> {
     Ok(
         direct::bound_callable_name(tree, session, id, native, dimensions)?
-            .filter(|name| !name.starts_with('$') || name.contains("::")),
+            .filter(|_| !direct::is_system_callee(id, native)),
     )
 }
 
@@ -86,7 +86,7 @@ pub(in crate::ast) fn statement(
         std::borrow::Cow::Owned(context)
     };
     // The result, which may be a chandle, is discarded (13.4.1).
-    super::bind_chandle_value(root, native, tree, session, &context, None).map(Some)
+    super::bind_discarded_value(root, native, tree, session, &context).map(Some)
 }
 
 #[cfg(test)]

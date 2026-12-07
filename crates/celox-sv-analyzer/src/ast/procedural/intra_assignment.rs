@@ -40,26 +40,31 @@ impl BodyBuilder<'_, '_, '_> {
         target_effects.append(&mut self.pattern_prelude);
         let shape = dimensions::operand_shape(left, &self.tree, self.session, &self.dims)?
             .ok_or_else(|| unsupported("intra-assignment target type"))?;
+        let target_type = shape
+            .type_id(
+                &mut self.session.types,
+                &self.tree.functions,
+                &self.dims.const_env,
+            )
+            .ok_or_else(|| unsupported("intra-assignment target type"))?;
+        let integral = self.session.types.is_integral(target_type);
+        let scalar_value = matches!(
+            self.session.types.data(target_type),
+            semantic_types::TyData::Real
+                | semantic_types::TyData::Shortreal
+                | semantic_types::TyData::String
+        );
         if type_names::declared_type(&shape)
             .is_some_and(|ty| matches!(ty.kind, TypeKind::Process | TypeKind::Event))
-            || !shape
-                .type_id(
-                    &mut self.session.types,
-                    &self.tree.functions,
-                    &self.dims.const_env,
-                )
-                .is_some_and(|ty| self.session.types.is_integral(ty))
+            || !(integral || scalar_value)
         {
             return Err(unsupported("nonintegral intra-assignment target"));
         }
-        if nonblocking {
-            self.delayed_nonblocking = delayed;
+        if delayed {
+            self.delayed_nonblocking = true;
             let delay = self.native_timing_control(control);
             self.delayed_nonblocking = false;
             let delay = delay?;
-            if repeat_count.is_some() || !matches!(delay, Stmt::Delay { .. }) {
-                return Err(unsupported("nonblocking intra-assignment event control"));
-            }
             output.extend(target_effects);
             let [assignment] =
                 <[Stmt; 1]>::try_from(self.assignment_value("=", true, (left, right))?).map_err(
@@ -72,82 +77,85 @@ impl BodyBuilder<'_, '_, '_> {
             });
             return Ok(output);
         }
-        let ty = shape
-            .pattern_type(&self.tree.functions, &self.dims)
-            .ok_or_else(|| unsupported("intra-assignment target type"))?;
-        // Bind both sets of effects before binding the assignment, but execute
-        // LHS effects only after the wait (10.4.1). RHS conversion to the
-        // destination type happens before suspension, just like the table in
-        // 9.4.5; the temporary retains width, signedness and four-state bits.
+        if nonblocking {
+            output.append(&mut target_effects);
+            // Sample indices before the event, including those in individual
+            // parts of a concatenated target (IEEE 1800-2023 10.4.2).
+            let mut targets = vec![left];
+            while let Some(target) = targets.pop() {
+                let native = self.syntax().declarations();
+                if let celox_sv_syntax::ExprKind::Concatenation(parts) = &native
+                    .expression(expression_binding::ungroup(target, native))
+                    .kind
+                {
+                    targets.extend(parts.iter().rev());
+                    continue;
+                }
+                let (_, indices, _) = self.destination_operands(target, true, false);
+                for index in indices.into_iter().rev() {
+                    let (name, value) = self.saved_operand(index)?;
+                    output.push(Stmt::Local {
+                        name,
+                        init: Some(value),
+                    });
+                }
+            }
+        }
         let mut destination_checks = Vec::new();
-        let Ok([Stmt::Assign { lhs, rhs, .. }]) =
+        let Ok([mut assignment]) =
             <[Stmt; 1]>::try_from(self.assignment_value_with_deferred_checks(
                 "=",
-                false,
+                nonblocking,
                 (left, right),
-                Some(&mut destination_checks),
+                (!nonblocking).then_some(&mut destination_checks),
             )?)
         else {
             return Err(unsupported("complex intra-assignment target"));
         };
-        let (saved_source, saved) = self.hidden(ty);
-        output.push(Stmt::Assign {
-            lhs: LValue::Ident(saved.clone()),
-            rhs,
-            nonblocking: false,
-        });
-        let waits = self.timing_control_statements(control)?;
-        if let Some(count) = repeat_count {
-            output.extend(self.effects(&[count])?);
-            let value = self.native_value(count)?;
-            output.append(&mut self.pattern_prelude);
-            let count_shape =
-                dimensions::operand_shape(count, &self.tree, self.session, &self.dims)?
-                    .ok_or_else(|| unsupported("intra-assignment repeat count type"))?;
-            if !count_shape
-                .type_id(
-                    &mut self.session.types,
-                    &self.tree.functions,
-                    &self.dims.const_env,
-                )
-                .is_some_and(|ty| self.session.types.is_integral(ty))
-                || type_names::declared_type(&count_shape)
-                    .is_some_and(|ty| matches!(ty.kind, TypeKind::Process | TypeKind::Event))
-            {
-                return Err(unsupported("nonintegral intra-assignment repeat count"));
-            }
-            // The existing timed repeat kernel uses a 64-bit counter. Do not
-            // silently truncate a wider event count and assign too early.
-            if patterns::shape_width(&self.tree.functions, &count_shape, &self.dims)
-                .is_none_or(|width| width > 64)
-            {
-                return Err(unsupported("wide intra-assignment repeat count"));
-            }
-            output.push(Stmt::Loop {
-                kind: LoopKind::Repeat(value),
-                init: Vec::new(),
-                condition: None,
-                step: Vec::new(),
-                body: waits,
-            });
+        let rhs = match &mut assignment {
+            Stmt::Assign { rhs, .. } | Stmt::AssignConcat { rhs, .. } => rhs,
+            _ => return Err(unsupported("complex intra-assignment target")),
+        };
+        let (saved_source, saved) = if scalar_value {
+            self.hidden_of(left)?
         } else {
-            output.extend(waits);
-        }
-        output.extend(target_effects);
-        // Only the source value is sampled before suspension. Destination
-        // tags, like destination indices, are checked at the eventual write.
-        let mut rhs = packed_structs::checked_value(
+            let ty = shape
+                .pattern_type(&self.tree.functions, &self.dims)
+                .ok_or_else(|| unsupported("intra-assignment target type"))?;
+            self.hidden(ty)
+        };
+        // A blocking assignment checks destination tags at the eventual write.
+        // Nonblocking assignment destination checks were captured at issue.
+        let mut sampled = packed_structs::checked_value(
             destination_checks,
             Expr::Ident(saved_source),
             &self.tree,
             &self.dims,
         )?;
-        self.rename_expr(&mut rhs);
-        output.push(Stmt::Assign {
-            lhs,
-            rhs,
-            nonblocking: false,
-        });
+        self.rename_expr(&mut sampled);
+        let source = std::mem::replace(rhs, sampled);
+        if nonblocking {
+            // A new cell on every execution, retained by this observer even
+            // if its issuer returns or issues the same assignment again.
+            output.push(Stmt::Local {
+                name: saved,
+                init: Some(source),
+            });
+        } else {
+            output.push(Stmt::Assign {
+                lhs: LValue::Ident(saved),
+                rhs: source,
+                nonblocking: false,
+            });
+        }
+        let mut after = self.repeated_control(control, repeat_count, nonblocking, &mut output)?;
+        after.extend(target_effects);
+        after.push(assignment);
+        if nonblocking {
+            output.push(super::timing::arm(after));
+        } else {
+            output.extend(after);
+        }
         Ok(output)
     }
 }
@@ -161,45 +169,25 @@ mod tests {
     fn keeps_unimplemented_assignment_controls_explicit() {
         for (declarations, statement, diagnostic) in [
             (
-                "bit a,b,clk;",
-                "a <= repeat(2) @(posedge clk) b;",
-                "nonblocking intra-assignment event control",
-            ),
-            (
-                "bit a,b,clk; logic [128:0] n=1;",
-                "a = repeat(n) @(posedge clk) b;",
-                "wide intra-assignment repeat count",
-            ),
-            (
-                "bit a,b,clk; real n=1.5;",
-                "a = repeat(n) @(posedge clk) b;",
-                "nonintegral intra-assignment repeat count",
-            ),
-            (
                 "bit a,b,clk; string n=\"x\";",
                 "a = repeat(n) @(posedge clk) b;",
-                "nonintegral intra-assignment repeat count",
+                "nonnumeric intra-assignment repeat count",
+            ),
+            (
+                "bit a,b,clk; event e;",
+                "a = repeat(e) @(posedge clk) b;",
+                "nonnumeric intra-assignment repeat count",
+            ),
+            (
+                "bit a,b,clk; process p;",
+                "a = repeat(p) @(posedge clk) b;",
+                "nonnumeric intra-assignment repeat count",
             ),
             ("bit a,b;", "a = ##1 b;", "intra-assignment cycle control"),
             (
                 "bit a,b;",
                 "a = @* b;",
                 "implicit intra-assignment event control",
-            ),
-            (
-                "real a;",
-                "a = #1 2.0;",
-                "nonintegral intra-assignment target",
-            ),
-            (
-                "string a;",
-                "a = #1 \"value\";",
-                "nonintegral intra-assignment target",
-            ),
-            (
-                "bit [1:0] a,b;",
-                "{a,b} = #1 4'b1010;",
-                "complex intra-assignment target",
             ),
         ] {
             let source =

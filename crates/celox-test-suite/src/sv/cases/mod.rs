@@ -24,6 +24,10 @@ pub(super) const GROUPS: &[Group] = &[
         text: include_str!("containers.vtest"),
     },
     Group {
+        file: "src/sv/cases/mixed_array_dimensions.vtest",
+        text: include_str!("mixed_array_dimensions.vtest"),
+    },
+    Group {
         file: "src/sv/cases/array_locators.vtest",
         text: include_str!("array_locators.vtest"),
     },
@@ -38,6 +42,10 @@ pub(super) const GROUPS: &[Group] = &[
     Group {
         file: "src/sv/cases/fork_deferred.vtest",
         text: include_str!("fork_deferred.vtest"),
+    },
+    Group {
+        file: "src/sv/cases/event_nba.vtest",
+        text: include_str!("event_nba.vtest"),
     },
     Group {
         file: "src/sv/cases/event_triggers.vtest",
@@ -230,6 +238,14 @@ pub(super) const GROUPS: &[Group] = &[
     Group {
         file: "src/sv/cases/file_io.vtest",
         text: include_str!("file_io.vtest"),
+    },
+    Group {
+        file: "src/sv/cases/specparam_imports.vtest",
+        text: include_str!("specparam_imports.vtest"),
+    },
+    Group {
+        file: "src/sv/cases/specparams.vtest",
+        text: include_str!("specparams.vtest"),
     },
     Group {
         file: "src/sv/cases/system_functions.vtest",

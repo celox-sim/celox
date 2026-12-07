@@ -21,17 +21,19 @@ pub(super) mod value_selects;
 pub(super) use calls::{statement as call_statement, statement_root as call_statement_root};
 pub(super) use chandles::{
     check_assignment as check_chandle_assignment, check_equality as check_chandle_equality,
-    check_memory as check_chandle_memory, check_target as check_chandle_target, holds_chandle,
-    native_chandle, read as check_chandle_read, type_holds_chandle,
+    check_memory as check_chandle_memory, check_scalar as check_chandle_array_operand,
+    check_target as check_chandle_target, holds_chandle, native_chandle,
+    read as check_chandle_read, type_holds_chandle,
 };
 pub(super) use direct::bind_argument;
 pub(super) use direct::interface_member_name;
 pub(super) use direct::{
-    arguments, bind_chandle_value, bind_value, call_name as native_name, callable_name,
-    cast_target_class, cast_target_native, check_argument, check_queue_argument, copied_in_target,
-    formal_arguments, format_arguments, hierarchical_callee, member_context, object_place,
-    place_output, real_value, remove_real_division_guards, string_literal_bytes,
-    string_literal_content, targets_tagged_union, ungroup, writable_system_actual,
+    arguments, array_value, bind_chandle_value, bind_discarded_value, bind_value,
+    call_name as native_name, callable_name, cast_target_class, cast_target_native, check_argument,
+    check_queue_argument, copied_in_target, formal_arguments, format_arguments,
+    hierarchical_callee, member_context, object_place, place_output, real_value,
+    remove_real_division_guards, string_literal_bytes, string_literal_content,
+    targets_tagged_union, ungroup, writable_system_actual,
 };
 pub(super) use enums::{domain as enum_domain, membership as enum_membership};
 pub(in crate::ast) use format_patterns::ScopeName;
@@ -40,7 +42,7 @@ pub(super) use format_patterns::{
     pattern as format_pattern, pattern_argument as format_pattern_argument, rewrite_format,
     rewrite_template, scoped_template,
 };
-pub(super) use lvalues::{net_lvalue, variable_lvalue};
+pub(super) use lvalues::{integral_net_lvalue, net_lvalue, variable_lvalue};
 pub(super) use objects::{
     Cast as ObjectCast, Receiver as ObjectReceiver,
     aggregate_property as object_aggregate_property, call_method as object_call_method,
@@ -55,16 +57,149 @@ pub(super) use objects::{
     static_rand_mode as object_static_rand_mode, this as object_this,
 };
 pub(super) use streams::{
-    Receiver as StreamReceiver, Unpack as StreamUnpack, fixed_from_container,
+    Receiver as StreamReceiver, Unpack as StreamUnpack, fixed_chandle_item, fixed_from_container,
     formatted_byte_sequence, free as stream_free, is_stream, pack as pack_stream,
     take as stream_take, unpack as stream_unpack,
 };
 pub(super) use strings::{
-    alias_name, bit_size as string_bit_size, call as string_call,
-    fixed_array_element as fixed_string_array_element, method as string_method, native_string,
-    range_bound as string_range_bound, string_value, to_string as string_operand, typed_string,
+    alias_name, array_elements as string_array_elements, bit_size as string_bit_size,
+    call as string_call, fixed_array_element as fixed_string_array_element,
+    method as string_method, native_string, range_bound as string_range_bound,
+    reject_dynamic_size_calls, string_value, to_string as string_operand, typed_string,
     unpacked_array,
 };
+/// A fixed array of packed elements stored in the module or procedural frame.
+/// The bounds' directions affect traversal order only, which 11.4.13 leaves open.
+pub(super) struct InsideArray {
+    count: usize,
+    element: ExprType,
+}
+
+impl InsideArray {
+    pub(super) fn of(
+        id: ExprId,
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        dims: &PackedDimensions,
+    ) -> Converted<Self> {
+        let unsupported_array = || unsupported("an unpacked array in the set of inside");
+        let native = tree.declarations();
+        // Fixed class properties are heap containers. Only a variable stored
+        // as packed elements (or a selection of that variable) can be sliced.
+        let mut base = ungroup(id, native);
+        while let ExprKind::Select { expression, .. } = native.expression(base).kind {
+            base = ungroup(expression, native);
+        }
+        let ExprKind::Name(name) = &native.expression(base).kind else {
+            return Err(unsupported_array());
+        };
+        if !dims
+            .get(&instances::normalize_identifier(&name.spelling))
+            .is_some_and(|shape| !shape.unpacked.is_empty())
+        {
+            return Err(unsupported_array());
+        }
+        let mut ty = expression_types::type_of(tree, session, id, native, dims)?;
+        let mut count = 1usize;
+        while let semantic_types::TyData::Array {
+            kind: semantic_types::ArrayKind::Fixed(range),
+            element,
+        } = session.types.data(ty)
+        {
+            let size = usize::try_from(range.size()).map_err(|_| unsupported_array())?;
+            count = count.checked_mul(size).ok_or_else(unsupported_array)?;
+            ty = *element;
+        }
+        let element = match session.types.data(ty) {
+            semantic_types::TyData::Packed(packed) => ExprType {
+                width: usize::try_from(packed.bits()).map_err(|_| unsupported_array())?,
+                signed: packed.signed,
+            },
+            semantic_types::TyData::String => ExprType {
+                width: classes::HANDLE_WIDTH,
+                signed: false,
+            },
+            _ => return Err(unsupported_array()),
+        };
+        // Each element becomes a comparison in the elaborated design.
+        if count > 65_536 {
+            return Err(unsupported(
+                "inside set expansion above 65536 array elements",
+            ));
+        }
+        if count.checked_mul(element.width).is_none() {
+            return Err(unsupported_array());
+        }
+        Ok(Self { count, element })
+    }
+
+    pub(super) fn elements(&self, array: Expr) -> Converted<impl Iterator<Item = Expr> + '_> {
+        // Reusing the expression below must not repeat an effectful call.
+        if inlining::effectful(&array) {
+            return Err(unsupported(
+                "an effectful array expression in the set of inside",
+            ));
+        }
+        Ok((0..self.count).map(move |index| {
+            let offset = index * self.element.width;
+            Expr::Select {
+                expr: Box::new(array.clone()),
+                msb: ConstExpr::Literal((offset + self.element.width - 1).to_string()),
+                lsb: ConstExpr::Literal(offset.to_string()),
+                signed: self.element.signed,
+            }
+        }))
+    }
+}
+
+/// An unpacked array of strings contributes string values to a membership
+/// comparison even when its other operands have integral types.
+pub(super) fn inside_string(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: ExprId,
+    native: &Declarations,
+    dimensions: &PackedDimensions,
+) -> bool {
+    inside_element_type(tree, session, id, native, dimensions)
+        .is_some_and(|ty| matches!(session.types.data(ty), semantic_types::TyData::String))
+}
+
+/// Packed width contributed by a scalar or fixed-array member to an inside set.
+pub(super) fn inside_packed_width(ty: &semantic_types::TyData) -> Option<usize> {
+    let semantic_types::TyData::Packed(packed) = ty else {
+        return None;
+    };
+    usize::try_from(packed.bits()).ok()
+}
+
+/// Size a fill before an inside set is lowered to individual comparisons.
+pub(super) fn size_inside_fill(operand: &mut Expr, width: usize) {
+    if let Expr::Literal(text) = operand
+        && let Some(filled) = casts::resize_unbased_fill_literal_for_cast(text, width, false)
+    {
+        *text = filled;
+    }
+}
+
+pub(super) fn inside_element_type(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: ExprId,
+    native: &Declarations,
+    dimensions: &PackedDimensions,
+) -> Option<semantic_types::TyId> {
+    let mut ty = expression_types::type_of(tree, session, id, native, dimensions).ok()?;
+    while let semantic_types::TyData::Array {
+        kind: semantic_types::ArrayKind::Fixed(_),
+        element,
+    } = session.types.data(ty)
+    {
+        ty = *element;
+    }
+    Some(ty)
+}
+
 fn disagreement() -> AnalyzerError {
     AnalyzerError::Parse("invalid native expression ownership".into())
 }
@@ -93,14 +228,10 @@ pub(super) fn unbounded_endpoint(
         )
 }
 
-/// The value of an assignment pattern without a type assigned to a
-/// selection, such as `m[i] = '{x: 1, y: 5}` or `m[i] = c ? '{x: 1, y: 5} :
-/// v`: the pattern takes the type of the selected element (IEEE 1800-2023
-/// 10.8, 10.9). `None` for any other assignment.
-///
-/// Bind assignment patterns and tagged union expressions in the selected
-/// destination's type, including inside conditional arms (10.8, 10.9, 11.9).
-pub(super) fn selected_pattern(
+/// Bind a selected destination for values whose type depends on its
+/// context: assignment patterns take the selected element type (10.8,
+/// 10.9), and fixed chandle arrays may only be copied to compatible arrays.
+pub(super) fn selected_assignment(
     left: ExprId,
     right: ExprId,
     lhs: &LValue,
@@ -127,7 +258,14 @@ pub(super) fn selected_pattern(
         LValue::Object { select, .. } => matches!(**select, LValue::Select { .. }),
         LValue::Ident(_) => false,
     };
-    if !selected || !direct::needs_assignment_context(right, native) {
+    // A selected chandle array receives a value in its own array type,
+    // even a fill literal. A packed selection must also check an opaque
+    // array source against the selected type.
+    if !selected
+        || (!direct::needs_assignment_context(right, native)
+            && chandles::array_operand(left, native, tree, session, dimensions).is_none()
+            && chandles::array_operand(right, native, tree, session, dimensions).is_none())
+    {
         return Ok(None);
     }
     // A selected target's type is the select typing's (`target_type`).
@@ -150,7 +288,8 @@ pub(super) fn rereadable(value: &Expr) -> bool {
             Callee::Object(op) => !matches!(
                 **op,
                 ObjectOp::Container {
-                    op: ContainerOp::Convert
+                    op: ContainerOp::Literal
+                        | ContainerOp::Convert
                         | ContainerOp::Bound { .. }
                         | ContainerOp::Slice
                         | ContainerOp::Conditional
@@ -236,6 +375,20 @@ pub(super) fn expression(
         },
     )
 }
+
+/// A scalar chandle can be tested as a Boolean. An unpacked array of
+/// handles has no Boolean conversion (6.14, 7.6).
+pub(super) fn condition(
+    id: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Expr> {
+    let native = tree.declarations();
+    chandles::check_scalar(id, native, tree, session, dims)?;
+    bind_chandle_value(id, native, tree, session, dims, None)
+}
+
 pub(super) fn value(
     root: ExprId,
     native: &Declarations,

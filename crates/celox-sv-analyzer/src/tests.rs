@@ -3827,8 +3827,8 @@ fn rejects_unimplemented_timing_constructs() {
             "implicit nonblocking event trigger control",
         ),
         (
-            "event e; logic c; initial @(e or posedge c);",
-            "event control mixing named events with other events",
+            "event e; logic c; initial @(negedge e or posedge c);",
+            "edge qualifier on a named event",
         ),
     ] {
         let code = format!("module Top; {body} endmodule");
@@ -7096,6 +7096,22 @@ endmodule
 }
 
 #[test]
+fn class_names_in_array_queries_must_be_visible() {
+    for source in [
+        "module Top; initial $display($dimensions(C)); class C; endclass endmodule",
+        "module Other; class C; endclass endmodule
+         module Top; initial $display($dimensions(C)); endmodule",
+    ] {
+        let error = analyze_source(source, Path::new("class_query_scope.sv"))
+            .expect_err("the class is not visible at the query");
+        assert!(
+            error.to_string().contains("operand of `$dimensions`"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn real_storage_widths_do_not_create_packed_dimensions() {
     let ir = analyze_source(
         r#"module Top;
@@ -8380,10 +8396,10 @@ fn rejects_invalid_enum_declaration_initializers() {
         ),
         (
             "enum logic [1:0] { a=2'bxx, b=a, c } value;",
-            "cannot implicitly increment an X/Z value",
+            "have the same value",
         ),
         (
-            "enum logic [1:0] { a='x, b=a | 2'b00, c } value;",
+            "enum logic [1:0] { a='x, b=a | 2'b01, c } value;",
             "cannot implicitly increment an X/Z value",
         ),
     ] {
@@ -9434,18 +9450,20 @@ fn wide_container_elements_reject_unsupported_whole_container_operations() {
 }
 
 #[test]
-fn gate_delays_and_hierarchical_switch_terminals_report_their_limits() {
-    for (gate, diagnostic) in [
-        (
-            "and #1 (y,a,b);",
-            "gate primitive instantiation with a propagation delay",
-        ),
-        ("tran (y,a);", "bidirectional switch"),
-    ] {
-        let source = format!("module Top(input logic a,b,output wire y); {gate} endmodule");
-        let error = analyze_source(&source, Path::new("gates.sv")).unwrap_err();
-        assert!(error.to_string().contains(diagnostic), "{error}");
-    }
+fn gate_delays_and_local_switch_terminal_limits() {
+    let delayed = "module Top(input logic a,b,output wire y); and #1 (y,a,b); endmodule";
+    analyze_source(delayed, Path::new("delayed-gate.sv")).unwrap();
+    let error = analyze_source(
+        "module Top(input logic a,output wire y); tran(y,a); endmodule",
+        Path::new("switch.sv"),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("requires a locally driven wire or tri net"),
+        "{error}"
+    );
     // An array of instances has one range (IEEE 1800-2023 28.3.5).
     let error = analyze_source(
         "module Top(input logic a,b,output wire y); and g[1:0][1:0](y,a,b); endmodule",

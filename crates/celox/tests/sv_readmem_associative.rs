@@ -190,6 +190,40 @@ fn loads_reach_hierarchical_and_nested_arrays() {
     }
 }
 
+#[test]
+fn loads_reach_memories_in_fixed_array_properties() {
+    let directory = tempfile::tempdir().unwrap();
+    let words = directory.path().join("words.hex");
+    std::fs::write(&words, "a5 3c\n").unwrap();
+    let source = format!(
+        r#"
+        module Top;
+          class Child;
+            bit [7:0] mem[int];
+          endclass
+          class Holder;
+            Child children[-1:0];
+          endclass
+          Holder h;
+          Child child;
+          initial begin
+            h = new;
+            child = new;
+            h.children[0] = child;
+            $readmemh("{}", h.children[0].mem);
+            $display("%h %h", child.mem[0], child.mem[1]);
+          end
+        endmodule
+        "#,
+        words.display()
+    );
+    for four_state in [false, true] {
+        let (lines, reports) = run(&source, four_state, &[]);
+        assert_eq!(lines, ["a5 3c"]);
+        assert!(reports.is_empty(), "{reports:?}");
+    }
+}
+
 /// The run reports an error that ends a load, keeping the words loaded
 /// before it, and the simulation goes on: an invalid word, an address past
 /// the index type, an address or a word that is no member of an enumerated
@@ -264,6 +298,42 @@ fn errors_end_a_load_at_run_time() {
     }
 }
 
+/// A file address is itself an enum index, including at EOF or immediately
+/// before another directive. It is checked before the remaining tokens.
+#[test]
+fn enum_index_directives_are_checked_when_encountered() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("enum.hex");
+    std::fs::write(&path, "@f a @e @1 b").unwrap();
+    let source = format!(
+        r#"module Top;
+        typedef enum bit signed [3:0] {{ LOW=-3, NEG=-1, ZERO=0, ONE=1 }} key_t;
+        typedef enum bit [3:0] {{ A=1, B=3 }} word_t;
+        bit [3:0] words[key_t];
+        word_t typed[int];
+        initial begin
+            $readmemh("{}", words);
+            $sreadmemb(words,0,1,"0010 @1");
+            $sreadmemh(words,LOW,ONE,"@0 c @e");
+            $sreadmemh(typed,0,4,"1 7");
+            $display("%0d %h %h %0d",words.num(),words[NEG],words[ZERO],typed.num());
+        end
+    endmodule"#,
+        path.display()
+    );
+    let (lines, reports) = run(&source, false, &[]);
+    assert_eq!(lines, ["2 a c 1"]);
+    assert_eq!(reports.len(), 3, "{reports:?}");
+    for ((severity, message), expected) in reports.iter().zip([
+        "address 14 is not a member of the enum index type",
+        "address 14 is not a member of the enum index type",
+        "value 7 is not a member of the enum element type",
+    ]) {
+        assert_eq!(*severity, celox::Severity::Error);
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
 /// The analyzer rejects what a load cannot store: an array whose index or
 /// element is not an integral value of at most 64 bits, an array a call or
 /// an operator gives, and an array selected with an effect, through which
@@ -294,6 +364,12 @@ fn loads_reject_destinations_they_cannot_store() {
         (
             "selected with an effect",
             "bit [7:0] banks [int][int]; initial $readmemh(\"m.hex\", banks[$urandom]);",
+        ),
+        (
+            "selected with an effect",
+            r#"class Child; bit [7:0] mem[int]; endclass
+               class Holder; Child children[-1:0]; endclass
+               Holder h; initial $readmemh("m.hex", h.children[$urandom].mem);"#,
         ),
     ] {
         let source = format!("module Top; {body} endmodule");

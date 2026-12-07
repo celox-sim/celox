@@ -36,8 +36,21 @@ pub(super) fn enter(
     }
     // A parameter of another instance that a hierarchical name denotes is
     // read as its value there (IEEE 1800-2023 23.6).
-    if let Some(literal) = hierarchical_constant(id, native, tree, session, dimensions) {
-        values.push(Expr::Literal(literal));
+    if let Some((literal, ty)) = hierarchical_constant(id, native, tree, session, dimensions) {
+        let bits = Expr::Literal(literal);
+        let value = match ty.kind() {
+            TypeKind::Real | TypeKind::Shortreal => Expr::Call {
+                callee: Callee::System(if ty.kind() == TypeKind::Shortreal {
+                    SystemFunction::Bitstoshortreal
+                } else {
+                    SystemFunction::Bitstoreal
+                }),
+                args: vec![Some(bits)],
+                arg_order: Vec::new(),
+            },
+            _ => bits,
+        };
+        values.push(value);
         return Ok(());
     }
     unpacked_structs::check_operands(id, native, tree, session, dimensions)?;
@@ -64,9 +77,14 @@ pub(super) fn enter(
                     .into(),
             ));
         }
-        values.push(containers::assignment(
-            id, tree, session, dimensions, container,
-        )?);
+        let value = containers::argument(id, tree, session, dimensions, container)?;
+        values.push(value);
+        return Ok(());
+    }
+    if let Some(shape) = target.as_deref()
+        && let Some(value) = chandles::array_concatenation(id, shape, tree, session, dimensions)?
+    {
+        values.push(value);
         return Ok(());
     }
     // A fixed-size unpacked array takes the elements of a
@@ -289,6 +307,9 @@ fn check_received(
         .and_then(|shape| {
             shape.type_id(&mut session.types, &tree.functions, &dimensions.const_env)
         });
+    if let Some(target) = target_type {
+        chandles::check_array_value(tree, session, id, dimensions, target)?;
+    }
     if let Some(ty) = target_type.and_then(|ty| virtual_interfaces::of_type(&session.types, ty)) {
         virtual_interfaces::check_assignment(tree, session, id, native, dimensions, &ty)?;
     }
@@ -391,6 +412,7 @@ fn enter_kind(
             postfix: false,
         } if !matches!(operator.as_str(), "++" | "--") => {
             // A Boolean test (6.14).
+            chandles::check_scalar(*expression, native, tree, session, dimensions)?;
             permits.grant_if(operator == "!", *expression);
             (Finish::Unary(operator.clone()), vec![(*expression, None)])
         }
@@ -436,9 +458,16 @@ fn enter_kind(
             dimensions,
         )?,
         ExprKind::Concatenation(parts) if !parts.is_empty() => {
+            for &part in parts {
+                chandles::check_scalar(part, native, tree, session, dimensions)?;
+            }
             (Finish::Concat, parts.iter().map(|id| (*id, None)).collect())
         }
         ExprKind::Replication { count, expressions } if !expressions.is_empty() => {
+            chandles::check_scalar(*count, native, tree, session, dimensions)?;
+            for &part in expressions {
+                chandles::check_scalar(part, native, tree, session, dimensions)?;
+            }
             let literals = expressions.iter().all(|&id| {
                 matches!(
                     &native.expression(ungroup(id, native)).kind,
@@ -478,22 +507,36 @@ fn enter_kind(
             )?;
             return Ok(());
         }
-        ExprKind::Cast { target, expression } => (
-            Finish::Cast(cast_target_native(
-                *target,
-                *expression,
-                native,
-                tree,
-                session,
-                dimensions,
-            )?),
-            vec![(
-                *expression,
-                cast_shape(*target, native, tree, session, dimensions)?
-                    .map(Arc::new)
-                    .map(Destination::receiving),
-            )],
-        ),
+        ExprKind::Cast { target, expression } => {
+            let shape = cast_shape(*target, native, tree, session, dimensions)?;
+            if shape.as_ref().is_some_and(|shape| {
+                (shape.chandle && !shape.unpacked.is_empty())
+                    || shape
+                        .container()
+                        .is_some_and(|container| container.element.is_chandle())
+            }) {
+                // A cast to an array of handles has the value that assignment
+                // to such an array would produce (6.24.1).
+                jobs.push(Job::Enter(
+                    *expression,
+                    shape.map(Arc::new).map(Destination::receiving),
+                    scope.clone(),
+                ));
+                return Ok(());
+            }
+            chandles::check_scalar(*expression, native, tree, session, dimensions)?;
+            (
+                Finish::Cast(cast_target_native(
+                    *target,
+                    *expression,
+                    native,
+                    tree,
+                    session,
+                    dimensions,
+                )?),
+                vec![(*expression, shape.map(Arc::new).map(Destination::receiving))],
+            )
+        }
         _ if let Some((_, args)) = method_call => {
             enter_method_call(id, args, native, tree, session, dimensions)?
         }
@@ -508,7 +551,8 @@ fn enter_kind(
             arguments: args,
         } => {
             let Some(operands) = enter_call(
-                id, expression, args, scope, jobs, values, native, tree, session, dimensions,
+                id, expression, args, scope, permits, jobs, values, native, tree, session,
+                dimensions,
             )?
             else {
                 return Ok(());
@@ -798,10 +842,12 @@ fn enter_conditional(
 ) -> Converted<Operands> {
     // The condition is a Boolean test; the branches are
     // values where the conditional is one.
+    chandles::check_scalar(*condition, native, tree, session, dimensions)?;
     permits.grant(*condition);
     permits.conditional(
         session,
         permitted,
+        target.is_none().then_some(id),
         [*then_expression, *else_expression],
         tree,
         native,
@@ -815,15 +861,29 @@ fn enter_conditional(
         None => containers::native_type(id, native, tree, session, dimensions)?
             .map(|container| Destination::receiving(Arc::new(containers::shape(&container)))),
     };
-    Ok((
-        Finish::Mux(containers::conditional(
+    let merge = match containers::conditional(
+        *condition,
+        target.as_deref(),
+        tree,
+        session,
+        native,
+        dimensions,
+    ) {
+        Some(layout) => Some(Callee::Object(Box::new(ObjectOp::Container {
+            op: ContainerOp::Conditional,
+            layout,
+        }))),
+        None => chandles::conditional_merge(
+            id,
             *condition,
             target.as_deref(),
             tree,
             session,
-            native,
             dimensions,
-        )),
+        )?,
+    };
+    Ok((
+        Finish::Mux(merge),
         vec![
             (*condition, None),
             (*then_expression, target.clone()),
@@ -918,8 +978,7 @@ fn enter_inside(
         return Err(unsupported("inside expression"));
     };
     // An unpacked array in the set stands for its elements (IEEE 1800-2023
-    // 11.4.13), which is not implemented: it is rejected rather than taken
-    // as a singular value. The left operand is singular.
+    // 11.4.13). The left operand is singular.
     let array = |session: &mut Session, id: ExprId| {
         expression_types::type_of(tree, session, id, native, dimensions)
             .is_ok_and(|ty| matches!(session.types.data(ty), semantic_types::TyData::Array { .. }))
@@ -932,17 +991,19 @@ fn enter_inside(
     for item in items {
         match item.kind {
             DimensionKind::Index(id) => {
-                if array(session, id) {
-                    return Err(unsupported("an unpacked array in the set of inside"));
-                }
+                ranges.push(if array(session, id) {
+                    InsideMember::Array(InsideArray::of(id, tree, session, dimensions)?)
+                } else {
+                    InsideMember::Value
+                });
                 children.push((id, None));
-                ranges.push(InsideMember::Value);
             }
             DimensionKind::Range { left, right } => {
                 let lower_open = unbounded_endpoint(left, native, dimensions);
                 let upper_open = unbounded_endpoint(right, native, dimensions);
                 for (bound, open) in [(left, lower_open), (right, upper_open)] {
                     if !open {
+                        chandles::check_scalar(bound, native, tree, session, dimensions)?;
                         children.push((bound, None));
                     }
                 }
@@ -954,27 +1015,35 @@ fn enter_inside(
             _ => return Err(unsupported("inside range")),
         }
     }
-    let strings = children
+    let types: Vec<_> = children
         .iter()
-        .map(|(id, _)| strings::typed_string(tree, session, *id, native, dimensions))
-        .collect::<Vec<_>>();
-    if !strings.contains(&true) {
-        return Ok((Finish::Inside(ranges, None), children));
-    }
-    let integral = strings.into_iter().map(|string| !string).collect();
-    Ok((Finish::Inside(ranges, Some(integral)), children))
+        .map(|(id, _)| inside_element_type(tree, session, *id, native, dimensions))
+        .collect();
+    let mut types = types.iter().map(|id| id.map(|id| session.types.data(id)));
+    let is_string =
+        |ty: Option<&semantic_types::TyData>| matches!(ty, Some(semantic_types::TyData::String));
+    let comparison = if types.clone().any(is_string) {
+        InsideComparison::String {
+            integral: types.map(|ty| !is_string(ty)).collect(),
+        }
+    } else {
+        // An array contributes its element width. An open bound contributes no operand.
+        let fill_width = types.try_fold(1, |width, ty| Some(width.max(inside_packed_width(ty?)?)));
+        InsideComparison::Numeric { fill_width }
+    };
+    Ok((Finish::Inside(ranges, comparison), children))
 }
 
 /// The typed literal of the value of the parameter of another instance that
 /// native expression `id` names by a hierarchical name, as the caller
 /// resolved it (IEEE 1800-2023 23.6).
-fn hierarchical_constant(
+pub(super) fn hierarchical_constant(
     id: ExprId,
     native: &Declarations,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
-) -> Option<String> {
+) -> Option<(String, Type)> {
     let constants = &scope::imported(tree).hierarchical_constants;
     let id = ungroup(id, native);
     if constants.is_empty()

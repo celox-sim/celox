@@ -94,6 +94,7 @@ fn publish(
                     Some(ast::Expr::Literal(value)) if value == "$"
                 )),
             );
+            let floating = parameter.floating_value(literal.as_ref(), session);
             let resolved_literal = match &literal {
                 Some(ast::Expr::Literal(text)) => Some(text.clone()),
                 _ => None,
@@ -106,6 +107,7 @@ fn publish(
             }
             let resolved_type = parameter.resolved_type(&parameter_types);
             if let Some(r#type) = resolved_type {
+                ast::insert_parameter_type_markers(&mut constants, parameter.name(), r#type);
                 parameter_types.insert(parameter.name().to_string(), r#type);
                 parameter_signedness.insert(parameter.name().to_string(), r#type.signed);
             }
@@ -149,6 +151,8 @@ fn publish(
                         )
                     })
                     .collect(),
+                parameter.packed_layout(tree, &constants),
+                floating,
             );
             if imported {
                 imported_parameters.push(parameter);
@@ -320,6 +324,7 @@ fn publish(
                 .map(|subroutine| lent.published().publish(subroutine))
                 .collect(),
         )
+        .with_generated_parameters(module.generated_parameters().clone())
         .with_interface_scope_names(module.interface_scope_names().to_vec())
         .with_interface_handles(module.interface_handles().to_vec())
         .with_home_handles(module.home_handles().to_vec())

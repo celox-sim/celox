@@ -193,6 +193,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "timing::blocking_intra_assignment_concatenation at 4450:39: assert_eq low: expected 0x7, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_concatenation",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-SHORTREAL: <case>/source_0.sv:6:3: Unsupported: shortreal being promoted to real (suggest use real instead)\n    6 |   shortreal narrow;\n      |   ^~~~~~~~~\n                    ... For warning description see https://verilator.org/warn/SHORTREAL?v=5.052\n                    ... Use \"/* verilator lint_off SHORTREAL */\" and lint_on around source to disable this message.\n%Error-UNSUPPORTED: <case>/source_0.sv:12:25: Unsupported: repeat event control\n   12 |   initial begin saved = repeat(2) @(posedge clk) text; string_ok = saved == \"sampled\"; end\n      |                         ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "timing::blocking_intra_assignment_real_string",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "timing::blocking_write_edges_read_values_before_nonblocking_updates",
@@ -1896,6 +1918,39 @@
       "detail": "timing::monitor_reports_changes_of_expression_arguments at 4087:3: expect_output: expected [49, 32, 48, 32, 48, 10, 49, 32, 49, 32, 48, 10, 51, 32, 49, 32, 48, 10], got [49, 32, 48, 32, 48, 10, 49, 32, 48, 32, 48, 10, 49, 32, 49, 32, 48, 10, 51, 32, 49, 32, 48, 10]",
       "expectation": "Simulation",
       "name": "timing::monitor_reports_changes_of_expression_arguments",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::delayed_concatenated_outputs at 4408:17: assert_eq hi: expected 0x2, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::delayed_concatenated_outputs",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::fractional_transition_delays at 4392:57: assert_eq y: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::fractional_transition_delays",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "timing::gate_array_independent_pending_transitions at 4380:18: assert_eq y: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "timing::gate_array_independent_pending_transitions",
       "phase": "execute",
       "status": "mismatch",
       "stronger_than_sv": false,

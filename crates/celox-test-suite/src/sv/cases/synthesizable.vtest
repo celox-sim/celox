@@ -915,3 +915,71 @@ endmodule
     (assert_eq pq value)
     (assert_eq g_out (== (& value 1) 0))
     (assert_eq z (^ (>> value 1) (& value 1)))))
+
+(case fixed_array_inside_membership
+  (source "members.sv" #"
+module Top(input logic signed [7:0] needle, input logic signed [3:0] a,b,c,d,
+           output wire found, output logic arm);
+  wire signed [3:0] members[2:1][-1:0];
+  assign members[2][-1] = a, members[2][0] = b;
+  assign members[1][-1] = c, members[1][0] = d;
+  assign found = needle inside {members, 8'sd18};
+  always_comb case (needle) inside
+    members: arm = 1;
+    default: arm = 0;
+  endcase
+endmodule
+"#)
+  (top Top)
+  (modify (set a 15) (set b 6) (set c 2) (set d 8))
+  (for (n f h) (list (255 1 1) (6 1 1) (2 1 1) (248 1 1) (15 0 0) (18 1 0) (0 0 0))
+    (modify (set needle n)) (assert_eq found f) (assert_eq arm h))
+  (modify (set b 0)) (assert_eq found 1) (assert_eq arm 1))
+
+(case fixed_array_inside_wildcard
+  (four_state)
+  (source "wildcards.sv" #"
+module Top(input wire [2:0] needle,a,b, output wire found);
+  wire [2:0] words[9:10];
+  assign words[9]=a, words[10]=b;
+  assign found = needle inside {words};
+endmodule
+"#)
+  (top Top)
+  (modify (set a (fourstate 6 2)) (set b 2))
+  (modify (set needle 4)) (assert_eq found 1)
+  (modify (set needle 0)) (assert_eq found 0)
+  (modify (set needle (fourstate 4 4))) (assert_eq found (fourstate 1 1))
+  (modify (set b 0) (set needle 0)) (assert_eq found 1))
+
+(case fixed_array_inside_constant
+  (source "membership.sv" #"
+module Member #(parameter logic signed [3:0] SET[4:2] = '{-2, 4, 7})(output wire y);
+  localparam bit HIT = -2 inside {SET};
+  if (HIT) assign y = 1;
+  else assign y = 0;
+endmodule
+module Top(output wire a,b);
+  Member one(a);
+  Member #(.SET('{5, 4, 7})) two(b);
+endmodule
+"#)
+  (top Top) (assert_eq a 1) (assert_eq b 0))
+
+(case fixed_subarray_inside_membership
+  (source "selected_members.sv" #"
+module Top(input bit row, input logic signed [7:0] needle,
+           output wire found, output logic arm);
+  logic signed [3:0] words[1:0][-1:0] = '{'{-2,7}, '{3,-4}};
+  assign found = needle inside {words[row]};
+  always_comb case (needle) inside
+    words[row]: arm = 1;
+    default: arm = 0;
+  endcase
+endmodule
+"#)
+  (top Top)
+  (modify (set row 1) (set needle 254)) (assert_eq found 1) (assert_eq arm 1)
+  (modify (set row 0)) (assert_eq found 0) (assert_eq arm 0)
+  (modify (set needle 252)) (assert_eq found 1) (assert_eq arm 1)
+  (modify (set needle 3)) (assert_eq found 1) (assert_eq arm 1))

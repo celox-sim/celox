@@ -700,20 +700,27 @@ impl BodyBuilder<'_, '_, '_> {
         operands: Vec<ExprId>,
         stmts: &mut Vec<Stmt>,
     ) -> Converted<()> {
-        let native = self.syntax().declarations();
         for operand in operands.into_iter().rev() {
-            let mut value =
-                expression_binding::value(operand, native, &self.tree, self.session, &self.dims)?;
-            let (source, unique) = self.hidden_of(operand)?;
-            self.rename_expr(&mut value);
+            let (name, value) = self.saved_operand(operand)?;
             stmts.push(Stmt::Assign {
-                lhs: LValue::Ident(unique),
+                lhs: LValue::Ident(name),
                 rhs: value,
                 nonblocking: false,
             });
-            self.bind_effect(operand, Expr::Ident(source));
         }
         Ok(())
+    }
+
+    /// Bind further uses of an operand to a fresh local. The caller stores
+    /// its value now, using a new lexical cell when an event observer needs it.
+    pub(super) fn saved_operand(&mut self, operand: ExprId) -> Converted<(String, Expr)> {
+        let native = self.syntax().declarations();
+        let mut value =
+            expression_binding::value(operand, native, &self.tree, self.session, &self.dims)?;
+        let (source, unique) = self.hidden_of(operand)?;
+        self.rename_expr(&mut value);
+        self.bind_effect(operand, Expr::Ident(source));
+        Ok((unique, value))
     }
 
     /// `$cast(destination, source)` `id` to a class property or an element
@@ -1530,6 +1537,13 @@ impl BodyBuilder<'_, '_, '_> {
         stmts: &mut Vec<Stmt>,
     ) -> Converted<()> {
         let native = self.syntax().declarations();
+        expression_binding::check_chandle_array_operand(
+            operand,
+            native,
+            &self.tree,
+            self.session,
+            &self.dims,
+        )?;
         self.reject_tagged_integral_target(operand)?;
         if unpacked_structs::value_struct(operand, native, &self.tree, self.session, &self.dims)
             .is_some()
@@ -1654,7 +1668,7 @@ impl BodyBuilder<'_, '_, '_> {
             return Ok(None);
         }
         self.prepare_pattern_values(id)?;
-        let condition = self.native_chandle_value(id)?;
+        let condition = self.native_condition(id)?;
         stmts.append(&mut self.pattern_prelude);
         stmts.push(Stmt::If {
             condition,

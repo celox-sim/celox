@@ -129,17 +129,17 @@ impl<B: SimBackend> Simulator<B> {
                 } else {
                     source.as_slice()
                 };
-                celox_runtime::scan::scan_timed_fields_in_scope(
+                celox_runtime::scan::scan_fields_with_time(
                     &mut SliceInput::new(source),
                     format,
                     &destinations,
                     true,
-                    time,
                     scope,
+                    time,
                 )
             } else {
                 let descriptor = source.to_u32().unwrap_or_default();
-                celox_runtime::scan::scan_timed_fields_in_scope(
+                celox_runtime::scan::scan_fields_with_time(
                     &mut FileInput {
                         files: self.files_mut(),
                         descriptor,
@@ -147,8 +147,8 @@ impl<B: SimBackend> Simulator<B> {
                     format,
                     &destinations,
                     false,
-                    time,
                     scope,
+                    time,
                 )
             }
             .map_err(error)?;

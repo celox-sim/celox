@@ -1,6 +1,123 @@
 use super::*;
 
 sv_backends! {
+    fn readmem_matches_wide_and_four_state_enum_members(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("wide.hex");
+            std::fs::write(&file, "100000000000000000000000000000001 2 100000000000000000000000000000000").unwrap();
+            let source = format!(r#"package p;
+                typedef enum bit [255:0] {{ ZERO=0, HI=256'h100000000000000000000000000000000, NEXT }} wide_t;
+                typedef enum logic [79:0] {{ CLEAR=0, CROSS=80'h000x_z000_0000_0000_0000 }} cross_t;
+                typedef enum logic [3:0] {{ ONE=1, X=4'b10x1, Z=4'b10z1 }} masked_t;
+            endpackage
+            module Top(output bit ok);
+                timeunit 1ps; timeprecision 1ps;
+                import p::*;
+                wide_t wide_words[3];
+                cross_t mixed[2];
+                masked_t codes[4], by_key[int], queue[$];
+                initial $readmemh("{file}", wide_words);
+                initial begin
+                    #1;
+                    foreach(codes[i]) codes[i]=ONE;
+                    $sreadmemb(codes,3,0,"10z1 10x1 01x1 10z1");
+                    queue.push_back(ONE); queue.push_back(ONE);
+                    $sreadmemb(queue,0,1,"10x1 1111");
+                    $sreadmemb(by_key,3,4,"10z1 01z1");
+                    mixed[1]=CLEAR;
+                    $sreadmemh(mixed,0,1,"000xz000000000000000 000zx000000000000000");
+                    ok = mixed[0]===CROSS && mixed[1]===CLEAR && queue[0]===X && queue[1]===ONE && by_key[3]===Z && !by_key.exists(4) &&
+                         wide_words[0]===NEXT && wide_words[1]===ZERO && wide_words[2]===ZERO &&
+                         codes[3]===Z && codes[2]===X && codes[1]===ONE && codes[0]===ONE;
+                end
+            endmodule"#, file=file.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source, Path::new("wide_enum.sv"))], "Top").four_state(true);
+        sim.run_until(2).unwrap();
+        let events = sim.drain_runtime_events();
+        let errors: Vec<_> = events.iter().filter_map(|event| match event {
+            celox::RuntimeEvent::Report(report) if report.severity == celox::Severity::Error => Some(String::from_utf8_lossy(&report.message)),
+            _ => None,
+        }).collect();
+        assert_eq!(errors.len(), 5, "{events:?}");
+        assert!(errors.iter().all(|msg| msg.contains("not a member of the enum element type")), "{errors:?}");
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+    }
+
+    fn readmem_checks_fixed_enum_words_and_retains_earlier_writes(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("enum.hex");
+            std::fs::write(&file, "e 2 f").unwrap();
+            let source = format!(r#"module Top(output bit ok);
+                timeunit 1ps; timeprecision 1ps;
+                typedef enum logic signed [3:0] {{ N=-2, P=1 }} code_t;
+                typedef enum bit [127:0] {{ LOW=0, HIGH=128'h80000000000000000000000000000000 }} wide_t;
+                code_t fixed_words[5:3], runtime_words[2];
+                wide_t wide_words[2];
+                code_t [1:0] packed_pairs[1];
+                initial $readmemh("{file}", fixed_words);
+                initial begin
+                    #1;
+                    runtime_words[0]=P; runtime_words[1]=P;
+                    $sreadmemb(runtime_words,1,0,"1110 1x10");
+                    $sreadmemh(wide_words,0,1,"80000000000000000000000000000000 1");
+                    $sreadmemh(packed_pairs,0,0,"fe");
+                    ok = fixed_words[3] === N && fixed_words[4] === 4'hx &&
+                         fixed_words[5] === 4'hx && runtime_words[1] === N &&
+                         runtime_words[0] === P && wide_words[0] === HIGH &&
+                         wide_words[1] === LOW && packed_pairs[0] === 8'hfe;
+                end
+            endmodule"#, file=file.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source, Path::new("enum_words.sv"))], "Top").four_state(true);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+        let errors: Vec<_> = sim.drain_runtime_events().into_iter().filter_map(|event| match event {
+            celox::RuntimeEvent::Report(report) if report.severity == celox::Severity::Error =>
+                Some(String::from_utf8(report.message).unwrap()),
+            _ => None,
+        }).collect();
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        assert!(errors.iter().all(|message| message.contains("not a member of the enum element type")), "{errors:?}");
+    }
+
+    fn readmem_updates_existing_dynamic_queue_and_property_elements(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join("words.hex");
+            std::fs::write(&input, "3x @1 z5").unwrap();
+            let source = format!(r#"module Top(output bit ok);
+                timeunit 1ps; timeprecision 1ps;
+                class Store;
+                    logic [7:0] fixed_words[5:3];
+                    logic [7:0] q[$];
+                endclass
+                Store h;
+                logic [7:0] words[];
+                function automatic int grow();
+                    h.q.push_back(8'h77); return 0;
+                endfunction
+                initial begin
+                    h=new; h.q.push_back(8'h01);
+                    words=new[4];
+                    foreach(words[i]) words[i]=8'hee;
+                    #1;
+                    $readmemh("{}", words, 3, 1);
+                    ok = words.size()==4 && words[3]===8'h3x && words[2]==8'hee && words[1]===8'hz5 && words[0]==8'hee;
+                    $sreadmemb(h.q, grow(), 1, "11 10");
+                    ok &= h.q.size()==2 && h.q[0]==3 && h.q[1]==2;
+                    $sreadmemh(h.fixed_words, 4, 5, "aa 55");
+                    ok &= h.fixed_words[3]===8'hxx && h.fixed_words[4]==8'haa && h.fixed_words[5]==8'h55;
+                end
+            endmodule"#,input.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source, Path::new("load_sequence.sv"))], "Top").four_state(true);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+    }
+
     fn writemem_class_properties_keep_their_declared_bounds(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();
@@ -417,4 +534,125 @@ fn writemem_checks_container_ranges_before_overwriting_a_file() {
         assert!(error.to_string().contains(wanted), "{error}");
         assert_eq!(std::fs::read_to_string(&output).unwrap(), "previous");
     }
+}
+
+#[test]
+fn readmem_sequence_ranges_report_errors_without_resizing() {
+    let dir = tempfile::tempdir().unwrap();
+    let source_file = dir.path().join("words.hex");
+    std::fs::write(&source_file, "a @3 f").unwrap();
+    let plain = dir.path().join("plain.hex");
+    std::fs::write(&plain, "5").unwrap();
+    let source = format!(
+        r#"module Top;
+        typedef enum logic [3:0] {{ A=1, B=3 }} code_t;
+        code_t codes[];
+        bit [3:0] words[$], empty[];
+        initial begin
+            words.push_back(0); words.push_back(2);
+            $readmemh("{}",words);
+            $sreadmemh(words,1,2,"b c");
+            codes=new[3]; codes[0]=A; codes[1]=A; codes[2]=A;
+            $sreadmemh(codes,0,2,"3 7 3");
+            $sreadmemb(codes,0,2,"00x1 0011 0011");
+            $readmemh("{}",empty);
+            $readmemh("{}",empty);
+            $sreadmemh(empty,0,0,"1");
+            $display("%0d %h %h %0d %h %h %h",words.size(),words[0],words[1],empty.size(),codes[0],codes[1],codes[2]);
+        end
+    endmodule"#,
+        source_file.display(),
+        source_file.display(),
+        plain.display()
+    );
+    let mut sim = celox::Simulation::from_sv_sources(vec![(&source, Path::new("range.sv"))], "Top")
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(0).unwrap();
+    let mut warnings = Vec::new();
+    let mut errors = Vec::new();
+    let mut lines = Vec::new();
+    for event in sim.drain_runtime_events() {
+        match event {
+            celox::RuntimeEvent::Report(r) if r.severity == celox::Severity::Warning => {
+                warnings.push(String::from_utf8_lossy(&r.message).into_owned())
+            }
+            celox::RuntimeEvent::Report(r) if r.severity == celox::Severity::Error => {
+                errors.push(String::from_utf8_lossy(&r.message).into_owned())
+            }
+            celox::RuntimeEvent::Display { message } => {
+                lines.push(String::from_utf8_lossy(&message).into_owned())
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(lines, ["2 a 2 0 3 1 1"]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("1 words for empty destination (0 words)"));
+    assert_eq!(errors.len(), 6, "{errors:?}");
+    for (message, expected) in errors.iter().zip([
+        "address 3",
+        "outside the destination range",
+        "not a member of the enum",
+        "not a member of the enum",
+        "address 3",
+        "empty destination",
+    ]) {
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
+#[test]
+fn readmem_rejects_const_sequence_storage() {
+    for (source, diagnostic) in [
+        (
+            r#"module Top; int q[$]; task automatic read_it(const ref int data[$]); $readmemh("words",data); endtask initial read_it(q); endmodule"#,
+            "const ref",
+        ),
+        (
+            r#"module Top; class C; const int q[2] = '{1,2}; endclass C obj; initial begin obj=new; $readmemh("words",obj.q); end endmodule"#,
+            "assignment to const class property",
+        ),
+    ] {
+        let error =
+            celox::Simulation::from_sv_sources(vec![(source, Path::new("access.sv"))], "Top")
+                .build_interpreter()
+                .expect_err("immutable destination");
+        assert!(error.to_string().contains(diagnostic), "{error}");
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn readmem_enum_members_survive_native_image_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("later.hex");
+    let source = format!(
+        r#"module Top(output bit ok);
+        typedef enum logic [79:0] {{ A=0, B=80'h000x_z000_0000_0000_0000 }} T;
+        T mem[2];
+        initial $readmemh("{}", mem);
+        assign ok = mem[0] === B && mem[1] === 80'hxxxxxxxxxxxxxxxxxxxx;
+    endmodule"#,
+        file.display()
+    );
+    let image =
+        celox::Simulation::from_sv_sources(vec![(&source, Path::new("enum_image.sv"))], "Top")
+            .four_state(true)
+            .compile_native()
+            .unwrap()
+            .into_program_image();
+    let bytes = image.to_container_bytes().unwrap();
+    let restored = celox::NativeProgramImage::from_container_bytes(&bytes).unwrap();
+    std::fs::write(file, "000xz000000000000000 7").unwrap();
+    let mut sim = celox::Simulation::from_sv_sources(Vec::new(), "Top")
+        .four_state(true)
+        .build_native_from_image(restored)
+        .unwrap();
+    sim.run_until(0).unwrap();
+    assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+    assert!(sim.drain_runtime_events().iter().any(|event| {
+        matches!(event, celox::RuntimeEvent::Report(r) if r.severity == celox::Severity::Error && String::from_utf8_lossy(&r.message).contains("not a member"))
+    }));
 }

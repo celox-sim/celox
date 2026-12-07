@@ -390,6 +390,7 @@ impl Ff<'_, '_> {
                 sv::ir::Callee::String(_)
                 | sv::ir::Callee::Object(_)
                 | sv::ir::Callee::Checked { .. }
+                | sv::ir::Callee::ChandleConditional { .. }
                 | sv::ir::Callee::Lookup { .. }
                 | sv::ir::Callee::Stream(_) => continue,
                 sv::ir::Callee::Subroutine(name) => name,

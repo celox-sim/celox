@@ -156,6 +156,232 @@ sv_backends! {
     }
 }
 
+sv_backends! {
+    fn fixed_array_copy_applies_inner_queue_bounds(sim) {
+        @setup {
+            let source = r#"module Top(output int result, source_size);
+                int src[2][$], dst[2][$:1];
+                initial begin
+                    src[0].push_back(3); src[0].push_back(7); src[0].push_back(9);
+                    src[1].push_back(5);
+                    dst = src;
+                    result = 1000*dst[0].size() + 100*dst[0][0] + 10*dst[0][1] + dst[1][0];
+                    source_size = src[0].size();
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("bounded_queue_rows.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(2375u32));
+        assert_eq!(sim.get(sim.signal("source_size")), BigUint::from(3u8));
+    }
+
+    fn fixed_record_module_storage_exists_before_declaration_initializers(sim) {
+        @setup {
+            let source = r#"module Top(output int observed);
+                typedef struct { string label; } entry_t;
+                function automatic int seed();
+                    rows[0].label = "abc";
+                    return rows[0].label.len();
+                endfunction
+                int token = seed();
+                entry_t rows[2];
+                initial observed = 10*token + rows[0].label.len();
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_module_storage.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("observed")), BigUint::from(33u8));
+    }
+
+    fn fixed_record_initialized_static_local_has_early_storage(sim) {
+        @setup {
+            let source = r#"module Top(output int observed);
+                typedef struct { string label; } entry_t;
+                entry_t base[2];
+                function static int length(input bit write_it);
+                    static entry_t tmp[2] = base;
+                    if (write_it) tmp[0].label = "x";
+                    return tmp[0].label.len();
+                endfunction
+                int early = length(1);
+                initial observed = 10*early + length(0);
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("initialized_static_record.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("observed")), BigUint::from(10u8));
+    }
+
+    fn fixed_record_static_local_exists_before_declaration_initializers(sim) {
+        @setup {
+            let source = r#"module Top(output int first, retained);
+                typedef struct { string label; } entry_t;
+                typedef entry_t grid_t[2];
+                function static grid_t make(input int index, input string label);
+                    entry_t tmp[2];
+                    tmp[index].label = label;
+                    return tmp;
+                endfunction
+                grid_t rows = make(0, "abc");
+                initial begin
+                    grid_t later;
+                    later = make(1, "x");
+                    first = rows[0].label.len();
+                    retained = 10*later[0].label.len() + later[1].label.len();
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_static_local.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("first")), BigUint::from(3u8));
+        assert_eq!(sim.get(sim.signal("retained")), BigUint::from(31u8));
+    }
+
+    fn fixed_record_static_result_exists_before_declaration_initializers(sim) {
+        @setup {
+            let source = r#"module Top(output int first, retained);
+                typedef struct { string label; } entry_t;
+                typedef entry_t grid_t[2];
+                function static grid_t make(input int index, input string label);
+                    make[index].label = label;
+                endfunction
+                grid_t rows = make(0, "abc");
+                initial begin
+                    grid_t later;
+                    later = make(1, "x");
+                    first = rows[0].label.len();
+                    retained = 10*later[0].label.len() + later[1].label.len();
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_static_result.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("first")), BigUint::from(3u8));
+        assert_eq!(sim.get(sim.signal("retained")), BigUint::from(31u8));
+    }
+
+    fn fixed_record_input_copies_dynamic_and_queue_actuals(sim) {
+        @setup {
+            let source = r#"module Top(output int seen, unchanged);
+                typedef struct {string label;} entry_t;
+                entry_t rows[], queue[$], item;
+                task automatic consume(input entry_t data[4:3]);
+                    seen = seen*10 + data[4].label.len();
+                    data[4].label = "private";
+                endtask
+                initial begin
+                    rows=new[2]; rows[0].label="ab"; item.label="xyz"; queue={item,item};
+                    consume(rows); consume(queue);
+                    unchanged=rows[0].label.len()*10+queue[0].label.len();
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_input.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("seen")), BigUint::from(23u8));
+        assert_eq!(sim.get(sim.signal("unchanged")), BigUint::from(23u8));
+    }
+
+    fn fixed_record_input_checks_the_actual_length(sim) {
+        @setup {
+            let source = r#"module Top;
+                typedef struct {string label;} entry_t;
+                entry_t rows[];
+                task automatic consume(input entry_t data[2]); endtask
+                initial begin rows=new[1]; consume(rows); end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_input_length.sv"))], "Top");
+        let error = sim.run_until(0).unwrap_err().to_string();
+        assert!(error.contains("differ in size"), "{error}");
+    }
+
+    fn fixed_record_inout_rejects_a_dynamic_actual_of_another_size(sim) {
+        @setup {
+            let source = r#"module Top(output bit called);
+                typedef struct {string label;} entry_t;
+                entry_t rows[];
+                task automatic change(inout entry_t data[2]); called=1; data[0].label="updated"; endtask
+                initial begin rows=new[1]; change(rows); end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_inout.sv"))], "Top");
+        let error = sim.run_until(0).unwrap_err().to_string();
+        assert!(error.contains("differ in size"), "{error}");
+        assert_eq!(sim.get(sim.signal("called")), BigUint::from(0u8));
+    }
+}
+
+sv_backends! {
+    fn wrong_size_record_copies_leave_local_and_property_arrays_intact(sim) {
+        @setup {
+            let source = r#"typedef struct {string label;} row_t;
+                typedef row_t list_t[];
+                class Boxed; row_t rows[3:2]; endclass
+                module Top(output int kept, calls, receivers);
+                  row_t q[$];
+                  Boxed box[1];
+                  function automatic int selected();
+                    receivers++;
+                    return 0;
+                  endfunction
+                  function automatic list_t missing();
+                    list_t empty;
+                    calls++;
+                    return empty;
+                  endfunction
+                  initial begin
+                    row_t local_rows[2], x;
+                    box[0]=new;
+                    local_rows[0].label="abc"; local_rows[1].label="d";
+                    box[0].rows[3].label="hi"; box[0].rows[2].label="wxyz";
+                    x.label="overwritten"; q={x,x,x};
+                    local_rows=missing();
+                    box[selected()].rows=q;
+                    kept=local_rows[0].label.len()*1000+local_rows[1].label.len()*100+
+                         box[0].rows[3].label.len()*10+box[0].rows[2].label.len();
+                  end
+                endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("record_copy.sv"))], "Top");
+        let error = sim.run_until(0).unwrap_err().to_string();
+        assert!(error.contains("differ in size"), "{error}");
+        assert_eq!(sim.get(sim.signal("calls")), BigUint::from(1u8));
+        assert_eq!(sim.get(sim.signal("receivers")), BigUint::from(1u8));
+        assert_eq!(sim.get(sim.signal("kept")), BigUint::from(3124u32));
+    }
+}
+
+#[test]
+fn fixed_record_array_copy_checks_source_element_type_and_kind() {
+    for (decl, dest) in [
+        ("other_t rhs[];", "local_rows"),
+        ("row_t rhs[int];", "box.rows"),
+    ] {
+        let source = format!(
+            "typedef struct {{string label;}} row_t;
+            typedef struct {{string label;}} other_t;
+            class Boxed; row_t rows[2]; endclass
+            module Top;
+              row_t local_rows[2]; Boxed box; {decl}
+              initial begin box=new; {dest}=rhs; end
+            endmodule"
+        );
+        let error = celox::Simulation::from_sv_sources(
+            vec![(source.as_str(), Path::new("record_copy_types.sv"))],
+            "Top",
+        )
+        .build()
+        .expect_err(decl)
+        .to_string();
+        assert!(
+            error.contains("not assignment compatible"),
+            "{decl}: {error}"
+        );
+    }
+}
+
 #[test]
 fn dollar_indices_reject_receivers_with_side_effects() {
     // `$` reads the queue's size through the receiver again; with a call in
@@ -640,17 +866,48 @@ fn casts_to_containers_assigned_to_fixed_size_arrays_are_unsupported() {
 }
 
 #[test]
-fn fixed_size_arrays_of_container_typedefs_are_unsupported() {
-    // A fixed-size array whose elements are queues, dynamic or associative
-    // arrays has no lowering yet; declared through a typedef it is rejected
-    // with that reason, as `int a [2][$]` is, rather than typed as an array
-    // of integers.
+fn mixed_array_queries_reject_nested_variable_dimensions_and_dynamic_type_identifiers() {
+    for (decl, query, detail) in [
+        ("int rows[3][][5];", "$size(rows,2)", "variable-sized"),
+        ("int rows[2][$];", "$left(rows,2)", "variable-sized"),
+        (
+            "typedef int queue_t[$]; typedef queue_t rows_t[2];",
+            "$dimensions(rows_t)",
+            "type identifier",
+        ),
+    ] {
+        let source =
+            format!("module Top(output int value); {decl} initial value={query}; endmodule");
+        let error = celox::Simulation::from_sv_sources(
+            vec![(source.as_str(), Path::new("mixed_dimensions.sv"))],
+            "Top",
+        )
+        .build()
+        .expect_err(query)
+        .to_string();
+        assert!(error.contains(detail), "{query}: {error}");
+    }
+}
+
+#[test]
+fn stored_fixed_arrays_of_queues_cannot_be_structure_members() {
+    let source = "typedef int queue_t[$]; typedef queue_t pair_t[2];
+        typedef struct { pair_t rows; } record_t; module Top; record_t r; endmodule";
+    let error = celox::Simulation::from_sv_sources(vec![(source, Path::new("member.sv"))], "Top")
+        .build()
+        .expect_err("the structure cannot allocate its fixed member")
+        .to_string();
+    assert!(
+        error.contains("queues") && error.contains("structure"),
+        "{error}"
+    );
+}
+
+#[test]
+fn fixed_size_arrays_of_associative_array_typedefs_are_unsupported() {
     for body in [
-        "typedef int queue_t [$]; queue_t f [2]; int x; initial x = $size(f);",
-        "typedef int dyn_t []; dyn_t f [2];",
         "typedef int map_t [int]; map_t f [2];",
-        "typedef int queue_t [$]; typedef queue_t pair_t [2]; pair_t f;",
-        "typedef int queue_t [$]; initial begin queue_t f [2]; end",
+        "typedef int map_t [string]; typedef map_t pair_t [2]; pair_t f;",
     ] {
         let source = format!("module Top; {body} endmodule");
         let Err(error) = celox::Simulation::from_sv_sources(

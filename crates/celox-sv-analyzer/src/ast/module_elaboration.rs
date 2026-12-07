@@ -9,6 +9,7 @@ mod design_dispatch;
 mod finish;
 mod implicit_nets;
 pub(in crate::ast) mod link;
+mod module_paths;
 mod reachable_imports;
 pub(super) use reachable_imports::{stmt_calls, subroutine_calls};
 
@@ -43,6 +44,7 @@ struct ScopeElaboration<'a> {
     /// The functions the types of the scope's header may call.
     declaration_subroutines: Vec<crate::ir::Subroutine>,
     array_parameters: Vec<array_parameters::ArrayParameter>,
+    generated_parameters: crate::ir::GeneratedParameterLiterals,
     ports: Vec<Port>,
     signals: Vec<Signal>,
     /// What expressions of the scope see of its declarations.
@@ -302,6 +304,7 @@ impl Module {
                 enum_constants: EnumMemberConstants::default(),
                 declaration_subroutines: Vec::new(),
                 array_parameters: Vec::new(),
+                generated_parameters: Default::default(),
                 ports: Vec::new(),
                 signals: Vec::new(),
                 packed_dimensions: PackedDimensions::default(),
@@ -385,6 +388,7 @@ impl Module {
         let covergroup_scope = session.covergroup_scope.clone();
         let no_interfaces = ModuleInterfaces::default();
         let interfaces = InterfaceLookup {
+            configured: None,
             local: &no_interfaces,
             extra: &no_interfaces,
         };
@@ -519,6 +523,7 @@ pub(in crate::ast) struct ScopeSnapshot {
     enum_constants: EnumMemberConstants,
     declaration_subroutines: Vec<crate::ir::Subroutine>,
     array_parameters: Vec<array_parameters::ArrayParameter>,
+    generated_parameters: crate::ir::GeneratedParameterLiterals,
     ports: Vec<Port>,
     signals: Vec<Signal>,
     packed_dimensions: PackedDimensions,
@@ -576,6 +581,7 @@ impl ScopeSnapshot {
             enum_constants: self.enum_constants.clone(),
             declaration_subroutines: self.declaration_subroutines.clone(),
             array_parameters: self.array_parameters.clone(),
+            generated_parameters: self.generated_parameters.clone(),
             ports: self.ports.clone(),
             signals: self.signals.clone(),
             packed_dimensions: self.packed_dimensions.clone(),
@@ -618,6 +624,7 @@ impl ScopeElaboration<'_> {
             enum_constants: self.enum_constants.clone(),
             declaration_subroutines: self.declaration_subroutines.clone(),
             array_parameters: self.array_parameters.clone(),
+            generated_parameters: self.generated_parameters.clone(),
             ports: self.ports.clone(),
             signals: self.signals.clone(),
             packed_dimensions: self.packed_dimensions.clone(),

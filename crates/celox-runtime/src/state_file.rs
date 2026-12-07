@@ -68,11 +68,14 @@
 //! Version 9 adds, after the boxes, the updates that are synchronous drives
 //! (see [`NbaRecord::drive`]): count u32, then per update: queue u8 (0 NBA,
 //! 1 Re-NBA, 2 future) | index u32 in that queue.
+//! Version 10 adds the ordered list of activation references for pending event-controlled NBAs.
+//! In version 11 each queued assignment carries a flag after its mask. A set flag
+//! identifies an array of little-endian string IDs referring to the strings section.
 
 use std::io::{self, Read, Write};
 
 const MAGIC: &[u8; 8] = b"CXSTATE\0";
-const VERSION: u16 = 9;
+const VERSION: u16 = 11;
 
 mod activations;
 use activations::*;
@@ -162,6 +165,8 @@ pub struct ProcessRecord {
     /// Processes ready in the active region of the current time.
     pub ready: Vec<ProcessRef>,
     pub deferred_ready: Vec<ProcessRef>,
+    /// Event-controlled NBA observers in their registration order.
+    pub nba_observers: Vec<ProcessRef>,
     /// Processes resuming in the inactive region of the current time.
     pub inactive: Vec<ProcessRef>,
     /// Queued nonblocking assignments, in issue order.
@@ -239,10 +244,22 @@ pub enum BaselineRecord {
     },
 }
 
+impl ProcessRecord {
+    /// Updates in the NBA, Re-NBA and future queues, in that order.
+    pub fn queued_nbas(&self) -> impl Iterator<Item = &NbaRecord> {
+        self.nba_queue
+            .iter()
+            .chain(&self.re_nba_queue)
+            .chain(self.delayed_nba.iter().map(|(_, _, update)| update))
+    }
+}
+
 /// A queued nonblocking assignment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NbaRecord {
     pub target: String,
+    /// The value stores portable string IDs, one per handle-sized element.
+    pub string_ids: bool,
     pub lsb: u64,
     pub width: u64,
     /// Little-endian bytes of the assigned value and its unknown bits.
@@ -305,7 +322,11 @@ impl StateFile {
             .map(|schedule| &schedule.processes)
             .filter(|processes| **processes != ProcessRecord::default());
         let version = processes.map_or(1, |p| {
-            if drives(p).next().is_some() {
+            if p.queued_nbas().any(|n| n.string_ids) {
+                11
+            } else if !p.nba_observers.is_empty() {
+                10
+            } else if drives(p).next().is_some() {
                 9
             } else if !p.boxes.is_empty() {
                 8
@@ -661,11 +682,7 @@ fn put_processes(w: &mut impl Write, processes: &ProcessRecord, version: u16) ->
     put_process_list(w, &processes.inactive, version)?;
     put_len(w, processes.nba_queue.len())?;
     for update in &processes.nba_queue {
-        put_str(w, &update.target)?;
-        put_u64(w, update.lsb)?;
-        put_u64(w, update.width)?;
-        put_bytes(w, &update.value)?;
-        put_bytes(w, &update.mask)?;
+        put_nba(w, update, version)?;
     }
     put_len(w, processes.domain_counters.len())?;
     for (signal, counters) in &processes.domain_counters {
@@ -682,7 +699,7 @@ fn put_processes(w: &mut impl Write, processes: &ProcessRecord, version: u16) ->
     }
     w.write_all(&[processes.host_pending as u8, processes.finished as u8])?;
     if version >= 3 {
-        put_extension(w, processes)?;
+        put_extension(w, processes, version)?;
     }
     if version >= 4 {
         put_process_list(w, &processes.observed, version)?;
@@ -692,11 +709,7 @@ fn put_processes(w: &mut impl Write, processes: &ProcessRecord, version: u16) ->
         for (time, program, update) in &processes.delayed_nba {
             put_u64(w, *time)?;
             w.write_all(&[u8::from(*program)])?;
-            put_str(w, &update.target)?;
-            put_u64(w, update.lsb)?;
-            put_u64(w, update.width)?;
-            put_bytes(w, &update.value)?;
-            put_bytes(w, &update.mask)?;
+            put_nba(w, update, version)?;
         }
         put_process_list(w, &processes.deferred_ready, version)?;
     }
@@ -722,6 +735,9 @@ fn put_processes(w: &mut impl Write, processes: &ProcessRecord, version: u16) ->
             w.write_all(&[queue])?;
             put_len(w, index)?;
         }
+    }
+    if version >= 10 {
+        put_process_list(w, &processes.nba_observers, version)?;
     }
     Ok(())
 }
@@ -756,6 +772,30 @@ fn get_flag(r: &mut impl Read) -> Result<bool, StateFileError> {
 fn get_len_bytes(r: &mut impl Read) -> Result<Vec<u8>, StateFileError> {
     let len = get_u32(r)? as usize;
     Ok(get_bytes(r, len)?)
+}
+
+fn put_nba(w: &mut impl Write, update: &NbaRecord, version: u16) -> io::Result<()> {
+    put_str(w, &update.target)?;
+    put_u64(w, update.lsb)?;
+    put_u64(w, update.width)?;
+    put_bytes(w, &update.value)?;
+    put_bytes(w, &update.mask)?;
+    if version >= 11 {
+        w.write_all(&[u8::from(update.string_ids)])?;
+    }
+    Ok(())
+}
+
+fn get_nba(r: &mut impl Read, version: u16) -> Result<NbaRecord, StateFileError> {
+    Ok(NbaRecord {
+        target: get_str(r)?,
+        lsb: get_u64(r)?,
+        width: get_u64(r)?,
+        value: get_len_bytes(r)?,
+        mask: get_len_bytes(r)?,
+        string_ids: version >= 11 && get_flag(r)?,
+        drive: false,
+    })
 }
 
 fn get_processes(r: &mut impl Read, version: u16) -> Result<ProcessRecord, StateFileError> {
@@ -800,16 +840,7 @@ fn get_processes(r: &mut impl Read, version: u16) -> Result<ProcessRecord, State
     let ready = get_process_list(r, version)?;
     let inactive = get_process_list(r, version)?;
     let nba_queue = (0..get_u32(r)?)
-        .map(|_| {
-            Ok(NbaRecord {
-                target: get_str(r)?,
-                lsb: get_u64(r)?,
-                width: get_u64(r)?,
-                value: get_len_bytes(r)?,
-                mask: get_len_bytes(r)?,
-                drive: false,
-            })
-        })
+        .map(|_| get_nba(r, version))
         .collect::<Result<_, StateFileError>>()?;
     let domain_counters = (0..get_u32(r)?)
         .map(|_| Ok((get_str(r)?, [get_u32(r)?, get_u32(r)?, get_u32(r)?])))
@@ -830,27 +861,14 @@ fn get_processes(r: &mut impl Read, version: u16) -> Result<ProcessRecord, State
         ..ProcessRecord::default()
     };
     if version >= 3 {
-        get_extension(r, &mut result)?;
+        get_extension(r, &mut result, version)?;
     }
     if version >= 4 {
         result.observed = get_process_list(r, version)?;
     }
     if version >= 6 {
         result.delayed_nba = (0..get_u32(r)?)
-            .map(|_| {
-                Ok((
-                    get_u64(r)?,
-                    get_flag(r)?,
-                    NbaRecord {
-                        target: get_str(r)?,
-                        lsb: get_u64(r)?,
-                        width: get_u64(r)?,
-                        value: get_len_bytes(r)?,
-                        mask: get_len_bytes(r)?,
-                        drive: false,
-                    },
-                ))
-            })
+            .map(|_| Ok((get_u64(r)?, get_flag(r)?, get_nba(r, version)?)))
             .collect::<Result<_, StateFileError>>()?;
         result.deferred_ready = get_process_list(r, version)?;
     }
@@ -897,6 +915,9 @@ fn get_processes(r: &mut impl Read, version: u16) -> Result<ProcessRecord, State
                 .ok_or_else(|| StateFileError::Malformed(format!("drive {queue} {index}")))?
                 .drive = true;
         }
+    }
+    if version >= 10 {
+        result.nba_observers = get_process_list(r, version)?;
     }
     Ok(result)
 }
@@ -1026,6 +1047,7 @@ mod tests {
                     inactive: vec!["$process[3].status".into()],
                     nba_queue: vec![NbaRecord {
                         target: "q".into(),
+                        string_ids: false,
                         lsb: 2,
                         width: 3,
                         value: vec![5],
@@ -1162,6 +1184,26 @@ mod tests {
         let mut bytes = Vec::new();
         file.write_to(&mut bytes).unwrap();
         assert_eq!(bytes[8..10], 9u16.to_le_bytes());
+        assert_eq!(StateFile::read_from(bytes.as_slice()).unwrap(), file);
+    }
+
+    #[test]
+    fn string_assignment_payloads_in_all_queues_round_trip_in_v11() {
+        let mut file = sample();
+        file.strings.push(b"captured".to_vec());
+        let p = &mut file.schedule.as_mut().unwrap().processes;
+        let mut update = p.nba_queue[0].clone();
+        update.string_ids = true;
+        update.width = 32;
+        update.lsb = 0;
+        update.value = 1u32.to_le_bytes().to_vec();
+        update.mask.clear();
+        p.nba_queue.push(update.clone());
+        p.re_nba_queue.push(update.clone());
+        p.delayed_nba.push((9, false, update));
+        let mut bytes = Vec::new();
+        file.write_to(&mut bytes).unwrap();
+        assert_eq!(bytes[8..10], 11u16.to_le_bytes());
         assert_eq!(StateFile::read_from(bytes.as_slice()).unwrap(), file);
     }
 

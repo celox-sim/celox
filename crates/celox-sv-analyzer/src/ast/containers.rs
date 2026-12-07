@@ -91,18 +91,9 @@ fn dimensioned(
                     let shape =
                         casts::expr_type_from_type(&tree.functions, &ty, &context.const_env)
                             .ok_or_else(|| unsupported("associative index type"))?;
-                    // A member is compared with an index at the index's
-                    // width: a negative member of a signed type is not
-                    // extended past it.
-                    if let Some(domain) = ty.enum_domain() {
-                        key_enum_values = Some(crate::system_functions::EnumValues::new(
-                            domain
-                                .values()
-                                .iter()
-                                .map(|value| value.bits() & width_mask(shape.width))
-                                .collect(),
-                        ));
-                    }
+                    key_enum_values = ty
+                        .enum_file_words(shape.width)
+                        .map(crate::system_functions::EnumValues::new);
                     // A process handle is an identity, so it serves as an
                     // integral key whose entry outlives the process (IEEE
                     // 1800-2023 7.8.5, 9.7): the key keeps the heap object
@@ -141,6 +132,34 @@ fn dimensioned(
         _ => None,
     };
     let Some(kind) = kind else {
+        // The elements of a fixed outer dimension may each be a dynamic
+        // array or queue (7.4). Bind their type first, so the fixed array
+        // holds their handles and preserves the remaining dimensions.
+        if dims
+            .get(1)
+            .is_some_and(|dim| matches!(dim.kind, DimensionKind::Unsized | DimensionKind::Queue(_)))
+            || (dims.len() == 1
+                && base.container().is_some_and(|inner| {
+                    inner.fixed.is_none()
+                        && matches!(
+                            inner.layout.kind,
+                            ContainerKind::Dynamic | ContainerKind::Queue { .. }
+                        )
+                }))
+        {
+            let element = with_dimensions(base, &dims[1..], tree, session, context)?;
+            let range = constant_binding::bind_unpacked_dimension(first, tree, session, context)?;
+            let fixed = fixed_bounds(&range, tree, context, "array of dynamically sized arrays")?;
+            return container_type(
+                element,
+                ContainerKind::Dynamic,
+                None,
+                None,
+                Some(fixed),
+                tree,
+                context,
+            );
+        }
         return types::type_with_unpacked_ranges(
             base,
             constant_binding::bind_unpacked_ranges(dims, tree, session, context)?,
@@ -156,11 +175,6 @@ fn dimensioned(
     // `T a[x][N]`: each element is a fixed-size array `T [N]`, held in a
     // container of its own as a fixed-size array class property is.
     let base = if !base.unpacked_ranges.is_empty() && base.container().is_none() {
-        if base.unpacked_ranges.len() > 1 {
-            return Err(unsupported(
-                "dynamic container of multidimensional fixed-size unpacked arrays",
-            ));
-        }
         let mut storage = (*fixed_storage(
             &base,
             &session.types,
@@ -169,9 +183,12 @@ fn dimensioned(
             "dynamic container element",
         )?)
         .clone();
-        // Its elements' defaults are those of their type, which a nested
-        // fixed-size array would have to make of its own.
-        if storage.element.container().is_some() || !storage.element.unpacked_ranges.is_empty() {
+        if storage
+            .element
+            .container()
+            .is_some_and(|inner| inner.fixed.is_none())
+            || !storage.element.unpacked_ranges.is_empty()
+        {
             return Err(unsupported(
                 "dynamic container of fixed-size unpacked arrays of unpacked arrays",
             ));
@@ -295,15 +312,9 @@ fn container_type(
                 layout: inner.layout.clone(),
             }))
         }),
-        enum_values: base.enum_domain().map(|domain| {
-            crate::system_functions::EnumValues::new(
-                domain
-                    .values()
-                    .iter()
-                    .map(|value| value.bits() & width_mask(shape.width))
-                    .collect(),
-            )
-        }),
+        enum_values: base
+            .enum_file_words(shape.width)
+            .map(crate::system_functions::EnumValues::new),
     };
     Ok(of(ContainerType {
         key: index_type,
@@ -330,47 +341,23 @@ pub(super) fn fixed_storage(
     context: &PackedDimensions,
     what: &str,
 ) -> Converted<Arc<ContainerType>> {
-    let [range] = ty.unpacked_ranges.as_slice() else {
-        return Err(unsupported(format!(
-            "{what} with more than one unpacked dimension"
-        )));
+    let Some((range, inner_ranges)) = ty.unpacked_ranges.split_first() else {
+        return Err(unsupported(format!("{what} without an unpacked dimension")));
     };
-    let bound = |expr: &ConstExpr| {
-        eval_ast_const_expr(&tree.functions, expr, &context.const_env)
-            .ok_or_else(|| unsupported(format!("{what} with a range that is not constant")))
-    };
-    // The checks of every fixed-size unpacked dimension, then a count of
-    // elements a container holds.
-    types::validate_unpacked_dimension_sizes(
-        &tree.functions,
-        &ty.unpacked_ranges,
-        &context.const_env,
-    )?;
-    let fixed = (bound(range.left())?, bound(range.right())?);
-    // An index of the property is an `int`, as is a foreach index over it
-    // and one a locator method returns (IEEE 1800-2023 12.7.3, 7.12.1).
-    if i32::try_from(fixed.0).is_err() || i32::try_from(fixed.1).is_err() {
-        return Err(unsupported(format!(
-            "fixed-size array {what} with a bound outside int"
-        )));
-    }
-    if fixed
-        .0
-        .abs_diff(fixed.1)
-        .checked_add(1)
-        .is_none_or(|count| count > MAX_FIXED_PROPERTY_ELEMENTS)
-    {
-        return Err(unsupported(format!(
-            "fixed-size array {what} of more than {MAX_FIXED_PROPERTY_ELEMENTS} elements"
-        )));
-    }
+    let fixed = fixed_bounds(range, tree, context, what)?;
     let mut element = ty.clone();
-    element.unpacked_ranges_mut().clear();
-    // The element has the element type of the array (7.4).
+    *element.unpacked_ranges_mut() = inner_ranges.to_vec();
+    // Preserve the element's declared type even when a nested fixed row
+    // is stored as a container handle.
     if let Some(semantic_types::TyData::Array { element: id, .. }) =
         ty.binding.get(table).map(|id| table.data(id))
     {
         element.bind(table, *id);
+    }
+    if !inner_ranges.is_empty() {
+        let mut inner = (*fixed_storage(&element, table, tree, context, what)?).clone();
+        inner.binding = element.binding.clone();
+        element = of(inner);
     }
     // A container does not give its elements the initial values of their
     // members (see `unpacked_structs::record`).
@@ -392,6 +379,46 @@ pub(super) fn fixed_storage(
         context,
     )?;
     Ok(storage.container().cloned().expect("a container type"))
+}
+
+/// Bounds of a fixed-size container, within the limits of its heap storage
+/// and the integer indices that its array methods use.
+fn fixed_bounds(
+    range: &UnpackedRange,
+    tree: &AnalysisContext<'_>,
+    context: &PackedDimensions,
+    what: &str,
+) -> Converted<(i128, i128)> {
+    let bound = |expr: &ConstExpr| {
+        eval_ast_const_expr(&tree.functions, expr, &context.const_env)
+            .ok_or_else(|| unsupported(format!("{what} with a range that is not constant")))
+    };
+    // The checks of every fixed-size unpacked dimension, then a count of
+    // elements a container holds.
+    types::validate_unpacked_dimension_sizes(
+        &tree.functions,
+        std::slice::from_ref(range),
+        &context.const_env,
+    )?;
+    let fixed = (bound(range.left())?, bound(range.right())?);
+    // An index of the property is an `int`, as is a foreach index over it
+    // and one a locator method returns (IEEE 1800-2023 12.7.3, 7.12.1).
+    if i32::try_from(fixed.0).is_err() || i32::try_from(fixed.1).is_err() {
+        return Err(unsupported(format!(
+            "fixed-size array {what} with a bound outside int"
+        )));
+    }
+    if fixed
+        .0
+        .abs_diff(fixed.1)
+        .checked_add(1)
+        .is_none_or(|count| count > MAX_FIXED_PROPERTY_ELEMENTS)
+    {
+        return Err(unsupported(format!(
+            "fixed-size array {what} of more than {MAX_FIXED_PROPERTY_ELEMENTS} elements"
+        )));
+    }
+    Ok(fixed)
 }
 
 impl ContainerType {
@@ -482,18 +509,33 @@ impl ContainerType {
         id.and_then(|id| table.handle_class(id)).cloned()
     }
 
-    /// The fixed-size array type the container holds, with its range (IEEE
-    /// 1800-2023 7.4), when its bounds are not negative.
+    /// Whether the unpacked dimensions include both fixed and variable sizes.
+    pub(super) fn mixed_dimensions(&self) -> bool {
+        let mut level = self;
+        while let Some(inner) = level.element.container() {
+            if inner.fixed.is_some() != self.fixed.is_some() {
+                return true;
+            }
+            level = inner;
+        }
+        false
+    }
+
+    /// The declared fixed-size array type and bounds of the container (7.4).
     pub(super) fn fixed_type(&self) -> Option<Type> {
         let (left, right) = self.fixed?;
-        if left.min(right) < 0 {
-            return None;
-        }
-        let mut ty = self.element.clone();
-        ty.unpacked_ranges_mut().push(UnpackedRange::new(
-            ConstExpr::Literal(left.to_string()),
-            ConstExpr::Literal(right.to_string()),
-        ));
+        let mut ty = self
+            .element
+            .container()
+            .and_then(|inner| inner.fixed_type())
+            .unwrap_or_else(|| self.element.clone());
+        ty.unpacked_ranges_mut().insert(
+            0,
+            UnpackedRange::new(
+                parameters::const_expr_from_i128(left),
+                parameters::const_expr_from_i128(right),
+            ),
+        );
         ty.binding = self.binding.clone();
         Some(ty)
     }
@@ -502,15 +544,6 @@ impl ContainerType {
     pub(super) fn fixed_size(&self) -> Option<u64> {
         self.fixed
             .map(|(left, right)| left.abs_diff(right) as u64 + 1)
-    }
-}
-
-/// The bits of a value of `width` bits.
-fn width_mask(width: usize) -> u128 {
-    if width >= 128 {
-        u128::MAX
-    } else {
-        (1u128 << width) - 1
     }
 }
 
@@ -556,6 +589,14 @@ fn shape_holds_container(
     functions: &const_functions::ConstantFunctions,
     env: &ConstEnv,
 ) -> bool {
+    // A fixed array of records with managed members also occupies a
+    // container. Its declared type keeps the fixed dimension.
+    if shape
+        .container()
+        .is_some_and(|storage| storage.fixed.is_some())
+    {
+        return true;
+    }
     let metadata = shape.container().is_some();
     let Some(mut ty) = shape.type_id(table, functions, env) else {
         return metadata;
@@ -797,8 +838,8 @@ pub(super) fn call(op: ContainerOp, layout: ContainerLayout, args: Vec<Expr>) ->
 }
 
 /// The destination of `$readmemh` or `$readmemb` when native expression
-/// `id` is a container: the store of an element of the associative array,
-/// to which each word the file loads adds its index and its value (IEEE
+/// `id` is a container: the store of a sequence or associative array element,
+/// which lowering completes with the index and value of each word (IEEE
 /// 1800-2023 21.4.1). The indices are of an integral type; a word is a
 /// packed value, here one that an element holds without a record.
 pub(super) fn memory_load(
@@ -811,27 +852,34 @@ pub(super) fn memory_load(
     let Some(target) = native_type(id, native, tree, session, dims)? else {
         return Ok(None);
     };
-    if !matches!(
+    if matches!(
         target.layout.kind,
-        ContainerKind::Associative {
-            string: false,
-            object: false,
-            ..
-        }
+        ContainerKind::Associative { string: true, .. }
+            | ContainerKind::Associative { object: true, .. }
     ) {
         return Err(unsupported(
-            "memory load into a dynamic array, a queue or an associative array without integral indices",
+            "memory load into an associative array without integral indices",
         ));
     }
+    check_written_storage(id, tree, session, dims)?;
     check_memory_word_type(&target, tree, dims)?;
     // The file loads the array the argument names, not a copy that a call
     // or an operator gives (21.4).
     check_memory_variable(id, native, tree, session, dims)?;
-    let container = expression_binding::value(id, native, tree, session, dims)?;
+    let container = expression_binding::array_value(id, native, tree, session, dims)?;
+    // The element store is completed by lowering. A fixed array property
+    // also supplies the declared bounds used to interpret file addresses.
+    let mut operands = vec![container];
+    if let Some((left, right)) = target.fixed {
+        operands.extend([
+            Expr::Literal(left.to_string()),
+            Expr::Literal(right.to_string()),
+        ]);
+    }
     Ok(Some(call(
         ContainerOp::Set,
         target.layout.clone(),
-        vec![container],
+        operands,
     )))
 }
 
@@ -953,8 +1001,46 @@ pub(super) fn dynamic_array_new(
     }
 }
 
+/// A fixed-size input formal receives a sequence by value. Check its
+/// current length before converting the captured handle (7.6, 13.5.1).
+pub(super) fn argument(
+    root: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+    target: &ContainerType,
+) -> Converted<Expr> {
+    let native = tree.declarations();
+    if let Some(size) = target.fixed_size()
+        && let Some(source) = native_type(root, native, tree, session, dims)?
+        && source.fixed.is_none()
+    {
+        check_fixed_compatible(root, tree, session, dims, target, "fixed-size array input")?;
+        let value = expression_binding::array_value(root, native, tree, session, dims)?;
+        return Ok(convert(
+            checked_fixed_value(value, &source.layout, size),
+            target,
+        ));
+    }
+    assignment(root, tree, session, dims, target)
+}
+
 /// Container assignment is value assignment, whereas object elements are handles.
 pub(super) fn assignment(
+    root: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+    target: &ContainerType,
+) -> Converted<Expr> {
+    if target.fixed.is_some() {
+        return fixed_assignment(root, tree, session, dims, target);
+    }
+    assignment_value(root, tree, session, dims, target)
+}
+
+/// Bind a sequence value before applying any fixed destination length check.
+pub(super) fn assignment_value(
     root: ExprId,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -985,6 +1071,7 @@ pub(super) fn assignment(
         let DimensionKind::Index(size) = dimension.kind else {
             return Err(unsupported("dynamic array size"));
         };
+        expression_binding::check_chandle_array_operand(size, native, tree, session, dims)?;
         let size = expression_binding::value(size, native, tree, session, dims)?;
         let init = match initializer {
             // `'{default: v}` gives each of the `size` elements the value
@@ -1012,8 +1099,8 @@ pub(super) fn assignment(
                 assignment(id, tree, session, dims, target)?
             }
             Some(id) => {
-                check_compatible(id, native, tree, session, dims, target)?;
-                expression_binding::value(id, native, tree, session, dims)?
+                check_compatible(id, native, tree, session, dims, target, true)?;
+                expression_binding::array_value(id, native, tree, session, dims)?
             }
             None => Expr::Literal("0".into()),
         };
@@ -1050,6 +1137,7 @@ pub(super) fn assignment(
                 }
                 default = Some(element_value(item.value, tree, session, dims, target)?);
             } else {
+                validation::validate_pattern_index(key, tree, session, dims)?;
                 pairs.push(index_value(key, root, tree, session, dims, target)?);
                 pairs.push(element_value(item.value, tree, session, dims, target)?);
             }
@@ -1105,9 +1193,19 @@ pub(super) fn assignment(
                             "associative array in an unpacked array concatenation",
                         ));
                     }
-                    check_compatible(id, native, tree, session, dims, target)?;
+                    check_compatible(id, native, tree, session, dims, target, true)?;
                     parts.push(Some(item.layout.clone()));
-                    values.push(expression_binding::value(id, native, tree, session, dims)?);
+                    values.push(expression_binding::array_value(
+                        id, native, tree, session, dims,
+                    )?);
+                }
+                None if concatenation
+                    && let Some(value) = expression_binding::fixed_chandle_item(
+                        id, tree, session, dims, target,
+                    )? =>
+                {
+                    parts.push(Some(target.layout.clone()));
+                    values.push(value);
                 }
                 _ => {
                     parts.push(None);
@@ -1129,9 +1227,9 @@ pub(super) fn assignment(
         }
         return Ok(call(ContainerOp::Literal, target.layout.clone(), values));
     }
-    check_compatible(root, native, tree, session, dims, target)?;
+    check_compatible(root, native, tree, session, dims, target, true)?;
     Ok(convert(
-        expression_binding::value(root, native, tree, session, dims)?,
+        expression_binding::array_value(root, native, tree, session, dims)?,
         target,
     ))
 }
@@ -1221,7 +1319,8 @@ pub(super) fn fixed_assignment(
                         "assignment between fixed-size array class properties of differently held elements",
                     ));
                 }
-                return expression_binding::value(root, native, tree, session, dims);
+                let value = expression_binding::array_value(root, native, tree, session, dims)?;
+                return Ok(inner_levels(value, target));
             }
             None => {
                 check_fixed_compatible(
@@ -1241,7 +1340,41 @@ pub(super) fn fixed_assignment(
             }
         },
     }
-    assignment(root, tree, session, dims, target)
+    assignment_value(root, tree, session, dims, target)
+}
+
+/// Keep the source handle after checking its length. The lowerer evaluates
+/// the source just once, including when it is a function or queue method.
+fn checked_fixed_value(value: Expr, layout: &ContainerLayout, size: u64) -> Expr {
+    let count = u32::try_from(size).expect("validated fixed array length");
+    call(
+        ContainerOp::Fixed { count },
+        layout.clone(),
+        vec![value.clone(), value],
+    )
+}
+
+/// Check the length of a captured source before a fixed-size assignment or
+/// inout copy-in (7.6). On a mismatch, raise the heap's array size error
+/// and run any caller-specific recovery, such as returning from the task.
+pub(super) fn guard_fixed_size(
+    source: Expr,
+    layout: &ContainerLayout,
+    size: u64,
+    matched: Vec<Stmt>,
+    mut mismatch: Vec<Stmt>,
+) -> Stmt {
+    let len = call(ContainerOp::Size, layout.clone(), vec![source.clone()]);
+    mismatch.insert(0, Stmt::Eval(checked_fixed_value(source, layout, size)));
+    Stmt::If {
+        condition: Expr::Binary {
+            left: Box::new(len),
+            op: BinaryOp::Eq,
+            right: Box::new(Expr::Literal(size.to_string())),
+        },
+        then_body: matched,
+        else_body: mismatch,
+    }
 }
 
 /// The container `target` holds of the elements of ordinary fixed-size
@@ -1286,39 +1419,40 @@ pub(super) fn fixed_array_literal(
     dims: &PackedDimensions,
     target: &ContainerType,
 ) -> Converted<Expr> {
-    if target.element_is_unpacked_struct(table) || target.element.container().is_some() {
-        return Err(unsupported(
-            "fixed-size array class property of unpacked structures or containers with an array",
-        ));
-    }
-    let mut values = fixed_array_elements(id, tree, table, dims)?;
-    if let Some(record) = &target.record {
-        values = values
-            .into_iter()
-            .map(|value| classes::object_call(ObjectOp::Box(record.clone()), vec![value]))
-            .collect();
-    }
-    Ok(call(ContainerOp::Literal, target.layout.clone(), values))
-}
-
-pub(super) fn fixed_array_elements(
-    id: ExprId,
-    tree: &AnalysisContext<'_>,
-    table: &semantic_types::TyTable,
-    dims: &PackedDimensions,
-) -> Converted<Vec<Expr>> {
     let other =
-        || unsupported("expected a directly named one-dimensional fixed-size array variable");
+        || unsupported("fixed-size array class property with an array other than a variable");
     let name = array_variable_name(id, tree).ok_or_else(other)?;
     let shape = dims.get(&name).ok_or_else(other)?;
-    let [range] = shape.unpacked.as_slice() else {
-        return Err(other());
-    };
     if shape.container().is_some() {
         return Err(other());
     }
+    fixed_variable_row(
+        &name,
+        &shape.unpacked,
+        &mut Vec::new(),
+        target,
+        tree,
+        table,
+        dims,
+    )
+}
+
+/// Pack a row of an ordinary unpacked variable in declaration order.
+/// Its indices come from the source ranges, which may differ from the
+/// receiving ranges in both origin and direction (7.6).
+fn fixed_variable_row(
+    name: &str,
+    ranges: &[UnpackedDimension],
+    indices: &mut Vec<ConstExpr>,
+    target: &ContainerType,
+    tree: &AnalysisContext<'_>,
+    table: &semantic_types::TyTable,
+    dims: &PackedDimensions,
+) -> Converted<Expr> {
+    let shape = || unsupported("matching fixed-size unpacked array dimensions");
+    let (range, rest) = ranges.split_first().ok_or_else(shape)?;
     let bound = |expr: &ConstExpr| {
-        eval_ast_const_expr(&tree.functions, expr, &dims.const_env).ok_or_else(other)
+        eval_ast_const_expr(&tree.functions, expr, &dims.const_env).ok_or_else(shape)
     };
     let (left, right) = (bound(&range.left)?, bound(&range.right)?);
     if left.abs_diff(right) >= MAX_FIXED_PROPERTY_ELEMENTS {
@@ -1326,23 +1460,32 @@ pub(super) fn fixed_array_elements(
             "fixed-size array exceeds the container element limit",
         ));
     }
-    (0..=left.abs_diff(right))
-        .map(|offset| {
-            let offset = offset as i128;
-            let index = if left <= right {
-                left + offset
-            } else {
-                left - offset
-            };
-            let lvalue = selects::lvalue_from_indices(
-                tree,
-                name.clone(),
-                vec![ConstExpr::Literal(index.to_string())],
-                dims,
-            )?;
-            Ok(statements::expr_from_lvalue(tree, table, &lvalue, dims))
-        })
-        .collect()
+    let count = target.fixed_size().ok_or_else(shape)?;
+    if left.abs_diff(right).checked_add(1) != Some(u128::from(count)) {
+        return Err(shape());
+    }
+    let mut values = Vec::new();
+    for at in 0..i128::from(count) {
+        let index = if left <= right { left + at } else { left - at };
+        indices.push(parameters::const_expr_from_i128(index));
+        let value = if let Some(inner) = target.element.container() {
+            fixed_variable_row(name, rest, indices, inner, tree, table, dims)?
+        } else {
+            if !rest.is_empty() || target.element_is_unpacked_struct(table) {
+                return Err(shape());
+            }
+            let lvalue =
+                selects::lvalue_from_indices(tree, name.to_owned(), indices.clone(), dims)?;
+            let value = statements::expr_from_lvalue(tree, table, &lvalue, dims);
+            match &target.record {
+                Some(record) => classes::object_call(ObjectOp::Box(record.clone()), vec![value]),
+                None => value,
+            }
+        };
+        indices.pop();
+        values.push(value);
+    }
+    Ok(call(ContainerOp::Literal, target.layout.clone(), values))
 }
 
 /// The container of `target`'s elements that a new object holds for a
@@ -1433,7 +1576,11 @@ pub(super) fn check_written_actual(
     inout: bool,
 ) -> Converted<()> {
     let native = tree.declarations();
-    check_compatible(id, native, tree, session, dims, formal)?;
+    if formal.fixed.is_some() {
+        check_fixed_compatible(id, tree, session, dims, formal, "fixed-size array argument")?;
+    } else {
+        check_compatible(id, native, tree, session, dims, formal, false)?;
+    }
     let actual = native_type(id, native, tree, session, dims)?
         .ok_or_else(|| unsupported("output or inout container argument that is not a variable"))?;
     let bound = |kind| match kind {
@@ -1496,6 +1643,7 @@ fn check_compatible(
     session: &mut Session,
     dims: &PackedDimensions,
     target: &ContainerType,
+    allow_fixed_source: bool,
 ) -> Converted<()> {
     // The type system decides, from the value's own type whatever the kind
     // of expression it is: a container is assigned a dynamic array, queue or
@@ -1512,17 +1660,21 @@ fn check_compatible(
             return Err(incompatible());
         }
     };
-    // A fixed-size array is not a heap container to convert from.
-    if !matches!(
-        session.types.data(source),
+    // Copying elements can also read a fixed array held in a container.
+    // Copy-back and comparisons have their own fixed-size checks.
+    match session.types.data(source) {
         semantic_types::TyData::Array {
-            kind: semantic_types::ArrayKind::Dynamic
-                | semantic_types::ArrayKind::Queue { .. }
-                | semantic_types::ArrayKind::Associative { .. },
+            kind: semantic_types::ArrayKind::Fixed(_),
             ..
+        } => {
+            if !allow_fixed_source
+                || !native_type(id, native, tree, session, dims)?.is_some_and(|s| s.fixed.is_some())
+            {
+                return Err(incompatible());
+            }
         }
-    ) {
-        return Err(incompatible());
+        semantic_types::TyData::Array { .. } => {}
+        _ => return Err(incompatible()),
     }
     let target = semantic_types::of_type(
         &mut session.types,
@@ -1536,11 +1688,10 @@ fn check_compatible(
     })
 }
 
-/// Check that value `id` of a fixed-size array may be assigned to, or
-/// compared with, the fixed-size array class property `target` holds: an
-/// array of as many elements of an equivalent type (IEEE 1800-2023 6.22.2,
-/// 7.6).
-fn check_fixed_compatible(
+/// Check the static assignment compatibility of the source with a stored
+/// fixed-size target (IEEE 1800-2023 6.22.2, 7.6). For a dynamic source,
+/// its length is checked when the assignment executes.
+pub(super) fn check_fixed_compatible(
     id: ExprId,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -1549,14 +1700,11 @@ fn check_fixed_compatible(
     context: &str,
 ) -> Converted<()> {
     let native = tree.declarations();
-    let (left, right) = target.fixed.expect("a fixed-size array");
     let source = expression_types::type_of(tree, session, id, native, dims)
         .map_err(|_| unsupported(format!("{context} from a value of unknown type")))?;
-    let literal = |value: i128| ConstExpr::Literal(value.to_string());
-    let mut ty = target.element.clone();
-    *ty.unpacked_ranges_mut() = vec![UnpackedRange::new(literal(left), literal(right))];
+    let ty = target.fixed_type().expect("a fixed-size array");
     let target = semantic_types::of_type(&mut session.types, &tree.functions, &ty, &dims.const_env)
-        .ok_or_else(|| unsupported("type of a fixed-size array class property"))?;
+        .ok_or_else(|| unsupported("type of a stored fixed-size array"))?;
     assignments::check_types(tree, session, dims, source, target, &|| context.into())
 }
 
@@ -1706,36 +1854,16 @@ pub(super) fn fixed_position(target: &ContainerType, index: Expr) -> Converted<E
     let Some((left, right)) = target.fixed else {
         return Ok(index);
     };
-    if left.min(right) < 0 {
-        return Err(unsupported(
-            "class property with a negative unpacked range bound",
-        ));
-    }
-    // As wide as the bound needs, so that it is not cut before the index
-    // is taken from it.
-    let literal = |value: i128| {
-        let width = if i32::try_from(value).is_ok() {
-            32
-        } else if i64::try_from(value).is_ok() {
-            64
-        } else {
-            128
-        };
-        Expr::Literal(format!("{width}'sd{value}"))
-    };
-    Ok(match (left <= right, left) {
-        (true, 0) => index,
-        (true, _) => Expr::Binary {
-            left: Box::new(index),
-            op: BinaryOp::Sub,
-            right: Box::new(literal(left)),
+    // fixed_storage validates both declared bounds as int values.
+    let bound = |n| i32::try_from(n).map_err(|_| unsupported("fixed array bound outside int"));
+    Ok(call(
+        ContainerOp::Position {
+            left: bound(left)?,
+            right: bound(right)?,
         },
-        (false, _) => Expr::Binary {
-            left: Box::new(literal(left)),
-            op: BinaryOp::Sub,
-            right: Box::new(index),
-        },
-    })
+        target.layout.clone(),
+        vec![index],
+    ))
 }
 
 fn index_value_in(
@@ -1747,6 +1875,7 @@ fn index_value_in(
     target: &ContainerType,
 ) -> Converted<Expr> {
     let native = tree.declarations();
+    expression_binding::check_chandle_array_operand(id, native, tree, session, dims)?;
     // A class index takes handles of its class or a derived one.
     if let Some(class) = target.key_class(&session.types).filter(|_| {
         matches!(
@@ -1813,7 +1942,7 @@ fn index_value_in(
         {
             last_index(
                 target,
-                expression_binding::value(base, native, tree, session, dims)?,
+                expression_binding::array_value(base, native, tree, session, dims)?,
             )?
         }
         ExprKind::Binary {
@@ -1900,7 +2029,7 @@ pub(super) fn value(
     dims: &PackedDimensions,
     statement: bool,
 ) -> Converted<Option<Expr>> {
-    if let Some(query) = query(id, native, tree, session, dims)? {
+    if let Some(query) = query(id, native, tree, session, dims, |_| true)? {
         return Ok(Some(query));
     }
     match &native.expression(id).kind {
@@ -1957,7 +2086,7 @@ pub(super) fn value(
                     }
                 }
             } else {
-                check_compatible(*right, native, tree, session, dims, &target)?;
+                check_compatible(*right, native, tree, session, dims, &target, false)?;
                 native_type(*right, native, tree, session, dims)?.expect("checked compatibility")
             };
             if std::mem::discriminant(&source.layout.kind)
@@ -1978,10 +2107,10 @@ pub(super) fn value(
             let records = element_records(&target, op)?;
             let right = match other {
                 Some(other) => other,
-                None => expression_binding::value(*right, native, tree, session, dims)?,
+                None => expression_binding::array_value(*right, native, tree, session, dims)?,
             };
             let mut args = vec![
-                expression_binding::value(*left, native, tree, session, dims)?,
+                expression_binding::array_value(*left, native, tree, session, dims)?,
                 right,
             ];
             if let Some(records) = records {
@@ -2012,7 +2141,8 @@ pub(super) fn value(
             if let DimensionKind::Range { left, right } = dimension.kind
                 && matches!(target.layout.kind, ContainerKind::Queue { .. })
             {
-                let receiver = expression_binding::value(*expression, native, tree, session, dims)?;
+                let receiver =
+                    expression_binding::array_value(*expression, native, tree, session, dims)?;
                 let mut args = vec![receiver];
                 for id in [left, right] {
                     let bound = index_value(id, *expression, tree, session, dims, &target)?;
@@ -2047,14 +2177,20 @@ pub(super) fn value(
                 ContainerOp::Get,
                 target.layout.clone(),
                 vec![
-                    expression_binding::value(*expression, native, tree, session, dims)?,
+                    expression_binding::array_value(*expression, native, tree, session, dims)?,
                     match index {
                         Some(index) => {
                             index_value(index, *expression, tree, session, dims, &target)?
                         }
                         None => last_index(
                             &target,
-                            expression_binding::value(*expression, native, tree, session, dims)?,
+                            expression_binding::array_value(
+                                *expression,
+                                native,
+                                tree,
+                                session,
+                                dims,
+                            )?,
                         )?,
                     },
                 ],
@@ -2208,7 +2344,7 @@ pub(super) fn value(
             {
                 return Err(unsupported("type queries on nonintegral queue pop results"));
             }
-            let mut args = vec![expression_binding::value(
+            let mut args = vec![expression_binding::array_value(
                 *base, native, tree, session, dims,
             )?];
             for (index, arg) in arguments.iter().enumerate() {
@@ -2280,12 +2416,109 @@ pub(super) fn value(
     }
 }
 
+/// Describe the physical storage of a record array using the declared
+/// member types for widths and the boxed record layout for field reads.
+fn record_array_size(
+    array: &ContainerType,
+    table: &semantic_types::TyTable,
+) -> Option<system_functions::BitStreamSize> {
+    use system_functions::BitStreamSize as Size;
+    fn element(
+        array: &ContainerType,
+        id: semantic_types::TyId,
+        table: &semantic_types::TyTable,
+    ) -> Option<Size> {
+        if let Some(width) = table.bit_stream(id)? {
+            return Some(Size::Fixed(width as u32));
+        }
+        match table.data(id) {
+            semantic_types::TyData::String => Some(Size::String),
+            semantic_types::TyData::Array { .. } => {
+                let inner = array
+                    .element
+                    .container()
+                    .map(AsRef::as_ref)
+                    .or_else(|| table.container(id).map(AsRef::as_ref))?;
+                record_array_size(inner, table)
+            }
+            semantic_types::TyData::UnpackedStruct(_) => {
+                let aggregate = table.unpacked_struct(id)?;
+                let record = array.record.as_ref()?;
+                let mut fixed = 0u32;
+                let mut fields = Vec::new();
+                for (leaf, field) in aggregate.leaves().into_iter().zip(&record.fields) {
+                    let member = leaf
+                        .path
+                        .iter()
+                        .try_fold(id, |ty, name| table.member(ty, name))?;
+                    if let Some(width) = table.bit_stream(member)? {
+                        fixed = fixed.wrapping_add(width as u32);
+                    } else {
+                        let size = if matches!(table.data(member), semantic_types::TyData::String) {
+                            Size::String
+                        } else {
+                            record_array_size(leaf.r#type.container()?, table)?
+                        };
+                        fields.push((*field, size));
+                    }
+                }
+                Some(Size::Record { fixed, fields })
+            }
+            _ => None,
+        }
+    }
+    let size = element(array, array.element_id(table)?, table)?;
+    Some(Size::Array(array.layout.clone(), Box::new(size)))
+}
+
+/// Compute the current bit-stream size from a container handle (20.6.2).
+pub(super) fn bit_size(
+    target: &ContainerType,
+    value: Expr,
+    table: &semantic_types::TyTable,
+) -> Converted<Expr> {
+    let invalid =
+        || unsupported("$bits of a container whose element bit-stream size is unavailable");
+    let mut element = target.element_id(table).ok_or_else(invalid)?;
+    let mut depth = 0;
+    let element_bits = loop {
+        if let Some(Some(bits)) = table.bit_stream(element) {
+            // The result is a 32-bit integer, including on overflow.
+            break Some(bits as u32);
+        }
+        match table.data(element) {
+            semantic_types::TyData::String => break None,
+            semantic_types::TyData::Array { element: inner, .. } => {
+                depth += 1;
+                element = *inner;
+            }
+            semantic_types::TyData::UnpackedStruct(_) => {
+                let size = record_array_size(target, table).ok_or_else(invalid)?;
+                return Ok(classes::object_call(
+                    ObjectOp::RecordArrayBits(Box::new(size)),
+                    vec![value],
+                ));
+            }
+            _ => return Err(invalid()),
+        }
+    };
+    Ok(call(
+        ContainerOp::BitSize {
+            depth,
+            element_bits,
+        },
+        target.layout.clone(),
+        vec![value],
+    ))
+}
+
 pub(super) fn query(
     id: ExprId,
     native: &celox_sv_syntax::Declarations,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dims: &PackedDimensions,
+    applies: impl FnOnce(&ContainerType) -> bool,
 ) -> Converted<Option<Expr>> {
     let ExprKind::Call {
         expression,
@@ -2307,6 +2540,9 @@ pub(super) fn query(
     let Some(target) = native_type(base, native, tree, session, dims)? else {
         return Ok(None);
     };
+    if !applies(&target) {
+        return Ok(None);
+    }
     if arguments
         .iter()
         .any(|arg| arg.name.is_some() || arg.value.is_none())
@@ -2315,10 +2551,20 @@ pub(super) fn query(
     }
     // A fixed-size array property is of its type, however it is held: the
     // queries of that type answer for it (IEEE 1800-2023 20.7).
-    if target.fixed.is_some() {
+    let mixed = target.mixed_dimensions();
+    if target.fixed.is_some()
+        && !mixed
+        && !(name.spelling == "$bits"
+            && target
+                .element_id(&session.types)
+                .is_some_and(|id| session.types.bit_stream(id) == Some(None)))
+    {
         return Ok(None);
     }
-    if function != SystemFunction::Bits && session.constant_query == Some(id) {
+    if target.fixed.is_none()
+        && function != SystemFunction::Bits
+        && session.constant_query == Some(id)
+    {
         return Err(AnalyzerError::InvalidSystemTfCall {
             name: function.name().into(),
             detail: "a constant array query requires a fixed-size operand type".into(),
@@ -2372,48 +2618,14 @@ pub(super) fn query(
         if arguments.len() != 1 {
             return Err(unsupported("$bits requires one argument"));
         }
-        if matches!(
-            native
-                .expression(expression_binding::ungroup(base, native))
-                .kind,
-            ExprKind::Call { .. }
-        ) {
-            return Err(unsupported(
-                "$bits of a function returning a dynamically sized type",
-            ));
-        }
+        expression_binding::reject_dynamic_size_calls(base, tree, session, dims)?;
         let value = expression_binding::value(base, native, tree, session, dims)?;
         if !expression_binding::rereadable(&value) {
             return Err(unsupported(
                 "$bits of a dynamically sized expression with side effects",
             ));
         }
-        let invalid =
-            || unsupported("$bits of a container whose element bit-stream size is unavailable");
-        let mut element = target.element_id(&session.types).ok_or_else(invalid)?;
-        let mut depth = 0;
-        let element_bits = loop {
-            if let Some(Some(bits)) = session.types.bit_stream(element) {
-                // The result is a 32-bit integer, including on overflow.
-                break Some(bits as u32);
-            }
-            match session.types.data(element) {
-                semantic_types::TyData::String => break None,
-                semantic_types::TyData::Array { element: inner, .. } => {
-                    depth += 1;
-                    element = *inner;
-                }
-                _ => return Err(invalid()),
-            }
-        };
-        return Ok(Some(call(
-            ContainerOp::BitSize {
-                depth,
-                element_bits,
-            },
-            target.layout.clone(),
-            vec![value],
-        )));
+        return bit_size(&target, value, &session.types).map(Some);
     }
     if arguments.len() > 2 {
         return Err(unsupported("dynamic array query arguments"));
@@ -2479,10 +2691,7 @@ pub(super) fn query(
         });
     }
     Ok(Some(Expr::Call {
-        callee: Callee::Object(Box::new(ObjectOp::Container {
-            op: ContainerOp::Dimension,
-            layout: target.layout.clone(),
-        })),
+        callee: Callee::Object(Box::new(ObjectOp::ArrayDimension)),
         args,
         arg_order: Vec::new(),
     }))
@@ -2496,6 +2705,20 @@ fn outer_query(
     session: &mut Session,
     dims: &PackedDimensions,
 ) -> Converted<Option<Expr>> {
+    if let Some((left, right)) = target.fixed {
+        let value = match function {
+            SystemFunction::ArrayQuery(query) => query.at_bounds(left, right),
+            SystemFunction::Size => left
+                .max(right)
+                .checked_sub(left.min(right))
+                .and_then(|distance| distance.checked_add(1))
+                .ok_or_else(|| unsupported("fixed array dimension too large"))?,
+            _ => unreachable!(),
+        };
+        return Ok(Some(Expr::Literal(format_typed_parameter_literal(
+            value, 32, true,
+        ))));
+    }
     let largest_index = if let ContainerKind::Associative {
         key_width, signed, ..
     } = target.layout.kind
@@ -2524,7 +2747,7 @@ fn outer_query(
         Ok(call(
             op,
             target.layout.clone(),
-            vec![expression_binding::value(
+            vec![expression_binding::array_value(
                 base,
                 tree.declarations(),
                 tree,
@@ -2650,7 +2873,7 @@ fn element_address(
     dims: &PackedDimensions,
 ) -> Converted<Option<(Expr, Expr)>> {
     let native = tree.declarations();
-    let container_value = expression_binding::value(container, native, tree, session, dims)?;
+    let container_value = expression_binding::array_value(container, native, tree, session, dims)?;
     let index = match dimension {
         DimensionKind::Index(index) => index_value(*index, container, tree, session, dims, target)?,
         // `q[$]`, the last element of a queue: its index, which an
@@ -2772,7 +2995,7 @@ pub(super) fn set(
     if nonblocking {
         return Err(unsupported("nonblocking dynamic element assignment"));
     }
-    let container = expression_binding::value(*expression, native, tree, session, dims)?;
+    let container = expression_binding::array_value(*expression, native, tree, session, dims)?;
     let index = match dimension.kind {
         DimensionKind::Index(index) => {
             index_value(index, *expression, tree, session, dims, &target)?
@@ -2782,7 +3005,7 @@ pub(super) fn set(
                 left: Box::new(call(
                     ContainerOp::Size,
                     target.layout.clone(),
-                    vec![expression_binding::value(
+                    vec![expression_binding::array_value(
                         *expression,
                         native,
                         tree,
@@ -3038,10 +3261,6 @@ mod tests {
                 "nonblocking",
             ),
             (
-                "module Top; class C; int q[2][3]; endclass C c; initial c=new; endmodule",
-                "more than one unpacked dimension",
-            ),
-            (
                 "module Top; class C; static int q[2]; endclass C c; initial c=new; endmodule",
                 "static class property with unpacked dimensions",
             ),
@@ -3077,8 +3296,12 @@ mod tests {
                 "container used as an element",
             ),
             (
-                "module Top; int a[][2][3]; endmodule",
-                "dynamic container of multidimensional fixed-size unpacked arrays",
+                "module Top; int a[][2][3]; initial a[0]=new[3]; endmodule",
+                "an array of 2 elements",
+            ),
+            (
+                "module Top; int a[][2][3]; initial a[0]='{'{1,2},'{3,4}}; endmodule",
+                "an array of 3 elements",
             ),
             (
                 "module Top; class A; endclass class B; endclass int m[A]; B b; initial begin b = new; m[b] = 1; end endmodule",

@@ -702,3 +702,105 @@ endmodule"#)
   endmodule"#)
   (top Top) (run_until 0) (assert_eq matched 1) (assert_eq selected 1)
   (run_until 2) (assert_eq matched 0) (assert_eq selected 0))
+
+(case fixed_string_array_inside
+  (source "strings.sv" #"
+module Top(output bit ok);
+  string words[4:5] = '{"mercury", "V"};
+  initial begin
+    string s = "mercury";
+    bit match_word;
+    ok = (s inside {words}) && (8'h56 inside {words});
+    case (8'h56) inside
+      words: match_word = 1;
+      default: match_word = 0;
+    endcase
+    words[5] = "venus";
+    ok = ok && match_word && !(8'h56 inside {words}) && ("venus" inside {words});
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
+(case fixed_string_subarray_inside
+  (source "string_rows.sv" #"
+module Top(output bit [2:0] result);
+  string rows[2][2];
+  int row;
+  initial begin
+    rows[0][1] = "H"; rows[1][0] = "cat";
+    result[0] = 8'h48 inside {rows[row]};
+    row = 1;
+    result[1] = 8'h48 inside {rows[row]};
+    case ("cat") inside
+      rows[row]: result[2] = 1;
+      default: result[2] = 0;
+    endcase
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq result 5))
+
+
+(case fixed_array_bit_stream_size
+  (source "fixed_array_bit_stream_size.sv" #"
+module Top(output int empty_bits, whole_bits, selected_bits, singleton_bits,
+           output int slice_bits, property_bits, live_bits);
+  class C;
+    string labels[2];
+  endclass
+  C c;
+  string grid[3:2][4:6], single[1], line[0:3];
+  int row;
+  assign live_bits = $bits(grid);
+  initial begin
+    empty_bits = $bits(grid);
+    grid[3][4] = "a";
+    grid[2][4] = "two";
+    grid[2][6] = "four";
+    row = 2;
+    whole_bits = $bits(grid);
+    selected_bits = $bits(grid[row]);
+    single[0] = "ABCDE";
+    singleton_bits = $bits(single);
+    line[0] = "bad";
+    line[1] = "ab";
+    line[2] = "c";
+    slice_bits = $bits(line[1:2]);
+    c = new;
+    c.labels[0] = "uv";
+    c.labels[1] = "xyz";
+    property_bits = $bits(c.labels);
+    grid[2][6] = "";
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq empty_bits 0) (assert_eq whole_bits 64) (assert_eq selected_bits 56)
+  (assert_eq singleton_bits 40) (assert_eq slice_bits 24) (assert_eq property_bits 40)
+  (assert_eq live_bits 32))
+
+(case fixed_array_bit_stream_size_conditional
+  (four_state)
+  (source "fixed_string_conditional.sv" #"
+module Top(output int chosen, ambiguous, scalar_bits, both_equal);
+  string a[2], b[2];
+  logic select_a;
+  initial begin
+    a[0] = "same";
+    b[0] = "same";
+    a[1] = "foo";
+    b[1] = "longer";
+    select_a = 0;
+    chosen = $bits(select_a ? a : b);
+    select_a = 1'bx;
+    ambiguous = $bits(select_a ? a : b);
+    scalar_bits = $bits(select_a ? a[1] : b[1]);
+    b[1] = a[1];
+    both_equal = $bits(select_a ? a : b);
+  end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq chosen 80) (assert_eq ambiguous 32) (assert_eq scalar_bits 0)
+  (assert_eq both_equal 56))

@@ -1,0 +1,318 @@
+//! Scalar simple module paths driven directly by one combinational assignment.
+//! With an immediate combinational driver whose inputs all have the same
+//! path delay to the output, every active path selects that delay (30.5.3).
+//! Default error/reject limits then give the scalar driver full inertial
+//! behavior (30.7). Other sources or distributed delays break this equivalence.
+use super::*;
+use celox_sv_syntax::{ExprKind, ModulePathCondition};
+use continuous_delays::PathChoices;
+use std::collections::BTreeMap;
+
+pub(super) fn collect(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    ports: &[Port],
+    instances: &[Instance],
+    subroutines: &[Subroutine],
+    initial: &[InitialProcess],
+    ff: &[FfProcess],
+    processes: &[CombProcess],
+) -> Converted<HashMap<usize, PathChoices>> {
+    if !validation::Facts::has_specify_blocks(tree) {
+        return Ok(HashMap::default());
+    }
+    let native = tree.declarations();
+    let mut outputs: BTreeMap<&str, BTreeMap<&str, PathChoices>> = BTreeMap::new();
+    let mut pending = tree.body_membership()?;
+    while let Some(id) = pending.pop() {
+        let block = match &native.body_item(id).kind {
+            celox_sv_syntax::BodyItemKind::Specify(block) if !block.paths.is_empty() => block,
+            celox_sv_syntax::BodyItemKind::Region(items) => {
+                pending.extend(items);
+                continue;
+            }
+            _ => continue,
+        };
+        for (path, ticks) in parameters::specify_block_paths(block, tree, session, dimensions)? {
+            let source = terminal(&path.source, true, ports, tree, dimensions)?;
+            let destination = terminal(&path.destination, false, ports, tree, dimensions)?;
+            let choices = outputs
+                .entry(destination)
+                .or_default()
+                .entry(source)
+                .or_default();
+            match path.condition {
+                ModulePathCondition::If(id) => {
+                    let guard = bind_guard(id, block, ports, tree, session, dimensions)?;
+                    if choices
+                        .conditions
+                        .iter()
+                        .any(|(previous, _)| *previous == guard)
+                    {
+                        return Err(unsupported("module path with a repeated condition"));
+                    }
+                    choices.conditions.push((guard, ticks));
+                }
+                ModulePathCondition::Unconditional | ModulePathCondition::IfNone => {
+                    let slot = if path.condition == ModulePathCondition::IfNone {
+                        &mut choices.ifnone
+                    } else {
+                        &mut choices.unconditional
+                    };
+                    if slot.as_ref().is_some_and(|previous| *previous != ticks) {
+                        return Err(unsupported(
+                            "module paths with unequal delays to the same output",
+                        ));
+                    }
+                    *slot = Some(ticks);
+                    if choices.ifnone.is_some() && choices.unconditional.is_some() {
+                        return Err(AnalyzerError::Parse(format!(
+                            "both ifnone and unconditional paths from {source} to {destination}"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    let mut by_driver = HashMap::default();
+    for (destination, paths) in outputs {
+        let sources: HashSet<_> = paths.keys().copied().collect();
+        let mut paths = paths.into_values();
+        let ticks = paths.next().expect("at least one declared path");
+        for other in paths {
+            if !ticks.conditions.is_empty() || !other.conditions.is_empty() {
+                return Err(unsupported(
+                    "conditional module paths from multiple sources to the same output",
+                ));
+            }
+            if ticks.unconditional.as_ref().or(ticks.ifnone.as_ref())
+                != other.unconditional.as_ref().or(other.ifnone.as_ref())
+            {
+                return Err(unsupported(
+                    "module paths with unequal delays to the same output",
+                ));
+            }
+        }
+        let mut drivers = processes.iter().enumerate().filter(|(_, process)| {
+            process
+                .assignments
+                .iter()
+                .any(|a| a.lhs.name() == destination)
+        });
+        let Some((index, driver)) = drivers.next() else {
+            return Err(unsupported(
+                "module path destination without a direct continuous driver",
+            ));
+        };
+        if drivers.next().is_some() {
+            return Err(unsupported(
+                "module path destination with multiple drivers or a net delay",
+            ));
+        }
+        let [
+            Stmt::Assign {
+                lhs: LValue::Ident(name),
+                rhs,
+                nonblocking: false,
+            },
+        ] = driver.body.as_slice()
+        else {
+            return Err(unsupported(
+                "module path destination without a whole continuous assignment",
+            ));
+        };
+        if driver.kind != CombProcessKind::ContinuousAssign
+            || name != destination
+            || driver.condition.is_some()
+        {
+            return Err(unsupported(
+                "module path destination without an unconditional continuous driver",
+            ));
+        }
+        if driver.delay.is_some() || driver.net_delay || driver.delay_initial.is_some() {
+            return Err(unsupported(
+                "module path combined with a distributed driver delay",
+            ));
+        }
+        let mut dependencies = HashSet::default();
+        procedural_assigns::reads(rhs, &mut |name| {
+            dependencies.insert(name.to_owned());
+        });
+        let mut uncovered = dependencies.is_empty()
+            || dependencies
+                .iter()
+                .any(|name| !sources.contains(name.as_str()));
+        lifetimes::visit_calls(rhs, &mut |_, _| uncovered = true);
+        if uncovered {
+            return Err(unsupported(
+                "module path output driver with inputs outside its declared paths or a function call",
+            ));
+        }
+        // Hierarchy link directions are established later. A connected port
+        // could act as an additional driver of the path destination.
+        if instances
+            .iter()
+            .flat_map(|instance| &instance.port_connections)
+            .any(|c| {
+                let mut connected = false;
+                let mut consider = |expr: &Expr| {
+                    procedural_assigns::reads(expr, &mut |name| connected |= name == destination);
+                };
+                if let Some(actual) = c.actual_expr() {
+                    consider(actual);
+                }
+                if let Some(pattern) = c.bound_pattern() {
+                    pattern.expressions(&mut consider);
+                }
+                connected
+            })
+        {
+            return Err(unsupported(
+                "module path destination in an instance connection",
+            ));
+        }
+        for body in initial
+            .iter()
+            .map(|p| &p.body)
+            .chain(ff.iter().map(|p| &p.body))
+            .chain(
+                processes
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != index)
+                    .map(|(_, p)| &p.body),
+            )
+        {
+            let mut writes = false;
+            for stmt in body {
+                stmt.visit(
+                    &mut |_| {},
+                    &mut |lhs| writes |= lhs.name() == destination,
+                    &mut |_| {},
+                );
+            }
+            if writes || procedural_forces::assigns(body, destination, subroutines, false) {
+                return Err(unsupported(
+                    "module path destination with a procedural or additional driver",
+                ));
+            }
+        }
+        by_driver.insert(index, ticks);
+    }
+    Ok(by_driver)
+}
+
+/// Validate the supported Table 30-1 operands and operators before binding
+/// the expression at its own width (30.4.4.1).
+fn bind_guard(
+    id: celox_sv_syntax::ExprId,
+    block: &celox_sv_syntax::SpecifyBlock,
+    ports: &[Port],
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Expr> {
+    let native = tree.declarations();
+    for node in tree
+        .spans()
+        .expressions
+        .within(&[native.expression(id).tokens])
+    {
+        let supported = match &native.expression(node).kind {
+            ExprKind::Name(name) => {
+                let private = block
+                    .declarations
+                    .iter()
+                    .flat_map(|d| &native.parameter_declaration(*d).parameters)
+                    .any(|p| p.name.value() == name.value());
+                let port_name = instances::normalize_identifier(&name.spelling);
+                !private
+                    && ports.iter().any(|p| {
+                        p.name() == port_name
+                            && p.direction == PortDirection::Input
+                            && p.expression.is_none()
+                            && p.r#type
+                                .binding
+                                .get(&session.types)
+                                .is_some_and(|ty| session.types.is_integral(ty))
+                    })
+            }
+            ExprKind::Literal(value) => crate::typecheck::parse_integral_literal(value).is_some(),
+            ExprKind::Unary {
+                operator,
+                postfix: false,
+                ..
+            } => matches!(
+                &**operator,
+                "~" | "!" | "&" | "~&" | "|" | "~|" | "^" | "^~" | "~^"
+            ),
+            ExprKind::Binary { operator, .. } => matches!(
+                &**operator,
+                "&" | "|" | "^" | "^~" | "~^" | "==" | "!=" | "&&" | "||"
+            ),
+            ExprKind::Group(_) | ExprKind::Conditional { .. } | ExprKind::Concatenation(_) => true,
+            _ => false,
+        };
+        if !supported {
+            return Err(unsupported(
+                "conditional module path guard requires whole integral input ports, integer literals and supported Table 30-1 operators",
+            ));
+        }
+    }
+    let value = expression_binding::bind_value(id, native, tree, session, dimensions, None)?;
+    // A vector contributes its LSB, and X and Z both enable the path.
+    Ok(Expr::Binary {
+        left: Box::new(Expr::Resize {
+            expr: Box::new(value),
+            width: 1,
+            signed: false,
+        }),
+        op: BinaryOp::NeCase,
+        right: Box::new(Expr::Literal("1'b0".into())),
+    })
+}
+
+/// Resolve the authored identifier to the same canonical name as its port
+/// declaration and its continuous driver (IEEE 1800-2023 5.6.1).
+fn terminal<'a>(
+    ident: &celox_sv_syntax::Name,
+    input: bool,
+    ports: &'a [Port],
+    tree: &AnalysisContext<'_>,
+    dimensions: &PackedDimensions,
+) -> Converted<&'a str> {
+    let spelling = instances::normalize_identifier(&ident.spelling);
+    let name = spelling.as_str();
+    let invalid = |reason| AnalyzerError::InvalidModulePathTerminal {
+        name: name.into(),
+        reason,
+    };
+    let port = ports
+        .iter()
+        .find(|port| port.name() == name)
+        .ok_or_else(|| invalid("does not name a module port"))?;
+    if port.direction == PortDirection::Inout || port.expression.is_some() {
+        return Err(unsupported(
+            "module path with an inout or port-expression terminal",
+        ));
+    }
+    if input && (port.direction != PortDirection::Input || !port.is_net) {
+        return Err(invalid("source must be an input net"));
+    }
+    if !input && port.direction != PortDirection::Output {
+        return Err(invalid("destination must be an output"));
+    }
+    if !dimensions.get(name).is_some_and(|shape| {
+        shape.packed.is_empty()
+            && shape.unpacked.is_empty()
+            && !shape.real
+            && !shape.string
+            && shape.container().is_none()
+            && lvalue_expr_type(&tree.functions, &LValue::Ident(name.into()), dimensions)
+                .is_some_and(|ty| ty.width == 1)
+    }) {
+        return Err(unsupported("module path with a nonscalar terminal"));
+    }
+    Ok(port.name())
+}

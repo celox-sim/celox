@@ -3,6 +3,30 @@
   "version": "xezim version 0.11.3 (git 058f2bba)",
   "description": "Review of every retained xezim failure: each case names its classification and, for a xezim defect, the bug it reproduces. Decided by IEEE 1800-2023, not by agreement between simulators.",
   "bugs": {
+    "sv_let_free_names_bound_at_caller": {
+      "title": "A let expression and its default argument use shadowing call-site declarations",
+      "standard": "IEEE 1800-2023 11.12, 13.5.4"
+    },
+    "sv_fixed_string_array_dimensions": {
+      "title": "The dimension count for a fixed array type omits its terminal string and selected strings report storage bounds",
+      "standard": "IEEE 1800-2023 6.16, 20.7, 20.7.1"
+    },
+    "sv_fixed_dimensions_after_dynamic_dimension": {
+      "title": "Array queries skip unpacked dimensions after a dynamic dimension",
+      "standard": "IEEE 1800-2023 7.4, 20.7, 20.7.1"
+    },
+    "sv_fixed_record_string_copy": {
+      "title": "String members lose their values when copying fixed arrays of unpacked structures",
+      "standard": "IEEE 1800-2023 7.6, 13.5.1"
+    },
+    "sv_fixed_string_array_bit_stream_size": {
+      "title": "$bits of a fixed array of strings ignores current element lengths",
+      "standard": "IEEE 1800-2023 6.24.3, 11.4.11, 20.6.2"
+    },
+    "sv_class_handle_query_dimensions": {
+      "title": "Array queries assign a packed dimension to a class handle",
+      "standard": "IEEE 1800-2023 6.4, 8.4 and 20.7"
+    },
     "sv_sampled_fixed_array_changes": {
       "title": "Fixed unpacked array changes are invisible to sampled-value functions",
       "standard": "IEEE 1800-2023 16.9.3, 16.5.1"
@@ -26,6 +50,22 @@
     "sv_format_to_unpacked_byte_array": {
       "title": "Formatting into an unpacked byte array does not store the characters in declared order",
       "standard": "IEEE 1800-2023 21.3.3, 5.9"
+    },
+    "sv_ferror_repeats_output_index": {
+      "title": "$ferror evaluates a queue output index twice and writes a nonempty description on success",
+      "standard": "IEEE 1800-2023 11.4.2, 21.3.7"
+    },
+    "sv_inside_fixed_array_declared_bounds": {
+      "title": "An unpacked inside set misses wildcard and string elements at nonzero indices",
+      "standard": "IEEE 1800-2023 11.4.13, 7.4.2"
+    },
+    "sv_inside_fixed_array_rows": {
+      "title": "An inside set omits members of multidimensional unpacked arrays and selected rows",
+      "standard": "IEEE 1800-2023 11.4.13, 7.4.2"
+    },
+    "sv_constant_inside_fixed_array_parameter": {
+      "title": "Constant evaluation of inside misses a fixed unpacked parameter array member",
+      "standard": "IEEE 1800-2023 11.4.13, 7.4.2"
     },
     "sv_string_inside_lexicographic_ranges": {
       "title": "Membership ranges on string variables disagree with the inclusive lexicographic comparisons",
@@ -51,6 +91,10 @@
       "title": "The parser rejects a drive strength on a UDP instance",
       "standard": "IEEE 1800-2023 29.8"
     },
+    "sv_udp_array_transition_delays": {
+      "title": "A UDP instance array shares pending events and uses its rise delay for falling outputs",
+      "standard": "IEEE 1800-2023 29.8, 28.3.6, 28.16"
+    },
     "sv_udp_instance_arrays": {
       "title": "UDP instance arrays do not preserve each lane\u2019s port and state semantics",
       "standard": "IEEE 1800-2023 28.3.5, 29.8"
@@ -63,6 +107,14 @@
       "title": "MOS switch outputs do not follow the enable and high-impedance truth tables",
       "standard": "IEEE 1800-2023 28.7"
     },
+    "sv_multidimensional_fixed_container_elements": {
+      "title": "Nested fixed rows in a dynamic container lose their dimensions and contents",
+      "standard": "IEEE 1800-2023 7.4.5, 7.6, 12.7.3, 20.7"
+    },
+    "sv_multidimensional_fixed_variable_copies": {
+      "title": "Copying fixed unpacked grids between variables and container elements loses their values",
+      "standard": "IEEE 1800-2023 7.6, 13.5.1"
+    },
     "sv_high_impedance_drive_strength": {
       "title": "Three-state gate drive strengths do not distinguish driven and high-impedance outputs",
       "standard": "IEEE 1800-2023 28.5, 28.12"
@@ -70,6 +122,10 @@
     "sv_bidirectional_switch_network": {
       "title": "Bidirectional and resistive switches fail to propagate or resolve drivers between channel terminals",
       "standard": "IEEE 1800-2023 28.8, 28.12"
+    },
+    "sv_bidir_switch_control_delays": {
+      "title": "Bidirectional switch controls ignore their turn-on and turn-off delays",
+      "standard": "IEEE 1800-2023 28.8"
     },
     "E": {
       "title": "An input port's signedness is taken from the connected actual, not from the formal's declaration",
@@ -122,6 +178,10 @@
     "sv_hier-X9": {
       "title": "`$bits(f())` of a function call is 0 in constant expressions",
       "standard": "IEEE 1800-2023 20.6.2"
+    },
+    "sv_hierarchical_generate_parameter_packed_selects": {
+      "title": "Packed selects of hierarchical generate-block local parameters return unknown bits",
+      "standard": "IEEE 1800-2023 7.4.5, 23.6, 27.2"
     },
     "sv_hier-X10": {
       "title": "An unpacked-array parameter override is lost (zeros) unless it is a flat positional pattern: named array constants, nested patterns, keyed items, and calls with named arguments inside the pattern",
@@ -371,6 +431,14 @@
       "title": "An unknown bit in a wide nonblocking assignment delay does not produce zero delay",
       "standard": "IEEE 1800-2023 9.4.1, 10.4.2"
     },
+    "sv_unpacked_real_port": {
+      "title": "An unpacked structure passed through module ports loses a continuously assigned member",
+      "standard": "IEEE 1800-2023 7.2, 10.3, 23.3.3"
+    },
+    "sv_unpacked_nested_real_defaults": {
+      "title": "Real and shortreal member initializers are lost inside a nested unpacked structure",
+      "standard": "IEEE 1800-2023 7.2.2"
+    },
     "sv_rest-X34": {
       "title": "In edge-triggered processes, function calls in operands that must not be evaluated run: the unselected `?:` arm (lvalue index and rvalue) and the right operand of a short-circuited `&&`",
       "standard": "IEEE 1800-2023 11.4.11, 11.4.7"
@@ -382,6 +450,10 @@
     "sv_packed_enum_element_select": {
       "title": "A multidimensional packed enum array loses the element width when indexed, including when selected from an unpacked array",
       "standard": "IEEE 1800-2023 7.4.5, 6.19.5.6"
+    },
+    "sv_packed_struct_localparam_member_read": {
+      "title": "Reading a field of a packed structure localparam returns X",
+      "standard": "IEEE 1800-2023 6.20.4, 7.2.1, 10.9.2"
     },
     "sv_rest-X40": {
       "title": "indexed slice of a multidimensional packed array in a process/continuous assignment becomes a bit part-select",
@@ -575,6 +647,14 @@
       "title": "always_comb/@* reading or copying a whole unpacked array is not sensitive to it",
       "standard": "IEEE 1800-2023 9.2.2.2.1, 11.5.3, 9.4.2.2"
     },
+    "CONFIG_DECLARATION_AT_COMPILATION_UNIT": {
+      "title": "The parser rejects unselected design configurations",
+      "standard": "IEEE 1800-2023 33.4"
+    },
+    "GENVAR_IMPLICIT_LOCALPARAM_HIERARCHY": {
+      "title": "Hierarchical reads of the implicit local parameter of a generate loop are rejected",
+      "standard": "IEEE 1800-2023 27.4, 23.6"
+    },
     "veryl-X10": {
       "title": "array pattern whose items are unpacked-array values leaves the 2-D target X/0",
       "standard": "IEEE 1800-2023 10.9.1, 7.6"
@@ -695,6 +775,10 @@
       "title": "A tagged union expression whose payload is an unparenthesized identifier or literal (`tagged Full data`, `tagged Full 8'd4`) is a parse error",
       "standard": "IEEE 1800-2023 11.9 Syntax 11-6, A.8.4"
     },
+    "sv_chandle_array_dimensions": {
+      "title": "Dimension queries do not preserve the fixed unpacked dimensions of chandle arrays",
+      "standard": "IEEE 1800-2023 6.14, 7.4, 20.7"
+    },
     "sv_new-X10": {
       "title": "A tagged union expression as an arm of the conditional operator loses its payload",
       "standard": "IEEE 1800-2023 11.9, 11.4.11"
@@ -750,6 +834,26 @@
     "sv_wait_order_persistent_first": {
       "title": "A single-event ordered wait misses a persistent trigger in the current time slot",
       "standard": "IEEE 1800-2023 15.5.3, 15.5.4"
+    },
+    "sv_event_controlled_nba_trigger_time": {
+      "title": "An event-controlled assignment updates at the wrong time",
+      "standard": "IEEE 1800-2023 9.4.5, 10.4.2"
+    },
+    "sv_event_nba_same_source_order": {
+      "title": "Updates issued by one block for the same event are applied out of order",
+      "standard": "IEEE 1800-2023 4.6, 9.4.5, 10.4.2"
+    },
+    "sv_wide_repeat_event_control": {
+      "title": "Nonpositive or unknown wide repeat counts do not complete immediately",
+      "standard": "IEEE 1800-2023 9.4.5, 12.7.2"
+    },
+    "sv_conditional_named_event_wait": {
+      "title": "A named event fails to wake a matching guarded waiter",
+      "standard": "IEEE 1800-2023 9.4.2.3, 15.5.2"
+    },
+    "sv_event_nba_real_string_capture": {
+      "title": "Delayed real and string updates do not produce the captured values",
+      "standard": "IEEE 1800-2023 9.4.5, 10.4.2"
     },
     "sv_fork-X1": {
       "title": "Compound events on automatic block locals wake before the expression changes or miss subsequent edges",
@@ -858,6 +962,10 @@
     "sv_class_foreign_package_constructor": {
       "title": "Constructing a package-class type argument through a generic in another package leaves initialized instance fields unknown",
       "standard": "IEEE 1800-2023 8.7, 8.25"
+    },
+    "sv_class_fixed_array_wide_index": {
+      "title": "Wide indices into fixed-size class arrays fail to respect signedness and range",
+      "standard": "IEEE 1800-2023 7.4.2, 7.4.6"
     },
     "sv_integral_format_string": {
       "title": "An integral format of $sformatf or $sformat is displayed as a value instead of being read as the format",
@@ -1071,6 +1179,10 @@
       "title": "A foreach over a string class property (foreach (p.m_name[i])) runs its body once instead of once per character",
       "standard": "IEEE 1800-2023 12.7.3"
     },
+    "sv_foreach_dynamic_array_fixed_row_bounds": {
+      "title": "foreach iterates the wrong bounds for a fixed-size row in a dynamic array",
+      "standard": "IEEE 1800-2023 7.4.2, 12.7.3"
+    },
     "sv_parenless_method_chain": {
       "title": "A method called without parentheses on the handle that another parenless method call returns (n.get_peer.get_id) reads unknown bits",
       "standard": "IEEE 1800-2023 13.5.5"
@@ -1082,6 +1194,26 @@
     "sv_pattern_structure_members": {
       "title": "%p of an unpacked structure prints bit-vector members in hexadecimal ('hff), null class handle members as 0, and a structure member of an associative array element (m[5].n) as 0",
       "standard": "IEEE 1800-2023 21.2.1.6"
+    },
+    "sv_path_replaced_leading_edge": {
+      "title": "A superseding module path event selects a delay from the still-visible output level",
+      "standard": "IEEE 1800-2023 30.6, 30.7"
+    },
+    "sv_path_typical_specparam": {
+      "title": "The rise value of a module path evaluates the minimum arm of a specparam",
+      "standard": "IEEE 1800-2023 6.20.5, 11.9, 30.6"
+    },
+    "sv_path_conditional_lsb": {
+      "title": "A vector specify path guard uses the full vector instead of its least significant bit",
+      "standard": "IEEE 1800-2023 30.4.4.1, 30.4.4.4"
+    },
+    "sv_path_delay_count": {
+      "title": "A four-element delay list is accepted on a module path",
+      "standard": "IEEE 1800-2023 30.6"
+    },
+    "sv_path_source_not_port": {
+      "title": "An internal net is accepted as a simple module path source",
+      "standard": "IEEE 1800-2023 30.4.1"
     },
     "sv_nested_container_foreach": {
       "title": "A foreach over a container of containers with a loop variable per dimension leaves the inner variable x and iterates the outer dimension only: foreach (all[k, j]) over int all[int][$] prints j as x once per key, and foreach (d[i, j]) over int d[$][] runs no iteration",
@@ -1114,6 +1246,14 @@
     "sv_class_value_parameters_of_type_parameters": {
       "title": "A class value parameter declared with a preceding type parameter as its type, `class Holder #(type T = int, T P = 10)`, does not parse (\"expected RParen, found Identifier 'P'\")",
       "standard": "IEEE 1800-2023 8.25, A.1.3"
+    },
+    "sv_class_multidimensional_property_foreach": {
+      "title": "foreach visits one element of a multidimensional fixed-size class property",
+      "standard": "IEEE 1800-2023 7.4.2, 12.7.3"
+    },
+    "sv_class_negative_range_locator_index": {
+      "title": "find_index on a class array with a negative lower bound returns the wrong index",
+      "standard": "IEEE 1800-2023 7.4.2, 7.12.1"
     },
     "sv_container_equality_unknown_elements": {
       "title": "The equality of two dynamic arrays whose elements hold unknown bits gives 0 instead of x: with logic a[], b[] and a[0] = 1'bx, b = a, a == b is 0, as is c == d for logic [3:0] c[], d[] holding 4'b10xz",
@@ -1199,6 +1339,10 @@
       "title": "Assigning a dynamic array of unpacked structures to a fixed-size array of them leaves the destination zero: with typedef struct { int a; byte b; } pair_t, pair_t pd [] = {'{5, 7}, '{6, 8}} and pair_t pf [2], pf = pd gives pf[0].a == 0, while copying pd[0] and pd[1] one by one gives the values",
       "standard": "IEEE 1800-2023 7.6"
     },
+    "sv_dynamic_struct_bit_stream_size": {
+      "title": "$bits of an unpacked structure ignores the current sizes of dynamic members",
+      "standard": "IEEE 1800-2023 6.24.3, 11.4.11, 20.6.2"
+    },
     "sv_cast_dynamic_to_fixed_arrays": {
       "title": "$cast of a dynamic array or queue to a fixed-size unpacked array of as many equivalent elements returns 1 but leaves the destination unassigned: with int d[] = new[2], d[0] = 5 and int f[2], $cast(f, d) returns 1 and f[0] stays 0",
       "standard": "IEEE 1800-2023 6.24.2, 7.6"
@@ -1231,9 +1375,17 @@
       "title": "A wildcard bin array has one bin for all the values its value stands for: wildcard bins a[] = { 4'b11?? } is one bin, where it is a bin for each of 12, 13, 14 and 15",
       "standard": "IEEE 1800-2023 19.5.4"
     },
+    "sv_gate_array_inertial": {
+      "title": "Updating a second bit of a gate instance array postpones the first bit of a pending transition",
+      "standard": "IEEE 1800-2023 28.3.6, 28.16"
+    },
     "sv_coverpoint_with_filter_keeps_no_value": {
       "title": "A bin of the values of its coverpoint that a with expression keeps has no value: bins func[] = b with (myfunc(item)) is never covered, where it has a bin for each value of b for which the function returns true",
       "standard": "IEEE 1800-2023 19.5.1.1"
+    },
+    "sv_copy_fixed_array_of_queues": {
+      "title": "Whole copies of fixed arrays of queues lose their queue contents",
+      "standard": "IEEE 1800-2023 7.4, 7.6, 7.10"
     },
     "sv_set_expression_bins_have_no_value": {
       "title": "A bin whose values are the elements of an array has no value: with localparam int S [3] = '{1, 4, 6}, bins s[] = S is never covered, where it has the bins s[1], s[4] and s[6]",
@@ -1254,6 +1406,10 @@
     "sv_definition_options_read_as_x": {
       "title": "An option member that the definition assigns reads as x in a procedure: option.weight = w of the covergroup and option.goal = 80 of a coverpoint read through c.option.weight and c.ca.option.goal",
       "standard": "IEEE 1800-2023 19.7, 19.10"
+    },
+    "sv_delayed_continuous_concat": {
+      "title": "A delayed continuous assignment to a concatenation leaves its output unknown",
+      "standard": "IEEE 1800-2023 10.3.3, 11.4.12"
     },
     "sv_item_type_option_weight_ignored": {
       "title": "With type_option.merge_instances, the coverage of the type does not weigh its coverpoints by their type_option.weight",
@@ -1287,6 +1443,14 @@
       "title": "A coverpoint of an element of an unpacked array that a covergroup takes as a ref argument counts no sample, and the simulation stops before the $finish that follows the coverage queries",
       "standard": "IEEE 1800-2023 19.3, 13.5.2"
     },
+    "sv_repeat_event_nba_consecutive_writes": {
+      "title": "A nonblocking repeat event control misses consecutive clock edges in its issuing block",
+      "standard": "IEEE 1800-2023 9.4.5, 10.4.2"
+    },
+    "sv_nonblocking_real_array_slice": {
+      "title": "An NBA from an unpacked real array slice leaves the first destination element zero",
+      "standard": "IEEE 1800-2023 7.4.6, 7.6, 10.4.2"
+    },
     "sv_timing_control_on_event_trigger": {
       "title": "Controlled nonblocking named-event triggers are rejected",
       "standard": "IEEE 1800-2023 15.5.1, 9.4"
@@ -1307,6 +1471,10 @@
       "title": "Transition bins with repetitions count other samples than 19.5.2 gives: the bins of the example sg count more hits than the clause states, bins of consecutive, goto and nonconsecutive repetitions with counts make a coverpoint of no bins, and bins whose values and counts are arguments of the covergroup count nothing",
       "standard": "IEEE 1800-2023 19.5.2, 19.5"
     },
+    "sv_tristate_gate_turnoff": {
+      "title": "A three-state gate misses its turn-off before a pending rise would arrive",
+      "standard": "IEEE 1800-2023 28.6, 28.16, Table 28-9"
+    },
     "sv_transition_arrays_and_removal": {
       "title": "A transition bin array does not have a bin for each length of a consecutive repetition range, and an ignored transition neither removes the matches of other bins that contain it nor empties a bin all of whose sequences contain it",
       "standard": "IEEE 1800-2023 19.5.2, 19.5.5, 19.11"
@@ -1326,6 +1494,34 @@
     "sv_specialization_static_initializers_lazy": {
       "title": "A static member initializer of a parameterized class specialization runs at the specialization's first use, not before any initial or always procedure starts",
       "standard": "IEEE 1800-2023 6.8, 8.25"
+    },
+    "sv_specparam_procedural_import": {
+      "title": "A module specparam takes precedence over an explicit or wildcard package import in a procedural block",
+      "standard": "IEEE 1800-2023 6.20.5, 23.9, 26.3"
+    },
+    "sv_specparam_param_actual": {
+      "title": "An instance parameter receives its value from a specparam",
+      "standard": "IEEE 1800-2023 6.20.5"
+    },
+    "sv_specparam_range": {
+      "title": "A specparam can determine a declaration's packed range",
+      "standard": "IEEE 1800-2023 6.20.5"
+    },
+    "sv_specparam_mintypmax": {
+      "title": "Specparam mintypmax arms are not fully resolved",
+      "standard": "IEEE 1800-2023 6.20.5, 11.9"
+    },
+    "sv_specparam_forward": {
+      "title": "A specparam is visible before its declaration",
+      "standard": "IEEE 1800-2023 6.20.5"
+    },
+    "sv_specparam_block_scope": {
+      "title": "Specify-block declarations affect a module constant or are visible across specify blocks",
+      "standard": "IEEE 1800-2023 30.3"
+    },
+    "sv_specparam_local_enumerator": {
+      "title": "An enclosing module specparam overrides enum names declared in a procedural block",
+      "standard": "IEEE 1800-2023 6.19, 6.20.5, 23.9"
     },
     "sv_stochastic_queue_four_state_entries": {
       "title": "Stochastic queue job and information values lose X and Z bits during insertion",
@@ -1363,6 +1559,10 @@
       "title": "A %v scan leaves the destination unchanged for valid scalar net strengths",
       "standard": "IEEE 1800-2023 21.3.4.3 Table 21-7 and 21.2.1.4"
     },
+    "sv_scan_scaled_time": {
+      "title": "The %t input directive does not assign a scaled time",
+      "standard": "IEEE 1800-2023 21.3.4.3 Table 21-7, 20.4.3"
+    },
     "sv_integral_associative_bounds": {
       "title": "Array queries use incorrect bounds for integral associative dimensions",
       "standard": "IEEE 1800-2023 20.7"
@@ -1398,9 +1598,93 @@
     "sv_associative_bit_stream_size": {
       "title": "$bits of a string-indexed associative array reports the wrong width",
       "standard": "IEEE 1800-2023 6.24.3, 20.6.2"
+    },
+    "sv_fgets_skips_output_index": {
+      "title": "$fgets skips the side effect in a selected packed output argument when the descriptor is invalid",
+      "standard": "IEEE 1800-2023 11.4.2, 21.3.4.2"
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "operators::let_captures_generate_parameters_and_signals",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_let_free_names_bound_at_caller",
+      "note": "Inside g, the let f captures module input a. With a connected to 4, xezim 0.11.3 instead reads the generate-local a initialized to 9. Verilator 5.052 returns the module input and selects the expected branch for each specialization."
+    },
+    {
+      "suite": "sv",
+      "name": "operators::let_captures_module_signals_in_shadowing_blocks",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_let_free_names_bound_at_caller",
+      "note": "In Child, offset is 2 and the two data inputs are 3 and 8. The explicit actual uses the block variables 9 and 40. xezim 0.11.3 returns 59, 49, 59, 49, using the block variables in both the let body and the omitted argument. The declaring-instance bindings yield 52, 5, 52, 10."
+    },
+    {
+      "suite": "sv",
+      "name": "operators::let_captures_specialized_module_parameters",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_let_free_names_bound_at_caller",
+      "note": "With instance P values 3 and 9, the body and omitted actual bind P and Q=P+1 in each declaring instance. xezim 0.11.3 returns 45, 1, 45, 1, using the function formal P=5, local Q=30 and generate index P=0. The expected values are 15, 4, 33, 10."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::fixed_string_array_missing_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_size_runtime_dimension",
+      "note": "A runtime selector outside the dimensions of a fixed array of strings returns known storage bounds in xezim. For string names[2] with n = 3, xezim reports a size of 1024 instead of an unknown integer."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::fixed_string_array_query_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_string_array_dimensions",
+      "note": "The typedef string names_t[4:3][2:4] has three dimensions and two unpacked dimensions. xezim reports two of each, and gives a selected five-character string size 1024 with bounds [1023:0]."
+    },
+    {
+      "suite": "sv",
+      "name": "system_functions::fixed_string_array_rejects_inner_dimension",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_array_inner_queries",
+      "note": "The second dimension of string names[2] is a variable-size string. xezim accepts $size(names, 2) and prints 1024, although querying an inner variable-size dimension is an error (IEEE 1800-2023 20.7.1)."
+    },
+    {
+      "suite": "sv",
+      "name": "class::fixed_class_handle_array_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_handle_query_dimensions",
+      "note": "In the suite harness xezim reports only one unpacked dimension for a two-dimensional fixed array of class handles. Running the same DUT as the top module reports a total rank of three while preserving both declared unpacked dimensions."
+    },
+    {
+      "suite": "sv",
+      "name": "class::fixed_property_index_width",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_fixed_array_wide_index",
+      "note": "A signed 96-bit -2 selects element -2, while an unsigned 96-bit value above the declared range is invalid. xezim 0.11.3 fails the wide-index assertion."
+    },
+    {
+      "suite": "sv",
+      "name": "class::fixed_property_negative_bounds",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_negative_range_locator_index",
+      "note": "A matching element of a class property declared [-3:1] has index -1. xezim 0.11.3 returns 0."
+    },
+    {
+      "suite": "sv",
+      "name": "class::scalar_class_handle_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_handle_query_dimensions",
+      "note": "xezim reports rank one for a class name and a scalar handle, and size 32 for the handle. A handle has no packed dimension. Its scalar rank is zero and its size query returns an unknown integer."
+    },
     {
       "suite": "sv",
       "name": "concurrent_assertions::sampled_fixed_array_history",
@@ -1451,6 +1735,14 @@
     },
     {
       "suite": "sv",
+      "name": "scan::sscanf_default_and_updated_time_units",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_scaled_time",
+      "note": "Scanning a formatted time back into a real fails. The conversion also returns zero with an explicitly selected reporting unit."
+    },
+    {
+      "suite": "sv",
       "name": "string_format::byte_arrays_as_runtime_format_strings",
       "status": "mismatch",
       "classification": "xezim_bug",
@@ -1488,6 +1780,54 @@
       "classification": "xezim_bug",
       "bug": "sv_format_to_unpacked_byte_array",
       "note": "The first two elements of a four-byte array must hold A and 1 after $sformat formats \"%s%0d\" with those values. xezim 0.11.3 reads zero from all four elements."
+    },
+    {
+      "suite": "sv",
+      "name": "synthesizable::fixed_array_inside_wildcard",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_inside_fixed_array_declared_bounds",
+      "note": "For words[9:10], xezim 0.11.3 misses a right-hand wildcard that matches in an explicit single-element comparison. Moving the same array to [0:1] restores the match."
+    },
+    {
+      "suite": "sv",
+      "name": "string::fixed_string_array_inside",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_inside_fixed_array_declared_bounds",
+      "note": "A string and an octet each match an explicit member of the array. Both matches fail for nonzero declared bounds, and both succeed for zero-based bounds in a reduced design."
+    },
+    {
+      "suite": "sv",
+      "name": "synthesizable::fixed_array_inside_membership",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_inside_fixed_array_rows",
+      "note": "For a multidimensional array of signed packed elements, xezim 0.11.3 returns false where comparing the signed member explicitly returns true. This persists with zero-based dimensions."
+    },
+    {
+      "suite": "sv",
+      "name": "synthesizable::fixed_subarray_inside_membership",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_inside_fixed_array_rows",
+      "note": "A selected row misses the signed element addressed by the same index in an explicit comparison, including when the unpacked dimensions are zero-based."
+    },
+    {
+      "suite": "sv",
+      "name": "string::fixed_string_subarray_inside",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_inside_fixed_array_rows",
+      "note": "A packed character matches an explicitly indexed string in the selected row, while membership in the whole row misses that entry even with zero-based bounds."
+    },
+    {
+      "suite": "sv",
+      "name": "synthesizable::fixed_array_inside_constant",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_constant_inside_fixed_array_parameter",
+      "note": "The parameter array holds -2, 4 and 7. A reduced zero-based case evaluates runtime membership and a typed direct comparison as true. The local parameter initialized by the same membership test is false in xezim 0.11.3."
     },
     {
       "suite": "sv",
@@ -2428,6 +2768,22 @@
     },
     {
       "suite": "sv",
+      "name": "mixed_array_dimensions::fixed_array_of_queues",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_copy_fixed_array_of_queues",
+      "note": "The two queues in the descending source contain {3,9} and {4}. xezim 0.11.3 reads them correctly before assignment but both a local fixed-array copy and the class property copy lose their elements. The shared case reads 0 from the property instead of 394."
+    },
+    {
+      "suite": "sv",
+      "name": "mixed_array_dimensions::fixed_dynamic_fixed_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_dimensions_after_dynamic_dimension",
+      "note": "For int rows[3][][5], dimension 3 has extent 5. xezim 0.11.3 returns 32. An isolated query also reports one unpacked dimension instead of three."
+    },
+    {
+      "suite": "sv",
       "name": "logic_gates::bidirectional_switch_array",
       "status": "mismatch",
       "classification": "xezim_bug",
@@ -2449,6 +2805,14 @@
       "classification": "xezim_bug",
       "bug": "sv_bidirectional_switch_network",
       "note": "A driver in the conducting cycle should reach each of the three bus bits."
+    },
+    {
+      "suite": "sv",
+      "name": "logic_gates::bidirectional_switch_control_delay",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_bidir_switch_control_delays",
+      "note": "The active-high and active-low switches connect immediately at tick 4 and disconnect immediately at tick 8. Their control delays require connection at tick 7 and disconnection at tick 10."
     },
     {
       "suite": "sv",
@@ -2532,6 +2896,14 @@
     },
     {
       "suite": "sv",
+      "name": "logic_gates::udp_delayed_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_udp_array_transition_delays",
+      "note": "The low bit stays at zero at tick 11 after an independent input rise at tick 6 with delay four. Both outputs fall at tick 18 after the tick 14 input change despite the two-tick fall delay."
+    },
+    {
+      "suite": "sv",
       "name": "logic_gates::udp_sequential_array",
       "status": "mismatch",
       "classification": "xezim_bug",
@@ -2569,6 +2941,14 @@
       "classification": "xezim_bug",
       "bug": "sv_parenless_method_chain",
       "note": "peer_id = n.get_peer.get_id, where get_peer returns the handle of a Node whose id is 9, reads unknown bits in a two-state run; it is the first output the run reports."
+    },
+    {
+      "suite": "sv",
+      "name": "class::multidimensional_fixed_properties",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_multidimensional_property_foreach",
+      "note": "The two named indices cover two rows of three integers, so the body executes six times. xezim 0.11.3 reports one iteration."
     },
     {
       "suite": "sv",
@@ -3078,6 +3458,38 @@
       "classification": "xezim_bug",
       "bug": "sv_hier-X18",
       "note": "Child's 'output int value' driven by assign value = N (N = 4'b1xz1) reads 1xz1 at dut.value (reported 0xX, expected 9). int is 2-state, so x/z must become 0 on assignment (6.11.2, 10.3.2); a parent-side int variable receiving the same value is 1001, only the child's 2-state output-port variable keeps x/z."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchy::unselected_configuration",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "CONFIG_DECLARATION_AT_COMPILATION_UNIT",
+      "note": "The ordinary top selects Leaf and should produce 3. The independent configuration is a legal compilation-unit declaration. xezim 0.11.3 rejects its config keyword before elaborating Top."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchy::hierarchical_parameter_packed_dimensions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_hierarchical_generate_parameter_packed_selects",
+      "note": "For a.g.S[-2] and b.g.Rows[row][5], xezim 0.11.3 reads X even though S is 4'b0110 and Rows is 8'h6d. In the same design the module-level selects and ascendant range yield their expected values. Verilator 5.052 returns 63 and 59 for the two combined checks."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchy::hierarchical_shortreal_parameters",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_rest-X14",
+      "note": "A shortreal parameter initialized with 16777217.0 rounds to 16777216.0 in single precision. The comparison through c.R returns zero in xezim 0.11.3."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchy::reads_parameters_of_generated_blocks",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "GENVAR_IMPLICIT_LOCALPARAM_HIERARCHY",
+      "note": "Every elaborated loop block declares a localparam with the name and value of its genvar. xezim 0.11.3 reports that i is absent from a.row[1] and that the empty body unused_scope is absent from b. Icarus 13 executes both reads."
     },
     {
       "suite": "sv",
@@ -4605,6 +5017,14 @@
     },
     {
       "suite": "sv",
+      "name": "types::fixed_chandle_arrays",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_chandle_array_dimensions",
+      "note": "The dimensions check on the fixed chandle row and multidimensional typedef returns zero."
+    },
+    {
+      "suite": "sv",
       "name": "types::local_typedefs",
       "status": "mismatch",
       "classification": "xezim_bug",
@@ -4899,6 +5319,22 @@
     },
     {
       "suite": "sv",
+      "name": "timing::delayed_concatenated_outputs",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_delayed_continuous_concat",
+      "note": "After d has driven 0 for four ticks, hi still contains unknown bits. The concatenated target of the assignment has a two-tick fall delay."
+    },
+    {
+      "suite": "sv",
+      "name": "timing::delayed_mixed_state_concatenation",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_delayed_continuous_concat",
+      "note": "In the standalone trace, the delayed concatenations stay at their initial values. At tick 16 the all-bit destination is still 00 and the mixed bit/logic destination is still 0x. Both should have received 01 at tick 15."
+    },
+    {
+      "suite": "sv",
       "name": "procedural::static_function_unpacked_scratch_bits_at_element_boundaries",
       "status": "mismatch",
       "classification": "xezim_bug",
@@ -5055,6 +5491,174 @@
       "classification": "xezim_bug",
       "bug": "sv_wait_order_persistent_first",
       "note": "The first wait starts after a was triggered in the current time slot. Its single event must succeed immediately. single_done remains zero."
+    },
+    {
+      "suite": "sv",
+      "name": "timing::blocking_intra_assignment_wide_repeat",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_wide_repeat_event_control",
+      "note": "The signed repeat count is negative and requires no clock occurrences. The blocking assignment has not completed at the end of time zero."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::event_nba_issue_order",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_event_nba_same_source_order",
+      "note": "The two assignments of 2 and then 3 are issued by one sequential process and await f. After f is triggered q should contain 3, but contains 2."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::event_nba_named_and_edge",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_event_controlled_nba_trigger_time",
+      "note": "The assignment is armed before the following blocking trigger of pulse and has captured data=7. The NBA should have updated observed to 7 at the end of time zero, but it remains zero."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::event_nba_signal_and_unknown",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_wide_repeat_event_control",
+      "note": "The repeat count contains an X above bit 64, so the controlled assignment completes without waiting for a clock. The destination is still clear at the end of time zero."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::mixed_concurrent_tasks",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_conditional_named_event_wait",
+      "note": "Two concurrent tasks wait on their captured event or a clock edge. At time 2 a occurs with enabled set. The task waiting on a has not incremented ones."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::mixed_event_updates",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_timing_control_on_event_trigger",
+      "note": "The controlled trigger uses repeat(count) with a list of mixed event sources. xezim rejects repeat before the event expression."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::mixed_plain_sources",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_event_controlled_nba_trigger_time",
+      "note": "The assignment that waits on pulse or a rising clock must still be pending at time 1. The destination is already 7 before either event occurs."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::mixed_wait_and_iff",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_conditional_named_event_wait",
+      "note": "The first wait retains event a despite reassigning source to b. At time 2, a is triggered with both gates true but wakes remains zero."
+    },
+    {
+      "suite": "sv",
+      "name": "timing::nonblocking_intra_assignment_real_string",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_event_nba_real_string_capture",
+      "note": "The first delayed real and string updates must be visible at time 3 using the values captured before their sources changed. The combined first_ok check is false."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::wide_real_counts_in_repeated_event_controls",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_timing_control_on_event_trigger",
+      "note": "xezim rejects repeat after the nonblocking event-trigger operator before evaluating the count. Under IEEE 1800-2023 9.4.5 and 15.5.1 the trigger may wait for the specified number of events."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::real_counts_in_repeated_event_controls",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_timing_control_on_event_trigger",
+      "note": "xezim rejects the repeat keyword on the controlled nonblocking event trigger before evaluating its real-valued count."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::recursive_task_ref_signal_writes",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_repeat_event_nba_consecutive_writes",
+      "note": "Three consecutive blocking assignments through a reference forwarded to the recursive task cause two positive edges. The independent repeat(2) event control must therefore schedule counted = 7. xezim 0.11.3 leaves counted at 0. IEEE 1800-2023 9.4.5, 10.4.2 and 13.5.2."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::recursive_task_signal_writes",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_repeat_event_nba_consecutive_writes",
+      "note": "Three consecutive blocking assignments to clk inside the recursive task cause two positive edges. The independent repeat(2) event control must therefore schedule counted = 7. xezim 0.11.3 leaves counted at 0. IEEE 1800-2023 9.4.5, 10.4.2."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::repeated_queued_triggers",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_event_controlled_nba_trigger_time",
+      "note": "The mixed assignment is issued at time 0 and waits for three occurrences of either e or f. Neither event is triggered until time 1, but xezim has already stored 12 at time 0. IEEE 1800-2023 9.4.5, 10.4.2, 15.5.1."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::nba_writes_interleave_with_named_event_gates",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_timing_control_on_event_trigger",
+      "note": "xezim 0.11.3 rejects the delay following ->> in the future-trigger portion. IEEE 1800-2023 15.5.1 permits this syntax; the trigger and the writes scheduled earlier for its time are NBA updates (4.6, 10.4.2)."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::whole_real_arrays_preserve_their_payloads",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "veryl-X9",
+      "note": "The blocking copies and deferred copy yield the expected binary64 values. The always_comb whole-array copy still returns zero at time 2 instead of the payload of 3.75. IEEE 1800-2023 7.6 and 9.2.2.2.1."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::repeat_counts_each_signal_write",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_repeat_event_nba_consecutive_writes",
+      "note": "With clk initially zero, the issuing block writes 1, 0, 1. Its repeat(2) @(posedge clk) update still reads zero at time 2; Icarus 13 produces 7. IEEE 1800-2023 9.4.5 and 10.4.2."
+    },
+    {
+      "suite": "sv",
+      "name": "floating_point::copies_of_real_array_slices",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_nonblocking_real_array_slice",
+      "note": "The single-element blocking slice preserves 2.5. The NBA from values[2:1] into the two-element array reads back zero for element 0 at time 1 instead of the binary64 payload of -1.25. IEEE 1800-2023 7.4.6, 7.6 and 10.4.2."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::repeat_counts_each_nba_signal_write",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_hier-X34",
+      "note": "The three NBAs assign clk the values 1, 0, 1 in source order. The repeat(2) @(posedge clk) observer leaves direct at zero in xezim 0.11.3; it becomes 7 in Icarus 13 and Celox. IEEE 1800-2023 4.6, 9.4.5 and 10.4.2."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::repeat_samples_qualified_and_derived_signals",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_iff_order",
+      "note": "Only the first of three rising transitions occurs with gate == 0. The update guarded by repeat(2) @(posedge clk iff (gate == 0)) must still be pending. xezim 0.11.3 reports rejected = 1 instead. IEEE 1800-2023 9.4.2.3, 9.4.5 and 10.4.2."
+    },
+    {
+      "suite": "sv",
+      "name": "event_nba::triggered_by_edge_and_signal",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_timing_control_on_event_trigger",
+      "note": "A nonblocking trigger may name its destination after an edge and iff control. xezim expects a semicolon before next_edge."
     },
     {
       "suite": "sv",
@@ -5538,6 +6142,38 @@
     },
     {
       "suite": "sv",
+      "name": "unpacked_structs::dynamic_string_records_to_fixed_arrays",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_struct_arrays_to_fixed",
+      "note": "The two records returned by get_rows() are copied left to right into local_rows[8:7]. Their string and integer fields yield 235 even after the dynamic source changes. xezim 0.11.3 reads 0 for that result. IEEE 1800-2023 7.6."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::fixed_string_record_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_record_string_copy",
+      "note": "Copying both records to an array with different bounds preserves the three-character label and two-character author in declaration order. The later write to the source changes only its label. xezim returns zero for the combined lengths."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::fixed_string_record_array_formals",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_record_string_copy",
+      "note": "The function copies its input array and changes one label. Its result contains four characters and the original retains two. xezim returns zero for the combined lengths."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::fixed_string_records_to_dynamic_arrays",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_record_string_copy",
+      "note": "The function returns three records in declaration order. After the source changes, the first and last string lengths in the dynamic copy are 2 and 3. xezim reports zero for their combined value 23."
+    },
+    {
+      "suite": "sv",
       "name": "unpacked_structs::module_variables",
       "status": "mismatch",
       "classification": "xezim_bug",
@@ -5570,6 +6206,46 @@
     },
     {
       "suite": "sv",
+      "name": "unpacked_structs::record_array_bit_stream_size",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_struct_bit_stream_size",
+      "note": "The three default records have three fixed bits each and empty strings and byte arrays. xezim 0.11.3 reports 6177 bits instead of 9."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::runtime_bit_stream_size",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_struct_bit_stream_size",
+      "note": "Only the three tag bits contribute to the initially empty nested structure. xezim 0.11.3 reports 2059 bits."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::real_member_port_patterns",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_unpacked_real_port",
+      "note": "The child copies a structure with real and int members from its input to its output. With i=2 the named pattern supplies n=i-1, but the connected result reads 0."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::real_member_property_references",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ref_copy_semantics",
+      "note": "Two reference formals alias the same class property of unpacked structure type (13.5.2). Writes of -2.5 and 0.75 through the ref formal leave the const ref formal reading 1.5 and 0.5. The property also keeps its old members when the function returns."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::real_members_copy_and_patterns",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_unpacked_nested_real_defaults",
+      "note": "The nested high and low members start at zero. A directly declared instance of the same inner typedef starts with the encodings of -1.25 and 0.1 at their declared precisions."
+    },
+    {
+      "suite": "sv",
       "name": "unpacked_structs::class_properties",
       "status": "mismatch",
       "classification": "xezim_bug",
@@ -5591,6 +6267,14 @@
       "classification": "xezim_bug",
       "bug": "sv_rest-X89",
       "note": "h.p = '{h.p.b, h.p.a} prints \"2 2\" instead of \"2 1\", and items[next_index()].p = '{7, 8} calls next_index() once per member, writing items[1].p.a and items[2].p.b, with i = 3 instead of 1."
+    },
+    {
+      "suite": "sv",
+      "name": "unpacked_structs::conditional_bit_stream_size",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_dynamic_struct_bit_stream_size",
+      "note": "An ambiguous predicate with different structure values yields the default structure. Only its three tag bits contribute. xezim 0.11.3 reports 1035 bits."
     },
     {
       "suite": "sv",
@@ -5663,6 +6347,22 @@
       "classification": "xezim_bug",
       "bug": "sv_nested_container_foreach",
       "note": "foreach (q[i, j]) over int q[$][$] runs no iteration, so n and c print 0; the fixed-size array a[2][3] breaks out of both dimensions as expected (m is 2)."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::multidimensional_fixed_container_elements",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_multidimensional_fixed_container_elements",
+      "note": "The nested fixed row ranges are [2:1] and [-1:0]. xezim 0.11.3 reports [7:0] for both, prints x for known copied elements, and reports zero for the loop accumulators."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::multidimensional_fixed_variable_copies",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_multidimensional_fixed_variable_copies",
+      "note": "The copy holds the 72-bit value a5cafe123456789abc and the adjacent elements 2 and 3. xezim 0.11.3 returns x, 0 and x, and the by-value subroutine check subsequently fails."
     },
     {
       "suite": "sv",
@@ -6090,6 +6790,22 @@
     },
     {
       "suite": "sv",
+      "name": "timing::gate_array_independent_pending_transitions",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_gate_array_inertial",
+      "note": "Two buf instances have a rise delay of five. Bit zero rises at tick 5 and bit one at tick 7, so the outputs are 01 at tick 10. The array still reads 00."
+    },
+    {
+      "suite": "sv",
+      "name": "timing::gate_transition_delays",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_tristate_gate_turnoff",
+      "note": "After a scheduled five-tick rise, disabling bufif1 cancels that rise and schedules Z with a two-tick turn-off. The output reads 0 when Z is due."
+    },
+    {
+      "suite": "sv",
       "name": "property_selects::property_selects_evaluate_the_object_and_value_once",
       "status": "mismatch",
       "classification": "xezim_bug",
@@ -6240,11 +6956,35 @@
     },
     {
       "suite": "sv",
+      "name": "string::fixed_array_bit_stream_size",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_string_array_bit_stream_size",
+      "note": "Six empty strings contribute zero bits. xezim 0.11.3 reports 6144 bits for the empty grid."
+    },
+    {
+      "suite": "sv",
+      "name": "string::fixed_array_bit_stream_size_conditional",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fixed_string_array_bit_stream_size",
+      "note": "The selected two-element array contains ten bytes. xezim 0.11.3 reports one bit for the conditional expression."
+    },
+    {
+      "suite": "sv",
       "name": "containers::four_state_container_equality",
       "status": "mismatch",
       "classification": "xezim_bug",
       "bug": "sv_container_equality_unknown_elements",
       "note": "The equality of unpacked arrays compares their elements (7.6, 11.4.5), so a == b of two dynamic arrays holding 4'b10xz is x and flags[1] = (a == b) === 1'bx is 1; flags is 15. The pinned xezim evaluates the equality as 0, so flags is 13; the case equality and the equalities of differing and empty arrays agree. See verification/repros/sv_container_equality_unknown_elements_xezim.json; Celox gives x."
+    },
+    {
+      "suite": "sv",
+      "name": "containers::foreach_fixed_row_bounds",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_foreach_dynamic_array_fixed_row_bounds",
+      "note": "The two named indices visit two rows of three integers, including negative row indices. xezim 0.11.3 reports 64 visits instead of six."
     },
     {
       "suite": "sv",
@@ -6325,6 +7065,149 @@
       "classification": "xezim_bug",
       "bug": "sv_wide_enum_domains",
       "note": "An enumerated type may have any integral base (6.19), so HIGH = 128'h8000_0000_0000_0000_0000_0000_0000_0000 is a member of enum logic [127:0] {ZERO, ONE, HIGH}, $cast to it of that value assigns HIGH (6.24.2) and name, next and prev give HIGH's neighbours (6.19.5); the signed 100-bit base keeps MINUS = -5. The pinned xezim loses the member bits above bit 63, so HIGH reads as ZERO, $cast(s, -5) to the signed 100-bit enumeration returns 0, and the randc and std::randomize draws of a 128-bit enumeration never give its high member. The adapter-free source prints [ZERO 1] and [1 ZERO] where [HIGH 1] and [1 HIGH] are required; see verification/repros/sv_wide_enum_domains_xezim.json. Celox prints [HIGH 1] [1 HIGH]; Verilator 5.052 rejects the methods of an enumeration wider than 64 bits as unsupported."
+    },
+    {
+      "suite": "sv",
+      "name": "specparam_imports::assignment_pattern_keys",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_packed_struct_localparam_member_read",
+      "note": "The named structure key initializes a variable to 2. A standalone trace under xezim 0.11.3 reads X from the field of the packed structure localparam initialized to 3, including if the initializer is a 32-bit literal or the specparam is renamed. Changing only the structure localparam to a variable yields 3. The same adapter case passes with xezim 0.11.4."
+    },
+    {
+      "suite": "sv",
+      "name": "specparam_imports::procedural_shadowing",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_procedural_import",
+      "note": "Both procedural blocks import D=2 from constants, one by name and one by wildcard. xezim 0.11.3 prints 7 for both imported values and for the subsequent read of the module's D=7. Icarus 13 gives the expected values 2, 2, and 7."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::isolated_specify_blocks",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_block_scope",
+      "note": "Two different specify blocks declare private constants with the same names. The module expression D==4 && FRACTION==0.5 reads false when the second block privately redeclares D."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::local_enumerators_shadow_later_specparam",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_local_enumerator",
+      "note": "In each initial block the local enum declares D. With module specparam D=7, xezim 0.11.3 prints 7 for the typedef enumerator D=2 and 9 for the anonymous enum's last value P=D+2, where its D is 4. The expected values are 2 and 6."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::real_and_mintypmax",
+      "status": "compile_error",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_mintypmax",
+      "note": "The real specparam D has the typical value 2.5. A later constant and the initial expression can both reference D, but xezim reports D undeclared."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_assignment_to_instance_parameter",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_param_actual",
+      "note": "A positional instance parameter override evaluates the module specparam D."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_block_declaration_range",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_range",
+      "note": "The second block declaration uses D from the preceding specparam as the packed-range bound."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_declaration_range",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_range",
+      "note": "The module variable declaration uses specparam D as its packed-range bound."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_duplicate_block_constant",
+      "status": "compile_error",
+      "classification": "suite_issue",
+      "note": "xezim diagnoses the duplicate N within one specify block. The primary simulation diagnostic carries its two input locations in separate contextual lines, beyond the source-rejection forms recognized by the adapter."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_forward_module_specparam_in_specify",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_forward",
+      "note": "The initializer of the specify-block constant A reads a module-body specparam declared later."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_forward_usage",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_forward",
+      "note": "The continuous assignment reads D before its module-body specparam declaration."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_nonconstant_mintypmax_arm",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_mintypmax",
+      "note": "The maximum arm of the specparam initializer names the undeclared MISSING. Choosing the typical delay still requires constant expressions for all arms."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_other_block_reference",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_block_scope",
+      "note": "The U initializer in the second specify block reads T from the first. That symbol is outside its private block scope."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::conditional_module_path_selection",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_path_conditional_lsb",
+      "note": "With mode=2'b10 and en=0, both conditions are false. The rise at tick 12 should use the one-tick ifnone delay. The standalone trace shows the output rising at tick 15, consistent with the three-tick path guarded by mode."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_module_path_delay_count",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_path_delay_count",
+      "note": "The simple parallel path has four delay expressions. Valid arities are 1, 2, 3, 6 and 12."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::reject_internal_module_path_source",
+      "status": "unexpected_accept",
+      "classification": "xezim_bug",
+      "bug": "sv_path_source_not_port",
+      "note": "tmp is an internal net, and the accepted path uses it as its source even though the module input is a."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::module_path_cancelled_leading_edge",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_path_replaced_leading_edge",
+      "note": "The pending 0-to-1 output edge is overtaken by Z at tick 22. The undelayed transition is 1-to-Z with delay 3, so Z is visible from tick 25. The standalone trace reports Z at tick 28, matching the 0-to-Z delay of 6."
+    },
+    {
+      "suite": "sv",
+      "name": "specparams::module_path_transition_tables",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_path_typical_specparam",
+      "note": "R=1:2:3 supplies a two-tick typical rise delay to two paths. A standalone trace shows both outputs already high one tick after the input rises. Replacing only that declaration by R=2 makes all twelve transition probes pass."
     },
     {
       "suite": "sv",
@@ -6950,6 +7833,14 @@
     },
     {
       "suite": "sv",
+      "name": "scan::sscanf_timeformat_rounding",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_scan_scaled_time",
+      "note": "A direct scan of 10.345 with a literal %t returns zero assignments while the standard example requires 10350000.0 in a nanosecond scope."
+    },
+    {
+      "suite": "sv",
       "name": "string::current_string_array_queries",
       "status": "mismatch",
       "classification": "xezim_bug",
@@ -7043,6 +7934,22 @@
       "classification": "xezim_bug",
       "bug": "sv_associative_bit_stream_size",
       "note": "The array holds two explicitly assigned int values. Its bit-stream size is 64 bits regardless of its string keys or default value. xezim 0.11.3 reports 32."
+    },
+    {
+      "suite": "sv",
+      "name": "file_io::fgets_reports_failure_for_selected_packed_buffers",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_fgets_skips_output_index",
+      "note": "A direct display after $fgets(words[index++], invalid_fd) reports count 0 and index 0. The output argument increments index once."
+    },
+    {
+      "suite": "sv",
+      "name": "file_io::ferror_writes_string_properties_and_elements",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_ferror_repeats_output_index",
+      "note": "With code zero, xezim writes No error to the property. For entries[index++] it increments index from zero to two and writes No error to entries[1]. The successful call must clear the selected description and evaluate the index once."
     }
   ]
 }

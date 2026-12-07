@@ -472,6 +472,358 @@ pub(super) fn const_expr_from_i128(value: i128) -> ConstExpr {
     }
 }
 
+/// Elaborate an IEEE 1800-2023 30.3 specify block in its private block
+/// name space (3.13). Only its timing items can consume the local values.
+pub(super) fn specify_block_paths<'a>(
+    block: &'a celox_sv_syntax::SpecifyBlock,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<
+    Vec<(
+        &'a celox_sv_syntax::ModulePath,
+        continuous_delays::PathDelay,
+    )>,
+> {
+    let declarations = &block.declarations;
+    let native = tree.declarations();
+    let mut names = HashSet::default();
+    for id in declarations {
+        for p in &native.parameter_declaration(*id).parameters {
+            if !names.insert(p.name.value().to_owned()) {
+                return Err(AnalyzerError::InvalidSpecparamUse {
+                    name: p.name.value().into(),
+                    reason: "declared more than once in one specify block",
+                });
+            }
+        }
+    }
+    let module_specparams: HashMap<_, _> = tree
+        .root_unit()?
+        .parameter_declarations
+        .iter()
+        .map(|id| native.parameter_declaration(*id))
+        .filter(|declaration| declaration.specparam)
+        .flat_map(|declaration| &declaration.parameters)
+        .map(|parameter| (parameter.name.value(), parameter.tokens.end))
+        .collect();
+    // A named key reads a value only when its target makes it an array index
+    // (10.9). The assignment-pattern binder makes that decision.
+    let check_name = |scoped: &mut AnalysisContext<'_>, id, check: Converted<()>| {
+        if validation::Facts::named_pattern_key(tree, id) {
+            Arc::make_mut(scoped.specify_index_checks.get_or_insert_with(Arc::default))
+                .insert(id, check);
+            Ok(())
+        } else {
+            check
+        }
+    };
+    let validate_names =
+        |scoped: &mut AnalysisContext<'_>, range, forbidden: &HashSet<&str>, reason| {
+            for id in tree.spans().expressions.within(&[range]) {
+                let Some(name) = validation::Facts::of(tree).bare_value_name(native, id) else {
+                    continue;
+                };
+                let check = if forbidden.contains(name) {
+                    Err(AnalyzerError::InvalidSpecparamUse {
+                        name: name.into(),
+                        reason,
+                    })
+                } else {
+                    Ok(())
+                };
+                check_name(scoped, id, check)?;
+            }
+            Ok(())
+        };
+    let forbidden_in_range = names
+        .iter()
+        .map(String::as_str)
+        .chain(module_specparams.keys().copied())
+        .collect::<HashSet<_>>();
+    let mut scoped = tree.clone();
+    Arc::make_mut(&mut scoped.imported).parameter_values.extend(
+        dimensions
+            .parameter_values
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
+    let mut values = Vec::new();
+    let mut env = ParameterEnvironment::new(
+        &scoped,
+        session,
+        &[],
+        &dimensions.const_env,
+        &names.iter().cloned().collect::<Vec<_>>(),
+    );
+    let mut available = dimensions.clone();
+    for name in &names {
+        available.remove(name);
+        available.parameter_values.remove(name);
+        available.array_parameter_values.remove(name);
+        available.constant_types.remove(name);
+        available.type_aliases.remove(name);
+        available.expression_signedness.remove(name);
+    }
+    available.parameter_values.extend(
+        env.literals
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone())),
+    );
+    let start = declarations
+        .first()
+        .map_or(0, |id| native.parameter_declaration(*id).tokens.start);
+    let mut variables = None;
+    let mut unavailable = names
+        .iter()
+        .map(String::as_str)
+        .chain(
+            module_specparams
+                .iter()
+                .filter(|(_, end)| **end > start)
+                .map(|(&name, _)| name),
+        )
+        .collect::<HashSet<_>>();
+    for id in declarations {
+        let declaration = native.parameter_declaration(*id);
+        // A specparam may be used in a later initializer, but no declaration
+        // range may depend on a specparam (IEEE 1800-2023 6.20.5).
+        if let Some(parameter) = declaration.parameters.first()
+            && let celox_sv_syntax::ParameterKind::Value { data_type, .. } = parameter.kind
+        {
+            for range in &native.data_type(data_type).packed_dimensions {
+                validate_names(
+                    &mut scoped,
+                    range.tokens,
+                    &forbidden_in_range,
+                    "used in a declaration range",
+                )?;
+            }
+        }
+        for parameter in &declaration.parameters {
+            let name = parameter.name.value();
+            let default = ownership::default(parameter).expect("a parsed specparam initializer");
+            validate_names(
+                &mut scoped,
+                native.expression(default).tokens,
+                &unavailable,
+                "referenced before its declaration",
+            )?;
+            skipped::validate_default_arguments(
+                parameter,
+                tree,
+                dimensions,
+                variables.get_or_insert_with(|| validation::element_variables(tree)),
+            )?;
+            available.const_env = env.constants.clone().into();
+            validate_timing_value(default, &scoped, session, &available, &HashSet::default())?;
+            parameters_from_native_with_environment(
+                &[parameter],
+                &scoped,
+                session,
+                &mut values,
+                true,
+                &dimensions.const_env,
+                &dimensions.type_aliases,
+                &HashMap::default(),
+                &mut env,
+            )?;
+            if let Some(bound) = values.last() {
+                available.extend(parameter_packed_dimensions(std::slice::from_ref(bound)));
+                if let Some(ty) = &bound.semantic_type {
+                    available.constant_types.insert(name.into(), ty.clone());
+                }
+            }
+            if let Some(value) = env.literals.get(name) {
+                available
+                    .parameter_values
+                    .insert(name.into(), value.clone());
+            }
+            if let Some(ty) = env.types.get(name) {
+                available
+                    .expression_signedness
+                    .insert(name.into(), ty.signed);
+            }
+            unavailable.remove(name);
+        }
+    }
+    if block.paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    available.const_env = env.constants.into();
+    available.parameter_values.extend(env.literals);
+    let mut ticks = |delay| {
+        let tokens = native.expression(delay).tokens;
+        let invalid = |name| AnalyzerError::NonConstantExpression {
+            construct: "module path delay, which permits literals and specparams".into(),
+            name,
+        };
+        let facts = validation::Facts::of(tree);
+        let expressions = tree.spans().expressions.within(&[tokens]);
+        let type_operands: HashSet<_> = expressions
+            .iter()
+            .filter_map(|&id| match native.expression(id).kind {
+                celox_sv_syntax::ExprKind::Cast { target, .. }
+                | celox_sv_syntax::ExprKind::Pattern {
+                    target: Some(target),
+                    ..
+                } => Some(expression_binding::ungroup(target, native)),
+                _ => None,
+            })
+            .collect();
+        for id in expressions {
+            let expression = native.expression(id);
+            // A type name supplies the conversion, whereas a parameter used
+            // as a cast width contributes a value to the delay (6.24.1, 30.5).
+            if type_operands.contains(&id)
+                && expression_binding::native_name(tree, id, native)
+                    .is_some_and(|name| available.type_aliases.contains_key(&name))
+            {
+                continue;
+            }
+            if let celox_sv_syntax::ExprKind::Member {
+                separator, name, ..
+            } = &expression.kind
+                && separator == "::"
+                && !facts.namespace_qualifiers.contains(&id)
+            {
+                // Package and class constants can initialize specparams, but only
+                // literals and specparams can supply the path delay itself (30.5).
+                let qualified = expression_binding::native_name(tree, id, native)
+                    .unwrap_or_else(|| name.value().into());
+                return Err(invalid(qualified));
+            }
+            if let Some(name) = facts.bare_value_name(native, id) {
+                let check = if names.contains(name) {
+                    Ok(())
+                } else {
+                    match module_specparams.get(name) {
+                        Some(end) if expression.tokens.start >= *end => Ok(()),
+                        Some(_) => Err(AnalyzerError::InvalidSpecparamUse {
+                            name: name.into(),
+                            reason: "referenced before its declaration",
+                        }),
+                        None => Err(invalid(name.into())),
+                    }
+                };
+                check_name(&mut scoped, id, check)?;
+            }
+        }
+        validate_timing_value(delay, &scoped, session, &available, &HashSet::default())?;
+        timescales::module_path_delay(delay, &scoped, session, &available)
+    };
+    block
+        .paths
+        .iter()
+        .map(|path| {
+            let values = path
+                .delays
+                .iter()
+                .copied()
+                .map(&mut ticks)
+                .collect::<Converted<Vec<_>>>()?;
+            Ok((path, continuous_delays::PathDelay::new(&values)?))
+        })
+        .collect()
+}
+
+/// Validate all alternatives before selecting a timing constant's typical value.
+fn validate_timing_value(
+    root: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    unavailable: &HashSet<String>,
+) -> Converted<()> {
+    validation::validate_constant_calls(
+        tree,
+        session,
+        dimensions,
+        None,
+        &[tree.declarations().expression(root).tokens],
+        |_| true,
+    )?;
+    skipped::validate(root, tree, session, dimensions, unavailable, true)?;
+    // Binding a min:typ:max subtree selects its typical value. Its minimum
+    // and maximum operands still must type-check, including nested alternatives.
+    expression_binding::bind(root, tree, session, dimensions)?;
+    let native = tree.declarations();
+    let expressions = tree
+        .spans()
+        .expressions
+        .within(&[native.expression(root).tokens]);
+    let zero: HashSet<_> = expressions
+        .iter()
+        .copied()
+        .filter(|&id| {
+            matches!(
+                native.expression(id).kind,
+                celox_sv_syntax::ExprKind::Replication { .. }
+            ) && validation::zero_replication(id, native, tree, session, dimensions)
+        })
+        .collect();
+    let mut allowed = HashSet::default();
+    for id in expressions {
+        use celox_sv_syntax::ExprKind;
+        match &native.expression(id).kind {
+            ExprKind::MinTypMax {
+                minimum, maximum, ..
+            } => {
+                for &arm in [minimum, maximum] {
+                    expression_binding::bind(arm, tree, session, dimensions)?;
+                }
+            }
+            // Timing constants have no unpacked dimensions. Every operand
+            // of a concatenation, including a replicated one, must therefore
+            // be integral (11.4.12), even in an unselected delay alternative.
+            ExprKind::Concatenation(operands)
+            | ExprKind::Replication {
+                expressions: operands,
+                ..
+            } => {
+                // A zero repetition contributes no bits. Its immediate
+                // concatenation needs another operand of positive width (11.4.12.1).
+                if !zero.is_empty() {
+                    let children = operands
+                        .iter()
+                        .map(|&id| expression_binding::ungroup(id, native));
+                    if children.clone().any(|id| !zero.contains(&id)) {
+                        allowed.extend(children.filter(|id| zero.contains(id)));
+                    }
+                }
+                for &operand in operands {
+                    let real =
+                        match expression_types::type_of(tree, session, operand, native, dimensions)
+                        {
+                            Ok(ty) => matches!(
+                                session.types.data(ty),
+                                semantic_types::TyData::Real | semantic_types::TyData::Shortreal
+                            ),
+                            Err(_) => {
+                                let value =
+                                    expression_binding::bind(operand, tree, session, dimensions)?;
+                                expression_binding::real_value(&value, dimensions)
+                            }
+                        };
+                    if real {
+                        return Err(AnalyzerError::IllegalOperand {
+                            operator: "{}".into(),
+                            operand: "real",
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !zero.is_subset(&allowed) {
+        return Err(AnalyzerError::InvalidReplication(
+            "a replication of zero copies requires a positive-size concatenation operand".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn parameters_from_native(
     authored: &[&celox_sv_syntax::Parameter],
     syntax_tree: &AnalysisContext<'_>,
@@ -1131,7 +1483,20 @@ pub(super) fn parameters_from_native_with_environment(
             )
             .map(|ty| ty.for_parameter(syntax_tree, native));
         environment.append(syntax_tree, session, &parameter);
+        let captured = syntax_tree.let_parameters.contains(&native.id).then(|| {
+            // A later initializer can call a constant function that uses this
+            // private binding. Publish it in the same declaration-order prefix.
+            let mut alias = parameter.clone();
+            alias.value = Some(ConstExpr::Ident(alias.name().to_owned()));
+            alias.name = lets::parameter_alias(alias.name());
+            alias.is_local = true;
+            alias
+        });
         parameters.push(parameter);
+        if let Some(alias) = captured {
+            environment.append(syntax_tree, session, &alias);
+            parameters.push(alias);
+        }
     }
     Ok(())
 }
@@ -1465,7 +1830,7 @@ pub(super) fn substitute_wide_imported_literals(
 }
 
 /// The identifiers `expr` names.
-fn const_expr_identifiers(expr: &ConstExpr, names: &mut Vec<String>) {
+pub(super) fn const_expr_identifiers(expr: &ConstExpr, names: &mut Vec<String>) {
     match expr {
         ConstExpr::Ident(name) => names.push(name.clone()),
         ConstExpr::Literal(_) => {}
@@ -2056,6 +2421,7 @@ pub(super) fn enum_members_of(
         session,
         &PackedDimensions::new(HashMap::default(), &*eval_env, resolved_type_aliases),
         &member_base,
+        false,
     )?;
     let member_type = expr_type_from_type(&syntax_tree.functions, &member_base, &*eval_env)
         .ok_or_else(|| unsupported("enum base type"))?;

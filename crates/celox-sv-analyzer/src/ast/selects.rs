@@ -1393,7 +1393,7 @@ pub(super) fn indexed_parameter_indices(
         }
     }
     let indices_were_empty = indices.is_empty();
-    let selected = lvalue_from_indices(
+    let mut selected = lvalue_from_indices(
         tree,
         name.clone(),
         indices
@@ -1405,12 +1405,22 @@ pub(super) fn indexed_parameter_indices(
     if matches!(selected, LValue::Ident(_)) && !indices_were_empty {
         return Err(unsupported(format!("constant select of `{name}`")));
     }
+    // An invalid bit or element index reads the default value of its
+    // element type, also when the index is known only at run time (11.5.1).
+    if let LValue::Select { is_2state, .. } = &mut selected
+        && dimensions
+            .get(&name)
+            .is_some_and(|variable| variable.unpacked.is_empty() && variable.is_2state)
+    {
+        *is_2state = true;
+    }
     Ok(expr_from_lvalue(tree, table, &selected, dimensions))
 }
 
 /// Already-bound range coordinates; syntax/source ownership remains outside
 /// declared-dimension clipping, stride and unknown-base value semantics.
-pub(super) enum ParameterRange {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ParameterRange {
     Bounds(ConstExpr, ConstExpr),
     Indexed {
         base: ConstExpr,
@@ -1428,6 +1438,18 @@ fn parameter_range_bounds(
     match range {
         ParameterRange::Bounds(left, right) => Ok((left, right)),
         ParameterRange::Indexed { base, width, plus } => {
+            if let (Some(name), index_count) = selection {
+                return indexed_range_values(
+                    tree,
+                    name,
+                    base,
+                    width,
+                    plus,
+                    index_count,
+                    dimensions,
+                )
+                .map(|(bounds, _)| bounds);
+            }
             let width = eval_ast_const_expr(functions, &width, &dimensions.const_env)
                 .ok_or_else(|| unsupported("indexed part-select width that is not constant"))?;
             indexed_select_bounds_values(tree, base, plus, width, selection, dimensions)

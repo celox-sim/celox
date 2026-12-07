@@ -450,6 +450,27 @@ pub enum InitialStateData {
     MemoryFile(MemoryFileLoad),
 }
 
+/// A four-state member of an enumerated memory element type.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EnumWord {
+    pub value: BigUint,
+    pub mask: BigUint,
+}
+
+/// The fixed-width chunks of one four-state enum word, least significant
+/// first. Each chunk holds 64 value bits and their 64 mask bits.
+pub fn enum_word_chunks<'a>(
+    value: &'a BigUint,
+    mask: &'a BigUint,
+    width: usize,
+) -> impl Iterator<Item = u128> + 'a {
+    let mut values = value.iter_u64_digits();
+    let mut masks = mask.iter_u64_digits();
+    (0..width.div_ceil(64)).map(move |_| {
+        u128::from(values.next().unwrap_or(0)) | (u128::from(masks.next().unwrap_or(0)) << 64)
+    })
+}
+
 /// A load of a memory file into an unpacked array by `$readmemh` or
 /// `$readmemb` (IEEE 1800-2023 21.4), whose file is read when the load runs.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -477,8 +498,10 @@ pub struct MemoryFileLoad {
     /// (IEEE 1800-2023 6.19, 21.4.1).
     #[serde(default)]
     pub index_members: Option<Vec<u128>>,
-    /// For an associative array whose element is of an enumerated type, the
+    /// For a memory whose element is of an enumerated type, the
     /// bit patterns of its members: the only words the file may give.
+    /// For a word of at most 64 bits or an `EnumRange`, each member occupies `element_width.div_ceil(64)`
+    /// consecutive chunks as returned by [`enum_word_chunks`].
     #[serde(default)]
     pub word_members: Option<Vec<u128>>,
 }
@@ -494,6 +517,12 @@ impl MemoryFileLoad {
                 start,
                 finish,
                 ..
+            }
+            | MemoryFileAddressing::EnumRange {
+                left,
+                start,
+                finish,
+                ..
             } => {
                 let (a, b) = (start.abs_diff(left), finish.abs_diff(left));
                 (
@@ -502,8 +531,10 @@ impl MemoryFileLoad {
                 )
             }
             MemoryFileAddressing::Offset { start, depth } => (start, depth.checked_sub(1)?),
-            // An associative array is written by stores of its elements.
-            MemoryFileAddressing::Associative { .. } => return None,
+            // Heap containers are written by stores of their elements.
+            MemoryFileAddressing::Associative { .. } | MemoryFileAddressing::Sequence { .. } => {
+                return None;
+            }
         };
         if width == 0 || first > last {
             return None;
@@ -569,6 +600,22 @@ pub enum MemoryFileAddressing {
         signed: bool,
         start: Option<i128>,
         finish: Option<i128>,
+    },
+    /// A sequence stored in a heap container. At execution the reader resolves
+    /// its live length into a range. Fixed array properties retain the declared
+    /// address of position zero and the direction of subsequent positions.
+    Sequence {
+        left: i128,
+        descending: bool,
+        start: Option<i128>,
+        finish: Option<i128>,
+    },
+    /// A fixed range whose enum elements have wide or four-state members.
+    EnumRange {
+        left: i128,
+        right: i128,
+        start: i128,
+        finish: i128,
     },
 }
 
@@ -655,6 +702,8 @@ pub enum ForkJoin {
     All,
     Any,
     None,
+    /// Register an independent event-controlled update before the issuer continues.
+    Arm,
 }
 
 /// How a process kernel returned control to the runtime, as stored in its
@@ -717,6 +766,8 @@ pub enum ProcessStatus {
     /// Continue in the same Active/Reactive region after other runnable work.
     /// This is an implementation scheduling boundary, not an HDL wait (4.7).
     DeferActive,
+    /// Create an event-controlled NBA observer with the frame layout of a fork.
+    Arm,
 }
 
 impl ProcessStatus {
@@ -743,6 +794,7 @@ impl ProcessStatus {
             Self::AssertionObserved => 17,
             Self::AssertionReactive => 18,
             Self::DeferActive => 19,
+            Self::Arm => 20,
         }
     }
 
@@ -767,6 +819,7 @@ impl ProcessStatus {
             17 => Some(Self::AssertionObserved),
             18 => Some(Self::AssertionReactive),
             19 => Some(Self::DeferActive),
+            20 => Some(Self::Arm),
             _ => None,
         }
     }
@@ -984,6 +1037,8 @@ pub enum ProcessOp {
     /// Trigger a target in the NBA region after a count of occurrences of
     /// the listed events. Arguments are the repeat count, target and sources.
     TriggerOnEvent = 30,
+    /// Whether a named-event trigger satisfied the latest mixed wait.
+    NamedWaitMatched,
 }
 impl ProcessOp {
     /// Whether it is an operation on a mailbox.
@@ -1034,6 +1089,7 @@ impl ProcessOp {
             28 => Self::WaitOrder,
             29 => Self::WaitOrderSucceeded,
             30 => Self::TriggerOnEvent,
+            31 => Self::NamedWaitMatched,
             _ => return None,
         })
     }
@@ -1603,6 +1659,10 @@ pub struct WaitSite<A> {
     /// checks a condition at its resume point decides itself whether it
     /// continues.
     pub terms: Vec<(A, CounterKind)>,
+    /// Positions whose signal holds a named-event handle captured on entry.
+    /// These terms match triggers of that object (15.5.2).
+    #[serde(default)]
+    pub named: Vec<usize>,
     /// The `iff` condition of each term, or empty when no term has one. An
     /// occurrence of a term with a gate satisfies the wait only if the gate
     /// is a known 1 when the occurrence happens (IEEE 1800-2023 9.4.2.3).
@@ -1661,6 +1721,7 @@ impl<A: Copy> WaitSite<A> {
     pub fn map<B>(&self, mut map: impl FnMut(A) -> B) -> WaitSite<B> {
         WaitSite {
             process: self.process,
+            named: self.named.clone(),
             terms: self
                 .terms
                 .iter()

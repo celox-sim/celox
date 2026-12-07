@@ -85,7 +85,7 @@ struct Scope {
     scale: Scale,
     time_items_end: usize,
     specified: (bool, bool),
-    instances: HashMap<String, String>,
+    instances: HashMap<String, (interface_binding::InstanceKey, String)>,
     /// Celox generated the source that declares the scope (see
     /// [`generated_source`]).
     generated: bool,
@@ -116,6 +116,7 @@ pub(super) struct Timescales {
     precision: Option<i32>,
     instantiated: HashSet<String>,
     roots: Option<HashSet<String>>,
+    configured_roots: HashMap<String, String>,
     specified: [u8; 2],
     options: crate::AnalysisOptions,
 }
@@ -146,6 +147,7 @@ thread_local! {
 pub(super) struct QueryContext {
     design: Arc<Timescales>,
     prepared: Option<PreparedTree>,
+    configured_parent: Option<String>,
 }
 
 struct PreparedTree {
@@ -156,6 +158,14 @@ struct PreparedTree {
 /// The time scopes of `design` with those of `tree`, which queries of the
 /// tree's scopes read.
 pub(super) fn for_tree(design: Arc<Timescales>, tree: &SyntaxTree) -> Converted<Arc<QueryContext>> {
+    for_module(design, tree, None)
+}
+
+pub(super) fn for_module(
+    design: Arc<Timescales>,
+    tree: &SyntaxTree,
+    configured_parent: Option<&str>,
+) -> Converted<Arc<QueryContext>> {
     let source = key(tree);
     // Missing sources and type-specialized trees contribute to the same design.
     // Collect and merge once, before any query or module-body analysis.
@@ -171,7 +181,11 @@ pub(super) fn for_tree(design: Arc<Timescales>, tree: &SyntaxTree) -> Converted<
         address: tree as *const SyntaxTree as usize,
         unit,
     });
-    Ok(Arc::new(QueryContext { design, prepared }))
+    Ok(Arc::new(QueryContext {
+        design,
+        prepared,
+        configured_parent: configured_parent.map(str::to_owned),
+    }))
 }
 
 fn key(tree: &SyntaxTree) -> crate::source_tree::SourceText {
@@ -237,7 +251,7 @@ fn merge(
 /// and declaration IDs, including macro expansions.
 fn scope_node(unit: &celox_sv_syntax::Unit, native: &celox_sv_syntax::Declarations) -> Scope {
     Scope {
-        name: unit.name.spelling.clone(),
+        name: normalize_identifier(&unit.name.spelling),
         kind: if unit.kind == celox_sv_syntax::UnitKind::Package {
             ScopeKind::Package
         } else {
@@ -427,11 +441,11 @@ fn design_path(
                 separator,
                 name,
             } if separator == "." => {
-                path.push(name.spelling.clone());
+                path.push(normalize_identifier(&name.spelling));
                 root = *expression;
             }
             ExprKind::Name(name) => {
-                path.push(name.spelling.clone());
+                path.push(normalize_identifier(&name.spelling));
                 break;
             }
             ExprKind::Select { .. } => {
@@ -452,6 +466,30 @@ fn design_path(
 }
 
 impl Timescales {
+    /// Retain the child selected at each instance of a configured module.
+    pub(super) fn bind_configuration(&mut self, plan: &interfaces::NativeInterfacePlan) {
+        self.configured_roots.clone_from(&plan.root_names);
+        for (alias, children) in &plan.configured_children {
+            let original = plan.modules.get(alias).map_or(alias, |plan| &plan.original);
+            if let Some(mut scope) = self.definitions.get(original).cloned() {
+                for (key, target) in scope.instances.values_mut() {
+                    if let Some(selected) = children.get(key) {
+                        // A generic interface specialization uses the time
+                        // declarations of its authored module. Path-specific
+                        // parents have a time scope of their own below.
+                        let scope = if plan.configured_children.contains_key(selected) {
+                            selected
+                        } else {
+                            plan.modules.get(selected).map_or(selected, |p| &p.original)
+                        };
+                        target.clone_from(scope);
+                    }
+                }
+                self.definitions.insert(alias.clone(), scope);
+            }
+        }
+    }
+
     pub(super) fn has_mixed_timescales(&self) -> bool {
         self.specified.contains(&3)
     }
@@ -675,7 +713,9 @@ impl Timescales {
             // Every authored instance contributes to root inference. Only direct
             // unit instances are visible without elaborated generate paths.
             for instance in &native.instantiations {
-                design.instantiated.insert(instance.name.spelling.clone());
+                design
+                    .instantiated
+                    .insert(normalize_identifier(&instance.name.spelling));
             }
             for unit in native.all_units() {
                 let Some(i) = scopes
@@ -688,13 +728,16 @@ impl Timescales {
                 while let Some(id) = items.pop() {
                     match &native.body_item(id).kind {
                         celox_sv_syntax::BodyItemKind::Region(children) => items.extend(children),
-                        celox_sv_syntax::BodyItemKind::Instance(id) => {
-                            let instance = native.instantiation(*id);
-                            for declarator in &instance.instances {
+                        celox_sv_syntax::BodyItemKind::Instance(call) => {
+                            let instance = native.instantiation(*call);
+                            for (index, declarator) in instance.instances.iter().enumerate() {
                                 if declarator.dimensions.is_empty() {
                                     scopes[i].instances.insert(
-                                        declarator.name.spelling.clone(),
-                                        instance.name.spelling.clone(),
+                                        normalize_identifier(&declarator.name.spelling),
+                                        (
+                                            (id, index),
+                                            normalize_identifier(&instance.name.spelling),
+                                        ),
                                     );
                                 }
                             }
@@ -764,37 +807,6 @@ impl Timescales {
         Ok(design)
     }
 
-    pub(super) fn query(
-        &self,
-        call: celox_sv_syntax::ExprId,
-        tree: &SyntaxTree,
-        interface_types: &HashMap<String, String>,
-    ) -> Converted<i32> {
-        let source = key(tree);
-        let extended = (!self.units.contains_key(&source))
-            .then(|| self.including_tree(tree))
-            .transpose()?;
-        let design = extended.as_ref().unwrap_or(self);
-        design.query_in_unit(call, tree, &design.units[&source], interface_types)
-    }
-
-    fn query_in_unit(
-        &self,
-        call: celox_sv_syntax::ExprId,
-        tree: &SyntaxTree,
-        unit: &Unit,
-        interface_types: &HashMap<String, String>,
-    ) -> Converted<i32> {
-        self.resolve(
-            call,
-            tree,
-            unit,
-            system_functions::CallSite::Expression,
-            interface_types,
-        )
-        .map(|scope| scope.value())
-    }
-
     /// The time units of the simulation, which counts the global time
     /// precision (3.14.3), in one time unit of the scope of `node`.
     fn time_divisor_in_unit(&self, at: usize, unit: &Unit) -> Option<u64> {
@@ -830,13 +842,16 @@ impl Timescales {
     /// compilation unit after a `timescale directive (3.14.2.3), can be
     /// coarser than.
     fn ticks_in(&self, at: usize, unit: &Unit, exponent: impl Fn(&Scale) -> i32) -> Option<u64> {
-        let scale =
-            scope_at(&unit.scopes, &unit.parents, at).map_or(unit.scale, |i| unit.scopes[i].scale);
-        let precision = self.precision.unwrap_or(DEFAULT.precision);
         // No unit is longer than 100 s or precision finer than 1 fs.
-        u32::try_from(exponent(&scale) - precision)
+        u32::try_from(self.exponent_in(at, unit, exponent))
             .ok()
             .map(|power| 10u64.pow(power))
+    }
+
+    fn exponent_in(&self, at: usize, unit: &Unit, exponent: impl Fn(&Scale) -> i32) -> i32 {
+        let scale =
+            scope_at(&unit.scopes, &unit.parents, at).map_or(unit.scale, |i| unit.scopes[i].scale);
+        exponent(&scale) - self.global_precision()
     }
 
     fn resolve(
@@ -846,6 +861,7 @@ impl Timescales {
         unit: &Unit,
         site: system_functions::CallSite,
         interface_types: &HashMap<String, String>,
+        configured_parent: Option<&str>,
     ) -> Converted<ResolvedScope> {
         let native = tree.declarations();
         let (name, arguments) = call_parts(call, native)?;
@@ -868,6 +884,14 @@ impl Timescales {
         )?;
         let at = native.expression(call).tokens.start;
         let current = scope_at(&unit.scopes, &unit.parents, at).map(|i| &unit.scopes[i]);
+        let current = current.map(|scope| {
+            configured_parent
+                .and_then(|name| self.definitions.get(name))
+                .filter(|configured| {
+                    scope.kind == ScopeKind::Definition && configured.name == scope.name
+                })
+                .unwrap_or(scope)
+        });
         let mut display = match current {
             Some(scope) if scope.kind == ScopeKind::Package => {
                 DisplayScope::Absolute(scope.name.clone())
@@ -909,7 +933,9 @@ impl Timescales {
                         display = DisplayScope::Relative(path.join("."));
                         (current.unwrap(), 0)
                     } else if self.is_root(first)
-                        && let Some(root) = self.definitions.get(first)
+                        && let Some(root) = self
+                            .definitions
+                            .get(self.configured_roots.get(first).unwrap_or(first))
                     {
                         display = DisplayScope::Absolute(path.join("."));
                         // A root instance is part of the hierarchy and takes
@@ -940,16 +966,19 @@ impl Timescales {
                             DisplayScope::Absolute(path.join("."))
                         };
                         (
-                            self.definitions.get(first).ok_or_else(|| {
-                                unsupported(format!(
-                                    "unknown timescale query design element `{first}`"
-                                ))
-                            })?,
+                            current
+                                .filter(|scope| !absolute && scope.name == *first)
+                                .or_else(|| self.definitions.get(first))
+                                .ok_or_else(|| {
+                                    unsupported(format!(
+                                        "unknown timescale query design element `{first}`"
+                                    ))
+                                })?,
                             1,
                         )
                     };
                     for part in &path[start..] {
-                        let module = target.instances.get(part).ok_or_else(|| {
+                        let (_, module) = target.instances.get(part).ok_or_else(|| {
                             unsupported(format!("unknown timescale query design element `{part}`"))
                         })?;
                         target = self.definitions.get(module).ok_or_else(|| {
@@ -966,23 +995,36 @@ impl Timescales {
             display,
         })
     }
+}
 
-    pub(super) fn print_message(
-        &self,
-        call: celox_sv_syntax::ExprId,
-        tree: &SyntaxTree,
-        site: system_functions::CallSite,
-        interface_types: &HashMap<String, String>,
-    ) -> Converted<String> {
-        let source = key(tree);
-        let extended = (!self.units.contains_key(&source))
-            .then(|| self.including_tree(tree))
-            .transpose()?;
-        let design = extended.as_ref().unwrap_or(self);
-        design
-            .resolve(call, tree, &design.units[&source], site, interface_types)
-            .map(|scope| scope.message())
+fn resolve_query(
+    call: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+    site: system_functions::CallSite,
+) -> Converted<ResolvedScope> {
+    let context = &tree.timescale;
+    let design = &context.design;
+    let resolve = |design: &Timescales, unit: &Unit| {
+        design.resolve(
+            call,
+            tree,
+            unit,
+            site,
+            &scope::imported(tree).interface_types,
+            context.configured_parent.as_deref(),
+        )
+    };
+    if let Some(prepared) = &context.prepared
+        && prepared.address == tree.syntax_tree as *const SyntaxTree as usize
+    {
+        return resolve(design, &prepared.unit);
     }
+    let source = key(tree);
+    if let Some(unit) = design.units.get(&source) {
+        return resolve(design, unit);
+    }
+    let design = design.including_tree(tree)?;
+    resolve(&design, &design.units[&source])
 }
 
 pub(super) fn print_message(
@@ -990,47 +1032,11 @@ pub(super) fn print_message(
     tree: &AnalysisContext<'_>,
     site: system_functions::CallSite,
 ) -> Converted<String> {
-    {
-        let context = &*tree.timescale;
-        if let Some(prepared) = &context.prepared
-            && prepared.address == tree.syntax_tree as *const SyntaxTree as usize
-        {
-            context
-                .design
-                .resolve(
-                    call,
-                    tree,
-                    &prepared.unit,
-                    site,
-                    &scope::imported(tree).interface_types,
-                )
-                .map(|scope| scope.message())
-        } else {
-            context
-                .design
-                .print_message(call, tree, site, &scope::imported(tree).interface_types)
-        }
-    }
+    resolve_query(call, tree, site).map(|scope| scope.message())
 }
 
 pub(super) fn query(call: celox_sv_syntax::ExprId, tree: &AnalysisContext<'_>) -> Converted<i32> {
-    {
-        let context = &*tree.timescale;
-        if let Some(prepared) = &context.prepared
-            && prepared.address == tree.syntax_tree as *const SyntaxTree as usize
-        {
-            context.design.query_in_unit(
-                call,
-                tree,
-                &prepared.unit,
-                &scope::imported(tree).interface_types,
-            )
-        } else {
-            context
-                .design
-                .query(call, tree, &scope::imported(tree).interface_types)
-        }
-    }
+    resolve_query(call, tree, system_functions::CallSite::Expression).map(|scope| scope.value())
 }
 
 /// The simulation's time units in one time unit of the scope of `node`: the
@@ -1041,6 +1047,17 @@ pub(super) fn time_divisor(
     tree: &AnalysisContext<'_>,
 ) -> Converted<u64> {
     divisor(node, tree, Timescales::time_divisor_in_unit)
+}
+
+/// Decimal exponent of a local time unit relative to one scheduler tick.
+/// Formatted time input can express fractional ticks in a finer scope.
+pub(super) fn time_unit_exponent(
+    node: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+) -> Converted<i32> {
+    divisor(node, tree, |design, at, unit| {
+        Some(design.exponent_in(at, unit, |scale| scale.unit))
+    })
 }
 
 /// The simulation's time units in one time precision step of the scope of
@@ -1186,6 +1203,94 @@ pub(super) fn nba_ticks(
         }));
     }
     Ok(None)
+}
+
+/// Convert a constant propagation delay to scheduler ticks, rounded at the
+/// precision of the declaring scope (3.14 and 28.16).
+pub(super) fn constant_delay(
+    id: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    invalid: impl Fn() -> AnalyzerError,
+) -> Converted<u64> {
+    constant_propagation_ticks(id, tree, session, dimensions, false, invalid)
+}
+
+/// Module path delays clamp negative values to zero (30.5.1).
+pub(super) fn module_path_delay(
+    id: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<u64> {
+    let invalid = || unsupported("nonconstant or overflowing module path delay");
+    constant_propagation_ticks(id, tree, session, dimensions, true, invalid)
+}
+
+fn constant_propagation_ticks(
+    id: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    negative_to_zero: bool,
+    invalid: impl Fn() -> AnalyzerError,
+) -> Converted<u64> {
+    let native = tree.declarations();
+    let mut id = expression_binding::ungroup(id, native);
+    if let celox_sv_syntax::ExprKind::MinTypMax { typical, .. } = native.expression(id).kind {
+        id = expression_binding::ungroup(typical, native);
+    }
+    if let celox_sv_syntax::ExprKind::Literal(text) = &native.expression(id).kind {
+        if let Some(ticks) = delay_literal(id, text, tree)? {
+            return Ok(ticks);
+        }
+        if let Some(ticks) = fixed_point_delay(id, text, tree)? {
+            return Ok(ticks);
+        }
+    }
+    let expr = match constant_binding::bind_in(id, native, tree, session, dimensions)? {
+        Some(expr) => expr,
+        None if negative_to_zero => {
+            // A typed assignment pattern acquires its packed value from its
+            // target. The module path validator has checked its value operands.
+            let value = expression_binding::bind(id, tree, session, dimensions)?;
+            selects::indexed_expression_value(tree, session, value, dimensions)
+                .ok_or_else(&invalid)?
+        }
+        None => return Err(invalid()),
+    };
+    let numeric = expr.clone().into();
+    if typecheck::const_expr_has_real_type(&numeric) {
+        let Some(value) = typecheck::eval_real_const_expr(
+            &numeric,
+            &const_functions::Environment {
+                constants: &*dimensions.const_env,
+                functions: &tree.functions,
+            },
+        ) else {
+            return Err(invalid());
+        };
+        if negative_to_zero && value < 0.0 {
+            return Ok(0);
+        }
+        if !value.is_finite() || value < 0.0 {
+            return Err(invalid());
+        }
+        return scaled_delay(id, &value.to_string(), None, tree);
+    }
+    let divisor = time_divisor(id, tree)?;
+    eval_ast_const_expr(&tree.functions, &expr, &dimensions.const_env)
+        .map(|value| {
+            if negative_to_zero {
+                value.max(0)
+            } else {
+                value
+            }
+        })
+        .and_then(|value| u64::try_from(value).ok())
+        .and_then(|value| value.checked_mul(divisor))
+        .ok_or_else(invalid)
 }
 
 /// The global scheduler ticks of `number` times ten to `exponent`, or to
@@ -1509,7 +1614,10 @@ mod tests {
         assert_eq!(design.definitions.len(), 1024);
         for scope in design.definitions.values() {
             assert_eq!((scope.scale.unit, scope.scale.precision), (-6, -9));
-            assert_eq!(scope.instances.get("child").map(String::as_str), Some("M0"));
+            assert_eq!(
+                scope.instances.get("child").map(|(_, name)| name.as_str()),
+                Some("M0")
+            );
         }
     }
 
@@ -1550,7 +1658,7 @@ mod tests {
             design.definitions["First"]
                 .instances
                 .get("deep")
-                .map(String::as_str),
+                .map(|(_, name)| name.as_str()),
             Some("Deep")
         );
         assert!(design.definitions["Deep"].instances.is_empty());
@@ -1690,7 +1798,7 @@ mod tests {
                     crate::source_tree::parse_source(&code, Path::new("package_path.sv")).unwrap();
                 let call = native_calls(&tree)[0];
                 // Exercise both collected design metadata and the local-tree fallback.
-                let local = Timescales::default().query(call, &tree, &HashMap::default());
+                let local = query(call, &AnalysisContext::unspecialized(&tree));
                 if operand == "P" {
                     let expected: i32 = if function == "$timeunit" { -7 } else { -11 };
                     let ir = result.unwrap();

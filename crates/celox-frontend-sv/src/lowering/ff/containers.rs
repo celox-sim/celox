@@ -88,6 +88,57 @@ impl Ff<'_, '_> {
         )
     }
 
+    /// Map an index to its position in declaration order. Check the
+    /// original width and signedness before narrowing it to the heap ABI.
+    fn fixed_array_position(
+        &mut self,
+        index: &sv::ir::Expr,
+        left: i32,
+        right: i32,
+    ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
+        use sv::ir::{BinaryOp as B, Expr as E};
+        let value = self.heap_operand(index, None, None)?;
+        let signed = self.expr_signed(&value);
+        let literal = |n: i32| E::Literal(format!("64'sh{:016x}", i64::from(n) as u64));
+        let binary = |left: E, op, right: E| E::Binary {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+        };
+        let low = left.min(right);
+        let high = left.max(right);
+        let invalid = literal(-1);
+        if !signed && high < 0 {
+            return Ok(invalid);
+        }
+        let upper = binary(value.clone(), B::Le, literal(high));
+        let in_range = if signed || low > 0 {
+            binary(
+                binary(value.clone(), B::Ge, literal(low)),
+                B::LogicAnd,
+                upper,
+            )
+        } else {
+            upper
+        };
+        let known_valid = binary(in_range, B::EqCase, E::Literal("1'b1".into()));
+        let index = E::Resize {
+            expr: Box::new(value),
+            width: 64,
+            signed,
+        };
+        let offset = if left <= right {
+            binary(index, B::Sub, literal(left))
+        } else {
+            binary(literal(left), B::Sub, index)
+        };
+        Ok(E::Mux {
+            condition: Box::new(known_valid),
+            then_expr: Box::new(offset),
+            else_expr: Box::new(invalid),
+        })
+    }
+
     pub(super) fn container_call(
         &mut self,
         op: ContainerOp,
@@ -95,8 +146,11 @@ impl Ff<'_, '_> {
         args: &[Option<sv::ir::Expr>],
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
         use ContainerOp::*;
-        if op == Dimension {
-            return self.container_dimension(args);
+        if let Position { left, right } = op {
+            let [Some(index)] = args else {
+                return Err(unsupported("fixed array index operand"));
+            };
+            return self.fixed_array_position(index, left, right);
         }
         if op == Conditional {
             return self.container_conditional(layout, args);
@@ -171,16 +225,11 @@ impl Ff<'_, '_> {
                     }
                     Operand::Size => (Some((64, true)), None),
                     Operand::Bound => (None, None),
-                    Operand::Key => match layout.kind {
-                        ContainerKind::Associative { string: true, .. } => {
-                            (Some((32, false)), Some(celox_design::ValueKind::StrRef))
-                        }
-                        ContainerKind::Associative {
-                            key_width, signed, ..
-                        } => (key_width.map(|width| (width as usize, signed)), None),
-                        _ if matches!(op, Get | Set) => (Some((64, true)), None),
-                        _ => (Some((32, true)), None),
-                    },
+                    Operand::Key => (
+                        key_context(layout.kind, op),
+                        matches!(layout.kind, ContainerKind::Associative { string: true, .. })
+                            .then_some(celox_design::ValueKind::StrRef),
+                    ),
                 };
                 *arg = self.heap_operand(arg, context, kind)?;
             }
@@ -617,7 +666,7 @@ impl Ff<'_, '_> {
 
     /// Evaluate the selector once at its full width. Only an outer dimension
     /// that needs the current container evaluates its operand (20.7).
-    fn container_dimension(
+    pub(super) fn array_dimension(
         &mut self,
         args: &[Option<sv::ir::Expr>],
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
@@ -702,7 +751,30 @@ impl Ff<'_, '_> {
         };
         let code = encode(heap::FILLED, self.container_parameter(&fixed.layout));
         let count = self.constant64(u64::from(fixed.count));
-        self.heap_call(code, &[element, count])
+        if fixed.layout.fixed_elements.is_none() {
+            return self.heap_call(code, &[element, count]);
+        }
+        // A present row already has its full shape. Construct the default
+        // tree only on the missing-row path, sharing the same immutable
+        // inner row among all elements of each level.
+        let zero = self.constant64(0);
+        let present = self.b.alloc_bit(1, false);
+        self.b
+            .emit(SIRInstruction::Binary(present, element, BinaryOp::Ne, zero));
+        let missing = self.b.new_block();
+        let result = self.b.alloc_bit(64, false);
+        let join = self.b.new_block_with(vec![result]);
+        self.b.seal_block(SIRTerminator::Branch {
+            cond: present,
+            true_block: (join, vec![element]),
+            false_block: (missing, Vec::new()),
+        });
+        self.b.switch_to_block(missing);
+        let row = self.heap_call(code, &[zero, count]);
+        let full = self.fill_fixed_elements(&fixed.layout, row);
+        self.b.seal_block(SIRTerminator::Jump(join, vec![full]));
+        self.b.switch_to_block(join);
+        result
     }
 
     /// Container `container` of `layout` with its null elements filled as
@@ -984,7 +1056,6 @@ impl Ff<'_, '_> {
         layout: &ContainerLayout,
         op: ContainerOp,
     ) -> Result<(RegisterId, RegisterId), sv::AnalyzerError> {
-        use ContainerOp::*;
         let zero = self.constant64(0);
         if let ContainerKind::Associative { string: true, .. } = layout.kind {
             return Ok((self.handle(key)?, zero));
@@ -995,16 +1066,7 @@ impl Ff<'_, '_> {
         if let Some(index_type) = wide_key(layout) {
             return self.wide_key(key, Some(index_type));
         }
-        let (width, signed) = match layout.kind {
-            ContainerKind::Associative {
-                key_width, signed, ..
-            } => (
-                key_width.expect("a typed associative index") as usize,
-                signed,
-            ),
-            _ if matches!(op, Get | Set) => (64, true),
-            _ => (32, true),
-        };
+        let (width, signed) = key_context(layout.kind, op).expect("a typed index or position");
         let value = self.hoist(key)?;
         let reg = self.eval(&value, Some((width, signed)))?;
         let (raw, mask) = self.container_split(reg);
@@ -1278,7 +1340,6 @@ fn operand(op: ContainerOp, index: usize, count: usize) -> Operand {
                 Operand::Key
             }
         }
-        Dimension => Operand::Bound,
         Merge
         | Conditional
         | Convert
@@ -1290,6 +1351,7 @@ fn operand(op: ContainerOp, index: usize, count: usize) -> Operand {
         | Fixed { .. }
         | LowestKey
         | HighestKey => Operand::Container,
+        Position { .. } => Operand::Key,
         New if index == 0 => Operand::Size,
         New => Operand::Container,
         Slice if index == 0 => Operand::Container,
@@ -1370,6 +1432,20 @@ fn replace_expr(expr: &sv::ir::Expr, from: &sv::ir::Expr, to: &sv::ir::Expr) -> 
             arg_order: arg_order.clone(),
         },
         _ => expr.clone(),
+    }
+}
+
+/// Evaluation context for an index operand. Wildcard associative indices keep
+/// their expression type. Typed associative indices are cast to the declared
+/// key type (IEEE 1800-2023 7.8.4).
+pub(super) fn key_context(kind: ContainerKind, op: ContainerOp) -> Option<(usize, bool)> {
+    match kind {
+        ContainerKind::Associative { string: true, .. } => Some((32, false)),
+        ContainerKind::Associative {
+            key_width, signed, ..
+        } => key_width.map(|width| (width as usize, signed)),
+        _ if matches!(op, ContainerOp::Get | ContainerOp::Set) => Some((64, true)),
+        _ => Some((32, true)),
     }
 }
 

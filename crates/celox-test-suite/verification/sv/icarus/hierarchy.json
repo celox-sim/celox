@@ -2,6 +2,39 @@
   "cases": [
     {
       "category": "Hierarchy",
+      "detail": "hierarchy::hierarchical_real_parameters at 2256:53: assert_eq typed: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "hierarchy::hierarchical_real_parameters",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "hierarchy::hierarchical_shortreal_parameters at 2274:27: assert_eq rounded: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "hierarchy::hierarchical_shortreal_parameters",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:5: sorry: packed array parameters are not supported yet.\n<case>/source_0.sv:8: sorry: packed array parameters are not supported yet.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::hierarchical_parameter_packed_dimensions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::drives_omitted_and_open_child_inputs_with_z",
@@ -547,6 +580,17 @@
       "name": "hierarchy::generated_string_array_element_methods",
       "phase": "skip",
       "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:6: syntax error\nI give up.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::unselected_configuration",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

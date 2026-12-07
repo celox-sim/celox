@@ -312,16 +312,21 @@ fn validate_body_items(
     let mut pending = items.iter().rev().copied().collect::<Vec<_>>();
     while let Some(id) = pending.pop() {
         match &native.body_item(id).kind {
+            BodyItemKind::Specify(block) => {
+                if let Some(reason) = &block.unsupported {
+                    return Err(unsupported(reason.as_str()));
+                }
+            }
             BodyItemKind::Procedure(id) => validate_procedure(native.procedure(*id), native)?,
             BodyItemKind::Assign(id)
                 if native
                     .assign_statement(*id)
                     .delay
                     .as_ref()
-                    .is_some_and(|delay| delay.values.len() != 1) =>
+                    .is_some_and(|delay| !(1..=3).contains(&delay.values.len())) =>
             {
                 return Err(unsupported(
-                    "delayed continuous assignment with rise/fall/turn-off delays",
+                    "invalid number of delayed continuous assignment values",
                 ));
             }
             BodyItemKind::Net(id)
@@ -329,10 +334,10 @@ fn validate_body_items(
                     .net_declaration(*id)
                     .delay
                     .as_ref()
-                    .is_some_and(|delay| delay.values.len() != 1) =>
+                    .is_some_and(|delay| !(1..=3).contains(&delay.values.len())) =>
             {
                 return Err(unsupported(
-                    "delayed continuous assignment with rise/fall/turn-off delays",
+                    "invalid number of delayed continuous assignment values",
                 ));
             }
             BodyItemKind::Region(items)
@@ -470,7 +475,7 @@ fn contains(outer: celox_sv_syntax::TokenRange, inner: celox_sv_syntax::TokenRan
 
 /// Whether native expression `id` is a replication whose multiplier is the
 /// constant zero.
-fn zero_replication(
+pub(super) fn zero_replication(
     id: celox_sv_syntax::ExprId,
     native: &celox_sv_syntax::Declarations,
     tree: &AnalysisContext<'_>,
@@ -575,8 +580,19 @@ pub(crate) struct Facts {
     pub(super) expression_statements: HashSet<ExprId>,
     /// Expressions that are constant values of a scope, and the roots they
     /// are under: none of what follows the name of a covergroup.
-    constant_roots: Vec<ExprId>,
     constant_nodes: HashSet<ExprId>,
+    /// Source ranges of specify blocks.
+    specify_blocks: Ranges,
+    /// Parameter actuals/defaults and declaration dimensions (6.20.5).
+    specparam_defaults: Ranges,
+    specparam_forbidden: Ranges,
+    specparam_writes: HashSet<ExprId>,
+    /// End of each module timing constant declaration, by module and value name.
+    module_specparams: HashMap<usize, HashMap<String, usize>>,
+    /// A bare assignment-pattern key's value namespace depends on its target (10.9).
+    named_pattern_keys: HashSet<ExprId>,
+    /// Left operands of package or class scope resolution are namespace qualifiers (26.3, 8.23).
+    pub(super) namespace_qualifiers: HashSet<ExprId>,
     /// Callee and first argument of every call with one.
     first_arguments: Vec<(ExprId, ExprId)>,
     first_argument_ranges: Ranges,
@@ -757,9 +773,6 @@ impl Facts {
             for dimension in &data.packed_dimensions {
                 dimension_expressions(dimension, &mut constant_roots);
             }
-            if let celox_sv_syntax::DataTypeKind::Enum { items, .. } = &data.kind {
-                constant_roots.extend(items.iter().filter_map(|item| item.value));
-            }
         }
         // Unpacked declaration bounds and expression forms retain their own
         // constant-value operands, even inside otherwise runtime statements.
@@ -792,6 +805,172 @@ impl Facts {
                 dimension_expressions(dimension, &mut constant_roots);
             }
         }
+        let specparam_defaults = Ranges::new(
+            native
+                .parameter_declarations
+                .iter()
+                .filter(|declaration| declaration.specparam)
+                .flat_map(|declaration| &declaration.parameters)
+                .filter_map(parameters::ownership::default)
+                .map(|id| native.expression(id).tokens),
+        );
+        let path_delays = Ranges::new(
+            native
+                .body_items
+                .iter()
+                .filter_map(|item| match &item.kind {
+                    BodyItemKind::Specify(block) => Some(&block.paths),
+                    _ => None,
+                })
+                .flatten()
+                .flat_map(|path| &path.delays)
+                .map(|id| native.expression(*id).tokens),
+        );
+        let mut module_specparams = HashMap::default();
+        let mut named_pattern_keys = HashSet::default();
+        let mut namespace_qualifiers = HashSet::default();
+        if !specparam_defaults.is_empty() {
+            for unit in units() {
+                for parameter in unit
+                    .parameter_declarations
+                    .iter()
+                    .map(|id| native.parameter_declaration(*id))
+                    .filter(|decl| decl.specparam)
+                    .flat_map(|decl| &decl.parameters)
+                {
+                    module_specparams
+                        .entry(unit.tokens.start)
+                        .or_insert_with(HashMap::default)
+                        .insert(parameter.name.value().to_owned(), parameter.tokens.end);
+                }
+            }
+        }
+        if !specparam_defaults.is_empty() || !path_delays.is_empty() {
+            for (_, expression) in native.expression_nodes() {
+                match &expression.kind {
+                    ExprKind::Pattern { items, .. } => named_pattern_keys.extend(
+                        items
+                            .iter()
+                            .filter_map(|item| item.key)
+                            .filter(|&id| matches!(native.expression(id).kind, ExprKind::Name(_))),
+                    ),
+                    ExprKind::Member {
+                        expression,
+                        separator,
+                        ..
+                    } if separator == "::" => {
+                        namespace_qualifiers
+                            .insert(expression_binding::ungroup(*expression, native));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut specparam_writes = HashSet::default();
+        let specparam_forbidden = if !specparam_defaults.is_empty() {
+            let mut targets = native
+                .statements
+                .iter()
+                .filter_map(|s| match s.kind {
+                    StatementKind::Assignment { left, .. } => Some(left),
+                    _ => None,
+                })
+                .chain(
+                    native
+                        .assign_statements
+                        .iter()
+                        .flat_map(|s| s.assignments.iter().map(|a| a.left)),
+                )
+                .chain(
+                    native
+                        .expression_nodes()
+                        .filter_map(|(_, expr)| match &expr.kind {
+                            ExprKind::Assignment { left, .. } => Some(*left),
+                            ExprKind::Unary {
+                                operator,
+                                expression,
+                                ..
+                            } if matches!(operator.as_str(), "++" | "--") => Some(*expression),
+                            _ => None,
+                        }),
+                )
+                .collect::<Vec<_>>();
+            while let Some(id) = targets.pop() {
+                match &native.expression(id).kind {
+                    ExprKind::Name(_) => {
+                        specparam_writes.insert(id);
+                    }
+                    ExprKind::Group(base)
+                    | ExprKind::Select {
+                        expression: base, ..
+                    }
+                    | ExprKind::Member {
+                        expression: base, ..
+                    } => targets.push(*base),
+                    ExprKind::Concatenation(parts) => targets.extend(parts),
+                    _ => {}
+                }
+            }
+            let overrides = native
+                .instantiations
+                .iter()
+                .flat_map(|inst| inst.parameters.iter().flatten())
+                .filter_map(|arg| arg.value)
+                .chain(
+                    native
+                        .body_items
+                        .iter()
+                        .filter_map(|item| match &item.kind {
+                            BodyItemKind::Defparam(assignments) => Some(assignments),
+                            _ => None,
+                        })
+                        .flatten()
+                        .map(|assignment| assignment.value),
+                );
+            let dimensions = declared()
+                .chain(headers())
+                .flat_map(|p| match &p.kind {
+                    ParameterKind::Value { dimensions, .. } => dimensions.as_slice(),
+                    _ => &[],
+                })
+                .chain(native.subroutines.iter().flat_map(|sub| {
+                    sub.ports
+                        .iter()
+                        .flatten()
+                        .chain(sub.port_declarations.iter().flat_map(|decl| &decl.ports))
+                        .flat_map(|port| &port.dimensions)
+                }));
+            Ranges::new(
+                constant_roots
+                    .iter()
+                    .copied()
+                    .filter(|id| !specparam_defaults.contains(native.expression(*id).tokens))
+                    .chain(overrides)
+                    .map(|id| native.expression(id).tokens)
+                    .chain(dimensions.map(|dim| dim.tokens))
+                    .chain(
+                        native
+                            .statements
+                            .iter()
+                            .filter_map(|statement| match &statement.kind {
+                                StatementKind::Declaration(
+                                    celox_sv_syntax::LocalDeclaration::Variables(decl)
+                                    | celox_sv_syntax::LocalDeclaration::Constructed(decl),
+                                ) => Some(decl),
+                                _ => None,
+                            })
+                            .flat_map(|decl| &decl.variables)
+                            .flat_map(|var| var.dimensions.iter().map(|dim| dim.tokens)),
+                    ),
+            )
+        } else {
+            Ranges::default()
+        };
+        for data in &native.types {
+            if let celox_sv_syntax::DataTypeKind::Enum { items, .. } = &data.kind {
+                constant_roots.extend(items.iter().filter_map(|item| item.value));
+            }
+        }
         for (_, expression) in native.expression_nodes() {
             match &expression.kind {
                 ExprKind::Replication { count, .. } => constant_roots.push(*count),
@@ -812,7 +991,7 @@ impl Facts {
         // What follows the name of a covergroup is no constant value of
         // the scope that declares it.
         constant_roots.retain(|id| !covergroups.contain(native.expression(*id).tokens));
-        let mut constant = constant_roots.clone();
+        let mut constant = constant_roots;
         let mut constant_nodes = HashSet::default();
         while let Some(id) = constant.pop() {
             if constant_nodes.insert(id) {
@@ -851,11 +1030,47 @@ impl Facts {
             callees,
             callee_spans,
             expression_statements,
-            constant_roots,
+            specify_blocks: Ranges::new(native.body_items.iter().filter_map(|item| {
+                matches!(item.kind, BodyItemKind::Specify(_)).then_some(item.tokens)
+            })),
+            specparam_defaults,
+            specparam_forbidden,
+            specparam_writes,
+            module_specparams,
+            named_pattern_keys,
+            namespace_qualifiers,
             constant_nodes,
             first_arguments,
             first_argument_ranges,
         }
+    }
+
+    pub(super) fn bare_value_name<'a>(
+        &self,
+        native: &'a celox_sv_syntax::Declarations,
+        id: ExprId,
+    ) -> Option<&'a str> {
+        match &native.expression(id).kind {
+            celox_sv_syntax::ExprKind::Name(name) if !self.namespace_qualifiers.contains(&id) => {
+                Some(name.value())
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn specparam_default(
+        tree: &SyntaxTree,
+        tokens: celox_sv_syntax::TokenRange,
+    ) -> bool {
+        Self::of(tree).specparam_defaults.contains(tokens)
+    }
+
+    pub(super) fn named_pattern_key(tree: &SyntaxTree, id: ExprId) -> bool {
+        Self::of(tree).named_pattern_keys.contains(&id)
+    }
+
+    pub(super) fn has_specify_blocks(tree: &SyntaxTree) -> bool {
+        !Self::of(tree).specify_blocks.is_empty()
     }
 
     pub(super) fn of(tree: &SyntaxTree) -> &Self {
@@ -927,7 +1142,18 @@ fn validate_scope(
     } else {
         &no_controls
     };
-    let selected = |tokens| scope.contains(tokens) && !excluded.contains(tokens);
+    for id in &items {
+        if let BodyItemKind::Specify(block) = &native.body_item(*id).kind
+            && block.paths.is_empty()
+        {
+            parameters::specify_block_paths(block, syntax_tree, session, indexed_dimensions)?;
+        }
+    }
+    let selected = |tokens| {
+        scope.contains(tokens)
+            && !excluded.contains(tokens)
+            && !facts.specify_blocks.contains(tokens)
+    };
     timescales::validate_queries(syntax_tree, &ranges, excluded)?;
     reject_constant_calls(
         native,
@@ -1295,7 +1521,7 @@ fn validate_scope(
         let celox_sv_syntax::ExprKind::Call { expression: callee, .. } = expression.kind else { return false; };
         if !matches!(&native.expression(callee).kind, celox_sv_syntax::ExprKind::Name(name) if matches!(name.spelling.as_str(),"$bits"|"$size"|"$dimensions"|"$unpacked_dimensions"|"$left"|"$right"|"$low"|"$high"|"$increment"|"$isunbounded")) { return false; }
         let at = expression.tokens.start;
-        scope.covers(at) && !excluded.covers(at) && !facts.procedural.covers(at)
+        selected(expression.tokens) && !facts.procedural.covers(at)
     }).collect::<Vec<_>>();
     native_bits.sort_by_key(|id| native.expression(*id).tokens.start);
     for root in native_bits {
@@ -1339,6 +1565,179 @@ fn dimension_expressions(
     }
 }
 
+/// Local declarations and formals can hide a timing constant, even in a
+/// subroutine written before the module declares the constant (6.20.5).
+fn local_specparam_shadow(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    name: &str,
+    id: ExprId,
+) -> bool {
+    use celox_sv_syntax::{LocalDeclaration, StatementKind};
+    let native = tree.declarations();
+    let tokens = native.expression(id).tokens;
+    let within = |scope: celox_sv_syntax::TokenRange| contains(scope, tokens);
+    let enumerates = |ty| {
+        let ty = native.data_type(ty);
+        let celox_sv_syntax::DataTypeKind::Enum { items, .. } = &ty.kind else {
+            return false;
+        };
+        // An initializer can already refer to preceding enumeration members.
+        let preceding = if ty.tokens.end <= tokens.start {
+            items.len()
+        } else {
+            items
+                .iter()
+                .position(|item| {
+                    item.value
+                        .is_some_and(|id| within(native.expression(id).tokens))
+                        || item
+                            .dimensions
+                            .iter()
+                            .any(|dimension| within(dimension.tokens))
+                })
+                .unwrap_or(0)
+        };
+        items[..preceding]
+            .iter()
+            .any(|item| item.name.value() == name)
+    };
+    let declares = |items: &[celox_sv_syntax::StatementId]| {
+        items.iter().any(|id| {
+            let statement = native.statement(*id);
+            if statement.tokens.start >= tokens.start {
+                return false;
+            }
+            match &statement.kind {
+                StatementKind::Declaration(
+                    LocalDeclaration::Variables(decl) | LocalDeclaration::Constructed(decl),
+                ) => {
+                    enumerates(decl.data_type)
+                        || decl
+                            .variables
+                            .iter()
+                            .any(|var| var.name.value() == name && var.tokens.start < tokens.start)
+                }
+                StatementKind::Declaration(LocalDeclaration::PackageBinding(id)) => {
+                    scope::imported(tree).block_imports
+                        .get(&native.package_binding(*id).tokens.start)
+                        .is_some_and(|bindings| bindings.contains_key(name))
+                }
+                StatementKind::Declaration(LocalDeclaration::TypeAlias(id)) => {
+                    let alias = native.type_alias(*id);
+                    (alias.name.value() == name && alias.tokens.end <= tokens.start)
+                        || matches!(alias.target, celox_sv_syntax::TypeAliasTarget::DataType(ty) if enumerates(ty))
+                }
+                StatementKind::Declaration(LocalDeclaration::Parameters(id)) => native
+                    .parameter_declaration(*id)
+                    .parameters
+                    .iter()
+                    .any(|p| (p.name.value() == name && p.tokens.end <= tokens.start)
+                        || matches!(p.kind, celox_sv_syntax::ParameterKind::Value { data_type, .. } if enumerates(data_type))),
+                _ => false,
+            }
+        })
+    };
+    native.subroutines.iter().any(|sub| {
+        within(sub.tokens)
+            && (sub
+                .ports
+                .iter()
+                .flatten()
+                .chain(sub.port_declarations.iter().flat_map(|decl| &decl.ports))
+                .any(|port| {
+                    enumerates(port.data_type)
+                        || port.name.as_ref().is_some_and(|n| n.value() == name)
+                })
+                || declares(&sub.items))
+    }) || native.statements.iter().any(|statement| {
+        within(statement.tokens)
+            && match &statement.kind {
+                StatementKind::Block { items, .. } | StatementKind::Parallel { items, .. } => {
+                    declares(items)
+                }
+                StatementKind::Loop { kind: celox_sv_syntax::LoopSyntax::For(header), .. } => {
+                    matches!(&header.initialization, Some(celox_sv_syntax::ForInitialization::Declarations(decls))
+                        if decls.iter().any(|d| enumerates(d.data_type) || d.variables.iter().any(|var|
+                            var.name.value() == name && var.tokens.start <= tokens.start)))
+                }
+                StatementKind::Loop { kind: celox_sv_syntax::LoopSyntax::Foreach(header), .. } =>
+                    header.variables.iter().flatten().any(|index| index.value() == name),
+                _ => false,
+            }
+    }) || class_shadows_specparam(tree, session, dimensions, name, id, enumerates)
+}
+
+/// Whether `name` belongs to a class containing this expression.
+fn class_shadows_specparam(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    name: &str,
+    id: ExprId,
+    enumerates: impl Fn(celox_sv_syntax::TypeId) -> bool,
+) -> bool {
+    let native = tree.declarations();
+    if native.classes.is_empty() {
+        return false;
+    }
+    let tokens = native.expression(id).tokens;
+    let within = |range| contains(range, tokens);
+    // A method body, including an out-of-block definition, sees the
+    // members of its class and its bases before the surrounding module.
+    let external = native
+        .subroutines
+        .iter()
+        .find_map(|sub| match sub.scope.as_slice() {
+            [owner] if within(sub.tokens) => Some(owner.name.value()),
+            _ => None,
+        });
+    for class in classes::scope_declarations(tree)
+        .filter(|class| within(class.tokens) || external == Some(class.name.value()))
+    {
+        let property = class.properties.iter().any(|property| {
+            let decl = &property.declaration;
+            enumerates(decl.data_type)
+                || decl
+                    .variables
+                    .iter()
+                    .any(|var| var.name.value() == name && var.tokens.start < tokens.start)
+        });
+        let parameter = class
+            .parameter_ports
+            .into_iter()
+            .chain(class.parameters.iter().copied())
+            .flat_map(|id| &native.parameter_declaration(id).parameters)
+            .any(|p| p.name.value() == name && p.tokens.end <= tokens.start);
+        let alias = class.type_aliases.iter().map(|&id| native.type_alias(id)).any(|ty| {
+            (ty.name.value() == name && ty.tokens.end <= tokens.start) ||
+                matches!(ty.target, celox_sv_syntax::TypeAliasTarget::DataType(t) if enumerates(t))
+        });
+        // An explicit method call can precede the method declaration (23.8.1).
+        let method = class
+            .methods
+            .iter()
+            .map(|m| native.subroutine(m.subroutine))
+            .any(|m| {
+                m.name.value() == name
+                    && (m.tokens.start < tokens.start || Facts::of(tree).callees.contains(&id))
+            });
+        if property || parameter || alias || method {
+            return true;
+        }
+        if let Some(base) = &class.base
+            && let Ok(Some(ty)) =
+                type_binding::binding::bind_in(base.data_type, native, tree, session, dimensions)
+            && let Some(class_name) = ty.class_in(&session.types)
+            && classes::specializations::has_member(tree, session, &class_name, name, dimensions)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Data-query operands are unevaluated even when their enclosing owner is a
 /// constant value. Native spans identify those operands without parser nodes.
 fn reject_constant_calls(
@@ -1350,52 +1749,113 @@ fn reject_constant_calls(
     dimensions: &PackedDimensions,
     item: Option<&generate::Item>,
 ) -> Converted<()> {
-    use celox_sv_syntax::ExprKind;
     let facts = Facts::of(tree);
-    // Specparams are inert timing declarations until used, but IEEE 1800-2023
-    // 6.20.5 explicitly forbids using them to assign value parameters.
-    let mut specparams = HashSet::default();
-    for index in tree.spans().body_items.within(ranges) {
-        let body = &native.body_items[index];
-        if !selected(body.tokens)
-            || !matches!(&body.kind, celox_sv_syntax::BodyItemKind::Unconverted { category, .. } if category == "specparam")
-        {
-            continue;
-        }
-        let mut depth = 0usize;
-        let mut previous = None;
-        for token in native.tokens[body.tokens.start..body.tokens.end]
-            .iter()
-            .filter(|token| !token.is_trivia())
-        {
-            match token.text.as_str() {
-                "[" | "(" | "{" => depth += 1,
-                "]" | ")" | "}" => depth = depth.saturating_sub(1),
-                "=" if depth == 0 => {
-                    if let Some(name) = previous {
-                        specparams.insert(name);
-                    }
-                }
-                _ => {}
-            }
-            previous = token.identifier();
-        }
-    }
-    if !specparams.is_empty() {
-        let mut pending = facts.constant_roots.clone();
-        let mut visited = HashSet::default();
-        while let Some(id) = pending.pop() {
-            if !visited.insert(id) || !selected(native.expression(id).tokens) {
+    if !facts.module_specparams.is_empty()
+        && let Ok(unit) = tree.root_unit()
+        && let Some(declarations) = facts.module_specparams.get(&unit.tokens.start)
+    {
+        for id in tree.spans().expressions.within(ranges) {
+            let expression = native.expression(id);
+            if !selected(expression.tokens) || facts.named_pattern_keys.contains(&id) {
                 continue;
             }
-            if let ExprKind::Name(name) = &native.expression(id).kind
-                && specparams.contains(name.value())
+            if let Some(name) = facts.bare_value_name(native, id)
+                && !item.is_some_and(|item| item.shadows(name))
             {
-                return Err(unsupported("specparam in value parameter"));
+                validate_specparam_name(tree, session, dimensions, name, id, declarations, facts)?;
             }
-            pending.extend(parameters::skipped::children(id, native));
         }
     }
+    validate_constant_calls(tree, session, dimensions, item, ranges, |id| {
+        facts.constant_nodes.contains(&id) && selected(native.expression(id).tokens)
+    })
+}
+
+/// A structure member key names the member irrespective of a timing
+/// constant of the same name. Only an index key reads a value (10.9).
+pub(super) fn validate_pattern_index(
+    id: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<()> {
+    if let Some(check) = tree
+        .specify_index_checks
+        .as_ref()
+        .and_then(|keys| keys.get(&id))
+    {
+        return check.clone();
+    }
+    let facts = Facts::of(tree);
+    if facts.named_pattern_keys.contains(&id)
+        && let celox_sv_syntax::ExprKind::Name(name) = &tree.declarations().expression(id).kind
+        && !dimensions
+            .generate_shadowed
+            .as_ref()
+            .is_some_and(|names| names.contains(name.value()))
+        && let Ok(unit) = tree.root_unit()
+        && let Some(declarations) = facts.module_specparams.get(&unit.tokens.start)
+    {
+        validate_specparam_name(
+            tree,
+            session,
+            dimensions,
+            name.value(),
+            id,
+            declarations,
+            facts,
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_specparam_name(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    name: &str,
+    id: ExprId,
+    declarations: &HashMap<String, usize>,
+    facts: &Facts,
+) -> Converted<()> {
+    let Some(&end) = declarations.get(name) else {
+        return Ok(());
+    };
+    let tokens = tree.declarations().expression(id).tokens;
+    let reason = if tokens.start < end {
+        "referenced before its declaration"
+    } else if facts.specparam_writes.contains(&id) {
+        "cannot be assigned"
+    } else if facts.specparam_forbidden.contains(tokens) {
+        if facts.parameter_defaults.contains(tokens) {
+            "used in a value parameter initializer"
+        } else {
+            "used in a parameter actual or declaration range"
+        }
+    } else {
+        return Ok(());
+    };
+    if local_specparam_shadow(tree, session, dimensions, name, id) {
+        return Ok(());
+    }
+    Err(AnalyzerError::InvalidSpecparamUse {
+        name: name.into(),
+        reason,
+    })
+}
+
+/// Check calls evaluated for a constant value in its lexical scope.
+pub(super) fn validate_constant_calls(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+    item: Option<&generate::Item>,
+    ranges: &[celox_sv_syntax::TokenRange],
+    selected: impl Fn(celox_sv_syntax::ExprId) -> bool,
+) -> Converted<()> {
+    use celox_sv_syntax::ExprKind;
+    let facts = Facts::of(tree);
+    let native = tree.declarations();
     // Operands of data queries, whose callee names may depend on the scope.
     let unevaluated = |tokens| {
         facts
@@ -1412,10 +1872,7 @@ fn reject_constant_calls(
     };
     for id in tree.spans().expressions.within(ranges) {
         let expression = native.expression(id);
-        if !selected(expression.tokens)
-            || !facts.constant_nodes.contains(&id)
-            || unevaluated(expression.tokens)
-        {
+        if !selected(id) || unevaluated(expression.tokens) {
             continue;
         }
         let (name, arguments) = match &expression.kind {

@@ -150,38 +150,17 @@ impl Ff<'_, '_> {
                     self.store(slot, SIROffset::Static(0), PROCESS_DELAY_WIDTH, ticks);
                     (0, Some(slot))
                 };
-                match assignment.as_ref() {
-                    sv::ir::Stmt::Assign {
-                        lhs,
-                        rhs,
-                        nonblocking: true,
-                    } => {
-                        self.nonblocking_delayed(std::slice::from_ref(lhs), rhs, delay, *re_nba)?
-                    }
-                    sv::ir::Stmt::AssignConcat {
-                        parts,
-                        rhs,
-                        nonblocking: true,
-                    } => self.nonblocking_delayed(parts, rhs, delay, *re_nba)?,
-                    _ => return Err(unsupported("nonblocking delayed assignment target")),
-                }
+                self.nonblocking(assignment, delay, *re_nba)?;
                 Ok(true)
             }
             // A unit stages the update at a function NBA site.
             sv::ir::Stmt::Assign {
-                lhs,
-                rhs,
-                nonblocking: true,
-            } if self.kernel.is_some() || self.frame.is_some() => {
-                self.nonblocking(std::slice::from_ref(lhs), rhs)?;
-                Ok(true)
+                nonblocking: true, ..
             }
-            sv::ir::Stmt::AssignConcat {
-                parts,
-                rhs,
-                nonblocking: true,
+            | sv::ir::Stmt::AssignConcat {
+                nonblocking: true, ..
             } if self.kernel.is_some() || self.frame.is_some() => {
-                self.nonblocking(parts, rhs)?;
+                self.nonblocking(stmt, (0, None), false)?;
                 Ok(true)
             }
             sv::ir::Stmt::Assign { lhs, rhs, .. } => {
@@ -276,7 +255,7 @@ impl Ff<'_, '_> {
                 self.activation.forked = true;
                 let (entries, continuation) = self
                     .with_kernel(|kernel| {
-                        if *unseeded {
+                        if *unseeded && *join != celox_design::ForkJoin::Arm {
                             kernel.fork_unseeded(branches.len())
                         } else {
                             kernel.fork(branches.len(), *join)
@@ -519,6 +498,16 @@ impl Ff<'_, '_> {
                 } else {
                     self.eval(expr, None)?;
                 }
+                if let sv::ir::Expr::Call {
+                    callee: sv::ir::Callee::Object(op),
+                    args,
+                    ..
+                } = expr
+                    && let Some(counter) = property_store_counter(op, args)
+                    && self.m.armed_inputs.contains(&counter)
+                {
+                    self.observe_assignment(&[sv::ir::LValue::Ident(counter)])?;
+                }
                 Ok(true)
             }
             sv::ir::Stmt::SystemTask {
@@ -629,14 +618,7 @@ impl Ff<'_, '_> {
                     }
                 });
             }
-            let condition = terms
-                .into_iter()
-                .reduce(|left, right| sv::ir::Expr::Binary {
-                    left: Box::new(left),
-                    op: sv::ir::BinaryOp::LogicOr,
-                    right: Box::new(right),
-                })
-                .unwrap_or_else(|| sv::ir::Expr::Literal("1'b0".to_string()));
+            let condition = any_match(terms.into_iter());
             let (truth, constant) = self.eval_truth(&condition)?;
             match constant {
                 Some(false) => continue,

@@ -5705,9 +5705,9 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
-            "delayed continuous assignment",
+            "dynamic delayed continuous assignment target",
             r#"
-            module Top(input logic a, output wire y); assign #(5,6) y = a; endmodule
+            module Top(input logic a, sel, output wire [1:0] y); assign #(5,6) y[sel] = a; endmodule
         "#,
         ),
         (
@@ -5865,7 +5865,7 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
-            "operator on a real operand",
+            "operator `<<` takes no real operand",
             r#"
             module Top(input logic [1:0] a, output logic [1:0] y);
                 function automatic logic [1:0] shift(input real value);
@@ -7134,18 +7134,22 @@ fn rejects_elaboration_system_tasks() {
 }
 
 #[test]
-fn rejects_specify_blocks() {
+fn rejects_ifnone_combined_with_unconditional_module_path() {
     let error = cranelift_build_error(
         r#"
         module Top(input logic a, output logic y);
             assign y = a;
             specify
-                (a => y) = 5;
+                ifnone (a => y) = 5;
+                (a => y) = 3;
             endspecify
         endmodule
         "#,
     );
-    assert!(error.contains("specify block"), "unexpected error: {error}");
+    assert!(
+        error.contains("both ifnone and unconditional paths"),
+        "unexpected error: {error}"
+    );
 }
 
 #[test]

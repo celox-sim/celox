@@ -125,6 +125,179 @@ fn retained_reports_are_valid_historical_evidence_for_the_live_catalogue() {
     }
 }
 
+/// Confirm the precise phase and diagnostic of each external specparam failure.
+fn specparam_failure(tool: &str, name: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    if name == "specparam_imports::assignment_pattern_keys" {
+        return match tool {
+            "icarus" => Some(("compile_error", "compile", "syntax error")),
+            "verilator" => Some(("compile_error", "compile", "has no member named")),
+            "xezim" => Some((
+                "mismatch",
+                "execute",
+                "reads constant_value with unknown bits",
+            )),
+            _ => None,
+        };
+    }
+    if name == "specparam_imports::procedural_shadowing" {
+        return match tool {
+            "verilator" => Some(("compile_error", "compile", "has no member named")),
+            "xezim" => Some((
+                "mismatch",
+                "execute",
+                "assert_eq explicit_value: expected 0x2, got 0x7",
+            )),
+            _ => None,
+        };
+    }
+    let case = name.strip_prefix("specparams::")?;
+    Some(match (tool, case) {
+        (
+            "icarus",
+            "conditional_module_path_selection"
+            | "conditional_module_path_unknown_guard"
+            | "module_path_cancelled_leading_edge"
+            | "module_path_four_state"
+            | "module_path_transition_tables",
+        ) => ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0"),
+        ("icarus", "module_path_inertial" | "scalar_module_paths") => {
+            ("mismatch", "execute", "assert_eq y: expected 0x0, got 0x1")
+        }
+        ("icarus", "module_path_rounding") => {
+            ("compile_error", "compile", "Syntax error in specify block")
+        }
+        ("icarus", "reject_internal_module_path_source" | "reject_module_path_delay_count") => (
+            "unexpected_accept",
+            "execute",
+            "invalid design was accepted: ",
+        ),
+        ("verilator", "module_path_inertial") => {
+            ("mismatch", "execute", "assert_eq y: expected 0x0, got 0x1")
+        }
+        (
+            "verilator",
+            "conditional_module_path_selection" | "module_path_rounding" | "scalar_module_paths",
+        ) => ("compile_error", "compile", "has no member named"),
+        ("verilator", "reject_internal_module_path_source" | "reject_module_path_delay_count") => (
+            "unexpected_accept",
+            "execute",
+            "invalid design was accepted: ",
+        ),
+        (
+            "xezim",
+            "conditional_module_path_selection"
+            | "module_path_cancelled_leading_edge"
+            | "module_path_transition_tables",
+        ) => ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0"),
+        ("xezim", "reject_internal_module_path_source" | "reject_module_path_delay_count") => (
+            "unexpected_accept",
+            "execute",
+            "invalid design was accepted: ",
+        ),
+        ("icarus", "local_enumerators_shadow_later_specparam") => {
+            ("compile_error", "compile", "Segmentation fault")
+        }
+        ("icarus", "isolated_specify_blocks") => (
+            "compile_error",
+            "compile",
+            "'N' has already been declared in this scope",
+        ),
+        (
+            "icarus",
+            "reject_assignment_to_instance_parameter"
+            | "reject_block_declaration_range"
+            | "reject_declaration_range"
+            | "reject_defparam_override"
+            | "reject_forward_module_specparam_in_specify"
+            | "reject_forward_usage"
+            | "reject_instance_override"
+            | "reject_nonconstant_mintypmax_arm"
+            | "reject_other_block_reference"
+            | "reject_parameter_dependency",
+        ) => (
+            "unexpected_accept",
+            "execute",
+            "invalid design was accepted: ",
+        ),
+        ("icarus", "reject_procedural_write") => {
+            ("compile_error", "compile", "Could not find variable")
+        }
+        ("verilator", "expression_ranges") => (
+            "compile_error",
+            "compile",
+            "Replication value isn't a constant",
+        ),
+        ("verilator", "isolated_specify_blocks" | "reject_duplicate_block_constant") => (
+            "compile_error",
+            "compile",
+            "Duplicate declaration of signal: 'N'",
+        ),
+        (
+            "verilator",
+            "local_enumerators_shadow_later_specparam"
+            | "module_body_timing_constants"
+            | "real_and_mintypmax"
+            | "reject_forward_module_specparam_in_specify"
+            | "reject_forward_usage"
+            | "reject_nonconstant_mintypmax_arm"
+            | "reject_other_block_reference"
+            | "reject_procedural_write"
+            | "shadowed_uses",
+        ) => ("compile_error", "compile", "has no member named"),
+        ("verilator", "reject_assignment_to_instance_parameter") => (
+            "compile_error",
+            "compile",
+            "Can't convert defparam value to constant",
+        ),
+        ("verilator", "reject_block_declaration_range" | "reject_declaration_range") => (
+            "compile_error",
+            "compile",
+            "left side of bit range isn't a two-state constant",
+        ),
+        ("verilator", "reject_defparam_override" | "reject_instance_override") => (
+            "compile_error",
+            "compile",
+            "Instance attempts to override 'D' as a parameter, but it is a variable",
+        ),
+        ("verilator", "reject_parameter_dependency") => (
+            "compile_error",
+            "compile",
+            "Expecting expression to be constant, but variable isn't const: 'D'",
+        ),
+        ("xezim", "local_enumerators_shadow_later_specparam") => (
+            "mismatch",
+            "execute",
+            "assert_eq named_ok: expected 0x1, got 0x0",
+        ),
+        ("xezim", "isolated_specify_blocks") => {
+            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+        }
+        ("xezim", "real_and_mintypmax") => {
+            ("compile_error", "compile", "Undeclared identifier 'D'")
+        }
+        (
+            "xezim",
+            "reject_assignment_to_instance_parameter"
+            | "reject_block_declaration_range"
+            | "reject_declaration_range"
+            | "reject_forward_module_specparam_in_specify"
+            | "reject_forward_usage"
+            | "reject_nonconstant_mintypmax_arm"
+            | "reject_other_block_reference",
+        ) => (
+            "unexpected_accept",
+            "execute",
+            "invalid design was accepted: ",
+        ),
+        ("xezim", "reject_duplicate_block_constant") => (
+            "compile_error",
+            "compile",
+            "duplicate declaration of 'N' in the same scope",
+        ),
+        _ => return None,
+    })
+}
+
 #[test]
 fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
     let catalogue: BTreeSet<_> = celox_test_suite::sv::cases()
@@ -163,6 +336,26 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
             let name = row["name"].as_str().unwrap();
             let case = celox_test_suite::sv::case(name).unwrap();
             let status = row["status"].as_str().unwrap();
+            if let Some((expected, phase, diagnostic)) = specparam_failure(tool, name) {
+                assert_eq!(status, expected, "{name}");
+                assert_eq!(row["phase"], phase, "{name}");
+                if status == "unexpected_accept" {
+                    assert_eq!(row["detail"], format!("{diagnostic}{name}"));
+                } else {
+                    assert!(
+                        row["detail"].as_str().unwrap().contains(diagnostic),
+                        "{name}"
+                    );
+                }
+                let expectation = if name.starts_with("specparams::reject_") {
+                    celox_test_suite::Expectation::CompilationError
+                } else {
+                    celox_test_suite::Expectation::Simulation
+                };
+                assert_eq!(case.expectation, expectation, "{name}");
+                assert!(row.get("known_issue").is_none(), "{name}");
+                continue;
+            }
             // Reviewed failures stay executable and retain their diagnostics;
             // they are distinct from exclusions and passing cases.
             match status {
@@ -191,13 +384,16 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                     }
                 }
                 "unexpected_accept"
-                    if tool == "verilator"
-                        && matches!(
-                            name,
-                            "containers::inner_dimension_variable_size_is_illegal"
-                                | "types::ranged_enum_reject_negative_bound"
-                                | "types::ranged_enum_reject_zero_count"
-                        ) =>
+                    if matches!(tool, "icarus" | "verilator")
+                        && name
+                            == "system_functions::fixed_string_array_rejects_inner_dimension"
+                        || tool == "verilator"
+                            && matches!(
+                                name,
+                                "containers::inner_dimension_variable_size_is_illegal"
+                                    | "types::ranged_enum_reject_negative_bound"
+                                    | "types::ranged_enum_reject_zero_count"
+                            ) =>
                 {
                     assert_eq!(row["phase"], "execute", "{name}");
                     assert_eq!(
@@ -289,6 +485,28 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                 }
                 "compile_error" | "mismatch" | "runtime_error" | "unexpected_accept" => {
                     let (expected_status, phase, diagnostic) = match (tool, name) {
+                        ("icarus", "mixed_array_dimensions::fixed_array_of_queues") => (
+                            "compile_error",
+                            "compile",
+                            "array of queue type is not yet supported",
+                        ),
+                        ("icarus", "mixed_array_dimensions::fixed_dynamic_fixed_dimensions") => (
+                            "compile_error",
+                            "compile",
+                            "Dynamic array of type `11netuarray_t` is not yet supported",
+                        ),
+                        ("verilator", "mixed_array_dimensions::fixed_array_of_queues") => (
+                            "compile_error",
+                            "compile",
+                            "is not an unpacked array, but is in an unpacked array context",
+                        ),
+                        ("verilator", "mixed_array_dimensions::fixed_dynamic_fixed_dimensions") => {
+                            (
+                                "mismatch",
+                                "execute",
+                                "assert_eq inner_size: expected 0x5, got 0x0",
+                            )
+                        }
                         (
                             "icarus",
                             "system_functions::size_returns_unknown_for_runtime_dimension_outside_range",
@@ -570,6 +788,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "functions cannot have delay statements.",
                         ),
+                        ("icarus", "class::fixed_class_handle_array_dimensions") => (
+                            "compile_error",
+                            "compile",
+                            "Type names are not valid expressions here",
+                        ),
+                        ("icarus", "class::scalar_class_handle_dimensions") => {
+                            ("compile_error", "compile", "source_0.sv:17: syntax error")
+                        }
                         (
                             "icarus",
                             "class::imported_member_type_dimensions"
@@ -736,6 +962,194 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "invalid design was accepted: unions::rejects_packed_union_as_pattern_target",
                         ),
+                        ("icarus", "timing::blocking_intra_assignment_real_string") => {
+                            ("runtime_error", "execute", "model.vvp:80: syntax error")
+                        }
+                        ("icarus", "timing::blocking_intra_assignment_wide_repeat") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq unknown_done: expected 0x1, got 0x0",
+                        ),
+                        ("icarus", "event_nba::event_nba_named_and_edge") => {
+                            ("compile_error", "compile", "source_0.sv:9: syntax error")
+                        }
+                        ("icarus", "event_nba::event_nba_snapshots") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq bits_out: expected 0xa, got 0x0",
+                        ),
+                        ("icarus", "event_nba::event_nba_values_and_lifetime") => (
+                            "compile_error",
+                            "compile",
+                            "ivl: eval_vec4.c:1359: draw_eval_vec4: Assertion `ivl_expr_value(expr) == IVL_VT_BOOL || ivl_expr_value(expr) == IVL_VT_VECTOR' failed.",
+                        ),
+                        ("icarus", "event_nba::mixed_concurrent_tasks") => {
+                            ("compile_error", "compile", "source_0.sv:5: syntax error")
+                        }
+                        ("icarus", "event_nba::mixed_event_updates") => {
+                            ("compile_error", "compile", "source_0.sv:9: syntax error")
+                        }
+                        ("icarus", "event_nba::real_counts_in_repeated_event_controls") => {
+                            ("compile_error", "compile", "draw_eval_vec4")
+                        }
+                        ("icarus", "event_nba::repeated_queued_triggers") => (
+                            "compile_error",
+                            "compile",
+                            "vvp.tgt sorry: ->> is not currently supported.",
+                        ),
+                        (
+                            "verilator",
+                            "event_nba::real_counts_in_repeated_event_controls"
+                            | "event_nba::repeated_queued_triggers",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("icarus", "event_nba::nba_writes_interleave_with_named_event_gates") => (
+                            "compile_error",
+                            "compile",
+                            "Malformed event control expression.",
+                        ),
+                        ("icarus", "floating_point::whole_real_arrays_preserve_their_payloads") => {
+                            (
+                                "compile_error",
+                                "compile",
+                                "the type of the variable 'one' doesn't match the context type.",
+                            )
+                        }
+                        (
+                            "verilator",
+                            "event_nba::nba_writes_interleave_with_named_event_gates",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq seen: expected 0x1, got 0x0",
+                        ),
+                        (
+                            "verilator",
+                            "floating_point::whole_real_arrays_preserve_their_payloads",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq nba_bits: expected 0x400e000000000000, got 0x0",
+                        ),
+                        ("icarus", "floating_point::copies_of_real_array_slices") => (
+                            "compile_error",
+                            "compile",
+                            "the type of the variable 'values['sd3:'sd3]' doesn't match the context type.",
+                        ),
+                        ("verilator", "event_nba::repeat_counts_each_signal_write") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "floating_point::copies_of_real_array_slices") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq short_bits: expected 0x3f000000, got 0x0",
+                        ),
+                        ("verilator", "event_nba::repeat_counts_each_nba_signal_write") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("icarus", "event_nba::repeat_samples_qualified_and_derived_signals") => (
+                            "compile_error",
+                            "compile",
+                            "Malformed event control expression.",
+                        ),
+                        (
+                            "verilator",
+                            "event_nba::repeat_samples_qualified_and_derived_signals",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("icarus", "event_nba::recursive_task_ref_signal_writes") => (
+                            "compile_error",
+                            "compile",
+                            "Reference ports not supported yet.",
+                        ),
+                        ("icarus", "event_nba::recursive_task_signal_writes") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq prior: expected 0x0, got 0x7",
+                        ),
+                        ("verilator", "event_nba::recursive_task_ref_signal_writes") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "event_nba::recursive_task_signal_writes") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("icarus", "event_nba::mixed_wait_and_iff") => {
+                            ("compile_error", "compile", "source_0.sv:7: syntax error")
+                        }
+                        ("icarus", "timing::nonblocking_intra_assignment_real_string") => (
+                            "compile_error",
+                            "compile",
+                            "ivl: eval_vec4.c:1359: draw_eval_vec4: Assertion `ivl_expr_value(expr) == IVL_VT_BOOL || ivl_expr_value(expr) == IVL_VT_VECTOR' failed.",
+                        ),
+                        ("icarus", "event_nba::triggered_by_edge_and_signal") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:9: sorry: ->> with event control is not currently supported.",
+                        ),
+                        ("verilator", "timing::blocking_intra_assignment_concatenation") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq low: expected 0x7, got 0x0",
+                        ),
+                        ("verilator", "timing::blocking_intra_assignment_real_string") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "event_nba::event_nba_issue_order") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "event_nba::event_nba_named_and_edge") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "event_nba::event_nba_snapshots") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "event_nba::event_nba_values_and_lifetime") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq real_ok: expected 0x1, got 0x0",
+                        ),
+                        ("verilator", "event_nba::mixed_concurrent_tasks") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq ones: expected 0x1, got 0x0",
+                        ),
+                        ("verilator", "event_nba::mixed_event_updates") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
+                        ("verilator", "event_nba::mixed_wait_and_iff") => (
+                            "compile_error",
+                            "compile",
+                            "Assignment to and from event in statically scheduled context.",
+                        ),
+                        ("verilator", "event_nba::triggered_by_edge_and_signal") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
                         ("icarus", "events::events_of_class_objects") => {
                             ("compile_error", "compile", "Invalid class item")
                         }
@@ -807,6 +1221,21 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "Ref argument requires matching types",
                         ),
                         (
+                            "icarus",
+                            "unpacked_structs::real_member_class_property"
+                            | "unpacked_structs::real_member_format"
+                            | "unpacked_structs::real_member_nonblocking_copy"
+                            | "unpacked_structs::real_member_port_patterns"
+                            | "unpacked_structs::real_member_property_references"
+                            | "unpacked_structs::real_member_subroutine"
+                            | "unpacked_structs::real_members_copy_and_patterns",
+                        ) => ("compile_error", "compile", "Unpacked structs not supported"),
+                        ("verilator", "unpacked_structs::real_members_copy_and_patterns") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq defaults: expected 0x1, got 0x0",
+                        ),
+                        (
                             "verilator",
                             "references::ref_array_element_index_is_fixed_at_the_call"
                             | "references::ref_class_property_names_the_object_of_the_call"
@@ -873,6 +1302,24 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unsupported: Multiple '::' package/class reference",
                         ),
+                        ("icarus", "class::multidimensional_fixed_properties") => (
+                            "compile_error",
+                            "compile",
+                            "Syntax in assignment statement l-value.",
+                        ),
+                        ("icarus", "class::fixed_property_negative_bounds") => {
+                            ("compile_error", "compile", "syntax error")
+                        }
+                        ("icarus", "class::fixed_property_index_width") => (
+                            "compile_error",
+                            "compile",
+                            "ivl_type_packed_lsb(ptype,0) == 0",
+                        ),
+                        ("verilator", "class::fixed_property_negative_bounds") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq found: expected 0xffffffff, got 0x2",
+                        ),
                         ("icarus", "class::container_type_aliases_of_classes") => (
                             "compile_error",
                             "compile",
@@ -885,6 +1332,88 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile_error",
                             "compile",
                             "source_0.sv:6: error: Malformed statement",
+                        ),
+                        ("icarus", "string::fixed_array_bit_stream_size") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq empty_bits: expected 0x0, got 0x6",
+                        ),
+                        ("icarus", "string::fixed_array_bit_stream_size_conditional") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq chosen: expected 0x50, got 0x2",
+                        ),
+                        ("verilator", "string::fixed_array_bit_stream_size") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq empty_bits: expected 0x0, got 0x180",
+                        ),
+                        ("icarus", "unpacked_structs::fixed_string_record_array") => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        ("icarus", "unpacked_structs::fixed_string_record_array_formals") => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        ("verilator", "unpacked_structs::fixed_string_record_array") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq whole_bits: expected 0x2a, got 0x2",
+                        ),
+                        ("verilator", "unpacked_structs::fixed_string_record_array_formals") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq static_output: expected 0x2c, got 0x4",
+                        ),
+                        ("icarus", "unpacked_structs::dynamic_string_records_to_fixed_arrays") => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        (
+                            "verilator",
+                            "unpacked_structs::dynamic_string_records_to_fixed_arrays",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "is not an unpacked array, but is in an unpacked array context",
+                        ),
+                        ("icarus", "unpacked_structs::fixed_string_records_to_dynamic_arrays") => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        (
+                            "verilator",
+                            "unpacked_structs::fixed_string_records_to_dynamic_arrays",
+                        ) => ("compile_error", "compile", "error: cannot convert"),
+                        ("icarus", "unpacked_structs::record_array_bit_stream_size") => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        ("verilator", "unpacked_structs::record_array_bit_stream_size") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: $bits for dynamic array",
+                        ),
+                        ("icarus", "unpacked_structs::runtime_bit_stream_size") => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        ("icarus", "unpacked_structs::conditional_bit_stream_size") => (
+                            "compile_error",
+                            "compile",
+                            "Unpacked structs not supported.",
+                        ),
+                        ("verilator", "unpacked_structs::runtime_bit_stream_size") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq empty_bits: expected 0x3, got 0x1",
                         ),
                         ("icarus", "string::runtime_bit_stream_size") => (
                             "mismatch",
@@ -1132,6 +1661,22 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("verilator", "containers::nested_container_foreach_skipped_index") => {
                             ("compile_error", "compile", "Verilator internal fault")
                         }
+                        ("icarus", "containers::foreach_fixed_row_bounds") => (
+                            "compile_error",
+                            "compile",
+                            "Multi-index foreach loops not supported",
+                        ),
+                        ("icarus", "containers::multidimensional_fixed_container_elements") => {
+                            ("compile_error", "compile", "Dynamic array of type")
+                        }
+                        ("icarus", "containers::multidimensional_fixed_variable_copies") => {
+                            ("compile_error", "compile", "Dynamic array of type")
+                        }
+                        ("verilator", "containers::multidimensional_fixed_variable_copies") => (
+                            "compile_error",
+                            "compile",
+                            "V3Premit.cpp:64: Should have been",
+                        ),
                         ("icarus", "containers::nested_container_foreach") => (
                             "compile_error",
                             "compile",
@@ -1209,6 +1754,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "class::methods_called_without_parentheses") => {
                             ("compile_error", "compile", "source_0.sv:27: syntax error")
                         }
+                        ("icarus", "types::fixed_chandle_arrays") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:3: error: Syntax error in typedef clause.",
+                        ),
                         ("icarus", "types::local_typedefs") => (
                             "compile_error",
                             "compile",
@@ -1251,6 +1801,33 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq q: expected 0x22, got 0x33",
                         ),
+                        ("icarus", "logic_gates::udp_delayed_array") => (
+                            "compile_error",
+                            "compile",
+                            "UDPs with a range (drivers [1:0]) are not supported",
+                        ),
+                        ("icarus", "logic_gates::bidirectional_switch_control_delay")
+                        | ("verilator", "logic_gates::udp_delayed_array") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
+                        ("icarus", "timing::gate_array_independent_pending_transitions") => {
+                            ("mismatch", "execute", "assert_eq y: expected 0x1, got 0x0")
+                        }
+                        ("icarus", "timing::vector_transition_delays") => {
+                            ("compile_error", "compile", "Net delays not supported.")
+                        }
+                        ("icarus" | "xezim", "timing::delayed_mixed_state_concatenation") => {
+                            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+                        }
+                        ("verilator", "timing::delayed_concatenated_outputs") => {
+                            ("mismatch", "execute", "assert_eq hi: expected 0x2, got 0x0")
+                        }
+                        ("verilator", "timing::fractional_transition_delays") => {
+                            ("mismatch", "execute", "assert_eq y: expected 0x1, got 0x0")
+                        }
+                        ("verilator", "timing::gate_array_independent_pending_transitions") => {
+                            ("mismatch", "execute", "assert_eq y: expected 0x1, got 0x0")
+                        }
                         ("icarus", "timing::static_formals_of_package_tasks") => {
                             ("compile_error", "compile", "syntax error")
                         }
@@ -1299,6 +1876,77 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unsupported: Unbounded ('$') outside of queue or string operations",
                         ),
+                        ("icarus", "hierarchy::hierarchical_real_parameters") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq typed: expected 0x1, got 0x0",
+                        ),
+                        (
+                            "icarus" | "verilator" | "xezim",
+                            "hierarchy::hierarchical_shortreal_parameters",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq rounded: expected 0x1, got 0x0",
+                        ),
+                        ("icarus", "hierarchy::hierarchical_parameter_packed_dimensions") => (
+                            "compile_error",
+                            "compile",
+                            "packed array parameters are not supported yet",
+                        ),
+                        ("verilator", "hierarchy::reads_parameters_of_generated_blocks") => (
+                            "compile_error",
+                            "compile",
+                            "Genvar 'i' used outside generate for loop",
+                        ),
+                        ("xezim", "hierarchy::reads_parameters_of_generated_blocks") => (
+                            "compile_error",
+                            "compile",
+                            "hierarchical name 'a.row[1].i' does not resolve",
+                        ),
+                        (
+                            "icarus",
+                            "string::fixed_string_array_inside"
+                            | "string::fixed_string_subarray_inside"
+                            | "synthesizable::fixed_array_inside_membership"
+                            | "synthesizable::fixed_array_inside_wildcard"
+                            | "synthesizable::fixed_subarray_inside_membership",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "\"inside\" expressions not supported yet",
+                        ),
+                        ("icarus", "synthesizable::fixed_array_inside_constant") => (
+                            "compile_error",
+                            "compile",
+                            "unpacked array parameters are not supported yet",
+                        ),
+                        ("verilator", "synthesizable::fixed_array_inside_constant") => (
+                            "compile_error",
+                            "compile",
+                            "can't convert a CMETHODHARD 'inside' to constant",
+                        ),
+                        (
+                            "verilator",
+                            "synthesizable::fixed_array_inside_membership"
+                            | "synthesizable::fixed_subarray_inside_membership",
+                        ) => ("compile_error", "compile", "cannot convert"),
+                        (
+                            "verilator",
+                            "string::fixed_string_array_inside"
+                            | "string::fixed_string_subarray_inside",
+                        ) => ("compile_error", "compile", "no match for"),
+                        ("icarus", "hierarchy::unselected_configuration") => {
+                            ("compile_error", "compile", "source_0.sv:6: syntax error")
+                        }
+                        ("verilator", "hierarchy::unselected_configuration") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: config localparam declaration",
+                        ),
+                        ("xezim", "hierarchy::unselected_configuration") => {
+                            ("compile_error", "compile", "unexpected token: \"config\"")
+                        }
                         ("icarus", "string::foreach_iterates_the_characters") => {
                             ("compile_error", "compile", "syntax error")
                         }
@@ -1321,6 +1969,38 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq result: expected 0x5, got 0x1",
                         ),
+                        (
+                            "icarus",
+                            "operators::let_captures_module_signals_in_shadowing_blocks",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "let declarations (value) are not currently supported",
+                        ),
+                        ("icarus", "operators::let_captures_generate_parameters_and_signals") => (
+                            "compile_error",
+                            "compile",
+                            "let declarations (f) are not currently supported",
+                        ),
+                        ("xezim", "operators::let_captures_generate_parameters_and_signals") => {
+                            ("mismatch", "execute", "assert_eq a: expected 0x4, got 0x9")
+                        }
+                        ("icarus", "operators::let_captures_specialized_module_parameters") => (
+                            "compile_error",
+                            "compile",
+                            "let declarations (captured) are not currently supported",
+                        ),
+                        (
+                            "verilator",
+                            "operators::let_captures_module_signals_in_shadowing_blocks",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Non-constant default value in missing argument",
+                        ),
+                        ("verilator", "operators::let_captures_specialized_module_parameters") => {
+                            ("compile_error", "compile", "Verilator internal fault")
+                        }
                         ("icarus", "operators::let_in_subroutines_and_procedural_blocks") => (
                             "compile_error",
                             "compile",
@@ -2146,6 +2826,15 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("xezim", "file_io::fgets_reports_failure_for_selected_packed_buffers") => {
                             ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
                         }
+                        ("icarus", "file_io::ferror_writes_string_properties_and_elements") => (
+                            "runtime_error",
+                            "execute",
+                            "exited without reaching $finish",
+                        ),
+                        (
+                            "verilator" | "xezim",
+                            "file_io::ferror_writes_string_properties_and_elements",
+                        ) => ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0"),
                         ("icarus", "file_io::fmonitor_tracks_string_changes") => {
                             ("runtime_error", "execute", "__vpiStringVar::vpi_get")
                         }
@@ -2536,6 +3225,33 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Under node VARREF 'a' has no expected width",
                         ),
+                        ("icarus", "system_functions::fixed_string_array_missing_dimensions") => (
+                            "runtime_error",
+                            "execute",
+                            "native testbench exited without reaching $finish",
+                        ),
+                        ("icarus", "system_functions::fixed_string_array_query_dimensions") => (
+                            "compile_error",
+                            "compile",
+                            "Type names are not valid expressions here.",
+                        ),
+                        ("verilator", "system_functions::fixed_string_array_query_dimensions") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq string_ok: expected 0x1, got 0x0",
+                        ),
+                        ("icarus", "event_nba::wide_real_counts_in_repeated_event_controls") => (
+                            "compile_error",
+                            "compile",
+                            "->> with repeat event control is not currently supported",
+                        ),
+                        ("verilator", "event_nba::wide_real_counts_in_repeated_event_controls") => {
+                            (
+                                "compile_error",
+                                "compile",
+                                "Unsupported: repeat event control",
+                            )
+                        }
                         _ => panic!("unreviewed failure: {tool} {name}: {status}"),
                     };
                     assert_eq!(status, expected_status, "{name}");

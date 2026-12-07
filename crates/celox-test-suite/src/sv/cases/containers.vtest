@@ -3217,3 +3217,94 @@ endmodule
   (assert_eq empty_bits 0) (assert_eq resized_bits 201) (assert_eq queue_bits 6)
   (assert_eq assoc_bits 64) (assert_eq ragged_bits 56) (assert_eq row_bits 40)
   (assert_eq string_bits 40) (assert_eq after_delete 99))
+
+; IEEE 1800-2023 12.7.3. Fixed rows keep their declared index order inside
+; dynamic containers. An omitted outer index does not multiply the visits.
+(case foreach_fixed_row_bounds
+  (source "foreach_fixed_row_bounds.sv" #"
+module Top(output int visits, order, skipped, empty, descending);
+    typedef int row_t[-2:0];
+    typedef bit rev_t[4:2];
+    row_t rows[];
+    rev_t reversed[$];
+    initial begin
+        foreach (rows[,j]) empty = empty * 10 + j + 3;
+        rows = new[2];
+        foreach (rows[i,j]) begin
+            visits++;
+            rows[i][j] = j + 3;
+            order = order * 10 + rows[i][j];
+        end
+        foreach (rows[,j]) skipped = skipped * 10 + j + 3;
+        reversed.push_back('{1, 0, 1});
+        foreach (reversed[i,j]) descending = descending * 10 + j;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq visits 6) (assert_eq order 123123) (assert_eq skipped 123)
+  (assert_eq empty 123) (assert_eq descending 432))
+
+; IEEE 1800-2023 7.4.5, 7.5, 7.6, 7.8 and 12.7.3. Fixed grids keep their
+; dimensions, defaults and element order inside dynamically sized containers.
+(case multidimensional_fixed_container_elements
+  (source "multidimensional_fixed_container_elements.sv" #"
+module Top(output bit done);
+    typedef bit [7:0] row_t[-1:0];
+    typedef row_t grid_t[2:1];
+    grid_t a[], b[], q[$], m[int];
+    int order, skipped;
+    initial begin
+        a=new[2]; b=new[2];
+        $display("shape %0d %0d %0d %0d",$left(a[0]),$right(a[0]),$left(a[0],2),$right(a[0],2));
+        $display("defaults %0d %0d",a==b,a[0][1][0]);
+        a[0][1][0]=0;
+        $display("zeros %0d %0d",a==b,a[0]==b[0]);
+        a[0][1][-1]=9;
+        b[1]=a[0]; a[0][1][-1]=8;
+        q.push_back(b[1]); m[3]=q[0]; q[0][1][-1]=7;
+        foreach(a[i,j,k]) order=order*10+j;
+        foreach(a[,j,k]) skipped=skipped*10+(k+2);
+        $display("copies %0d %0d %0d %0d",a[0][1][-1],b[1][1][-1],q[0][1][-1],m[3][1][-1]);
+        $display("order %0d %0d",order,skipped);
+        $display("missing %0d %0d",m[11][2][-1],q[99][1][0]);
+        done=1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1)
+  (expect_output "shape 2 1 -1 0\ndefaults 1 0\nzeros 1 1\ncopies 8 9 7 9\norder 22112211 1212\nmissing 0 0\n"))
+
+; IEEE 1800-2023 7.6, 13.5.1. A variable and a heap-backed fixed array
+; receive the elements in declaration order as independent values.
+(case multidimensional_fixed_variable_copies
+  (source "multidimensional_fixed_variable_copies.sv" #"
+module Top(output bit done);
+    typedef bit [71:0] row_t[-1:0];
+    typedef row_t grid_t[2:1];
+    class C; grid_t field; endclass
+    C c;
+    grid_t held[], q[$], flat, copy;
+    row_t shifted[-3:-2];
+    int calls;
+    function automatic bit check(input grid_t value);
+        return value[2][-1] === 72'ha5_cafe_1234_5678_9abc
+            && value[1][0] === 72'h0;
+    endfunction
+    function automatic int index(); calls++; return 0; endfunction
+    initial begin
+        c=new; held=new[1];
+        flat[2][-1]=72'ha5_cafe_1234_5678_9abc; flat[2][0]=2; flat[1][-1]=3;
+        shifted=flat;
+        held[0]=shifted; c.field=flat;
+        copy=held[index()]; flat[2][0]=11;
+        $display("index %0d first %h next %0d %0d",calls,copy[2][-1],copy[2][0],copy[1][-1]);
+        $display("equal %0d %0d %0d",c.field===copy,flat===held[0],check(held[0]));
+        q.push_back(shifted); copy=q.pop_front();
+        $display("pop %0d %0d",q.size(),check(copy));
+        done=1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1)
+  (expect_output "index 1 first a5cafe123456789abc next 2 3\nequal 1 0 1\npop 0 1\n"))

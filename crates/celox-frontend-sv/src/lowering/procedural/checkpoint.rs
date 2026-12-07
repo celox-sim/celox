@@ -47,6 +47,7 @@ impl ProcModule<'_> {
             constants: _,
             parameter_types: _,
             subroutines: _,
+            armed_inputs: _,
             written_names: _,
             constant_functions: _,
             dpi_imports: _,
@@ -82,7 +83,7 @@ impl ProcModule<'_> {
             box_changes,
             event_assignments,
             // Filled before any lowering.
-            unpacked_bounds: _,
+            fixed_memories: _,
             warnings,
             calls,
             // Facts of subroutines, the same whatever was lowered.

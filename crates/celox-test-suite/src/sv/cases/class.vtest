@@ -8196,3 +8196,154 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq checks 15)
   (expect_output "checks=15\n"))
+
+(case fixed_class_handle_array_dimensions
+  (source "class_arrays.sv" #"
+    module Top(output int array_rank, unpacked_rank, widths, selected_rank, selectors,
+               output bit bounds_ok, selector_ok, type_ok);
+      class Handle; int value; endclass
+      typedef Handle row_t[5:3];
+      row_t rows[1:2];
+      localparam int ROW_RANK = $dimensions(row_t);
+      function automatic int dim(); selectors++; return 2; endfunction
+      initial begin
+        array_rank = $dimensions(rows);
+        unpacked_rank = $unpacked_dimensions(rows);
+        widths = 10*$size(rows) + $size(rows,2);
+        selected_rank = $dimensions(rows[2]);
+        bounds_ok = $left(rows) == 1 && $right(rows,2) == 3 && $increment(rows,2) == 1;
+        selector_ok = $size(rows,dim()) == 3;
+        type_ok = ROW_RANK == 1 && $unpacked_dimensions(row_t) == 1 && $size(row_t) == 3;
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 1)
+  (assert_eq array_rank 2) (assert_eq unpacked_rank 2) (assert_eq widths 23)
+  (assert_eq selected_rank 1) (assert_eq bounds_ok 1) (assert_eq selector_ok 1)
+  (assert_eq type_ok 1) (assert_eq selectors 1))
+
+(case scalar_class_handle_dimensions
+  (source "class_handle.sv" #"
+    class UnitHandle; int value; endclass
+    module Top(output bit types_ok, scalar_ok, select_ok, shadow_ok, output int calls);
+      class LocalHandle; int value; endclass
+      typedef LocalHandle alias_t;
+      LocalHandle items[5:3];
+      UnitHandle sample;
+      localparam int LOCAL_RANK = $dimensions(LocalHandle);
+      function automatic LocalHandle get(); calls++; return items[4]; endfunction
+      initial begin
+        types_ok = LOCAL_RANK == 0 && $size(alias_t) === 32'bx
+                && $unpacked_dimensions(UnitHandle) == 0 && $dimensions(UnitHandle) == 0;
+        scalar_ok = $dimensions(sample) == 0 && $unpacked_dimensions(sample) == 0;
+        select_ok = $dimensions(items[4]) == 0 && $high(items[4]) === 32'bx
+                 && $size(items,2) === 32'bx && $size(get()) === 32'bx;
+        begin
+          logic [4:0] LocalHandle;
+          shadow_ok = $size(LocalHandle) == 5 && $dimensions(LocalHandle) == 1;
+        end
+      end
+    endmodule
+  "#)
+  (four_state) (top Top) (run_until 1)
+  (assert_eq types_ok 1) (assert_eq scalar_ok 1) (assert_eq select_ok 1)
+  (assert_eq shadow_ok 1) (assert_eq calls 0))
+
+(case fixed_property_negative_bounds
+  (source "fixed_property_negative_bounds.sv" #"
+module Top(output int values, found, count, guards, narrow_index);
+    class Holder;
+        int up[-3:1], down[-2:-5];
+    endclass
+    Holder h;
+    int idx, indices[$];
+    bit signed [2:0] small_idx;
+    initial begin
+        h=new;
+        idx=-3; h.up[idx]=11;
+        h.up[-1]=22; h.up[1]=33;
+        h.down[-2]=44; h.down[-5]=55;
+        values=h.up[-3]+h.up[-1]+h.up[1]+h.down[-2]+h.down[-5];
+        indices=h.up.find_index with (item==22);
+        found=indices[0];
+        count=$size(h.up)+$size(h.down);
+        h.down[-1]=99; h.up[-4]=99;
+        guards=(h.up[-3]==11 && h.down[-2]==44);
+        small_idx=-3; narrow_index=h.up[small_idx];
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq values 165)
+  (assert_eq found 0xffffffff)
+  (assert_eq count 9)
+  (assert_eq guards 1)
+  (assert_eq narrow_index 11))
+
+(case fixed_property_index_width
+  (source "fixed_property_index_width.sv" #"
+module Top(output bit wide_ok, unknown_ok, evaluated_once);
+    class Holder;
+        bit [7:0] values[-2:1];
+        logic [7:0] descending[-1:-4];
+    endclass
+    Holder h;
+    bit [95:0] wide_u;
+    bit signed [95:0] wide_s;
+    logic signed [95:0] unknown_index;
+    int calls;
+    function automatic int next_index();
+        calls++;
+        return -2;
+    endfunction
+    initial begin
+        h=new;
+        h.values[-2]=73;
+        h.descending[-2]=81;
+        wide_s=-2;
+        wide_ok=h.values[wide_s]==73 && h.descending[wide_s]==81;
+        wide_u=96'hffffffff_ffffffff_fffffffe;
+        h.values[wide_u]=9;
+        wide_ok &= h.values[wide_u]==0 && h.descending[wide_u]===8'hxx;
+        wide_u=96'h1_00000000_00000000;
+        h.values[wide_u]=22;
+        wide_ok &= h.values[0]==0 && h.values[-2]==73;
+        unknown_index=-2; unknown_index[85]=1'bx;
+        h.values[unknown_index]=5;
+        unknown_ok=h.values[unknown_index]==0 && h.descending[unknown_index]===8'hxx && h.values[-2]==73;
+        h.values[next_index()]=37;
+        evaluated_once=calls==1 && h.values[-2]==37;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 0)
+  (assert_eq wide_ok 1)
+  (assert_eq unknown_ok 1)
+  (assert_eq evaluated_once 1))
+
+(case multidimensional_fixed_properties
+  (source "multidimensional_fixed_properties.sv" #"
+module Top(output int count, saved, row_values, bounds, skipped, equal_after_write);
+    typedef int row_t[3:1];
+    typedef row_t grid_t[-1:0];
+    class Holder;
+        grid_t rows, mirror; bit flags[2][2][2], empty_flags[2][2][2];
+    endclass
+    Holder h; row_t r;
+    initial begin
+        h=new;
+        h.rows='{'{1,2,3},'{4,5,6}};
+        h.mirror=h.rows;
+        foreach(h.rows[i,j]) begin h.rows[i][j]=10*i+j; count++; end
+        foreach(h.rows[,j]) skipped=skipped*10+j;
+        h.rows[0]=h.rows[-1]; r=h.rows[0]; h.rows[-1][1]=71;
+        saved=h.mirror[0][1]; row_values=r[1]+h.rows[-1][1]+h.rows[0][3];
+        bounds=$right(h.rows,1)+$left(h.rows,2)*10+$size(h.rows[-1]);
+        h.mirror=h.rows; h.mirror[0][1]=42; h.mirror[0][1]=r[1];
+        h.flags[0][0][0]=0; equal_after_write=(h.rows==h.mirror && h.flags==h.empty_flags);
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq count 6) (assert_eq saved 6) (assert_eq row_values 55)
+  (assert_eq bounds 33) (assert_eq skipped 321) (assert_eq equal_after_write 1))

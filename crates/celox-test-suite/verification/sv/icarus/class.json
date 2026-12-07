@@ -2357,6 +2357,61 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:7: error: Type names are not valid expressions here.\n<case>/source_0.sv:7: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:7:               : Expression is: <type>\n<case>/source_0.sv:7:               : Expression type: 10PETypename\n2 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "class::fixed_class_handle_array_dimensions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:17: syntax error\n<case>/source_0.sv:1: error: Syntax error in variable list.\n",
+      "expectation": "Simulation",
+      "name": "class::scalar_class_handle_dimensions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: error: Malformed statement\n",
+      "expectation": "Simulation",
+      "name": "class::fixed_property_negative_bounds",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\nivl: draw_class.c:41: show_prop_type_vector: Assertion `ivl_type_packed_lsb(ptype,0) == 0' failed.\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "class::fixed_property_index_width",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 19; see <case>/build.log\n<case>/source_0.sv:13: syntax error\n<case>/source_0.sv:13: Syntax in assignment statement l-value.\n<case>/source_0.sv:14: syntax error\n<case>/source_0.sv:14: error: Invalid module item.\n<case>/source_0.sv:15: syntax error\n<case>/source_0.sv:15: error: Invalid module instantiation\n<case>/source_0.sv:15: error: Invalid module instantiation\n<case>/source_0.sv:15: error: Invalid module instantiation\n<case>/source_0.sv:16: error: Invalid module instantiation\n<case>/source_0.sv:16: error: Invalid module instantiation\n<case>/source_0.sv:17: error: Invalid module instantiation\n<case>/source_0.sv:18: error: Invalid module instantiation\n<case>/source_0.sv:18: error: Invalid module instantiation\n<case>/source_0.sv:18: error: Invalid module instantiation\n<case>/source_0.sv:19: error: Invalid module instantiation\n<case>/source_0.sv:19: error: Invalid module instantiation\n<case>/testbench.sv:11: error: Invalid module item.\n<case>/testbench.sv:12: error: Repeat timeunit found and the initial timeunit for this scope is missing.\n<case>/testbench.sv:13: error: Repeat timeprecision found and the initial timeprecision for this scope is missing.\n",
+      "expectation": "Simulation",
+      "name": "class::multidimensional_fixed_properties",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

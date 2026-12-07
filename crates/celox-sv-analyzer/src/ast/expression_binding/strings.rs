@@ -71,23 +71,85 @@ pub(in crate::ast) fn string_value(expr: &Expr, dimensions: &PackedDimensions) -
     }
 }
 
+/// The number of strings in a fixed-size unpacked array expression.
+pub(in crate::ast) fn array_elements(
+    argument: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Option<usize>> {
+    use semantic_types::{ArrayKind, TyData};
+    let Ok(mut ty) =
+        expression_types::type_of(tree, session, argument, tree.declarations(), dimensions)
+    else {
+        return Ok(None);
+    };
+    if !matches!(session.types.data(ty), TyData::Array { .. })
+        || !matches!(
+            session.types.data(session.types.fixed_element(ty)),
+            TyData::String
+        )
+    {
+        return Ok(None);
+    }
+    let mut count = 1usize;
+    while let TyData::Array {
+        kind: ArrayKind::Fixed(range),
+        element,
+    } = session.types.data(ty)
+    {
+        count = usize::try_from(range.size())
+            .ok()
+            .and_then(|size| count.checked_mul(size))
+            .filter(|count| count.checked_mul(celox_design::HANDLE_WIDTH).is_some())
+            .ok_or_else(|| unsupported("$bits of a string array that is too large"))?;
+        ty = *element;
+    }
+    Ok(Some(count))
+}
+
 /// The bit-stream size of a string expression. A query may read its current
 /// contents, but may not invoke a function returning a string (20.6.2).
 pub(in crate::ast) fn bit_size(
+    elements: usize,
     argument: ExprId,
     value: Expr,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<Expr> {
+    reject_dynamic_size_calls(argument, tree, session, dimensions)?;
+    if !rereadable(&value) {
+        return Err(unsupported(
+            "$bits of a dynamically sized string expression with side effects",
+        ));
+    }
+    if let Some(storage) =
+        containers::native_type(argument, tree.declarations(), tree, session, dimensions)?
+        && storage.fixed.is_some()
+    {
+        return containers::bit_size(&storage, value, &session.types);
+    }
+    Ok(call(StringOp::BitSize { elements }, vec![value]))
+}
+
+/// Check the authored operand before binding folds a call such as `$typename`
+/// into a literal. Section 20.6.2 also applies inside patterns and conditionals.
+pub(in crate::ast) fn reject_dynamic_size_calls(
+    argument: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<()> {
     let native = tree.declarations();
-    // Inspect the authored calls before a constant result, such as
-    // `$typename` inside a concatenation, loses its callee in the bound IR.
     let mut pending = vec![argument];
     while let Some(id) = pending.pop() {
         let dynamic_call = match &native.expression(id).kind {
             ExprKind::Call { .. } => {
-                id == argument || native_string(tree, session, id, native, dimensions)
+                id == argument
+                    || native_string(tree, session, id, native, dimensions)
+                    || expression_types::type_of(tree, session, id, native, dimensions)
+                        .is_ok_and(|ty| session.types.bit_stream(ty) == Some(None))
             }
             ExprKind::Member { .. } => {
                 method(tree, session, id, native, dimensions)
@@ -100,17 +162,12 @@ pub(in crate::ast) fn bit_size(
         if dynamic_call {
             return Err(AnalyzerError::InvalidSystemTfCall {
                 name: "$bits".into(),
-                detail: "a function returning a string has a dynamically sized result".into(),
+                detail: "an enclosed function has a dynamically sized result".into(),
             });
         }
         pending.extend(parameters::skipped::children(id, native));
     }
-    if !super::format_patterns::rereadable(&value) {
-        return Err(unsupported(
-            "$bits of a dynamically sized string expression with side effects",
-        ));
-    }
-    Ok(call(StringOp::BitSize, vec![value]))
+    Ok(())
 }
 
 /// A call of string operation `op`.

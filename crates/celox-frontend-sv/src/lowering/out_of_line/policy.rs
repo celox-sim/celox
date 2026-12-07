@@ -655,6 +655,13 @@ impl ProcModule<'_> {
                     collect_calls(default, &mut calls);
                 }
             }
+            // Between blocking task statements the process must let independent
+            // event controls count each write, including inside a recursive call.
+            // Yield resumes the writer immediately, so this is not a timing control.
+            state.suspends = subroutine.is_task
+                && self
+                    .written_names
+                    .directly_writes_any(name, &self.armed_inputs);
             state.scope = body_names_scope(subroutine);
             for stmt in &subroutine.body {
                 stmt.walk(&mut |stmt| {
@@ -682,6 +689,17 @@ impl ProcModule<'_> {
                         // A wait suspends the process with the unit's
                         // frames until the occurrence it waits for.
                         sv::ir::Stmt::WaitEvent(_) | sv::ir::Stmt::Wait(_) => {
+                            if let sv::ir::Stmt::WaitEvent(items) = stmt
+                                && items.iter().any(|item| {
+                                    super::super::ff::events::named_item(&item.expr).is_some()
+                                })
+                            {
+                                // A mixed wait's gates run in this activation at
+                                // the event; keep their operands in the kernel frame.
+                                note(Reason::Other(
+                                    "named-event wait with a condition or value source".into(),
+                                ));
+                            }
                             state.suspends = true;
                             state.yields = true;
                             state.waits = true;
@@ -874,6 +892,7 @@ impl ProcModule<'_> {
                     },
                     sv::ir::Callee::String(_)
                     | sv::ir::Callee::Checked { .. }
+                    | sv::ir::Callee::ChandleConditional { .. }
                     | sv::ir::Callee::Lookup { .. }
                     | sv::ir::Callee::Stream(_) => {}
                     sv::ir::Callee::Subroutine(callee) => {

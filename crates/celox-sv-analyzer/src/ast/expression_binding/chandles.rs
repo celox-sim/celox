@@ -107,6 +107,12 @@ pub(in crate::ast) fn check_memory(
     session: &mut Session,
 ) -> Converted<()> {
     let native = tree.declarations();
+    if session.types.has_chandle()
+        && let Ok(ty) = expression_types::type_of(tree, session, memory, native, dimensions)
+        && session.types.holds_chandle(ty)
+    {
+        return Err(illegal("a memory of chandles"));
+    }
     let chandle = match containers::native_type(memory, native, tree, session, dimensions)? {
         Some(container) => type_holds_chandle(&container.element),
         // A variable, or a signal of another instance named by a path.
@@ -137,10 +143,13 @@ fn illegal(detail: impl Into<String>) -> AnalyzerError {
 /// as a chandle element or property). The binder checks every value it reads
 /// against this list, so any other context, an operand, an index, a count, a
 /// cast, an argument of a system subroutine, rejects a chandle without a
-/// check of its own.
+/// check of its own. A fixed unpacked array of chandles additionally needs a
+/// compatible array destination or an operation that accepts the whole array.
 pub(super) struct Permits {
     /// The native expressions that may be chandles.
     granted: Vec<ExprId>,
+    /// Whole arrays consumed by aggregate operations.
+    arrays: Vec<ExprId>,
 }
 
 impl Permits {
@@ -149,12 +158,33 @@ impl Permits {
     pub(super) fn new(root: ExprId, chandle: bool) -> Self {
         Self {
             granted: if chandle { vec![root] } else { Vec::new() },
+            arrays: Vec::new(),
         }
     }
 
     /// Let `id` be a chandle.
     pub(super) fn grant(&mut self, id: ExprId) {
         self.granted.push(id);
+    }
+
+    /// Only groups and the selected branches of a conditional preserve an
+    /// aggregate permission. Its selectors, condition and call arguments keep
+    /// their own operand requirements.
+    pub(super) fn grant_array(&mut self, root: ExprId, native: &Declarations) {
+        let mut pending = vec![root];
+        while let Some(id) = pending.pop() {
+            match native.expression(id).kind {
+                ExprKind::Group(inner) => pending.push(inner),
+                ExprKind::Conditional {
+                    then_expression,
+                    else_expression,
+                    ..
+                } => {
+                    pending.extend([then_expression, else_expression]);
+                }
+                _ => self.arrays.push(id),
+            }
+        }
     }
 
     /// Let `id` be a chandle if `granted`.
@@ -180,20 +210,38 @@ impl Permits {
         let permitted = self.granted.contains(&id)
             || target.is_some_and(receives_chandle)
             || dimensions.type_query;
-        if !permitted
+        let array = target.is_some() || dimensions.type_query || self.arrays.contains(&id);
+        if (!permitted || !array)
+            && session.types.has_chandle()
             && matches!(
                 native.expression(id).kind,
                 ExprKind::Name(_)
                     | ExprKind::Select { .. }
                     | ExprKind::Member { .. }
                     | ExprKind::Call { .. }
+                    | ExprKind::Cast { .. }
+                    | ExprKind::Pattern {
+                        target: Some(_),
+                        ..
+                    }
             )
-            && native_chandle(tree, id, native, dimensions, session)
+            && let Ok(ty) = expression_types::type_of(tree, session, id, native, dimensions)
         {
-            return Err(illegal(format!(
-                "chandle `{}` used as a value of another type",
-                native.token_text(native.expression(id).tokens).trim()
-            )));
+            if !permitted && matches!(session.types.data(ty), semantic_types::TyData::Chandle) {
+                return Err(illegal(format!(
+                    "chandle `{}` used as a value of another type",
+                    native.token_text(native.expression(id).tokens).trim()
+                )));
+            }
+            // Typed destinations check array compatibility in check_array_value.
+            // An untyped operand may consume an opaque array only when its
+            // enclosing operation has explicitly checked and permitted it.
+            if !array && session.types.is_fixed_chandle_array(ty) {
+                return Err(illegal(format!(
+                    "fixed-size array of chandles `{}` used as a scalar",
+                    native.token_text(native.expression(id).tokens).trim()
+                )));
+            }
         }
         Ok(permitted)
     }
@@ -206,11 +254,26 @@ impl Permits {
         &mut self,
         session: &mut Session,
         granted: bool,
+        untyped: Option<ExprId>,
         branches: [ExprId; 2],
         tree: &AnalysisContext<'_>,
         native: &Declarations,
         dimensions: &PackedDimensions,
     ) -> Converted<()> {
+        // Without a receiving type, nonintegral branches need equivalent
+        // self-determined types (11.4.11). A type query can fail precisely
+        // because one branch is an unpacked array and the other is packed.
+        if let Some(id) = untyped
+            && session.types.has_chandle()
+            && branches
+                .iter()
+                .any(|id| array_operand(*id, native, tree, session, dimensions).is_some())
+            && expression_types::type_of(tree, session, id, native, dimensions).is_err()
+        {
+            return Err(illegal(
+                "a conditional of a fixed chandle array and an incompatible value",
+            ));
+        }
         if !granted {
             return Ok(());
         }
@@ -243,6 +306,25 @@ impl Permits {
         native: &Declarations,
         dimensions: &PackedDimensions,
     ) -> Converted<()> {
+        if let Some((array, other)) = array_operand(left, native, tree, session, dimensions)
+            .map(|ty| (ty, right))
+            .or_else(|| {
+                array_operand(right, native, tree, session, dimensions).map(|ty| (ty, left))
+            })
+        {
+            if matches!(operator, "==" | "!=" | "===" | "!==")
+                && let Ok(other) =
+                    expression_types::type_of(tree, session, other, native, dimensions)
+                && session.types.assignable_array(array, other).is_ok()
+            {
+                self.grant_array(left, native);
+                self.grant_array(right, native);
+                return Ok(());
+            }
+            return Err(illegal(format!(
+                "operator `{operator}` on a fixed-size array of chandles"
+            )));
+        }
         if operator == "&&"
             || operator == "||"
             || check_equality(operator, left, right, tree, native, dimensions, session)?
@@ -338,6 +420,161 @@ pub(in crate::ast) fn holds_chandle(shape: &VariableDimensions) -> bool {
 /// [`holds_chandle`] for data of type `ty`, such as a container element.
 pub(in crate::ast) fn type_holds_chandle(ty: &Type) -> bool {
     ty.is_chandle() || holds_chandle(&procedural::dimensions_from_type(ty))
+}
+
+/// A conditional selects whole handles. If an ambiguous predicate selects
+/// differing branches, each unequal array element takes its default (11.4.11).
+pub(super) fn conditional_merge(
+    id: ExprId,
+    condition: ExprId,
+    target: Option<&VariableDimensions>,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Option<Callee>> {
+    use semantic_types::{ArrayKind, TyData};
+    if !session.types.has_chandle() {
+        return Ok(None);
+    }
+    let native = tree.declarations();
+    let Some(mut ty) = expression_types::type_of(tree, session, id, native, dims)
+        .ok()
+        .or_else(|| target?.type_id(&mut session.types, &tree.functions, &dims.const_env))
+    else {
+        return Ok(None);
+    };
+    if !matches!(session.types.data(session.types.fixed_element(ty)), TyData::Chandle)
+        || expression_types::type_of(tree, session, condition, native, dims).is_ok_and(|predicate|
+            matches!(session.types.data(predicate), TyData::Packed(packed) if !packed.four_state))
+    {
+        return Ok(None);
+    }
+    let count = match session.types.data(ty) {
+        TyData::Array {
+            kind: ArrayKind::Fixed(range),
+            ..
+        } => range.size(),
+        _ => 1,
+    };
+    let mut width = 64u128;
+    while let TyData::Array {
+        kind: ArrayKind::Fixed(range),
+        element,
+    } = session.types.data(ty)
+    {
+        width = width
+            .checked_mul(range.size())
+            .ok_or_else(|| unsupported("chandle array conditional width"))?;
+        ty = *element;
+    }
+    let width =
+        usize::try_from(width).map_err(|_| unsupported("chandle array conditional width"))?;
+    Ok(Some(Callee::ChandleConditional {
+        width,
+        element_width: width / count as usize,
+    }))
+}
+
+pub(super) fn array_operand(
+    id: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Option<semantic_types::TyId> {
+    if !session.types.has_chandle() {
+        return None;
+    }
+    expression_types::type_of(tree, session, id, native, dims)
+        .ok()
+        .filter(|ty| session.types.is_fixed_chandle_array(*ty))
+}
+
+pub(in crate::ast) fn check_scalar(
+    id: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<()> {
+    if array_operand(id, native, tree, session, dims).is_some() {
+        return Err(illegal("a fixed-size array of chandles used as a scalar"));
+    }
+    Ok(())
+}
+
+/// Bind the elements of an unpacked concatenation in their chandle context
+/// (10.10). A packed integer with the array's storage width cannot stand in
+/// for its opaque elements.
+pub(super) fn array_concatenation(
+    id: ExprId,
+    shape: &VariableDimensions,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Option<Expr>> {
+    let native = tree.declarations();
+    if !shape.chandle
+        || shape.unpacked.is_empty()
+        || !matches!(
+            native.expression(ungroup(id, native)).kind,
+            ExprKind::Concatenation(_)
+        )
+    {
+        return Ok(None);
+    }
+    let [range] = shape.unpacked.as_slice() else {
+        return Err(unsupported(
+            "concatenation into a multidimensional chandle array",
+        ));
+    };
+    let mut declared = type_binding::builtin_type("chandle", None).expect("chandle is a builtin");
+    *declared.unpacked_ranges_mut() =
+        vec![UnpackedRange::new(range.left.clone(), range.right.clone())];
+    let storage = containers::fixed_storage(
+        &declared,
+        &session.types,
+        tree,
+        dims,
+        "chandle array concatenation",
+    )?;
+    // A nested array contributes its elements. Check the flattened length
+    // when copying the sequence into the fixed destination.
+    let value = containers::assignment_value(id, tree, session, dims, &storage)?;
+    streams::fixed_from_container(value, &storage, shape, tree, session, dims).map(Some)
+}
+
+pub(super) fn check_array_value(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: ExprId,
+    dims: &PackedDimensions,
+    target: semantic_types::TyId,
+) -> Converted<()> {
+    if !session.types.has_chandle() {
+        return Ok(());
+    }
+    let native = tree.declarations();
+    let target_array = session.types.is_fixed_chandle_array(target);
+    // Contextual patterns and unpacked concatenations bind each item to
+    // its own destination. Conditional branches receive the same target.
+    if matches!(
+        native.expression(id).kind,
+        ExprKind::Group(_) | ExprKind::Conditional { .. }
+    ) || target_array
+        && matches!(
+            native.expression(id).kind,
+            ExprKind::Pattern { target: None, .. } | ExprKind::Concatenation(_)
+        )
+    {
+        return Ok(());
+    }
+    if let Ok(source) = expression_types::type_of(tree, session, id, native, dims)
+        && (target_array || session.types.is_fixed_chandle_array(source))
+    {
+        assignments::check_types(tree, session, dims, source, target, &|| "assignment".into())?;
+    }
+    Ok(())
 }
 
 /// Whether a destination of shape `shape` receives a chandle.
@@ -460,6 +697,10 @@ mod tests {
              initial begin automatic Keeper k = new(q); end
              class KeeperChild extends Keeper; function new(input chandle a[$]); super.new(a); endfunction endclass
              bit clk;
+             event e;
+             int value;
+             initial @(e iff a or posedge clk iff b) value = 1;
+             initial value <= @(e iff b or posedge clk iff a) 2;
              initial @(posedge clk iff a) b = null;
              initial @(posedge clk iff !a && b != null) b = null;
              initial begin q.push_back(a); q.push_back(or_null()); a = q[0]; end
@@ -669,32 +910,464 @@ mod tests {
         .unwrap();
     }
 
-    /// UVM keeps chandles in scalars and dynamic containers only; a
-    /// fixed-size unpacked array of them is rejected where its type is
-    /// bound, whatever declares it.
     #[test]
-    fn fixed_size_arrays_of_chandles_are_unsupported() {
+    fn fixed_size_arrays_keep_their_chandle_element_type() {
         for body in [
-            "chandle a[2];",
-            "chandle a[0:1];",
-            "chandle a[2][3];",
-            "initial begin automatic chandle a[2]; end",
-            "typedef chandle H[2];",
-            "typedef chandle H; H a[2];",
-            "typedef chandle H[2]; H q[$];",
-            "chandle q[$][2];",
-            "chandle m[int][2];",
-            "class C; chandle h[2]; endclass",
-            "function automatic void f(input chandle a[2]); endfunction",
+            "chandle a[2]; int i; initial i = a[1];",
+            "chandle a[2][3]; initial a[1][2] = 123;",
+            "typedef chandle A[2]; A a; initial a = '{null, 1};",
+            "chandle a[2]; initial a[0][1] = 1;",
+            "chandle a[2]; initial $writememh(\"handles.hex\", a);",
         ] {
             let result = analyze(body);
             assert!(
-                matches!(&result, Err(AnalyzerError::Unsupported(reason)) if reason.contains("fixed-size unpacked array of chandle")),
+                matches!(&result, Err(AnalyzerError::IllegalChandleUse { .. })),
                 "{body}: {result:?}"
             );
         }
-        analyze("chandle h; chandle q[$]; chandle d[]; chandle m[string]; chandle n[int][$];")
+    }
+
+    #[test]
+    fn chandle_array_pattern_items_receive_the_corresponding_subarray_type() {
+        let declarations = "typedef chandle Row[2]; Row a, m[2]; Row cube[2][2];
+                            typedef struct { Row slots; int tag; } S; S s;
+                            typedef bit [63:0] Words[2]; Words words;
+                            chandle short_row[1], descending[2:1]; bit pick;";
+        for statement in [
+            "m = '{a, a};",
+            "m = '{2{a}};",
+            "m = '{0:a, default:descending};",
+            "m = '{pick ? a : descending, a};",
+            "cube = '{m, m};",
+            "cube = '{default:a};",
+            "s = '{slots:a, tag:1};",
+            "s = '{a, 1};",
+        ] {
+            analyze(&format!("{declarations} initial {statement}"))
+                .unwrap_or_else(|error| panic!("{statement}: {error}"));
+        }
+        for statement in [
+            "m = '{a, words};",
+            "m = '{a, Words'{0, 0}};",
+            "m = '{a, 128'b0};",
+            "m = '{pick ? a : words, a};",
+            "m = '{2{short_row}};",
+            "m = '{default:words};",
+            "cube = '{a, a};",
+            "s = '{slots:words, tag:0};",
+            "s = '{slots:a, tag:a};",
+        ] {
+            assert!(
+                analyze(&format!("{declarations} initial {statement}")).is_err(),
+                "accepted {statement}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_chandle_arrays_cannot_be_updated_as_numbers_or_read_from_files() {
+        let declarations =
+            "typedef chandle Row[2]; Row a, rows[2]; int i, n, fd; bit [127:0] bits;";
+        for statement in [
+            "a += 1;",
+            "bits ^= a;",
+            "rows[i] <<= 1;",
+            "bits |= rows[i];",
+            "++a;",
+            "rows[i]--;",
+            "i = (bits ^= a);",
+            "bits = int'(a);",
+            "bits = bits[a];",
+            "repeat (a) i++;",
+            "case (a) 1: i=1; endcase",
+            "{a, i} = '1;",
+            "n = $fread(rows[0], fd);",
+            "n = $fread(rows[i][0], fd);",
+            "$readmemh(\"data.hex\", rows[i]);",
+        ] {
+            let result = analyze(&format!("{declarations} initial begin {statement} end"));
+            assert!(
+                matches!(&result, Err(AnalyzerError::IllegalChandleUse { .. })),
+                "{statement}: {result:?}"
+            );
+        }
+        analyze(&format!(
+            "{declarations} initial begin rows[i] = Row'(a); if (a == rows[i]) i=1; end"
+        ))
+        .unwrap();
+        assert!(analyze(&format!("{declarations} initial a = Row'(bits);")).is_err());
+        analyze("byte data[2][2]; int n, fd; initial n = $fread(data[1], fd);").unwrap();
+    }
+
+    #[test]
+    fn container_indices_require_a_scalar_with_chandle_arrays() {
+        let decl = "typedef chandle row[2]; row a, rows[2]; int m[int], d[], q[$], h[chandle], n;";
+        for stmt in ["n=m[a];", "m[rows[0]]=1;", "n=q[a];", "d[a]=1;", "n=h[a];"] {
+            let result = analyze(&format!("{decl} initial {stmt}"));
+            assert!(
+                matches!(result, Err(AnalyzerError::IllegalChandleUse { .. })),
+                "{stmt}: {result:?}"
+            );
+        }
+        analyze(&format!(
+            "{decl} initial begin h[a[0]]=7; n=h[rows[0][1]]; end"
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn arrays_can_be_selected_compared_and_discarded_as_aggregates() {
+        analyze(
+            "typedef chandle Row[2]; Row a, b, rows[$]; bit pick, ok;
+            function automatic Row copy(input Row x); return x; endfunction
+            class Holder;
+                Row field;
+                function Row read(); return field; endfunction
+            endclass
+            Holder h;
+            initial begin
+                h = new; h.field = a; rows.push_back(b);
+                a = copy(rows[0]);
+                ok = h.field[1] == rows[0][0] && (pick ? a : b) == (copy(a));
+                void'(copy(a)); void'(h.read());
+            end",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn mailbox_messages_and_bounds_cannot_use_chandle_array_storage() {
+        let decl = "typedef chandle Row[2]; Row a[2]; mailbox #(longint) m; mailbox #(string) sm; longint v; int n;";
+        for statement in [
+            "m = new(a)",
+            "m.put(a)",
+            "m.put(1 ? a[0] : a[1])",
+            "m.put(Row'{null,null})",
+            "m.put(Row'(a[0]))",
+            "m.put(1 ? Row'{null,null} : Row'{null,null})",
+            "n = m.try_put(a[0])",
+            "m.get(a)",
+            "n = m.try_get(a[0])",
+            "m.peek(a[0])",
+            "n = m.try_peek(a)",
+            "sm.put(a[0])",
+        ] {
+            let result = analyze(&format!("{decl} initial {statement};"));
+            assert!(
+                matches!(result, Err(AnalyzerError::IllegalChandleUse { .. })),
+                "{statement}: {result:?}"
+            );
+        }
+        analyze(&format!(
+            "{decl} initial begin m = new(1); m.put(a[0][0] == null); m.get(v); end"
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn enum_navigation_requires_an_integral_count() {
+        let decl = "typedef enum {A, B, C} E; E e; chandle a[2][2];";
+        for count in ["a", "a[0]", "a[0][0]", "1 ? a[0] : a[1]"] {
+            for method in ["next", "prev"] {
+                let result = analyze(&format!("{decl} initial e = e.{method}({count});"));
+                assert!(
+                    matches!(result, Err(AnalyzerError::IllegalChandleUse { .. })),
+                    "{method}({count}): {result:?}"
+                );
+            }
+        }
+        analyze(&format!(
+            "{decl} initial begin e = e.next(a[1][0] != null); e = e.prev(); end"
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn semaphore_key_counts_require_scalar_integral_values() {
+        let decl = "chandle a[2][2]; semaphore s; int n;";
+        for call in [
+            "s = new(a)",
+            "s = new(.keyCount(a[0]))",
+            "s.get(a)",
+            "s.put(a[0])",
+            "n = s.try_get(a[1])",
+            "n = s.try_get(a[0][0])",
+        ] {
+            let result = analyze(&format!("{decl} initial {call};"));
+            assert!(
+                matches!(result, Err(AnalyzerError::IllegalChandleUse { .. })),
+                "{call}: {result:?}"
+            );
+        }
+        analyze(&format!("{decl} initial begin s = new(2); s.get(); s.put(a[0][1] == null); n = s.try_get(1); end")).unwrap();
+    }
+
+    #[test]
+    fn string_characters_and_method_arguments_reject_chandle_arrays() {
+        let decl = "chandle a[2][2]; string s; int n;";
+        for statement in [
+            "n = s[a]",
+            "s[a[0]] = 65",
+            "s[0] = a",
+            "n = s.getc(a[0])",
+            "s.putc(a, 65)",
+            "s.putc(1, a[0])",
+            "s = s.substr(0, a[1])",
+            "n = s.compare(a)",
+            "s.itoa(a[0])",
+            "n = s[a[0][1]]",
+        ] {
+            let result = analyze(&format!("{decl} initial {statement};"));
+            assert!(
+                matches!(result, Err(AnalyzerError::IllegalChandleUse { .. })),
+                "{statement}: {result:?}"
+            );
+        }
+        analyze(&format!("{decl} initial begin n = s[a[0][1] != null]; s[a[1][0] == null] = 65; s.putc(0, s[1]); end")).unwrap();
+    }
+
+    #[test]
+    fn locator_predicates_require_scalar_chandles() {
+        let decl = "chandle a[2][2]; int values[2], found[$];";
+        for method in [
+            "find",
+            "find_index",
+            "find_first",
+            "find_first_index",
+            "find_last",
+            "find_last_index",
+        ] {
+            for predicate in ["a", "a[1]"] {
+                let result = analyze(&format!(
+                    "{decl} initial found = values.{method}() with ({predicate});"
+                ));
+                assert!(
+                    matches!(result, Err(AnalyzerError::IllegalChandleUse { .. })),
+                    "{method} with ({predicate}): {result:?}"
+                );
+            }
+            analyze(&format!(
+                "{decl} initial found = values.{method}() with (a[0][1]);"
+            ))
             .unwrap();
+        }
+        analyze(&format!("{decl} initial found = values.find(a) with (a);")).unwrap();
+    }
+
+    #[test]
+    fn sampled_values_and_written_formals_preserve_array_context() {
+        let decl = "typedef chandle Row[2]; Row a, b; bit clk; bit [63:0] bits[2];
+            class Writer;
+                function void fill(output Row x); x = '{null, null}; endfunction
+                function void swap(inout Row x); x = x; endfunction
+            endclass Writer w;";
+        for predicate in [
+            "$stable(a)",
+            "$changed(a)",
+            "$sampled(a) == b",
+            "$past(a, 1, clk) == b",
+        ] {
+            analyze(&format!(
+                "{decl} assert property (@(posedge clk) {predicate});"
+            ))
+            .unwrap();
+        }
+        for predicate in ["$sampled(a)", "$past(a, a) == b", "$past(a, 1, b) == a"] {
+            assert!(
+                analyze(&format!(
+                    "{decl} assert property (@(posedge clk) {predicate});"
+                ))
+                .is_err()
+            );
+        }
+        analyze(&format!(
+            "{decl} initial begin w = new; w.fill(a); w.swap(b); end"
+        ))
+        .unwrap();
+        for method in ["fill", "swap"] {
+            assert!(
+                analyze(&format!(
+                    "{decl} initial begin w = new; w.{method}(bits); end"
+                ))
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn concurrent_boolean_operands_check_fixed_chandle_arrays() {
+        let declaration = "chandle a[2]; bit clk, ok;";
+        for operand in [
+            "a",
+            "a |-> ok",
+            "ok |-> a",
+            "ok iff a",
+            "disable iff (a) ok",
+            "ok ##1 a",
+            "ok until a",
+            "disable iff (a) (ok ##1 ok)",
+        ] {
+            let result = analyze(&format!(
+                "{declaration} assert property (@(posedge clk) {operand});"
+            ));
+            assert!(
+                matches!(result, Err(AnalyzerError::IllegalChandleUse { .. })),
+                "{operand}: {result:?}"
+            );
+        }
+        analyze(&format!(
+            "{declaration} assert property (@(posedge clk) a[0] != null);"
+        ))
+        .unwrap();
+        assert!(matches!(
+            analyze(&format!("{declaration} initial wait(a) ok=1;")),
+            Err(AnalyzerError::IllegalChandleUse { .. })
+        ));
+    }
+
+    #[test]
+    fn edge_events_reject_whole_chandle_arrays() {
+        let decl = "chandle a[2], rows[2][2]; bit done;";
+        for stmt in [
+            "initial @(posedge a) done=1;",
+            "initial @(negedge rows[0]) done=1;",
+            "initial @(edge a) done=1;",
+            "always @(posedge a) done<=1;",
+            "initial @(posedge a or negedge done) done=1;",
+        ] {
+            let result = analyze(&format!("{decl} {stmt}"));
+            assert!(
+                matches!(result, Err(AnalyzerError::IllegalChandleUse { .. })),
+                "{stmt}: {result:?}"
+            );
+        }
+        analyze(&format!("{decl} initial @(posedge (a[0] != null)) done=1;")).unwrap();
+    }
+
+    #[test]
+    fn untyped_conditional_chandle_arrays_require_equivalent_branches() {
+        let declarations = "typedef chandle A[2:1]; typedef chandle B[-1:0];
+                            A a; B b; chandle single[1]; bit pick; bit [127:0] bits;";
+        for expr in [
+            "(pick ? a : 128'b0) + 1",
+            "a == (pick ? 128'b0 : a)",
+            "$countones(pick ? (pick ? bits : a) : bits)",
+            "(pick ? single : a) == a",
+            "(pick ? a : b) + 1",
+        ] {
+            let result = analyze(&format!("{declarations} initial bits = {expr};"));
+            assert!(
+                matches!(&result, Err(AnalyzerError::IllegalChandleUse { .. })),
+                "{expr}: {result:?}"
+            );
+        }
+        analyze(&format!(
+            "{declarations} initial begin
+                bits = (pick ? a : b) == a;
+                a = pick ? b : '{{null, null}};
+            end"
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn fixed_chandle_arrays_require_compatible_operands() {
+        let accepted = [
+            "chandle a[2]; initial a='1;",
+            "chandle a[2]; initial a={128'b1};",
+            "chandle a[2]; bit [63:0] b[2]; initial a=b;",
+            "chandle a[2]; bit [63:0] hi, lo; initial {hi,lo}=a;",
+            "chandle a[2]; bit [63:0] hi, lo; initial {hi,lo}<=a;",
+            "chandle a[2][2]; wire [63:0] hi, lo; assign {hi,lo}=a[1];",
+            "chandle a[2]; int data[]; initial data=new[a];",
+            "chandle a[2]; bit [127:0] b; initial b=a;",
+            "chandle a[2]; bit [127:0] b; initial b[127:0]=a;",
+            "chandle a[2], c[2]; bit [255:0] b; bit pick; initial b[20+:128]=pick?a:c;",
+            "chandle a[2]; wire [255:0] b; assign b[127:0]=a;",
+            "chandle a[2]; bit [127:0] b; initial b={>>{a}};",
+            "chandle a[2]; chandle h; initial a=h;",
+            "chandle a[2]; longint b; initial b=a.sum();",
+            "chandle a[2]; initial a.sort();",
+            "chandle a[2]; bit n; initial n=(a==null);",
+            "chandle a[2]; longint n; initial n=a+1;",
+            "chandle a[2]; bit hit; initial hit = 0 inside {[a:1]};",
+            "chandle a[2]; bit hit; initial hit = 0 inside {[1:a]};",
+            "chandle a[2]; bit hit; initial case (0) inside [a:1]: hit=1; endcase",
+            "chandle a[2]; bit hit; initial case (0) inside [1:a]: hit=1; endcase",
+            "chandle a[2]; int n; initial n=$countones(a);",
+            "chandle a[2][3]; int n; initial n=$signed(a[1]);",
+            "typedef chandle row[2]; row a; int n; initial n=$clog2(a);",
+            "chandle a[2]; bit n; initial if(a) n=1;",
+            "chandle a[2]; bit n; initial n=!a;",
+            "chandle a[2]; bit [127:0] b; initial b={a};",
+            "chandle a[2]; bit pad; assign {a, pad} = '1;",
+            "chandle a[2][3]; bit pad; assign {pad, {pad, a[1]}} = '1;",
+        ]
+        .into_iter()
+        .filter(|body| analyze(body).is_ok())
+        .collect::<Vec<_>>();
+        assert!(accepted.is_empty(), "{accepted:?}");
+    }
+
+    #[test]
+    fn method_inputs_receive_fixed_chandle_arrays_in_their_formal_type() {
+        let declarations = "typedef chandle Row[2]; Row a; chandle h;
+            class C; function int f(input Row x); return x[0]==null; endfunction
+            static function int s(input Row x); return x[0]==null; endfunction endclass
+            C obj; int n;";
+        for call in ["obj.f('1)", "obj.f(.x('0))", "C::s('1)"] {
+            assert!(
+                analyze(&format!("{declarations} initial n={call};")).is_err(),
+                "{call}"
+            );
+        }
+        analyze(&format!(
+            "{declarations} initial begin obj=new; n=obj.f(a);
+            n=obj.f('{{null,h}}); n=obj.f({{h,null}}); end"
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn selected_chandle_array_checks_the_source_against_its_element_type() {
+        let declarations = "typedef chandle Row[2]; Row rows[2], a; chandle h;
+                            bit pick; logic [127:0] bits; int i;";
+        for statement in [
+            "rows[0] = '1;",
+            "rows[i] = '0;",
+            "rows[i] <= '1;",
+            "rows[0:1] = '1;",
+            "rows[i] = bits;",
+            "rows[i] = pick ? a : '1;",
+            "rows[i] = pick ? '1 : a;",
+            "rows[i] = h;",
+            "rows[i] = null;",
+        ] {
+            assert!(
+                analyze(&format!("{declarations} initial {statement}")).is_err(),
+                "{statement}"
+            );
+        }
+        assert!(analyze(&format!("{declarations} always_comb rows[0] = '1;")).is_err());
+        analyze(&format!(
+            "{declarations} initial begin
+                rows[i] = a;
+                rows[i] = pick ? '{{null, null}} : a;
+                rows[i][1] = null;
+                bits[i+:4] = '1;
+            end"
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn selected_chandle_array_accepts_unpacked_concatenation() {
+        analyze(
+            "typedef chandle row[2]; row matrix[2]; chandle h; int i;
+                 initial begin matrix[i] = {h, null};
+                     i = $size(matrix[i]); end",
+        )
+        .unwrap();
     }
 
     #[test]
@@ -736,6 +1409,9 @@ mod tests {
             "chandle q[]; initial $writememh(\"handles.hex\", q);",
             "chandle h; bit done; initial #(h) done = 1;",
             "chandle h; bit done; initial #h done = 1;",
+            "chandle a[2]; bit done; initial #(a) done = 1;",
+            "chandle a[2]; bit done; initial #a done = 1;",
+            "chandle a[2][3]; bit done; initial #(0:a[1]:1) done = 1;",
             "chandle a; int i; initial a = i;",
             "chandle a; initial a = a + 1;",
             "chandle a; initial if (a == 0) a = null;",

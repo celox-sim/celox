@@ -91,7 +91,10 @@ impl Ff<'_, '_> {
                     | sv::ir::StringOp::Putc
                     | sv::ir::StringOp::Itoa(_),
                 ) => true,
-                Callee::String(_) | Callee::Lookup { .. } | Callee::Stream(_) => false,
+                Callee::String(_)
+                | Callee::ChandleConditional { .. }
+                | Callee::Lookup { .. }
+                | Callee::Stream(_) => false,
                 _ => true,
             }) {
                 return Err(unsupported(format!(
@@ -199,6 +202,7 @@ impl Ff<'_, '_> {
             }
             if !watched.is_empty() {
                 self.sites.wait.push(WaitSite {
+                    named: Vec::new(),
                     process: self.sites.process,
                     terms: watched
                         .into_iter()

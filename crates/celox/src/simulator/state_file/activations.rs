@@ -14,7 +14,7 @@ fn kind(object: &NamedObject) -> FrameValueKind {
         FrameValueKind::Bits
     }
 }
-fn mismatch(message: impl Into<String>) -> StateError {
+pub(super) fn mismatch(message: impl Into<String>) -> StateError {
     StateError::Mismatch(StateMismatch {
         unknown_names: vec![message.into()],
         ..Default::default()
@@ -101,7 +101,7 @@ impl<B: SimBackend> Simulator<B> {
 
     /// Replace the string handle `element` by its portable ID: 0 for `""`,
     /// otherwise one more than the index of its contents in `strings`.
-    fn capture_string(
+    pub(super) fn capture_string(
         &self,
         element: &mut [u8; celox_heap::HANDLE_BYTES],
         strings: &mut Vec<Vec<u8>>,
@@ -200,12 +200,56 @@ impl<B: SimBackend> Simulator<B> {
         Ok(records)
     }
 
-    /// Queue payloads still use the legacy raw-bit codec. Reject heap-bearing
-    /// payloads for activation files until that codec has portable value kinds.
-    pub(crate) fn validate_activation_queue_values(
+    /// Validate queued payloads before a load can change the destination heap.
+    pub(crate) fn validate_queue_values(
         &self,
         record: &ProcessRecord,
+        strings: &[Vec<u8>],
     ) -> Result<(), StateError> {
+        if record.queued_nbas().next().is_none()
+            && record.host_writes.is_empty()
+            && record.waiters.is_empty()
+        {
+            return Ok(());
+        }
+        let schema = self.state_schema();
+        let heap_objects: HashMap<_, _> = schema
+            .objects
+            .iter()
+            .filter(|object| object.strings || object.objects)
+            .map(|object| (object.path.as_str(), object))
+            .collect();
+        let nonzero = |value: &[u8], mask: &[u8]| value.iter().chain(mask).any(|b| *b != 0);
+        for update in record.queued_nbas() {
+            let heap = heap_objects.get(update.target.as_str());
+            if heap.is_none() && !update.string_ids {
+                continue;
+            }
+            let aligned = update.lsb.is_multiple_of(celox_design::HANDLE_WIDTH as u64)
+                && update
+                    .width
+                    .is_multiple_of(celox_design::HANDLE_WIDTH as u64);
+            let valid = if update.string_ids {
+                heap.is_some_and(|object| object.strings)
+                    && update.value.len() as u64 == update.width / 8
+                    && update.mask.iter().all(|&byte| byte == 0)
+                    && update
+                        .value
+                        .as_chunks::<{ celox_heap::HANDLE_BYTES }>()
+                        .0
+                        .iter()
+                        .all(|id| u32::from_le_bytes(*id) as usize <= strings.len())
+            } else {
+                // Old formats saved raw handles. Only the null/empty handle is portable.
+                !nonzero(&update.value, &update.mask)
+            };
+            if !aligned || !valid {
+                return Err(mismatch(format!(
+                    "invalid heap-bearing queued writes to {}",
+                    update.target
+                )));
+            }
+        }
         if record.activations.is_empty()
             && record.reactive.is_empty()
             && record.observed.is_empty()
@@ -214,29 +258,9 @@ impl<B: SimBackend> Simulator<B> {
         {
             return Ok(());
         }
-        let schema = self.state_schema();
-        let heap_path = |name: &str| {
-            schema
-                .objects
-                .iter()
-                .any(|o| o.path == name && (o.strings || o.objects))
-        };
-        let nonzero = |value: &[u8], mask: &[u8]| value.iter().chain(mask).any(|b| *b != 0);
-        if record
-            .nba_queue
-            .iter()
-            .chain(&record.re_nba_queue)
-            .any(|n| {
-                heap_path(&n.target)
-                    && (nonzero(&n.value, &n.mask)
-                        || !n.lsb.is_multiple_of(celox_design::HANDLE_WIDTH as u64)
-                        || !n.width.is_multiple_of(celox_design::HANDLE_WIDTH as u64))
-            })
-            || record
-                .host_writes
-                .iter()
-                .any(|(name, value, mask)| heap_path(name) && nonzero(value, mask))
-        {
+        if record.host_writes.iter().any(|(name, value, mask)| {
+            heap_objects.contains_key(name.as_str()) && nonzero(value, mask)
+        }) {
             return Err(mismatch(
                 "activation state has unsupported heap-bearing queued writes",
             ));
@@ -584,14 +608,17 @@ impl<B: SimBackend> Simulator<B> {
                     None => control(&slots.status)? == 0,
                     Some(ProcessStatus::EventProbe) => false,
                     Some(ProcessStatus::Local) => delay < frame.locals.len() as u64,
-                    Some(ProcessStatus::Fork) => {
+                    Some(status @ (ProcessStatus::Arm | ProcessStatus::Fork)) => {
                         let first = delay & 0xffff;
                         let count = (delay >> 16) & 0xffff;
                         // The entries of a unit's fork are resume points of
                         // the unit, not of the kernel.
                         let in_unit = delay >> celox_design::PROCESS_FORK_RESUME_SHIFT != 0;
-                        (delay >> 32) & 0b11 <= 2
-                            && first > 0
+                        (if status == ProcessStatus::Arm {
+                            (delay >> 32) & 0b11 == 3 && count == 1
+                        } else {
+                            (delay >> 32) & 0b11 <= 2
+                        }) && first > 0
                             && count > 0
                             && (in_unit
                                 || first + count <= frame.resume_count as u64
@@ -869,12 +896,22 @@ impl<B: SimBackend> Simulator<B> {
 
     /// Resolve validated portable string IDs only after the ordinary state load
     /// succeeds. No fallible operation follows before importing the new schedule.
-    pub(crate) fn bind_activation_strings(
+    pub(crate) fn bind_schedule_strings(
         &mut self,
         state: &mut ProcessState,
         record: &ProcessRecord,
         strings: &[Vec<u8>],
     ) {
+        let string_offsets: crate::HashSet<_> = if record.queued_nbas().any(|n| n.string_ids) {
+            self.state_schema()
+                .objects
+                .iter()
+                .filter(|object| object.strings)
+                .map(|object| object.signal.offset)
+                .collect()
+        } else {
+            Default::default()
+        };
         let mut bind = |value: &mut Value| {
             let mut bytes = value.0.to_bytes_le();
             bytes.resize(
@@ -891,6 +928,22 @@ impl<B: SimBackend> Simulator<B> {
             }
             value.0 = BigUint::from_bytes_le(&bytes);
         };
+        for update in state
+            .nba_queue
+            .iter_mut()
+            .chain(&mut state.re_nba_queue)
+            .chain(
+                state
+                    .delayed_nba
+                    .values_mut()
+                    .flatten()
+                    .map(|(_, update)| update),
+            )
+        {
+            if string_offsets.contains(&update.target.offset) {
+                bind(&mut update.value);
+            }
+        }
         for activation in &mut state.activations {
             if let Some(frame) = self
                 .program

@@ -32,17 +32,47 @@ pub(super) fn finish_value(
         Finish::Binary(op) => finish_binary(op, operands, dimensions)?,
         Finish::Bits(argument) => {
             let operand = operands.pop().ok_or_else(disagreement)?;
+            if matches!(
+                native.expression(argument).kind,
+                ExprKind::Conditional { .. }
+                    | ExprKind::Cast { .. }
+                    | ExprKind::Call { .. }
+                    | ExprKind::Pattern { .. }
+            ) {
+                if let Some(elements) =
+                    strings::array_elements(argument, tree, session, dimensions)?
+                {
+                    return strings::bit_size(
+                        elements, argument, operand, tree, session, dimensions,
+                    );
+                }
+                if let Some(aggregate) =
+                    unpacked_structs::value_struct(argument, native, tree, session, dimensions)
+                        .and_then(|ty| session.types.unpacked_struct(ty))
+                        .cloned()
+                    && let Some(size) = dimensions::structure_bit_size(
+                        &aggregate,
+                        argument,
+                        Some(&operand),
+                        tree,
+                        session,
+                        dimensions,
+                    )?
+                {
+                    return Ok(size);
+                }
+            }
             if strings::string_value(&operand, dimensions)
                 || matches!(native.expression(argument).kind, ExprKind::Call { .. })
                     && strings::native_string(tree, session, argument, native, dimensions)
             {
-                return strings::bit_size(argument, operand, tree, session, dimensions);
+                return strings::bit_size(1, argument, operand, tree, session, dimensions);
             }
             let ty = dimensions::bound_bits_type(tree, &operand, dimensions)
                 .ok_or_else(|| unsupported("operand of `$bits`"))?;
             Expr::Literal(ty.width.to_string())
         }
-        Finish::Mux(container) => {
+        Finish::Mux(merge) => {
             let mut else_expr = operands.pop().ok_or_else(disagreement)?;
             let mut then_expr = operands.pop().ok_or_else(disagreement)?;
             let condition = operands.pop().ok_or_else(disagreement)?;
@@ -57,8 +87,12 @@ pub(super) fn finish_value(
                 then_expr: Box::new(then_expr),
                 else_expr: Box::new(else_expr),
             };
-            match container {
-                Some(layout) => containers::call(ContainerOp::Conditional, layout, vec![value]),
+            match merge {
+                Some(callee) => Expr::Call {
+                    callee,
+                    args: vec![Some(value)],
+                    arg_order: Vec::new(),
+                },
                 None => value,
             }
         }
@@ -238,7 +272,18 @@ pub(super) fn finish_value(
                 None => Err(unsupported("replication count"))?,
             }
         }
-        Finish::Inside(members, integral) => {
+        Finish::Inside(members, comparison) => {
+            let integral = match comparison {
+                InsideComparison::String { integral } => Some(integral),
+                InsideComparison::Numeric { fill_width } => {
+                    if let Some(width) = fill_width {
+                        for operand in &mut operands {
+                            size_inside_fill(operand, width);
+                        }
+                    }
+                    None
+                }
+            };
             let mut operands = operands.into_iter().enumerate();
             let convert = |value, index: usize| {
                 if integral.as_ref().is_some_and(|flags| flags[index]) {
@@ -274,6 +319,14 @@ pub(super) fn finish_value(
                             low: bound(lower_open)?,
                             high: bound(upper_open)?,
                         });
+                    }
+                    InsideMember::Array(layout) => {
+                        let (idx, value) = operands.next().ok_or_else(disagreement)?;
+                        items.extend(
+                            layout
+                                .elements(value)?
+                                .map(|element| InsideItem::Value(convert(element, idx))),
+                        );
                     }
                 }
             }
@@ -332,7 +385,10 @@ fn finish_binary(
                 | "<->"
         )
     {
-        return Err(unsupported("operator on a real operand"));
+        return Err(AnalyzerError::IllegalOperand {
+            operator: op,
+            operand: "real",
+        });
     }
     let implication = op == "->";
     let equivalence = op == "<->";

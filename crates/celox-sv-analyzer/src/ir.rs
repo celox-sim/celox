@@ -41,11 +41,11 @@ pub use crate::procedural::{
     SystemTaskArg,
 };
 pub use crate::system_functions::{
-    AccessCheck, AggregatePattern, ArrayQuery, Callee, ChangeKey, ContainerConcat, ContainerKind,
-    ContainerLayout, ContainerOp, CoverageOp, CoverageQuery, HandleProperty, Locator, LocatorKey,
-    LocatorMethod, LocatorSource, MemoryDumpKind, MemoryFormat, ObjectField, ObjectOp, Radix,
-    Record, Severity, Stream, StreamArg, StreamItem, StreamOp, StreamPack, StreamRange, StreamSize,
-    StringOp, SystemFunction, SystemTask, VcdTask,
+    AccessCheck, AggregatePattern, ArrayQuery, BitStreamSize, Callee, ChangeKey, ContainerConcat,
+    ContainerKind, ContainerLayout, ContainerOp, CoverageOp, CoverageQuery, HandleProperty,
+    Locator, LocatorKey, LocatorMethod, LocatorSource, MemoryDumpKind, MemoryFormat, ObjectField,
+    ObjectOp, Radix, Record, Severity, Stream, StreamArg, StreamItem, StreamOp, StreamPack,
+    StreamRange, StreamSize, StringOp, SystemFunction, SystemTask, VcdTask,
 };
 
 /// A procedural statement of the analyzed IR.
@@ -142,6 +142,89 @@ pub fn check_carried(module: &str, pruned: &[String], name: &str) {
     }
 }
 
+/// Integral parameter literals of the active generate blocks, by their
+/// qualified names within one specialization (IEEE 1800-2023 27.2, 27.4).
+pub type GeneratedParameterLiterals = Arc<GenerateScopes>;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct GenerateScopes {
+    pub(crate) parameters: crate::HashMap<Vec<String>, GeneratedParameter>,
+    pub(crate) floating: crate::HashMap<Vec<String>, FloatingParameter>,
+    pub(crate) roots: fxhash::FxHashSet<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct GeneratedParameter {
+    pub literal: String,
+    pub layout: PackedParameterLayout,
+}
+
+/// IEEE floating-point representation, after rounding in the declaring specialization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloatingParameter {
+    Real(u64),
+    Shortreal(u32),
+}
+
+impl FloatingParameter {
+    pub fn bits_and_type(self) -> (String, ast::Type) {
+        let (bits, kind) = match self {
+            Self::Real(bits) => (format!("64'h{bits:016x}"), ast::TypeKind::Real),
+            Self::Shortreal(bits) => (format!("32'h{bits:08x}"), ast::TypeKind::Shortreal),
+        };
+        (bits, ast::Type::resolved(kind, true, None, &[], &[]))
+    }
+}
+
+/// Packed coordinates and element type of an integral parameter in one specialization.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PackedParameterLayout {
+    pub(crate) ranges: Vec<(i128, i128)>,
+    pub(crate) two_state: bool,
+    pub(crate) signed_element_depth: Option<usize>,
+}
+
+impl PackedParameterLayout {
+    pub fn value_type(&self, width: usize, signed: bool) -> ast::Type {
+        let implicit = [(width as i128 - 1, 0)];
+        let ranges = if self.ranges.is_empty() {
+            &implicit
+        } else {
+            self.ranges.as_slice()
+        };
+        let kind = if self.two_state {
+            ast::TypeKind::Bit
+        } else {
+            ast::TypeKind::Logic
+        };
+        ast::Type::resolved(kind, signed, self.signed_element_depth, ranges, &[])
+    }
+}
+
+impl GenerateScopes {
+    pub fn parameter(&self, path: &[String]) -> Option<&GeneratedParameter> {
+        self.parameters.get(path)
+    }
+
+    pub fn literal(&self, path: &[String]) -> Option<&str> {
+        self.parameter(path).map(|p| p.literal.as_str())
+    }
+
+    pub fn floating_parameter(&self, path: &[String]) -> Option<FloatingParameter> {
+        self.floating.get(path).copied()
+    }
+
+    pub fn declares(&self, component: &str) -> bool {
+        self.roots.contains(component)
+            || component
+                .strip_suffix(']')
+                .and_then(|indexed| indexed.rsplit_once('['))
+                .is_some_and(|(name, index)| {
+                    index.parse::<i128>().is_ok() && self.roots.contains(name)
+                })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
     id: ModuleId,
@@ -161,6 +244,7 @@ pub struct Module {
     declaration_subroutines: Vec<Subroutine>,
     dpi_imports: Vec<DpiImport>,
     imported_parameters: Vec<Parameter>,
+    generated_parameters: GeneratedParameterLiterals,
     interface_scope_names: Vec<String>,
     interface_handles: Vec<InterfaceHandle>,
     home_handles: Vec<InterfaceHandle>,
@@ -446,6 +530,7 @@ impl Module {
             dpi_imports: Vec::new(),
             imported_parameters: Vec::new(),
             program: false,
+            generated_parameters: Default::default(),
             interface_scope_names: Vec::new(),
             interface_handles: Vec::new(),
             home_handles: Vec::new(),
@@ -496,6 +581,18 @@ impl Module {
     /// Elaborated interface instance and port scopes, including empty interfaces.
     pub fn interface_scope_names(&self) -> &[String] {
         &self.interface_scope_names
+    }
+
+    pub fn generated_parameters(&self) -> &GeneratedParameterLiterals {
+        &self.generated_parameters
+    }
+
+    pub(crate) fn with_generated_parameters(
+        mut self,
+        parameters: GeneratedParameterLiterals,
+    ) -> Self {
+        self.generated_parameters = parameters;
+        self
     }
 
     pub(crate) fn with_interface_scope_names(mut self, names: Vec<String>) -> Self {
@@ -724,6 +821,8 @@ pub struct Parameter {
     value: Option<ConstExpr>,
     declaration_value: Option<ConstExpr>,
     packed_ranges: Vec<PackedRange>,
+    packed_layout: Option<PackedParameterLayout>,
+    floating: Option<FloatingParameter>,
     resolved_value: Option<i128>,
     resolved_literal: Option<String>,
     resolved_width: Option<usize>,
@@ -748,6 +847,8 @@ impl Parameter {
             value,
             declaration_value: None,
             packed_ranges: Vec::new(),
+            packed_layout: None,
+            floating: None,
             resolved_value,
             resolved_literal,
             resolved_width,
@@ -761,10 +862,22 @@ impl Parameter {
         mut self,
         value: Option<ConstExpr>,
         packed_ranges: Vec<PackedRange>,
+        packed_layout: Option<PackedParameterLayout>,
+        floating: Option<FloatingParameter>,
     ) -> Self {
+        self.floating = floating;
         self.declaration_value = value;
         self.packed_ranges = packed_ranges;
+        self.packed_layout = packed_layout;
         self
+    }
+
+    pub fn floating_value(&self) -> Option<FloatingParameter> {
+        self.floating
+    }
+
+    pub fn packed_layout(&self) -> Option<&PackedParameterLayout> {
+        self.packed_layout.as_ref()
     }
 
     /// The default with native constant-function expression bodies expanded,
@@ -2653,7 +2766,10 @@ impl Expr {
 /// elements.
 fn reads_only(callee: &Callee) -> bool {
     match callee {
-        Callee::String(_) | Callee::Lookup { .. } | Callee::Checked { .. } => true,
+        Callee::String(_)
+        | Callee::ChandleConditional { .. }
+        | Callee::Lookup { .. }
+        | Callee::Checked { .. } => true,
         Callee::Object(op) => matches!(
             **op,
             ObjectOp::Load(_)

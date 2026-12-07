@@ -519,6 +519,39 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::foreach_fixed_row_bounds at 3245:3: assert_eq visits: expected 0x6, got 0x40",
+      "expectation": "Simulation",
+      "name": "containers::foreach_fixed_row_bounds",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::multidimensional_fixed_container_elements at 3276:3: expect_output: expected [115, 104, 97, 112, 101, 32, 50, 32, 49, 32, 45, 49, 32, 48, 10, 100, 101, 102, 97, 117, 108, 116, 115, 32, 49, 32, 48, 10, 122, 101, 114, 111, 115, 32, 49, 32, 49, 10, 99, 111, 112, 105, 101, 115, 32, 56, 32, 57, 32, 55, 32, 57, 10, 111, 114, 100, 101, 114, 32, 50, 50, 49, 49, 50, 50, 49, 49, 32, 49, 50, 49, 50, 10, 109, 105, 115, 115, 105, 110, 103, 32, 48, 32, 48, 10], got [115, 104, 97, 112, 101, 32, 55, 32, 48, 32, 55, 32, 48, 10, 100, 101, 102, 97, 117, 108, 116, 115, 32, 49, 32, 48, 10, 122, 101, 114, 111, 115, 32, 49, 32, 49, 10, 99, 111, 112, 105, 101, 115, 32, 120, 32, 120, 32, 120, 32, 48, 10, 111, 114, 100, 101, 114, 32, 48, 32, 48, 10, 109, 105, 115, 115, 105, 110, 103, 32, 48, 32, 48, 10]",
+      "expectation": "Simulation",
+      "name": "containers::multidimensional_fixed_container_elements",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::multidimensional_fixed_variable_copies at 3310:3: expect_output: expected [105, 110, 100, 101, 120, 32, 49, 32, 102, 105, 114, 115, 116, 32, 97, 53, 99, 97, 102, 101, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 32, 110, 101, 120, 116, 32, 50, 32, 51, 10, 101, 113, 117, 97, 108, 32, 49, 32, 48, 32, 49, 10, 112, 111, 112, 32, 48, 32, 49, 10], got [105, 110, 100, 101, 120, 32, 49, 32, 102, 105, 114, 115, 116, 32, 120, 32, 110, 101, 120, 116, 32, 48, 32, 120, 10, 101, 113, 117, 97, 108, 32, 49, 32, 49, 32, 48, 10, 112, 111, 112, 32, 48, 32, 48, 10]",
+      "expectation": "Simulation",
+      "name": "containers::multidimensional_fixed_variable_copies",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

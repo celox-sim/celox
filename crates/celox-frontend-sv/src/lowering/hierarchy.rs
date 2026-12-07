@@ -43,11 +43,15 @@ pub(super) struct ElaboratedModule {
     /// names can denote (IEEE 1800-2023 23.6), not the package parameters
     /// among `constants`, with the sized literal of the value of each that
     /// the specialization gives one.
-    parameters: HashMap<String, Option<String>>,
-    /// The parameters among `parameters` whose packed dimensions are other
-    /// than one `[N-1:0]`, whose selects a literal of the value would not
-    /// index as declared.
-    dimensioned: HashSet<String>,
+    parameters: HashMap<String, ParameterValue>,
+    generated_parameters: sv::ir::GeneratedParameterLiterals,
+}
+
+#[derive(Clone, Debug)]
+struct ParameterValue {
+    literal: Option<String>,
+    packed: Option<sv::ir::PackedParameterLayout>,
+    floating: Option<sv::ir::FloatingParameter>,
 }
 
 impl ElaboratedModule {
@@ -60,27 +64,6 @@ impl ElaboratedModule {
         let constants = module_constants_with_overrides(source, &[]);
         let mut instances = lower_instances(source, &constants, &parameter_types)?;
         propagate_force_signals(&mut instances, force_signals);
-        // The parameters whose packed dimensions are other than one
-        // `[N-1:0]`, which a select indexes as declared.
-        let dimensioned: HashSet<String> = source
-            .parameters()
-            .iter()
-            .filter(|parameter| match parameter.packed_ranges() {
-                [] => false,
-                [range] => {
-                    let eval = |expr| {
-                        sv::typecheck::eval_const_expr_with_types(
-                            expr,
-                            &constants,
-                            &parameter_types,
-                        )
-                    };
-                    eval(range.right()) != Some(0) || eval(range.left()).is_none_or(|left| left < 0)
-                }
-                _ => true,
-            })
-            .map(|parameter| parameter.name().to_string())
-            .collect();
         Ok(Self {
             name: source.name().to_string(),
             interface_handles: source.interface_handles().to_vec(),
@@ -90,16 +73,31 @@ impl ElaboratedModule {
             instances,
             constants,
             parameter_types,
-            dimensioned,
+            generated_parameters: source.generated_parameters().clone(),
             parameters: source
                 .parameters()
                 .iter()
                 .map(|parameter| {
                     let literal = parameter.resolved_literal().map(str::to_owned);
-                    (parameter.name().to_string(), literal)
+                    (
+                        parameter.name().to_string(),
+                        ParameterValue {
+                            literal,
+                            packed: parameter.packed_layout().cloned(),
+                            floating: parameter.floating_value(),
+                        },
+                    )
                 })
                 .collect(),
         })
+    }
+
+    fn generated_parameter(&self, components: &[String]) -> bool {
+        self.generated_parameters.parameter(components).is_some()
+            || self
+                .generated_parameters
+                .floating_parameter(components)
+                .is_some()
     }
 
     pub(super) fn instances(&self) -> &[LoweredSvInstance] {
@@ -210,7 +208,7 @@ pub(super) fn compose(
 
 /// The specialized hierarchy, for following names through it.
 pub(super) struct Hierarchy<'a> {
-    root: (&'a LoweredSvModuleKey, ModuleId),
+    root: ModuleId,
     /// The root is the generated root of several top-level modules, which
     /// stands for `$root` (23.3.1).
     hidden_root: bool,
@@ -312,7 +310,7 @@ impl Found {
 
 impl<'a> Hierarchy<'a> {
     pub(super) fn new(
-        root: (&'a LoweredSvModuleKey, ModuleId),
+        root: ModuleId,
         hidden_root: bool,
         keys: &'a HashMap<ModuleId, &'a LoweredSvModuleKey>,
         module_ids: &'a HashMap<LoweredSvModuleKey, ModuleId>,
@@ -476,6 +474,9 @@ impl<'a> Hierarchy<'a> {
                 .walk(module, components, 0, lookup)?
                 .filter(|found| !found.path.is_empty()));
         }
+        if lookup == Lookup::Signal && elaborated.generated_parameter(components) {
+            return self.walk(module, components, 0, lookup);
+        }
         // Interface instances are flattened into the module's signals, rather
         // than retained as child modules. Their scopes still participate in
         // upwards lookup (IEEE 1800-2023 23.8).
@@ -601,7 +602,7 @@ impl<'a> Hierarchy<'a> {
     /// The path of the only instance of `module` in the design, from the top
     /// instance; `None` if it has several instances.
     fn instance_path(&self, module: ModuleId) -> Option<Vec<(String, usize)>> {
-        if module == self.root.1 {
+        if module == self.root {
             return Some(Vec::new());
         }
         let [parent] = self.parents.get(&module)?.as_slice() else {
@@ -768,6 +769,7 @@ fn follow(
         root_name(hierarchy, components, lookup)?
     } else if starts_at_instance(elaborated, components)
         || components[0] == hierarchy.authored_name(module)
+        || (lookup == Lookup::Signal && elaborated.generated_parameter(components))
     {
         hierarchy
             .downward(module, components, lookup)?
@@ -800,13 +802,16 @@ fn root_name(
 ) -> Result<Option<(HierarchicalStart, Found)>, sv::AnalyzerError> {
     let start = if hierarchy.hidden_root {
         1
-    } else if components.get(1) == Some(&hierarchy.root.0.name) {
+    } else if components
+        .get(1)
+        .is_some_and(|name| name == hierarchy.authored_name(hierarchy.root))
+    {
         2
     } else {
         return Ok(None);
     };
     Ok(hierarchy
-        .walk(hierarchy.root.1, components, start, lookup)?
+        .walk(hierarchy.root, components, start, lookup)?
         .map(|found| (HierarchicalStart::Root, found)))
 }
 
@@ -1371,6 +1376,7 @@ fn declares(module: &ElaboratedModule, name: &str) -> bool {
                 .is_some_and(|rest| rest.starts_with(['.', '[', '$']))
     };
     module.signals.iter().any(|(signal, _, _)| scoped(signal))
+        || module.generated_parameters.declares(name)
         || module.interface_scopes.iter().any(|scope| {
             scoped(scope)
                 || name
@@ -1407,46 +1413,58 @@ fn find_instance<'a>(
     None
 }
 
-/// The typed literal of the value of parameter `name` of a module, a lone
-/// remaining component, and its type, when it is integral: the value the
-/// specialization evaluates, or the sized literal it gives a wider one.
+/// The selected specialization's parameter value and declared type. Integral
+/// values use their packed coordinates and floating-point values carry the
+/// IEEE representation used by the corresponding bit conversion function.
 fn parameter(
     module: &ElaboratedModule,
     name: &[String],
 ) -> Result<Option<(String, sv::ast::Type)>, sv::AnalyzerError> {
     let [name] = name else {
+        if let Some(floating) = module.generated_parameters.floating_parameter(name) {
+            return Ok(Some(floating.bits_and_type()));
+        }
+        let Some(parameter) = module.generated_parameters.parameter(name) else {
+            return Ok(None);
+        };
+        let literal = &parameter.literal;
+        let layout = &parameter.layout;
+        let Some((width, signed)) = sv::typecheck::integral_literal_type_metadata(literal) else {
+            return Ok(None);
+        };
+        return Ok(typed_literal(None, Some(literal), width, signed, layout));
+    };
+    let Some(value) = module.parameters.get(name) else {
         return Ok(None);
     };
-    let Some(literal) = module.parameters.get(name) else {
-        return Ok(None);
-    };
-    // A select of the parameter indexes its declared dimensions.
-    if module.dimensioned.contains(name) {
-        return Err(sv::AnalyzerError::Unsupported(format!(
-            "hierarchical reference to parameter `{name}`, whose packed dimensions are other \
-             than one `[N-1:0]`"
-        )));
+    if let Some(floating) = value.floating {
+        return Ok(Some(floating.bits_and_type()));
     }
+    let layout = value.packed.as_ref().ok_or_else(|| {
+        sv::AnalyzerError::Unsupported(format!(
+            "unresolved packed dimensions of hierarchical parameter `{name}`"
+        ))
+    })?;
     let Some(&(width, signed)) = module.parameter_types.get(name) else {
         return Ok(None);
     };
     Ok(typed_literal(
-        module,
-        name,
-        literal.as_deref(),
+        module.constants.get(name).copied(),
+        value.literal.as_deref(),
         width,
         signed,
+        layout,
     ))
 }
 
 /// The literal of the value of parameter `name` of `width` bits, of its
 /// signedness, and its type.
 fn typed_literal(
-    module: &ElaboratedModule,
-    name: &str,
+    value: Option<i128>,
     literal: Option<&str>,
     width: usize,
     signed: bool,
+    layout: &sv::ir::PackedParameterLayout,
 ) -> Option<(String, sv::ast::Type)> {
     let literal = match literal {
         Some(text) => {
@@ -1455,21 +1473,9 @@ fn typed_literal(
             let signing = if signed { "s" } else { "" };
             format!("{width}'{signing}{digits}")
         }
-        None => sv::typecheck::format_typed_parameter_literal(
-            *module.constants.get(name)?,
-            width,
-            signed,
-        ),
+        None => sv::typecheck::format_typed_parameter_literal(value?, width, signed),
     };
-    let width = i128::try_from(width).ok()?;
-    let r#type = sv::ast::Type::resolved(
-        sv::ast::TypeKind::Logic,
-        signed,
-        None,
-        &[(width - 1, 0)],
-        &[],
-    );
-    Some((literal, r#type))
+    Some((literal, layout.value_type(width, signed)))
 }
 
 /// `name` without the constant index `[n]` that ends it, as the name scan

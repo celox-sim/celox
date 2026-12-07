@@ -301,6 +301,9 @@ impl VariableDimensions {
     /// Whether the variable's type is an unpacked structure type, or a
     /// fixed-size array of them, as its semantic type in `table` tells.
     pub(super) fn is_unpacked_struct_in(&self, table: &semantic_types::TyTable) -> bool {
+        if self.container().is_some() {
+            return false;
+        }
         unpacked_structs::is_struct(
             self.bound(table),
             table,
@@ -315,6 +318,9 @@ impl VariableDimensions {
         &'a self,
         table: &'a semantic_types::TyTable,
     ) -> Option<&'a Arc<unpacked_structs::UnpackedStruct>> {
+        if self.container().is_some() {
+            return None;
+        }
         unpacked_structs::declaration_of(self.bound(table), table, self.structure_declaration())
     }
 

@@ -789,39 +789,103 @@ fn configuration_binds_cells_in_work() {
 }
 
 #[test]
-fn configuration_rejects_instance_liblist_before_applying_cell_replacement() {
-    let cell = "cell Base use Replacement;";
-    let instance = "instance Top.u liblist work;";
-    for rules in [format!("{cell} {instance}"), format!("{instance} {cell}")] {
+fn configuration_work_search_binds_the_written_cell_of_the_selected_instance() {
+    let rtl = "
+        module Base #(parameter int P=1)(output int y); assign y=P; endmodule
+        module Replacement #(parameter int P=2)(output int y); assign y=10+P; endmodule
+        module Pair(output int a,b,c); Base u(a), v(b), w(c); endmodule
+        module Top(output int a,b,c,d,e,f); Pair left(a,b,c), right(d,e,f); endmodule";
+    for search in ["liblist work", "liblist"] {
+        let cell = "cell Base use Replacement #(.P(5));";
+        let clauses = [
+            cell.to_owned(),
+            format!("instance Top.left.u {search};"),
+            "instance Top.left.v use #(.P(3));".into(),
+            format!("instance Top.left.w {search};"),
+            "instance Top.left.w use Replacement #(.P(7));".into(),
+        ];
+        for rules in [
+            clauses.join(" "),
+            clauses.into_iter().rev().collect::<Vec<_>>().join(" "),
+        ] {
+            let config = format!("config Run; design Top; {rules} endconfig");
+            let mut sim = celox::Simulator::from_sv_sources(
+                vec![
+                    (rtl, Path::new("cells.sv")),
+                    (&config, Path::new("bindings.sv")),
+                ],
+                "Run:config",
+            )
+            .build_interpreter()
+            .unwrap();
+            sim.eval_comb().unwrap();
+            for (signal, expected) in [
+                ("a", 1u32),
+                ("b", 3),
+                ("c", 17),
+                ("d", 15),
+                ("e", 15),
+                ("f", 15),
+            ] {
+                assert_eq!(sim.get(sim.signal(signal)), expected.into(), "{signal}");
+            }
+        }
+    }
+}
+
+#[test]
+fn configuration_validates_work_search_selectors() {
+    for (rules, message) in [
+        (
+            "instance Top.missing liblist work;",
+            "does not name an instance",
+        ),
+        (
+            "instance Other.u liblist work;",
+            "must start at a design top",
+        ),
+        (
+            "instance Top.u liblist work; instance Top.u liblist;",
+            "duplicate configuration liblist",
+        ),
+        (
+            "default liblist work; default liblist;",
+            "duplicate default liblist",
+        ),
+        (
+            "cell Base liblist work; cell Base liblist;",
+            "duplicate configuration liblist",
+        ),
+        ("cell work.Base liblist work;", "cannot qualify the cell"),
+        (
+            "instance Top.u liblist external_lib;",
+            "outside the work library",
+        ),
+    ] {
         let source = format!(
-            "module Base; endmodule module Replacement; endmodule
-             module Top; Base u(); endmodule
-             config Run; design Top; {rules} endconfig"
+            "module Base; endmodule module Top; Base u(); endmodule config Run; design Top; {rules} endconfig"
         );
-        let result =
+        let error =
             celox::Simulator::from_sv_sources(vec![(&source, Path::new("rules.sv"))], "Run:config")
-                .build_interpreter();
-        let error = result.expect_err("instance liblist must not be ignored");
-        assert!(
-            error
-                .to_string()
-                .contains("per-instance configuration liblist"),
-            "{error}"
-        );
+                .build_interpreter()
+                .expect_err("invalid library search");
+        let diagnostic = error.to_string().replace('│', " ");
+        let words = diagnostic.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(message), "{rules}: {error}");
     }
 }
 
 #[test]
 fn configuration_cell_rules_preserve_lexically_visible_modules() {
     let source = "
-        module Replacement(output int y); assign y=0; endmodule
+        module Replacement #(parameter P=0)(output int y); assign y=P; endmodule
         module LibraryUser(output int y); Base u(y); endmodule
         module Top(output int local_y, library_y);
-            module Base(output int y); assign y=1; endmodule
+            module Base #(parameter P=1)(output int y); assign y=P; endmodule
             Base u(local_y);
             LibraryUser other(library_y);
         endmodule
-        config Run; design Top; cell Base use Replacement; endconfig";
+        config Run; design Top; cell Base use Replacement #(.P(5)); endconfig";
     let mut sim = celox::Simulator::from_sv_sources(
         vec![(source, Path::new("lexical-cells.sv"))],
         "Run:config",
@@ -830,7 +894,7 @@ fn configuration_cell_rules_preserve_lexically_visible_modules() {
     .unwrap();
     sim.eval_comb().unwrap();
     assert_eq!(sim.get(sim.signal("local_y")), 1u32.into());
-    assert_eq!(sim.get(sim.signal("library_y")), 0u32.into());
+    assert_eq!(sim.get(sim.signal("library_y")), 5u32.into());
 }
 
 #[test]
@@ -915,4 +979,291 @@ fn configuration_selects_multiple_roots() {
     let mut found = displays(&mut sim);
     found.sort();
     assert_eq!(found, ["first", "second"]);
+}
+
+#[test]
+fn configuration_parameters_follow_parent_scope_and_override_defparam() {
+    let config = r#"
+        config Run;
+            localparam bit [3:0] WIDTH = 31;
+            design Top;
+            instance Top use #(.WIDTH(9));
+            instance Top.a use #(.P(Top.WIDTH), .Q(WIDTH));
+            instance Top.b use #(.P());
+            instance Top.c use #();
+            cell Leaf use #(.Q(2*WIDTH));
+        endconfig
+    "#;
+    let rtl = r#"
+        module Leaf #(parameter int P=1, Q=2)(output int y); assign y={P[15:0],Q[15:0]}; endmodule
+        module Top #(parameter int WIDTH=6)(output int a_y, b_y, c_y, d_y);
+            Leaf #(.P(3), .Q(4)) a(a_y), b(b_y), c(c_y), d(d_y);
+            defparam a.Q = 7, b.P = 8, c.Q = 9, d.P = 10;
+        endmodule
+    "#;
+    for (command_width, expected_width) in [(None, 9u32), (Some(11), 11)] {
+        let builder = celox::Simulator::from_sv_sources(
+            vec![
+                (config, Path::new("overrides.sv")),
+                (rtl, Path::new("rtl.sv")),
+            ],
+            "Run:config",
+        );
+        let builder = if let Some(width) = command_width {
+            builder.param("WIDTH", width)
+        } else {
+            builder
+        };
+        let mut sim = builder.build_interpreter().unwrap();
+        sim.eval_comb().unwrap();
+        for (output, p, q) in [
+            ("a_y", expected_width, 15u32),
+            ("b_y", 1, 4),
+            ("c_y", 1, 2),
+            ("d_y", 10, 30),
+        ] {
+            let value = (p << 16) | q;
+            assert_eq!(sim.get(sim.signal(output)), value.into(), "{output}");
+        }
+    }
+}
+
+#[test]
+fn configuration_selects_use_each_parents_declared_coordinates() {
+    let config = "
+        config Run;
+            localparam bit [3:0] SHADOW = 4'b0001;
+            design Top;
+            cell Leaf use #(.P({N[B], D[7:6], SHADOW[0]}));
+        endconfig";
+    let rtl = "
+        module Leaf #(parameter logic [3:0] P=0)(output logic [3:0] y); assign y=P; endmodule
+        module Parent #(parameter int B=0, parameter bit [B:B+3] N=4'b1000,
+                        parameter bit [9:6] D=4'b1011, parameter bit [0:3] SHADOW=0)
+                       (output logic [3:0] y); Leaf u(y); endmodule
+        module Top(output logic [3:0] a,b);
+            Parent p(a); Parent #(.B(4), .N(4'b0001), .D(4'b1101)) q(b);
+        endmodule";
+    let mut sim = celox::Simulator::from_sv_sources(
+        vec![
+            (config, Path::new("config.sv")),
+            (rtl, Path::new("design.sv")),
+        ],
+        "Run:config",
+    )
+    .build_interpreter()
+    .unwrap();
+    sim.eval_comb().unwrap();
+    assert_eq!(sim.get(sim.signal("a")), 15u32.into());
+    assert_eq!(sim.get(sim.signal("b")), 3u32.into());
+}
+
+#[test]
+fn configuration_qualified_selects_use_parent_values_and_configuration_indices() {
+    let rtl = "
+        module Leaf #(parameter int P=0, Q=0, R=0)(output int y); assign y=P*100+Q*10+R; endmodule
+        module Middle #(parameter bit [0:3] N=4'b1011, parameter int I=3)(output int y);
+            Leaf u(y);
+        endmodule
+        module Top(output int a,b); Middle m(a); Middle #(.N(4'b0100)) n(b); endmodule";
+    let config = "config Run; localparam int I=0; localparam int N=0; design Top;
+        instance Top.m.u use #(.P(Top.m.N[I]), .Q(Top.m.N[I+:2]), .R(Top.m.N[2:3]));
+        instance Top.n.u use #(.P($root.Top.n.N[I]), .Q($root.Top.n.N[I+:2]), .R($root.Top.n.N[2:3]));
+        endconfig";
+    let mut sim = celox::Simulator::from_sv_sources(
+        vec![
+            (rtl, Path::new("design.sv")),
+            (config, Path::new("config.sv")),
+        ],
+        "Run:config",
+    )
+    .build_interpreter()
+    .unwrap();
+    sim.eval_comb().unwrap();
+    assert_eq!(sim.get(sim.signal("a")), 123u32.into());
+    assert_eq!(sim.get(sim.signal("b")), 10u32.into());
+    let invalid = config.replace("localparam int I=0;", "");
+    let error = celox::Simulator::from_sv_sources(
+        vec![
+            (rtl, Path::new("design.sv")),
+            (&invalid, Path::new("config.sv")),
+        ],
+        "Run:config",
+    )
+    .build_interpreter()
+    .expect_err("a parent parameter is not a configuration index");
+    assert!(
+        error.to_string().contains("configuration path index"),
+        "{error}"
+    );
+}
+
+#[test]
+fn configuration_qualified_selects_follow_inferred_parameter_widths() {
+    let rtl = "
+        module Leaf #(parameter P=0, Q=0)(output int y);
+            assign y=10*P+Q;
+        endmodule
+        module Middle #(parameter N=4'b1011)(output int y); Leaf u(y); endmodule
+        module Top(output int a,b);
+            Middle m(a); Middle #(.N(8'b1000_0100)) n(b);
+        endmodule";
+    let config = "config Run; design Top;
+        instance Top.m.u use #(.P(Top.m.N[0]), .Q(Top.m.N[3-:2]));
+        instance Top.n.u use #(.P($root.Top.n.N[7]), .Q(Top.n.N[2+:2]));
+        endconfig";
+    let mut sim = celox::Simulator::from_sv_sources(
+        vec![
+            (rtl, Path::new("design.sv")),
+            (config, Path::new("config.sv")),
+        ],
+        "Run:config",
+    )
+    .build_interpreter()
+    .unwrap();
+    sim.eval_comb().unwrap();
+    assert_eq!(sim.get(sim.signal("a")), 12u32.into());
+    assert_eq!(sim.get(sim.signal("b")), 11u32.into());
+    for (target, select) in [
+        (rtl.to_owned(), "Top.m.N[0][0]"),
+        (
+            rtl.replace("parameter N=4'b1011", "parameter real N=1.0"),
+            "Top.m.N[1:0]",
+        ),
+    ] {
+        let config =
+            format!("config Run; design Top; instance Top.m.u use #(.P({select})); endconfig");
+        let error = celox::Simulator::from_sv_sources(
+            vec![
+                (&target, Path::new("design.sv")),
+                (&config, Path::new("config.sv")),
+            ],
+            "Run:config",
+        )
+        .build_interpreter()
+        .expect_err("the selection exceeds the packed rank");
+        assert!(
+            error.to_string().contains("parent parameter"),
+            "{select}: {error}"
+        );
+    }
+}
+
+#[test]
+fn configuration_qualified_selects_keep_packed_rows_and_reject_variables() {
+    let rtl = "
+        module Leaf #(parameter int P=0)(output int y); assign y=P; endmodule
+        module Top #(parameter logic [0:1][5:2] Rows=8'hb6)(output int y);
+            logic [7:0] signal;
+            Leaf u(y);
+        endmodule";
+    let config = "config Run; localparam int I=0; design Top;
+        instance Top.u use #(.P(Top.Rows[I][4+:2])); endconfig";
+    let sources = |config| {
+        vec![
+            (rtl, Path::new("design.sv")),
+            (config, Path::new("config.sv")),
+        ]
+    };
+    let mut sim = celox::Simulator::from_sv_sources(sources(config), "Run:config")
+        .build_interpreter()
+        .unwrap();
+    sim.eval_comb().unwrap();
+    assert_eq!(sim.get(sim.signal("y")), 2u32.into());
+    let invalid = config.replace("Top.Rows[I][4+:2]", "Top.signal[99]");
+    let error = celox::Simulator::from_sv_sources(sources(&invalid), "Run:config")
+        .build_interpreter()
+        .expect_err("a variable is not a parent parameter");
+    assert!(error.to_string().contains("parent parameter"), "{error}");
+}
+
+#[test]
+fn configuration_parameter_overrides_select_typical_values() {
+    let source = "
+        module Leaf #(parameter int P=0)(output int y); assign y=P; endmodule
+        module Top #(parameter int Width=0)(output int width, child);
+            assign width=Width; Leaf u(child);
+        endmodule
+        config Run;
+            localparam int Base=10;
+            design Top;
+            instance Top use #(.Width(1:2:3));
+            cell Leaf use Leaf.P(Base + (4:5:6));
+        endconfig";
+    let mut sim =
+        celox::Simulator::from_sv_sources(vec![(source, Path::new("delays.sv"))], "Run:config")
+            .build_interpreter()
+            .unwrap();
+    sim.eval_comb().unwrap();
+    assert_eq!(sim.get(sim.signal("width")), 2u32.into());
+    assert_eq!(sim.get(sim.signal("child")), 15u32.into());
+}
+
+#[test]
+fn configuration_binds_nested_timing_values_and_parent_selects() {
+    use celox::BigUint;
+    let design = r#"
+        module Leaf #(parameter logic [79:0] P = 0)(output wire [79:0] y); assign y=P; endmodule
+        module Top #(parameter logic [1:0][79:0] W = 160'h80000000000000000001_80000000000000000005)
+            (output wire [79:0] y);
+            typedef logic [7:0] T;
+            Leaf u(y);
+        endmodule
+    "#;
+    for (value, expected) in [
+        ("{(4'd1:4'd2:4'd3), 4'd0}", BigUint::from(0x20u8)),
+        ("{2{(4'd1:4'd2:4'd3)}}", 0x22u8.into()),
+        ("W[0]", (BigUint::from(1u8) << 79usize) + 5u8),
+        ("T'(8'hff)", 15u8.into()),
+    ] {
+        let config = format!(
+            "config Run; localparam int T = 4; design Top; instance Top.u use #(.P({value})); endconfig"
+        );
+        let mut sim = celox::Simulator::from_sv_sources(
+            vec![
+                (design, Path::new("design.sv")),
+                (&config, Path::new("rules.sv")),
+            ],
+            "Run:config",
+        )
+        .build_interpreter()
+        .unwrap_or_else(|error| panic!("{value}: {error}"));
+        sim.eval_comb().unwrap();
+        assert_eq!(sim.get(sim.signal("y")), expected, "{value}");
+    }
+}
+
+#[test]
+fn configuration_rejects_invalid_parameter_sources() {
+    let rtl = "module Child #(parameter int P=2)(); endmodule
+               module Top #(parameter int N=3)(); Child u(); endmodule";
+    for (declarations, assignment, message) in [
+        ("localparam int F=1+1;", "1", "requires a literal"),
+        (
+            "localparam int F=1, F=2;",
+            "1",
+            "duplicate configuration localparam",
+        ),
+        ("", "Top.N + 1", "must be the whole expression"),
+        ("", "$root.Child.N", "outside the immediate parent"),
+        ("", "f()", "user-defined function"),
+        ("", "P", "unresolved parent constant"),
+    ] {
+        let config = format!(
+            "config Run; {declarations} design Top; instance Top.u use #(.P({assignment})); endconfig"
+        );
+        let result = celox::Simulator::from_sv_sources(
+            vec![
+                (rtl, Path::new("top.sv")),
+                (&config, Path::new("invalid.sv")),
+            ],
+            "Run:config",
+        )
+        .build_interpreter();
+        let error = result.expect_err("invalid configuration must be diagnosed");
+        assert!(
+            format!("{:?}", error.kind()).contains(message),
+            "{config}\n{error}"
+        );
+    }
 }

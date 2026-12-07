@@ -293,6 +293,12 @@ pub(crate) fn eval_const_expr_in_env_budgeted(
                     .collect::<Option<Vec<_>>>()?;
                 stream.evaluate(&values)
             }
+            Callee::ChandleConditional { .. } => {
+                let [value] = args.as_slice() else {
+                    return None;
+                };
+                eval_const_expr_in_env_budgeted(value, constants, budget)
+            }
             Callee::Lookup { width, signed } => {
                 let (selector, rest) = args.split_first()?;
                 let (default, pairs) = rest.split_last()?;
@@ -2045,7 +2051,7 @@ fn literal_as_i128(value: &str) -> Option<i128> {
 
 /// Static type of a syntax-validated literal, without expanding a sized value.
 /// Type queries need only the size/sign prefix, including for huge operands.
-pub(crate) fn integral_literal_type_metadata(value: &str) -> Option<(usize, bool)> {
+pub fn integral_literal_type_metadata(value: &str) -> Option<(usize, bool)> {
     if value.trim().starts_with('"') {
         return parse_string_literal(value.trim()).map(|literal| (literal.width, false));
     }

@@ -123,13 +123,12 @@ impl BodyBuilder<'_, '_, '_> {
                 }
                 // The result of a call statement is discarded, which a
                 // chandle result may be (IEEE 1800-2023 6.14).
-                expression_binding::bind_chandle_value(
+                expression_binding::bind_discarded_value(
                     root,
                     native,
                     &self.tree,
                     self.session,
                     &self.dims,
-                    None,
                 )?
             }
             _ => {
@@ -967,7 +966,7 @@ impl BodyBuilder<'_, '_, '_> {
                         return Ok(SystemTaskArg::Str(raw.to_owned()));
                     }
                 }
-                // An associative array is loaded by the stores of its
+                // A heap-backed array is loaded by the stores of its
                 // elements (21.4.1).
                 if task.memory_destination() == Some(index)
                     && let Some(store) =
@@ -987,6 +986,7 @@ impl BodyBuilder<'_, '_, '_> {
                                         op: system_functions::ContainerOp::Set
                                             | system_functions::ContainerOp::Get
                                             | system_functions::ContainerOp::Size
+                                            | system_functions::ContainerOp::Position { .. }
                                             | system_functions::ContainerOp::Exists,
                                         ..
                                     }
@@ -996,7 +996,7 @@ impl BodyBuilder<'_, '_, '_> {
                     });
                     if effects::has_updates(declarations, &[id]) || effectful {
                         return Err(unsupported(format!(
-                            "`{task}` into an associative array selected with an effect"
+                            "`{task}` into an array selected with an effect"
                         )));
                     }
                     return Ok(SystemTaskArg::Expr(store));

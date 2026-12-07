@@ -379,7 +379,7 @@ fn schedule_sources_collecting(
     let roots: Vec<&str> = std::iter::once(top)
         .chain(tops.iter().map(String::as_str))
         .collect();
-    let mut analyzed = analyze_sources(sources, &roots, analysis_options.clone())?;
+    let (mut analyzed, root_names) = analyze_sources(sources, &roots, analysis_options.clone())?;
     checkpoint!("analyze_sources");
     package_warnings(&analyzed, warnings);
     // The specializations that the modules request of package class
@@ -388,7 +388,11 @@ fn schedule_sources_collecting(
         .values()
         .next()
         .map_or_else(sv::Design::default, |module| module.packages.design());
-    let top = top.to_string();
+    let authored_top = top;
+    let top = root_names
+        .get(top)
+        .cloned()
+        .unwrap_or_else(|| top.to_string());
     let root_key = LoweredSvModuleKey {
         name: top.clone(),
         // A path starts at the top, or below the root of several tops at
@@ -399,7 +403,7 @@ fn schedule_sources_collecting(
                 if hidden_root {
                     Some(path.as_str())
                 } else {
-                    path.strip_prefix(&format!("{top}."))
+                    path.strip_prefix(&format!("{authored_top}."))
                 }
             })
             .map(str::to_string)
@@ -497,7 +501,7 @@ fn schedule_sources_collecting(
     let keys: HashMap<ModuleId, &LoweredSvModuleKey> =
         module_ids.iter().map(|(key, &id)| (id, key)).collect();
     let hierarchy = hierarchy::Hierarchy::new(
-        (&root_key, root_id),
+        root_id,
         hidden_root,
         &keys,
         &module_ids,
@@ -943,6 +947,7 @@ fn schedule_sources_collecting(
     let mut properties = BTreeSet::new();
     // Every module shares the format of `%t` if any calls `$timeformat`.
     let mut time_format = false;
+    let mut armed_event_ports = false;
     for module_id in module_ids.values() {
         let key = keys[module_id];
         let ir = analyses
@@ -955,10 +960,15 @@ fn schedule_sources_collecting(
         {
             ff::watched_properties(module, &mut properties);
             time_format |= ff::calls_time_format(module);
+            armed_event_ports |= !procedural::ModuleTables::armed_inputs(module).is_empty();
         }
     }
     package_watched_properties(&analyzed[&top].packages, &design, &mut properties);
     time_format |= packages_call_time_format(&analyzed[&top].packages, &design);
+    armed_event_ports |= analyzed[&top]
+        .packages
+        .specialized_state_modules_unordered(&design)
+        .any(|module| !procedural::ModuleTables::armed_inputs(module).is_empty());
 
     // Level-sensitive always blocks in a static combinational loop may
     // converge as event processes. Demote the participating blocks and retry;
@@ -1076,6 +1086,7 @@ fn schedule_sources_collecting(
                                 .get(&module_id)
                                 .unwrap_or(&no_foreign_references),
                             no_covergroups,
+                            armed_event_ports,
                         },
                         same_instance_aliased: same_instance_aliased
                             .get(&module_id)
@@ -1336,7 +1347,13 @@ fn schedule_sources_collecting(
                     .map(std::sync::Arc::new);
                 }
             }
-            module_names.insert(module_id, key.name.clone());
+            if let Some(authored) = analyzed[&key.name]
+                .packages
+                .configured_module_name(&key.name)
+            {
+                sim_module.name = authored.to_string();
+            }
+            module_names.insert(module_id, sim_module.name.clone());
             modules.insert(module_id, sim_module);
         }
 

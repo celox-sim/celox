@@ -158,7 +158,7 @@ fn builtin_type(id: celox_sv_syntax::TypeId, native: &celox_sv_syntax::Declarati
 /// that nothing around the operand declares otherwise (IEEE 1800-2023
 /// 20.6.2, 23.9). The scope's own typedefs are in the tables when their
 /// names are, which bind them before any operand names them.
-fn bound_type_operand(
+pub(super) fn bound_type_operand(
     root: ExprId,
     tree: &AnalysisContext<'_>,
     context: &PackedDimensions,
@@ -350,11 +350,7 @@ pub(in crate::ast) fn query_value(
         let dynamic_type = |ty: &Type| {
             ty.container()
                 .is_some_and(|container| container.fixed.is_none())
-                || matches!(
-                    function,
-                    SystemFunction::Size | SystemFunction::ArrayQuery(_)
-                ) && ty.kind() == TypeKind::String
-                    && ty.unpacked_ranges.is_empty()
+                || ty.kind() == TypeKind::String && ty.unpacked_ranges.is_empty()
         };
         let is_dynamic_type = match &native.expression(operand).kind {
             ExprKind::Name(id) => {
@@ -386,7 +382,7 @@ pub(in crate::ast) fn query_value(
     // available. Check the container again in the operand's resolved scope.
     if function != SystemFunction::Bits
         && session.constant_query == Some(root)
-        && let Some(value) = containers::query(root, native, tree, session, &context)?
+        && let Some(value) = containers::query(root, native, tree, session, &context, |_| true)?
     {
         return Ok(Some(value));
     }
@@ -403,25 +399,66 @@ pub(in crate::ast) fn query_value(
         return Ok(Some(value));
     }
     // Declaration discovery may have supplied the container type after the
-    // first lookup. Its current bit-stream size is a value, even when its
-    // storage happens to have the same width as an integer.
-    if function == SystemFunction::Bits
-        && let Some(value) = containers::query(root, native, tree, session, &context)?
-    {
+    // first lookup. Its current bit-stream size is a value. In a fixed array
+    // of queues or dynamic arrays, the declared dimensions also extend past
+    // the handles that store each element (20.7.1).
+    if let Some(value) = containers::query(root, native, tree, session, &context, |storage| {
+        function == SystemFunction::Bits || storage.mixed_dimensions()
+    })? {
         return Ok(Some(value));
     }
     if function == SystemFunction::Bits
         && expression_binding::native_string(tree, session, argument, native, &context)
     {
         let value = expression_binding::bind(argument, tree, session, &context)?;
-        return expression_binding::string_bit_size(argument, value, tree, session, &context)
+        return expression_binding::string_bit_size(1, argument, value, tree, session, &context)
             .map(Some);
     }
     let mut shape = shape(argument, tree, session, &context)?;
+    if shape
+        .as_ref()
+        .and_then(|s| s.container())
+        .is_some_and(|c| c.mixed_dimensions())
+        && bound_type_operand(argument, tree, &context)?
+    {
+        return Err(AnalyzerError::InvalidSystemTfCall {
+            name: name.spelling.clone(),
+            detail: "array query on a dynamically sized type identifier (20.7)".into(),
+        });
+    }
+    if function == SystemFunction::Bits
+        && let Some(shape) = &shape
+        && shape.unpacked.is_empty()
+        && let Some(aggregate) = shape.unpacked_struct_in(&session.types).cloned()
+        && let Some(value) =
+            structure_bit_size(&aggregate, argument, None, tree, session, &context)?
+    {
+        return Ok(Some(value));
+    }
+    if function == SystemFunction::Bits
+        && let Some(shape) = &shape
+        && shape.string
+        && !shape.unpacked.is_empty()
+        && !bound_type_operand(argument, tree, &context)?
+        && !matches!(
+            native
+                .expression(expression_binding::ungroup(argument, native))
+                .kind,
+            ExprKind::Type(_)
+        )
+    {
+        let elements =
+            expression_binding::string_array_elements(argument, tree, session, &context)?
+                .ok_or_else(|| unsupported("$bits of a string array of unknown size"))?;
+        let value = expression_binding::bind(argument, tree, session, &context)?;
+        return expression_binding::string_bit_size(
+            elements, argument, value, tree, session, &context,
+        )
+        .map(Some);
+    }
     if function == SystemFunction::Bits
         && shape.as_ref().is_some_and(|shape| {
-            shape.container().is_some_and(|c| c.fixed.is_none())
-                || shape.string && shape.unpacked.is_empty()
+            shape.container().is_some_and(|c| c.fixed.is_none()) || shape.string
         })
     {
         return Err(AnalyzerError::InvalidSystemTfCall {
@@ -448,6 +485,27 @@ pub(in crate::ast) fn query_value(
             .as_ref()
             .and_then(|shape| shape.bound(&session.types))
             .or_else(|| expression_types::type_of(tree, session, argument, native, &context).ok())
+            .or_else(|| {
+                // A module-local class declaration introduces a type name (8.3),
+                // even when it has no entry among the module's typedefs.
+                let operand = expression_binding::ungroup(argument, native);
+                let ExprKind::Name(name) = &native.expression(operand).kind else {
+                    return None;
+                };
+                if shape.is_some() {
+                    return None;
+                }
+                let name = instances::normalize_identifier(&name.spelling);
+                let class = classes::scope_declarations(tree).find(|class| {
+                    class.parameter_ports.is_none()
+                        && class.tokens.start <= native.expression(operand).tokens.start
+                        && instances::normalize_identifier(&class.name.spelling) == name
+                })?;
+                Some(classes::handle_type_id(
+                    &mut session.types,
+                    &classes::declared_name(tree, class),
+                ))
+            })
     };
     let structure_dims = operand_ty.and_then(|ty| session.types.unpacked_struct_dimensions(ty));
     if let Some(shape) = &mut shape
@@ -469,47 +527,53 @@ pub(in crate::ast) fn query_value(
     } else {
         None
     };
-    // Real and shortreal have no packed dimension. The declared array
-    // type keeps the unpacked bounds even when a call result is flattened
-    // for storage, or a literal has no variable shape (20.7).
-    let real_ty = operand_ty.or_else(|| {
+    // Reals and class handles have no packed dimension. A string adds
+    // one character dimension of variable length (6.4, 6.16, 20.7).
+    let declared_ty = operand_ty.or_else(|| {
         shape
             .as_ref()
-            .filter(|shape| shape.real && function != SystemFunction::Bits)
+            .filter(|shape| (shape.real || shape.string) && function != SystemFunction::Bits)
             .and_then(|shape| {
                 shape.type_id(&mut session.types, &tree.functions, &context.const_env)
             })
     });
-    if let Some(ty) = real_ty.filter(|ty| {
-        matches!(
-            session.types.data(session.types.fixed_element(*ty)),
-            semantic_types::TyData::Real | semantic_types::TyData::Shortreal
-        )
+    if let Some(ty) = declared_ty.filter(|ty| {
+        let element = session.types.fixed_element(*ty);
+        match session.types.data(element) {
+            semantic_types::TyData::Real | semantic_types::TyData::Shortreal => true,
+            semantic_types::TyData::String => element != *ty,
+            semantic_types::TyData::Class(_) => session
+                .types
+                .handle_class(element)
+                .is_some_and(|class| !classes::builtin(class)),
+            _ => false,
+        }
     }) {
-        let bounds = session.types.array_dimensions(ty);
-        let query = match function {
-            SystemFunction::Dimensions | SystemFunction::UnpackedDimensions => {
-                Some(integer(bounds.count() as i128))
-            }
+        let (total, unpacked) = session.types.dimension_counts(ty);
+        return match function {
+            SystemFunction::Dimensions => Ok(Some(integer(total as i128))),
+            SystemFunction::UnpackedDimensions => Ok(Some(integer(unpacked as i128))),
             SystemFunction::Size | SystemFunction::ArrayQuery(_) => {
-                let values = bounds
-                    .map(|kind| {
-                        let semantic_types::ArrayKind::Fixed(range) = kind else {
-                            unreachable!("fixed dimensions around a real element")
-                        };
-                        Some(match function {
+                let values = session
+                    .types
+                    .array_dimensions(ty)
+                    .map(|kind| match kind {
+                        semantic_types::ArrayKind::Fixed(range) => Some(match function {
                             SystemFunction::ArrayQuery(query) => {
                                 query.at_bounds(range.left, range.right)
                             }
                             _ => range.size() as i128,
-                        })
+                        }),
+                        // The terminal character dimension of a string (6.16).
+                        _ => None,
                     })
                     .collect::<Vec<_>>();
-                super::queries::dimension_query(tree, session, &values, dimension, &context)
+                super::queries::declared_dimension_query(
+                    tree, session, function, &values, dimension, &context,
+                )
             }
-            _ => unreachable!("real array bounds are queried separately from $bits"),
+            _ => Ok(None),
         };
-        return Ok(query);
     }
     if matches!(
         function,
@@ -1188,17 +1252,13 @@ pub(in crate::ast) fn shape(
                     values.push(shape);
                     continue;
                 }
-                // A fixed-size array property has the shape of its type,
-                // though an object holds it in a container (see
-                // `classes::Property::storage`).
-                if let Some((property, _)) =
-                    expression_binding::object_property(tree, session, id, native, context)?
-                    && property.storage.is_some()
+                // Array queries use the declared bounds even when the array
+                // lives in a container, including a fixed array property.
+                if let Some(storage) = containers::native_type(id, native, tree, session, context)?
+                    && let Some(declared) = storage.fixed_type()
                 {
-                    // Bound, so an element of unpacked structure type
-                    // has the widths of its members.
                     values.push(procedural::bound_dimensions_from_type(
-                        &property.r#type,
+                        &declared,
                         &tree.functions,
                         &mut session.types,
                         &context.const_env,

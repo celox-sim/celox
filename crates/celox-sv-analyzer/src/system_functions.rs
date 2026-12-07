@@ -305,6 +305,7 @@ impl SystemFunction {
                 celox_design::ProcessOp::SetRandstate => "process.set_randstate",
                 celox_design::ProcessOp::Observe => "process observation",
                 celox_design::ProcessOp::Trigger => "->",
+                celox_design::ProcessOp::NamedWaitMatched => "named event wait result",
                 celox_design::ProcessOp::TriggerOnEvent => "controlled nonblocking event trigger",
                 celox_design::ProcessOp::TriggerNonblocking => "->>",
                 celox_design::ProcessOp::WaitOrder => "wait_order",
@@ -991,7 +992,7 @@ pub enum StringOp {
     /// `str.len()` (6.16.1).
     Len,
     /// `$bits(str)`: eight bits for each current character (20.6.2).
-    BitSize,
+    BitSize { elements: usize },
     /// `str.getc(i)` and `str[i]` (6.16.3).
     Getc,
     /// `str.putc(i, c)` and `str[i] = c` (6.16.2), as the updated string.
@@ -1050,7 +1051,7 @@ impl StringOp {
     /// A character is a `byte`, which is signed (6.16, 6.11).
     pub fn result_type(&self) -> (usize, bool) {
         match self {
-            Self::Compare | Self::ICompare | Self::Len | Self::BitSize | Self::Atoi(_) => {
+            Self::Compare | Self::ICompare | Self::Len | Self::BitSize { .. } | Self::Atoi(_) => {
                 (32, true)
             }
             Self::Getc => (8, true),
@@ -1104,7 +1105,7 @@ impl fmt::Display for StringOp {
             Self::Compare => "compare",
             Self::ICompare => "icompare",
             Self::Len => "len",
-            Self::BitSize => "$bits",
+            Self::BitSize { .. } => "$bits",
             Self::Getc => "getc",
             Self::Putc => "putc",
             Self::Substr => "substr",
@@ -1212,7 +1213,8 @@ pub struct ContainerLayout {
     pub two_state: bool,
     pub handle: Option<HandleProperty>,
     /// The bit patterns an element of enumerated type may hold (6.19),
-    /// when the element is of one.
+    /// when the element is of one. A four-state member includes its mask
+    /// in the high 64 bits (see `celox_design::enum_word_chunks`).
     pub enum_values: Option<EnumValues>,
     /// The bit patterns an index of enumerated type may hold (6.19),
     /// when the index is of one.
@@ -1247,6 +1249,19 @@ impl ContainerLayout {
 pub struct FixedElements {
     pub count: u32,
     pub layout: ContainerLayout,
+}
+
+/// How to measure a bound bit-stream value in its container storage.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum BitStreamSize {
+    Fixed(u32),
+    String,
+    Array(ContainerLayout, Box<Self>),
+    /// The sum of the fixed-size fields, plus each dynamic field.
+    Record {
+        fixed: u32,
+        fields: Vec<(ObjectField, Self)>,
+    },
 }
 
 /// The bit patterns of a set of enum members (6.19), held by the layouts
@@ -1384,6 +1399,12 @@ pub struct Locator {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ContainerOp {
+    /// Convert a SystemVerilog fixed-array index to a zero-based heap
+    /// position. Invalid indices produce -1 (7.4.6).
+    Position {
+        left: i32,
+        right: i32,
+    },
     Shuffle,
     Reverse,
     Sort,
@@ -1463,9 +1484,6 @@ pub enum ContainerOp {
     /// integer for an empty associative array (IEEE 1800-2023 20.7).
     LowestKey,
     HighestKey,
-    /// One-based runtime dimension selector and its possible integer results.
-    /// A missing result denotes a dimension that is illegal to query (20.7).
-    Dimension,
     First,
     Last,
     Next,
@@ -1502,6 +1520,7 @@ impl ContainerOp {
     }
     pub fn result_type(self, layout: &ContainerLayout) -> (usize, bool) {
         match self {
+            Self::Position { .. } => (64, true),
             Self::Equal | Self::CaseEqual => (1, false),
             Self::Get
             | Self::PopFront
@@ -1518,7 +1537,6 @@ impl ContainerOp {
             | Self::Exists
             | Self::LowestKey
             | Self::HighestKey
-            | Self::Dimension
             | Self::First
             | Self::Last
             | Self::Next
@@ -1632,6 +1650,9 @@ pub enum ObjectOp {
     Unbox(Record),
     /// An array locator method, see [`Locator`].
     Locator(Locator),
+    /// One-based runtime dimension selector and its possible integer results.
+    /// A missing result denotes a dimension that is illegal to query (20.7).
+    ArrayDimension,
     /// An unpacked array concatenation with a container item, see
     /// [`ContainerConcat`].
     Concat(Box<ContainerConcat>),
@@ -1642,6 +1663,8 @@ pub enum ObjectOp {
     /// A scan's format operand carries the lexical scope in which its directives execute.
     ScanFormat {
         width: usize,
+        /// Signed decimal exponent of the local time unit in scheduler ticks.
+        time_unit_exponent: i32,
         options: Box<FormatOptions>,
     },
     /// Writable byte array of a formatted scan. Its sole argument is the lvalue.
@@ -1649,6 +1672,9 @@ pub enum ObjectOp {
     /// The `%p` text of a container of unpacked structures, see
     /// [`AggregatePattern`].
     Pattern(AggregatePattern),
+    /// Measure a container of unpacked records, including the current
+    /// sizes of their dynamically sized members (IEEE 1800-2023 20.6.2).
+    RecordArrayBits(Box<BitStreamSize>),
     /// An operation on covergroup coverage, see [`CoverageOp`].
     Coverage(CoverageOp),
 }
@@ -2018,6 +2044,7 @@ impl ObjectOp {
     /// The width and signedness of the result.
     pub fn result_type(&self) -> (usize, bool) {
         match self {
+            Self::ArrayDimension => (32, true),
             Self::Container { op, layout } => op.result_type(layout),
             Self::Random | Self::RandomCyclic { .. } => (64, false),
             Self::ProgramRegistered(_) => (1, false),
@@ -2042,7 +2069,10 @@ impl ObjectOp {
             | Self::ModeSelect(..)
             | Self::ModeSelected(_) => (32, false),
             // `std::randomize` returns an `int` (IEEE 1800-2023 18.12).
-            Self::ScopeRandomize(_) | Self::ModeGet(..) | Self::ConstraintModeGet(_) => (32, true),
+            Self::ScopeRandomize(_)
+            | Self::ModeGet(..)
+            | Self::ConstraintModeGet(_)
+            | Self::RecordArrayBits(_) => (32, true),
             Self::Load(field) => (field.width as usize, field.signed),
             Self::Unbox(record) => (record.width(), false),
             Self::Stream(op) => op.result_type(),
@@ -2066,9 +2096,11 @@ impl ObjectOp {
 impl fmt::Display for ObjectOp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::ArrayDimension => "array dimension query",
             Self::Container { .. } => "container operation",
             Self::Locator(_) => "array locator method",
             Self::Pattern(_) => "assignment pattern text",
+            Self::RecordArrayBits(_) => "record array bit-stream size",
             Self::Concat(_) => "unpacked array concatenation",
             Self::Stream(_) => "streaming concatenation",
             Self::ScanFormat { .. } => "scan format",
@@ -2176,6 +2208,13 @@ pub enum Callee {
     Lookup {
         width: usize,
         signed: bool,
+    },
+    /// The result of a conditional of chandles or fixed arrays of them.
+    /// Each uncertain top-level element of the packed mux operand becomes
+    /// its default (null for every chandle in the element, 11.4.11).
+    ChandleConditional {
+        width: usize,
+        element_width: usize,
     },
     /// A user function or a DPI import, by its resolved name.
     Subroutine(String),
@@ -2354,6 +2393,7 @@ impl Callee {
             | Self::Object(_)
             | Self::Stream(_)
             | Self::Checked { .. }
+            | Self::ChandleConditional { .. }
             | Self::Lookup { .. } => None,
         }
     }
@@ -2366,6 +2406,7 @@ impl Callee {
             | Self::Object(_)
             | Self::Stream(_)
             | Self::Checked { .. }
+            | Self::ChandleConditional { .. }
             | Self::Lookup { .. } => None,
             Self::System(function) => Some(*function),
         }
@@ -2380,6 +2421,7 @@ impl Callee {
             }
             Self::String(op) => Some(op.result_type()),
             Self::Object(op) => Some(op.result_type()),
+            Self::ChandleConditional { width, .. } => Some((*width, false)),
             Self::Stream(stream) => Some((stream.width(), false)),
             _ => self.system()?.result_type(),
         }
@@ -2388,7 +2430,10 @@ impl Callee {
     /// Rename a user subroutine with `rename`.
     pub fn map_subroutine(self, rename: impl FnOnce(String) -> String) -> Self {
         match self {
-            Self::Checked { .. } | Self::Lookup { .. } | Self::Stream(_) => self,
+            Self::Checked { .. }
+            | Self::ChandleConditional { .. }
+            | Self::Lookup { .. }
+            | Self::Stream(_) => self,
             Self::Subroutine(name) => Self::Subroutine(rename(name)),
             Self::System(function) => Self::System(function),
             Self::String(op) => Self::String(op),
@@ -2400,8 +2445,10 @@ impl Callee {
     /// the analyzer must not run it twice: user subroutines may have side
     /// effects, as do the random number functions.
     pub fn is_effectful(&self) -> bool {
-        !matches!(self, Self::Lookup { .. } | Self::Stream(_))
-            && self.system().is_none_or(SystemFunction::is_effectful)
+        !matches!(
+            self,
+            Self::ChandleConditional { .. } | Self::Lookup { .. } | Self::Stream(_)
+        ) && self.system().is_none_or(SystemFunction::is_effectful)
     }
 }
 
@@ -2409,6 +2456,7 @@ impl fmt::Display for Callee {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Checked { .. } => f.write_str("tagged union access"),
+            Self::ChandleConditional { .. } => f.write_str("chandle conditional"),
             Self::Lookup { .. } => f.write_str("enumeration lookup"),
             Self::Subroutine(name) => f.write_str(name),
             Self::System(function) => f.write_str(function.name()),

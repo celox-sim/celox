@@ -48,6 +48,8 @@ pub struct MemoryFileRange {
     /// Whether either address is beyond a signed 64-bit integer, which no
     /// array is addressed by.
     pub unrepresentable: bool,
+    /// The number of elements currently held by a sequence destination.
+    pub sequence_len: u64,
 }
 
 /// The words a memory file load gives, and its messages.
@@ -137,6 +139,7 @@ impl Heap {
                     finish: b as i64,
                     unknown: c & 1 != 0,
                     unrepresentable: c & 2 != 0,
+                    sequence_len: c >> 2,
                 });
                 0
             }
