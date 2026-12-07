@@ -29,7 +29,7 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 以下の構文や節は未実装であり、コンパイル時に拒否します。
 
 - **検証・タイミング:** 手続き内の checker インスタンス、エッジ依存モジュールパス、タイミングチェック、パルス制御。
-- **union:** タグなしの unpacked union、メンバを packed 表現にできない tagged union、packed union を対象とする代入パターン。
+- **union:** タグなしの unpacked union と、メンバを packed 表現にできない tagged union。
 - **制御フロー:** task や別インスタンス内のブロックを対象とする `disable` 文。宣言初期化子、`final`、`always_comb`、`always_ff` 内の `fork`（これらの文脈にはスケジューラ用のプロセス基盤がありません）。
 - **集合帰属（11.4.13）**：`inside` 式と `case inside` 項目では、packed 整数または文字列を要素とする固定長 unpacked 配列や、多次元配列から選択した行を集合に指定できます（1配列あたり65,536要素まで）。上限・下限の片方を開いた範囲 `[$:high]` と `[low:$]` にも対応します。制約外では、動的配列、キュー、連想配列、配列プロパティ、副作用を伴う配列式は未対応です。
 - **システムタスク・関数:** IEEE 1800-2023 および Annex D の未対応の呼び出しは、未使用コード内でも名前付きで報告します。
@@ -219,7 +219,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 | 観点 | 対応 | 未対応 |
 | --- | --- | --- |
-| **スカラ `string` 変数とメソッド** | 標準 `string` 演算・メソッド（`atoreal`/`realtoa` を除く）、階層参照（generate ブロック内を含む）、`inside` / `case inside` での文字列の一致比較と両端を含む辞書順の範囲（`["a":"z"]`）、`$display`/`$sformatf`、DPI-C の `string` 引数/戻り値、`$value$plusargs` の `%s` による `string` 出力先、およびファイル I/O（`$fopen`、`$fdisplay`/`$fwrite`、`$writememh`/`$writememb`、`$fgets`、`$ferror`、`$sscanf`/`$fscanf` の入力/書式） | `atoreal` / `realtoa`。`$value$plusargs` の書式引数としての `string` 変数（または `string` 出力先への `%s` 以外の変換）。VPI・VCD/FST 出力・TypeScript API における `string` 値 |
+| **スカラ `string` 変数とメソッド** | 標準 `string` 演算・メソッド（`atoreal`・`realtoa` を含む）、階層参照（generate ブロック内を含む）、`inside` / `case inside` での文字列の一致比較と両端を含む辞書順の範囲（`["a":"z"]`）、`$display`/`$sformatf`、VPI での文字列の読み書き（deposit）、DPI-C の `string` 引数/戻り値、`$value$plusargs` の `%s` による `string` 出力先、およびファイル I/O（`$fopen`、`$fdisplay`/`$fwrite`、`$writememh`/`$writememb`、`$fgets`、`$ferror`、`$sscanf`/`$fscanf` の入力/書式） | VCD/FST 出力と TypeScript API での `string` 値 |
 | **`string` の固定長 unpacked 配列** | 代入パターン、配列全体および部分配列のコピー、添字読み書き、非破壊メソッド、完全要素に対するブロッキング文字書き込みと `putc`/`itoa`/`hextoa`/`octtoa`/`bintoa` | ノンブロッキング文字書き込み。配列全体や部分配列に対するメソッド呼び出し。配列値の `string` サブルーチン引数・戻り値 |
 
 ### 参照引数 {#reference-arguments}
@@ -292,7 +292,7 @@ covergroup（19 節）は型です。モジュール、interface、program、パ
 | **`$ferror`（21.3.7）** | `string` 変数、選択した固定長文字列配列要素、または640ビット以上の packed バッファ | クラスプロパティまたは動的コンテナへの出力 |
 | **バイナリ出力（21.2.1.1）** | `%u` と `%z` は packed 整数を下位ワードから順に、各32ビットをホストのバイト順で出力します。`%u` は X と Z のビットをゼロにし、`%z` は各ワードについて VPI の値、マスクの順に出力します | unpacked 構造体と共用体 |
 | **`%p` 書式出力（21.2.1.6）** | 整数、実数、文字列、クラスハンドル、packed 構造体（副作用のある呼び出し無し）、unpacked 構造体変数/メンバ/クラスプロパティ（動的コンテナメンバ無し）、enum、および手続き本体内のスカラ/unpacked 構造体/enum のコンテナ（動的配列・キュー・連想配列。整数要素は64ビット以下、連想キーは整数・`string`・スカラ enum） | 関数呼び出し（または副作用を伴う呼び出し）やキュー pop から得た enum 値。packed union。関数戻り値または副作用呼び出しから得た packed 構造体。enum の packed 配列。固定長 unpacked 配列。動的コンテナメンバを持つ構造体。集約型の関数戻り値。64ビット超要素・`real` 要素・他集約要素を持つコンテナ、または packed enum・クラスハンドルキーの連想配列 *（実行時書式の `%p` については[標準準拠コードに影響する逸脱](#deviations-standard-code)を参照）* |
-| **`$test$plusargs` / `$value$plusargs`** | packed 整数または文字列リテラルによる照会。packed 整数への整数変換、および packed 整数または `string` 変数への `%s` 変換 | `real` 変換。照会/書式引数としての `string` 変数。`string` 出力先への `%s` 以外の変換 |
+| **`$test$plusargs` / `$value$plusargs`** | packed 整数または `string` 式による照会。数値変換の出力先は packed 整数・`real`・`shortreal`、`%s` の出力先は packed 整数・`string` | `string` 出力先への `%s` 以外の変換 |
 | **時刻照会・`$timeformat`・`%t`** | `$time`、`$stime`、`$realtime`、`$timeformat`（20.4.3、最大4,096桁/幅。[時刻と精度](#time-and-precision)参照）、数値に対する `%t`。モジュール/インスタンスに対する `$timeunit`、`$timeprecision`、`$printtimescale` | `string` 値への `%t`。選択したインスタンス配列要素や generate パスへの `$timeunit`/`$timeprecision`/`$printtimescale`。デザインの全体時間精度より細かい時間単位を持つスコープ |
 
 ## 個別制約 {#narrow-limitations}
