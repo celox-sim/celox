@@ -4,6 +4,7 @@
     "verilator/array_locators.json",
     "verilator/checkers.json",
     "verilator/class.json",
+    "verilator/clocking.json",
     "verilator/concurrent_assertions.json",
     "verilator/container_formals.json",
     "verilator/containers.json",

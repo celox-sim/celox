@@ -495,6 +495,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                 }
                 "compile_error" | "mismatch" | "runtime_error" | "unexpected_accept" => {
                     let (expected_status, phase, diagnostic) = match (tool, name) {
+                        ("icarus", "clocking::real_constant_skews") => {
+                            ("compile_error", "compile", "source_0.sv:5: syntax error")
+                        }
+                        ("verilator", "clocking::real_constant_skews") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq sampled: expected 0x3, got 0x7",
+                        ),
                         (
                             "icarus",
                             "mixed_array_dimensions::fixed_arrays_of_associative_arrays",
