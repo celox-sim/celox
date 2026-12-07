@@ -515,6 +515,18 @@ fn xezim_stimulus_keeps_x_and_z_distinct() {
     assert_eq!(xezim_script("mixed_xz", design, script), Ok(()));
 }
 
+#[cfg(feature = "xezim")]
+#[test]
+#[ignore = "requires xezim and timeout on PATH"]
+fn xezim_reset_release_precedes_the_first_clock_edge() {
+    let design = "module Top(input logic clk, rst, output logic [7:0] q);
+                  always_ff @(posedge clk or negedge rst)
+                      if (!rst) q <= 0; else q <= q + 1;
+                  endmodule";
+    let script = "(modify (set rst 1)) (assert_eq q 0) (tick clk) (assert_eq q 1)";
+    assert_eq!(xezim_case("reset_release", design, script), Ok(()));
+}
+
 /// A two-state run starts all storage at zero, but xezim leaves variables
 /// that no flip-flop or memory initialization covers at X. Reading one fails
 /// the run instead of letting `!==`, conditions and `&&`/`||` decide on X.
