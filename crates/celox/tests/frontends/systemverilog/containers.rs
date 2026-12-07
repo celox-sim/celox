@@ -570,9 +570,11 @@ fn class_container_methods_reject_null_receivers() {
 }
 
 const EMPTY_REDUCTION_MODES: &str = r#"
-module Top(output bit [63:0] dp, da, qp, qa, ap, aa, sp, sa, output bit [3:0] flags);
+module Top(output bit [63:0] dp, da, qp, qa, ap, aa, sp, sa, output bit [3:0] flags, output bit [95:0] wp, wa);
     bit [63:0] values[], q[$], numbers[int], words[string];
+    bit [95:0] wide[$];
     initial begin
+        wp = wide.product(); wa = wide.and();
         dp = values.product(); da = values.and();
         qp = q.product(); qa = q.and();
         ap = numbers.product(); aa = numbers.and();
@@ -590,7 +592,7 @@ endmodule
 
 fn check_empty_reduction_mode<B: celox::SimBackend>(mut sim: celox::Simulation<B>, legacy: bool) {
     sim.run_until(0).unwrap();
-    for name in ["dp", "qp", "ap", "sp"] {
+    for name in ["dp", "qp", "ap", "sp", "wp"] {
         assert_eq!(
             sim.get(sim.signal(name)),
             BigUint::from(u8::from(!legacy)),
@@ -604,6 +606,12 @@ fn check_empty_reduction_mode<B: celox::SimBackend>(mut sim: celox::Simulation<B
             "{name}, legacy={legacy}"
         );
     }
+    let wide_mask = if legacy {
+        BigUint::from(0u8)
+    } else {
+        (BigUint::from(1u8) << 96) - 1u8
+    };
+    assert_eq!(sim.get(sim.signal("wa")), wide_mask);
     assert_eq!(sim.get(sim.signal("flags")), BigUint::from(15u8));
 }
 

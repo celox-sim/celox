@@ -63,15 +63,21 @@ pub(super) fn bind(
                 "array reduction arguments require a with expression",
             ));
         }
-        if container.record.is_some() && !container.element_is_unpacked_struct(&session.types) {
-            return Err(unsupported(
-                "array reduction of elements wider than 64 bits",
-            ));
-        }
         if expression_binding::type_holds_chandle(&container.element) {
             return Err(chandle_elements());
         }
-        if container.layout.handle.is_some() {
+        if let Some(record) = &container.record
+            && !container.element_is_unpacked_struct(&session.types)
+        {
+            op = ContainerOp::WideReduction {
+                operator: op.reduction().expect("a reduction method"),
+                field: record.fields[0],
+                legacy_empty_zero: matches!(
+                    op,
+                    ContainerOp::LegacyReduceProduct | ContainerOp::LegacyReduceAnd
+                ),
+            };
+        } else if container.layout.handle.is_some() {
             return Err(unsupported("array reduction requires integral elements"));
         }
         return Ok(Some((

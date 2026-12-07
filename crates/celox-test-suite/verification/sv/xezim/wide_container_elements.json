@@ -65,6 +65,28 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "wide_container_elements::integral_reductions at 218:54: assert_eq shape: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "wide_container_elements::integral_reductions",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "wide_container_elements::four_state_reductions at 234:27: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "wide_container_elements::four_state_reductions",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

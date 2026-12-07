@@ -1416,6 +1416,12 @@ pub enum ContainerOp {
     LegacyReduceAnd,
     ReduceOr,
     ReduceXor,
+    /// Reduce integral payloads stored in records wider than a heap word.
+    WideReduction {
+        operator: crate::ir::BinaryOp,
+        field: ObjectField,
+        legacy_empty_zero: bool,
+    },
     Equal,
     CaseEqual,
     New,
@@ -1493,6 +1499,7 @@ impl ContainerOp {
     pub fn reduction(self) -> Option<crate::ir::BinaryOp> {
         use crate::ir::BinaryOp;
         match self {
+            Self::WideReduction { operator, .. } => Some(operator),
             Self::ReduceSum => Some(BinaryOp::Add),
             Self::ReduceProduct | Self::LegacyReduceProduct => Some(BinaryOp::Mul),
             Self::ReduceAnd | Self::LegacyReduceAnd => Some(BinaryOp::BitAnd),
@@ -1520,6 +1527,7 @@ impl ContainerOp {
     }
     pub fn result_type(self, layout: &ContainerLayout) -> (usize, bool) {
         match self {
+            Self::WideReduction { field, .. } => (field.width as usize, field.signed),
             Self::Position { .. } => (64, true),
             Self::Equal | Self::CaseEqual => (1, false),
             Self::Get

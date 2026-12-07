@@ -9412,10 +9412,6 @@ fn wide_container_elements_reject_unsupported_whole_container_operations() {
     // operations would compare or combine as handles.
     for (statement, detail) in [
         (
-            "r = q.sum();",
-            "array reduction of elements wider than 64 bits",
-        ),
-        (
             "$display(\"%p\", q);",
             "%p of a container of elements wider than 64 bits",
         ),
