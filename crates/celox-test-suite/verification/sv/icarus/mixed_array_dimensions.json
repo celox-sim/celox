@@ -32,6 +32,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n:0: sorry: array of queue type is not yet supported.\n<case>/source_0.sv:7: Sorry: Dynamic array of type `11netuarray_t` is not yet supported.\n<case>/source_0.sv:8: error: Type names are not valid expressions here.\n<case>/source_0.sv:8: internal error: I do not know how to elaborate this expression. \n<case>/source_0.sv:8:               : Expression is: <type>\n<case>/source_0.sv:8:               : Expression type: 10PETypename\n<case>/source_0.sv:8: error: Dimensions must be constant.\n<case>/source_0.sv:8       : This size expression violates the rule: <type>\n<case>/source_0.sv:13: assert: elab_lval.cc:722: failed assertion name_tail.index.size() == 1\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "mixed_array_dimensions::multiple_fixed_outer_dimensions",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

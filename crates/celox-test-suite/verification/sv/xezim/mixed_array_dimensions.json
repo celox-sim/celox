@@ -32,6 +32,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "mixed_array_dimensions::multiple_fixed_outer_dimensions at 123:47: assert_eq saved: expected 0x2cb, got 0x0",
+      "expectation": "Simulation",
+      "name": "mixed_array_dimensions::multiple_fixed_outer_dimensions",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
