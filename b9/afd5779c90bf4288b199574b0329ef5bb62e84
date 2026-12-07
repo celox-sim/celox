@@ -1,0 +1,3 @@
+Preserve constant packed-range bounds when capturing event-controlled assignment destinations.
+
+Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.

@@ -1,0 +1,5 @@
+Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.
+
+Reuse the sampled simulation time for both deadline calculations.
+
+Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.

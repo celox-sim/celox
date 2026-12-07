@@ -1,3 +1,5 @@
+Reconcile the published change with the current master and merged dependencies before queueing.
+
 Revision history for #5084:
 
 rev 16 (content) 2026-12-03 02:01 UTC — Recognize local typedefs used as cast targets in path delays while continuing to reject ordinary values as delay operands.

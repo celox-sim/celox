@@ -1,3 +1,5 @@
+Reconcile the published change with the current master and merged dependencies before queueing.
+
 Revision history for #5196:
 
 rev 2 (content) 2026-12-03 00:07 UTC — Preserve large positive real repeat counts after reproducing an immediate update at 2^63 with no event.

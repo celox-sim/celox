@@ -1,3 +1,5 @@
+Reconcile the published change with the current master and merged dependencies before queueing.
+
 Revision history for #5062:
 
 rev 26 (content) 2026-12-03 02:45 UTC — Refresh the shared sampling prerequisite and preserve validated aggregate destinations for assignment-pattern rows.

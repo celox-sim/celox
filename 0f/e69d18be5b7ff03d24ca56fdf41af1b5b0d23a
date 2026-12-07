@@ -1,3 +1,5 @@
+Reconcile the published change with the current master and merged dependencies before queueing.
+
 Revision history for #5168:
 
 rev 2 (rebase) 2026-12-02 22:02 UTC — Replay the dynamic array copy change on its parent after correcting the obsolete rejection test reported by Rust CI.

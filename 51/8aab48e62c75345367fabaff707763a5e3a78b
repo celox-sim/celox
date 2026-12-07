@@ -1,3 +1,5 @@
+Reconcile the published change with the current master and merged dependencies before queueing.
+
 Revision history for #5131:
 
 rev 3 (rebase) 2026-12-02 15:57 UTC

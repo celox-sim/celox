@@ -1,0 +1,1 @@
+Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.

@@ -1,3 +1,5 @@
+Reconcile the published change with the current master and merged dependencies before queueing.
+
 Revision history for #5083:
 
 rev 14 (content) 2026-12-03 01:49 UTC — Resolve bare array-pattern keys in their declaring specify block, preserving permitted and forbidden lookups separately from outer module restrictions.  Preserve class lookup of inherited constants and forward method calls when an enclosing module later declares a namesake specparam.

@@ -1,0 +1,5 @@
+Preserve the stack while placing simulator review entries beside related findings to avoid conflicting catalogue insertions across the pending PRs.
+
+Integrate the advanced trunk and preserve the reviewed behavior and retained diagnostics of both changes.
+
+Use the managed associative key width for dynamically sized record iteration after rebasing onto wildcard-key support.
