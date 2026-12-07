@@ -1658,6 +1658,10 @@
     "sv_wildcard_index_signed": {
       "title": "A signed index of an associative array with a wildcard index type is sign-extended instead of treated as unsigned: arr[b] with byte b = -1 creates the index 2**64-1, not 255",
       "standard": "IEEE 1800-2023 7.8.1"
+    },
+    "sv_class_fixed_rows_of_associative_arrays": {
+      "title": "A string-keyed associative array in a fixed-size class property loses its entries",
+      "standard": "IEEE 1800-2023 7.4, 7.6, 7.8, 8.3"
     }
   },
   "cases": [
@@ -7721,6 +7725,14 @@
       "status": "emission_error",
       "classification": "suite_issue",
       "note": "The shared Veryl 0.22.1 emitter panics on native $tb::queue handles before producing SystemVerilog. This is the same emitter limitation documented as veryl_native_queue_components for the other external adapters. The xezim run retains the emission error."
+    },
+    {
+      "suite": "sv",
+      "name": "mixed_array_dimensions::fixed_arrays_of_associative_arrays",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_class_fixed_rows_of_associative_arrays",
+      "note": "A standalone 0.11.7 run reads 17 after writing a module array row, but reads X immediately after writing 19 to the same key in a class property row. A copy of the property then reads 0 before and after deletion from the original. Verilator 5.054 reads 19 at all three checks. The shared case expects the copied rows to retain 17 and 11."
     }
   ]
 }
