@@ -34,7 +34,7 @@ comparing history.
 
 Verilator documents `--fourstate` as experimental and for developer use.
 See its [option reference](https://verilator.org/guide/latest/exe_verilator.html#cmdoption-fourstate).
-xezim's [zero-initialization settings](https://github.com/aionhw/xezim/blob/0.11.4/docs/command-line.md)
+xezim's [zero-initialization settings](https://github.com/aionhw/xezim/blob/0.11.7/docs/command-line.md)
 change initial values, rather than selecting
 2-state semantics; they are not used as a substitute.
 

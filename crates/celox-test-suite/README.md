@@ -362,8 +362,8 @@ design reacts. Two-state cases start xezim's flip-flops and memories at zero
 (`XEZIM_INIT_REG=0`, `XEZIM_INIT_MEM=0`) and the generated testbench inputs at
 zero. Other variables start at X, whereas the Icarus harness zeroes all
 storage, so a two-state testbench fails when it reads unknown bits from the
-design. `nix develop .#xezim` adds a pinned xezim (`nix/xezim`) to the
-development shell.
+design. Run both verifiers in `nix develop .#xezim` to use the release pinned
+in `flake.lock`, including when rechecking a failure recorded with an older version.
 xezim's retained failures stay executed evidence rather than exclusions:
 [`verification/xezim-review.json`](verification/xezim-review.json) classifies
 each one against IEEE 1800-2023 and names the xezim bug it reproduces.

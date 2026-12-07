@@ -8,8 +8,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp -r "$src"/. "$work"
 chmod -R u+w "$work"
-# Resolve with nixpkgs' cargo and rustc, which build the package, rather than
-# the development shell's toolchain.
+# Resolve with the same Cargo and rustc used to build the xezim package.
 mapfile -t toolchain < <(nix build --no-link --print-out-paths --no-update-lock-file .#xezim.cargo .#xezim.rustc)
 PATH="$(printf '%s/bin:' "${toolchain[@]}")$PATH"
 cargo --version
