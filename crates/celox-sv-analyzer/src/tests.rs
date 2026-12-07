@@ -3839,10 +3839,6 @@ fn rejects_unimplemented_timing_constructs() {
             "`{body}`: {error:?}"
         );
     }
-    assert_eq!(
-        AnalyzerError::Unsupported("iff-qualified always_ff event".to_string()).tracking_issue(),
-        452
-    );
 }
 
 /// `always_comb` and `always_ff` bodies may not suspend (IEEE 1800-2023

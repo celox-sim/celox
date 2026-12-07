@@ -160,7 +160,7 @@ fn native_null_initial_roots_and_empty_wildcard_comb_keep_contracts() {
 }
 
 #[test]
-fn native_selected_process_graph_owns_nonblocking_and_iff_restrictions() {
+fn native_selected_process_graph_owns_nonblocking_and_event_qualifiers() {
     let mut tree = parsed("always_comb y=a;");
     for statement in &mut tree.declarations.statements {
         if let StatementKind::Assignment { nonblocking, .. } = &mut statement.kind {
@@ -187,11 +187,9 @@ fn native_selected_process_graph_owns_nonblocking_and_iff_restrictions() {
             items[0].iff = Some(items[0].expression);
         }
     }
-    let error = Source::from_syntax(&tree).unwrap_err();
-    assert!(
-        error.to_string().contains("iff-qualified always_ff event"),
-        "{error}"
-    );
+    let source = Source::from_syntax(&tree).unwrap();
+    assert!(source.modules()[0].ff_processes().is_empty());
+    assert!(source.modules()[0].initial_processes()[0].repeats());
 }
 #[test]
 fn native_process_restrictions_apply_only_to_active_generate_items() {
@@ -298,15 +296,15 @@ fn opaque_checker_process_payloads_retain_nonblocking_and_event_restrictions() {
         ),
         (
             "always_ff @(posedge clk) x<=@(posedge clk iff a)1;",
-            "iff-qualified always_ff event",
+            "event control in an always_comb or always_ff body",
         ),
         (
             "always_ff @(posedge clk) x<=repeat(2)@(posedge clk iff a)1;",
-            "iff-qualified always_ff event",
+            "event control in an always_comb or always_ff body",
         ),
         (
-            "always @(posedge clk) randsequence(main) main:{@(posedge clk iff a)x=1;};endsequence",
-            "iff-qualified always_ff event",
+            "always_ff @(posedge clk) x<=@(posedge clk)1;",
+            "event control in an always_comb or always_ff body",
         ),
     ] {
         let source = format!("module M;checker C;logic x,clk,a;{process} endchecker endmodule");
@@ -316,7 +314,8 @@ fn opaque_checker_process_payloads_retain_nonblocking_and_event_restrictions() {
     }
     for process in [
         "always_comb randsequence(main) main:{x=1;};endsequence",
-        "always_ff @(posedge clk) x<=@(posedge clk)1;",
+        "always_ff @(posedge clk iff a) x<=1;",
+        "always @(posedge clk) randsequence(main) main:{@(posedge clk iff a)x=1;};endsequence",
     ] {
         let source = format!("module M;checker C;logic x,clk;{process} endchecker endmodule");
         let tree = parse_source(&source, Path::new("native-checker-opaque-valid.sv")).unwrap();

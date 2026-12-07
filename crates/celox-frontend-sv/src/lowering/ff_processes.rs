@@ -641,9 +641,9 @@ pub(super) fn insert_or_merge_ff_unit(
     }
 }
 
-/// A plain `always` sensitive to edges is a flip-flop only in the shape of
+/// An edge-sensitive procedure uses the flip-flop path only in the shape of
 /// one: a clock and asynchronous resets, each a one-bit variable. Any other
-/// edge-sensitive `always` runs as a process waiting on the same events, and
+/// edge-sensitive procedure runs as a process waiting on the same events, and
 /// so does an edge process of either keyword whose delayed nonblocking
 /// assignments the flip-flop form cannot stage.
 pub(super) fn runs_as_process(
@@ -693,13 +693,12 @@ pub(super) fn runs_as_process(
         external.any(|name| written.contains(name))
     };
     ineligible_delayed_nonblocking(module, process)
-        || (!process.is_always_ff()
-            && (clock_event_from_ff_process(process).is_none()
-                || process
-                    .events()
-                    .iter()
-                    .any(|event| multi_bit(event.signal()))
-                || writes_other_instance()))
+        || clock_event_from_ff_process(process).is_none()
+        || process
+            .events()
+            .iter()
+            .any(|event| multi_bit(event.signal()))
+        || (!process.is_always_ff() && writes_other_instance())
 }
 
 /// Whether edge procedure `process` sets the assertion control state with
