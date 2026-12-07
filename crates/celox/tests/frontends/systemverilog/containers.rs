@@ -904,31 +904,7 @@ fn stored_fixed_arrays_of_queues_cannot_be_structure_members() {
 }
 
 #[test]
-fn fixed_size_arrays_of_associative_array_typedefs_are_unsupported() {
-    for body in [
-        "typedef int map_t [int]; map_t f [2];",
-        "typedef int map_t [string]; typedef map_t pair_t [2]; pair_t f;",
-    ] {
-        let source = format!("module Top; {body} endmodule");
-        let Err(error) = celox::Simulation::from_sv_sources(
-            vec![(source.as_str(), Path::new("arrays.sv"))],
-            "Top",
-        )
-        .build() else {
-            panic!("a fixed-size array of containers was accepted: {body}");
-        };
-        let error = error
-            .to_string()
-            .replace('│', " ")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(
-            error.contains("fixed-size unpacked array of dynamically sized arrays"),
-            "{body}: {error}"
-        );
-    }
-    // Containers of containers stay supported.
+fn associative_array_entries_can_hold_queues() {
     let source = "module Top(output int out);
         typedef int queue_t [$];
         queue_t m [int];

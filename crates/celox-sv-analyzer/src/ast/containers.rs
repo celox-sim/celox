@@ -34,6 +34,29 @@ pub(super) fn with_dimensions(
     Ok(ty)
 }
 
+fn associative_index_type(
+    id: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
+) -> Converted<Option<Type>> {
+    Ok(match &tree.declarations().expression(id).kind {
+        ExprKind::Type(id) => type_binding::bind(*id, tree, session, context)?,
+        ExprKind::Name(name) => {
+            let name = instances::normalize_identifier(&name.spelling);
+            match context.type_aliases.get(&name) {
+                Some(ty) => Some(ty.clone()),
+                // A class: the index is an object handle (IEEE
+                // 1800-2023 7.8.5).
+                None if context.get(&name).is_none() => classes::resolve(tree, session, &name)
+                    .and_then(|class| classes::handle_type(tree, session, &class)),
+                None => None,
+            }
+        }
+        _ => None,
+    })
+}
+
 fn dimensioned(
     base: Type,
     dims: &[Dimension],
@@ -65,23 +88,7 @@ fn dimensioned(
             Some(ContainerKind::Queue { capacity })
         }
         DimensionKind::Index(id) => {
-            let key_type = match &tree.declarations().expression(id).kind {
-                ExprKind::Type(id) => type_binding::bind(*id, tree, session, context)?,
-                ExprKind::Name(name) => {
-                    let name = instances::normalize_identifier(&name.spelling);
-                    match context.type_aliases.get(&name) {
-                        Some(ty) => Some(ty.clone()),
-                        // A class: the index is an object handle (IEEE
-                        // 1800-2023 7.8.5).
-                        None if context.get(&name).is_none() => {
-                            classes::resolve(tree, session, &name)
-                                .and_then(|class| classes::handle_type(tree, session, &class))
-                        }
-                        None => None,
-                    }
-                }
-                _ => None,
-            };
+            let key_type = associative_index_type(id, tree, session, context)?;
             match key_type {
                 None => None,
                 Some(ty) => {
@@ -132,21 +139,20 @@ fn dimensioned(
         _ => None,
     };
     let Some(kind) = kind else {
-        // The elements of a fixed outer dimension may each be a dynamic
-        // array or queue (7.4). Bind their type first, so the fixed array
-        // holds their handles and preserves the remaining dimensions.
-        if dims
-            .get(1)
-            .is_some_and(|dim| matches!(dim.kind, DimensionKind::Unsized | DimensionKind::Queue(_)))
-            || (dims.len() == 1
-                && base.container().is_some_and(|inner| {
-                    inner.fixed.is_none()
-                        && matches!(
-                            inner.layout.kind,
-                            ContainerKind::Dynamic | ContainerKind::Queue { .. }
-                        )
-                }))
-        {
+        // A fixed-size array may hold any variable-size array (7.4).
+        // Identify a typed associative dimension separately from a fixed
+        // size written as a single expression, e.g. [int] versus [N].
+        let variable_elements = match dims.get(1).map(|dim| &dim.kind) {
+            Some(DimensionKind::Unsized | DimensionKind::Queue(_) | DimensionKind::Wildcard) => {
+                true
+            }
+            Some(DimensionKind::Index(id)) => {
+                associative_index_type(*id, tree, session, context)?.is_some()
+            }
+            None => base.container().is_some_and(|inner| inner.fixed.is_none()),
+            _ => false,
+        };
+        if variable_elements {
             let element = with_dimensions(base, &dims[1..], tree, session, context)?;
             let range = constant_binding::bind_unpacked_dimension(first, tree, session, context)?;
             let fixed = fixed_bounds(&range, tree, context, "array of dynamically sized arrays")?;

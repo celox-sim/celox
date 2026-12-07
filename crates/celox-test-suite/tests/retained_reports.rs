@@ -495,6 +495,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                 }
                 "compile_error" | "mismatch" | "runtime_error" | "unexpected_accept" => {
                     let (expected_status, phase, diagnostic) = match (tool, name) {
+                        (
+                            "icarus",
+                            "mixed_array_dimensions::fixed_arrays_of_associative_arrays",
+                        ) => (
+                            "compile_error",
+                            "compile",
+                            "Type names are not valid expressions here",
+                        ),
                         ("icarus", "mixed_array_dimensions::fixed_array_of_queues") => (
                             "compile_error",
                             "compile",
