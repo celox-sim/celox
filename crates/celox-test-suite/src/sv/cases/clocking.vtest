@@ -184,3 +184,23 @@ endmodule
   (top Top) (run_until 40)
   (assert_eq n 7) (assert_eq q6 5) (assert_eq a6 0) (assert_eq a16 5)
   (assert_eq q16 10) (assert_eq a26 10))
+
+(case real_constant_skews
+  ; 14.4: the input sample precedes the change at 9, and the drive follows time 12.
+  (source "skews.sv" #"
+module Top #(parameter real SKEW = 1.54)(output bit [3:0] sampled, before_drive, after_drive);
+    bit clk;
+    bit [3:0] d, q;
+    clocking cb @(posedge clk);
+        default input #SKEW output #(SKEW + 0.97);
+        input d;
+        output q;
+    endclocking
+    initial #10 clk = 1;
+    initial begin #8 d = 3; #1 d = 7; end
+    initial begin @(cb); sampled = cb.d; cb.q <= 9; end
+    initial begin #12 before_drive = q; #2 after_drive = q; end
+endmodule
+"#)
+  (top Top) (run_until 15)
+  (assert_eq sampled 3) (assert_eq before_drive 0) (assert_eq after_drive 9))

@@ -1205,8 +1205,8 @@ pub(super) fn nba_ticks(
     Ok(None)
 }
 
-/// Convert a constant propagation delay to scheduler ticks, rounded at the
-/// precision of the declaring scope (3.14 and 28.16).
+/// Convert a nonnegative constant delay to scheduler ticks, rounded at the
+/// precision of the declaring scope (3.14, 14.4 and 28.16).
 pub(super) fn constant_delay(
     id: celox_sv_syntax::ExprId,
     tree: &AnalysisContext<'_>,
