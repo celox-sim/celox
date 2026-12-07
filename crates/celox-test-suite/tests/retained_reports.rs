@@ -495,6 +495,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                 }
                 "compile_error" | "mismatch" | "runtime_error" | "unexpected_accept" => {
                     let (expected_status, phase, diagnostic) = match (tool, name) {
+                        ("icarus", "containers::fixed_array_sequence_operands") => (
+                            "compile_error",
+                            "compile",
+                            "failed assertion ntype->type_compatible",
+                        ),
+                        ("verilator", "containers::fixed_array_sequence_operands") => {
+                            ("compile_error", "compile", "no match for ‘operator=’")
+                        }
                         ("icarus", "clocking::real_constant_skews") => {
                             ("compile_error", "compile", "source_0.sv:5: syntax error")
                         }

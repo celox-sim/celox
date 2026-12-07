@@ -1256,6 +1256,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "containers::fixed_array_sequence_operands at 3334:27: assert_eq extended: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "containers::fixed_array_sequence_operands",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
