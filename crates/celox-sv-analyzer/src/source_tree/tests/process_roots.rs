@@ -296,15 +296,15 @@ fn opaque_checker_process_payloads_retain_nonblocking_and_event_restrictions() {
         ),
         (
             "always_ff @(posedge clk) x<=@(posedge clk iff a)1;",
-            "timing control in an always_comb or always_ff body",
+            "event control in an always_comb or always_ff body",
         ),
         (
             "always_ff @(posedge clk) x<=repeat(2)@(posedge clk iff a)1;",
-            "timing control in an always_comb or always_ff body",
+            "event control in an always_comb or always_ff body",
         ),
         (
             "always_ff @(posedge clk) x<=@(posedge clk)1;",
-            "timing control in an always_comb or always_ff body",
+            "event control in an always_comb or always_ff body",
         ),
     ] {
         let source = format!("module M;checker C;logic x,clk,a;{process} endchecker endmodule");

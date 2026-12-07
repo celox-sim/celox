@@ -123,7 +123,7 @@ fn native_event_controls_preserve_always_ff_body_restrictions() {
         ),
         (
             "always_ff @(posedge (clk&en)) begin @(posedge clk) q<=d; end",
-            "timing control in an always_comb or always_ff body",
+            "event control in an always_comb or always_ff body",
         ),
     ] {
         let tree = parsed(body);

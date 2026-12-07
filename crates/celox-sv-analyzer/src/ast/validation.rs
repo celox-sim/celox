@@ -254,7 +254,7 @@ fn validate_procedure(
                 ) =>
             {
                 return Err(AnalyzerError::TimingControlOutsideProcess {
-                    construct: "timing control",
+                    construct: "event control",
                     context: "an always_comb or always_ff body",
                 });
             }
