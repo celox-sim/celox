@@ -47,6 +47,10 @@ macro_rules! scheduled_requests {
             #[test]
             fn scheduled_writers_participate_in_all_driver_checks() {
                 for source in [
+                    r#"module Top(input bit clk, en, output bit q);
+                      always_ff @(posedge clk iff en) q <= 1;
+                      always_comb q = 0;
+                    endmodule"#,
                     r#"module Top(input bit clk, output bit q);
                       always_ff @(posedge clk) begin q <= 1; $fwrite(1, "host"); end
                       always_ff @(posedge clk) q <= 0;
@@ -152,29 +156,27 @@ macro_rules! scheduled_requests {
             }
 
             #[test]
-            fn scheduled_clock_and_reset_widths_are_validated() {
-                for source in [
-                    r#"module Top(input bit [1:0] clk, output bit q);
-                      always_ff @(posedge clk) q <= $test$plusargs("ON");
-                    endmodule"#,
-                    r#"module Top(input bit clk, input bit [1:0] rst_n, output bit q);
-                      always_ff @(posedge clk or negedge rst_n)
+            fn scheduled_wide_clocks_and_resets_trigger_on_the_low_bit() {
+                let source = r#"module Top(input bit [1:0] clk, rst_n, output bit q);
+                    always_ff @(posedge clk or negedge rst_n)
                         if (!rst_n) q <= 0; else q <= $test$plusargs("ON");
-                    endmodule"#,
-                ] {
-                    let error = celox::Simulation::from_sv_sources(
-                        vec![(source, Path::new("wide_host_event.sv"))],
-                        "Top",
-                    )
-                    .$backend()
-                    .err()
-                    .expect("multi-bit event must be rejected");
-                    assert!(
-                        error
-                            .to_string()
-                            .contains("multi-bit always_ff event signal"),
-                        "{error}"
-                    );
+                endmodule"#;
+                let mut sim = celox::Simulation::from_sv_sources(
+                    vec![(source, Path::new("wide_host_event.sv"))],
+                    "Top",
+                )
+                .plusargs(["+ON"])
+                .$backend()
+                .unwrap();
+                let clk = sim.signal("clk");
+                let reset = sim.signal("rst_n");
+                sim.run_until(0).unwrap();
+                for (signal, value, expected) in
+                    [(reset, 1u8, 0u8), (clk, 2, 0), (clk, 3, 1), (reset, 0, 0)]
+                {
+                    sim.modify(|io| io.set(signal, value)).unwrap();
+                    sim.run_until(0).unwrap();
+                    assert_eq!(sim.get(sim.signal("q")), expected.into());
                 }
             }
 

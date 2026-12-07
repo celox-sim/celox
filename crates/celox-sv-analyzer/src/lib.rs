@@ -501,7 +501,6 @@ const UNSUPPORTED_CONSTRUCT_ISSUES: &[(&str, u32)] = &[
     ("duplicate internal signal", 445),
     ("streaming concatenation", 447),
     ("loop-generate unroll limit exceeded", 448),
-    ("iff-qualified always_ff event", 452),
     ("nonblocking assignment inside always_comb", 453),
     ("genvar update operator", 455),
     ("gate primitive instantiation", 457),

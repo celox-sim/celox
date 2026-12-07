@@ -455,17 +455,6 @@ fn unimplemented_timing_features_are_rejected() {
             "delayed continuous assignment",
             444,
         ),
-        // A plain `always` of this form runs as a process.
-        (
-            "bit [3:0] v; int n; always_ff @(posedge v) n <= n + 1;",
-            "multi-bit always_ff event signal",
-            88,
-        ),
-        (
-            "bit a, b; int n; always_ff @(posedge a or posedge b) n <= n + 1;",
-            "always_ff event control",
-            88,
-        ),
     ] {
         let source = format!("module Top; {body} endmodule");
         let error = celox::Simulation::from_sv_sources(
