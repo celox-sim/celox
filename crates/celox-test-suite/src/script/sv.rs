@@ -1388,6 +1388,11 @@ pub fn testbench(case: &ScriptCase, design: &DesignInfo) -> Result<String, Unsup
 
   initial begin"#
     );
+    if !timed && !case.four_state {
+        // Let Xezim deliver the declared zero inputs before the first host
+        // write, without advancing the simulated time or creating a clock edge.
+        out.push_str("\n`ifdef CELOX_SUITE_XEZIM\n    #0;\n`endif\n");
+    }
     out.push_str(&body);
     let end = format!(
         "    $write(\"\\n{END_MARKER}\\n\");\n`ifdef CELOX_SUITE_ICARUS\n    $celox_suite_finish;\n`endif\n"
