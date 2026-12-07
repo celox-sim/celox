@@ -24,11 +24,11 @@
     },
     {
       "category": "StandardLibrary",
-      "detail": "",
+      "detail": "xezim build exit status: 1; see <case>/build.log\nParsed 2 file(s): 3 descriptions, 0 errors, 0 warnings\nerror: array 'delay' dimension size must be greater than zero (LRM 1800-2017 §7.4)\n",
       "expectation": "Simulation",
       "name": "std_delay::test_delay_zero",
-      "phase": "execute",
-      "status": "passed",
+      "phase": "compile",
+      "status": "compile_error",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

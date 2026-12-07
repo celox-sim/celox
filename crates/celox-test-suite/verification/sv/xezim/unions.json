@@ -24,6 +24,17 @@
     },
     {
       "category": "Types",
+      "detail": "unions::packed_union_as_pattern_element at 171:5: assert_eq filled: expected 0x17, got 0x77",
+      "expectation": "Simulation",
+      "name": "unions::packed_union_as_pattern_element",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:10:38: error: expected RBrace, found Identifier 'value'\n    10 |     b=bundle_t'{number:tagged Number value, used:1'b1};\n       |                                      ^~~~~\n<case>/source_0.sv:10:38: error: expected Semicolon, found Identifier 'value'\n    10 |     b=bundle_t'{number:tagged Number value, used:1'b1};\n       |                                      ^~~~~\n<case>/source_0.sv:10:43: error: expected Semicolon, found Comma ','\n    10 |     b=bundle_t'{number:tagged Number value, used:1'b1};\n       |                                           ^\n<case>/source_0.sv:10:43: error: expected expression, found Comma ','\n    10 |     b=bundle_t'{number:tagged Number value, used:1'b1};\n       |                                           ^\n<case>/source_0.sv:10:45: error: expected Semicolon, found Identifier 'used'\n    10 |     b=bundle_t'{number:tagged Number value, used:1'b1};\n       |                                             ^~~~\n<case>/source_0.sv:10:49: error: expected Semicolon, found Colon ':'\n    10 |     b=bundle_t'{number:tagged Number value, used:1'b1};\n       |                                                 ^\n<case>/source_0.sv:10:49: error: expected expression, found Colon ':'\n    10 |     b=bundle_t'{number:tagged Number value, used:1'b1};\n       |                                                 ^\n<case>/source_0.sv:10:50: error: expected Semicolon, found IntegerLiteral '1'b1'\n    10 |     b=bundle_t'{number:tagged Number value, used:1'b1};\n       |                                                  ^~~~\n<case>/source_0.sv:10:54: error: expected Semicolon, found RBrace '}'\n    10 |     b=bundle_t'{number:tagged Number value, used:1'b1};\n       |                                                      ^\n<case>/source_0.sv:10:54: error: expected expression, found RBrace '}'\n    10 |     b=bundle_t'{number:tagged Number value, used:1'b1};\n       |                                                      ^\n<case>/source_0.sv:11:39: error: expected RBrace, found Identifier 'value'\n    11 |     row='{tagged Empty, tagged Number value};\n       |                                       ^~~~~\n<case>/source_0.sv:11:39: error: expected Semicolon, found Identifier 'value'\n    11 |     row='{tagged Empty, tagged Number value};\n       |                                       ^~~~~\n<case>/source_0.sv:11:44: error: expected Semicolon, found RBrace '}'\n    11 |     row='{tagged Empty, tagged Number value};\n       |                                            ^\n<case>/source_0.sv:11:44: error: expected expression, found RBrace '}'\n    11 |     row='{tagged Empty, tagged Number value};\n       |                                            ^\n<case>/source_0.sv:14:26: error: expected Semicolon, found IntegerLiteral '8'h53'\n    14 |     row[0]=tagged Number 8'h53;\n       |                          ^~~~~\nParsed 2 file(s): 2 descriptions, 19 errors, 0 warnings\n",
       "expectation": "Simulation",
       "name": "unions::packed_union_tagged_pattern_elements",
@@ -57,18 +68,18 @@
     },
     {
       "category": "Types",
-      "detail": "unions::soft_signed_ports at 146:5: assert_eq member_extended: expected 0xffff, got 0xf",
+      "detail": "",
       "expectation": "Simulation",
       "name": "unions::soft_signed_ports",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Types",
-      "detail": "unions::soft_wide_four_state at 111:5: assert_eq value: expected 0xaX, got 0xX",
+      "detail": "unions::soft_wide_four_state at 111:5: assert_eq value: expected 0xaX, got 0xXxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
       "expectation": "Simulation",
       "name": "unions::soft_wide_four_state",
       "phase": "execute",

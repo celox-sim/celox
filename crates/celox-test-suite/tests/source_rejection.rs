@@ -227,7 +227,7 @@ mod xezim {
             assert!(!is_source_rejection(Some(code), log, &["other.sv".into()]));
             checked += 1;
         }
-        assert_eq!(checked, 3);
+        assert_eq!(checked, 10);
     }
 }
 

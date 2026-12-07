@@ -2,11 +2,11 @@
   "cases": [
     {
       "category": "Operators",
-      "detail": "floating_point::arithmetic_and_rounding at 27:34: assert_eq quotient: expected 0xfffffffc, got 0x7ffffffd",
+      "detail": "",
       "expectation": "Simulation",
       "name": "floating_point::arithmetic_and_rounding",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -46,22 +46,22 @@
     },
     {
       "category": "Operators",
-      "detail": "floating_point::scalar_port_and_function_conversions at 84:3: assert_eq q: expected 0xfffffffd, got 0xfffffffe",
+      "detail": "",
       "expectation": "Simulation",
       "name": "floating_point::scalar_port_and_function_conversions",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
     },
     {
       "category": "Operators",
-      "detail": "floating_point::sequential_float at 66:3: assert_eq result: expected 0xfffffffe, got 0x7fffffff",
+      "detail": "",
       "expectation": "Simulation",
       "name": "floating_point::sequential_float",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

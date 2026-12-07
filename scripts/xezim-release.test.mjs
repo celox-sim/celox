@@ -17,3 +17,13 @@ test("xezim stays release/content locked with Updatecli as the only update owner
   const nixDisableRule = config.packageRules.find(rule => rule.matchManagers?.includes("nix") && rule.enabled === false);
   assert.deepEqual(nixDisableRule.matchDepNames, ["!rust-overlay"]);
 });
+
+test("both external comparison baselines and their review match the pinned xezim", () => {
+  const { nodes } = JSON.parse(readFileSync(new URL("../flake.lock", import.meta.url)));
+  const version = `xezim version ${nodes.xezim.original.ref.replace(/^v/, "")}`;
+  for (const name of ["xezim.json", "sv/xezim.json", "xezim-review.json"]) {
+    const path = new URL(`../crates/celox-test-suite/verification/${name}`, import.meta.url);
+    const report = JSON.parse(readFileSync(path));
+    assert.equal(report.version, version, `${name} must contain evidence for the pinned release`);
+  }
+});

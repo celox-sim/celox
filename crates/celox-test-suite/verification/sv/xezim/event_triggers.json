@@ -46,7 +46,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:6:13: error: expected Semicolon, found Identifier 'c'\n    6 |    ->> @(b) c;\n      |             ^\n<case>/source_0.sv:7:9: error: expected Semicolon, found Identifier 'a'\n    7 |    ->> @a b;\n      |         ^\n<case>/source_0.sv:8:8: error: expected expression, found Hash '#'\n    8 |    ->> #(delay_value) dest;\n      |        ^\n<case>/source_0.sv:8:23: error: expected Semicolon, found Identifier 'dest'\n    8 |    ->> #(delay_value) dest;\n      |                       ^~~~\nParsed 3 file(s): 3 descriptions, 4 errors, 0 warnings\n",
+      "detail": "xezim build exit status: 1; see <case>/build.log\n<case>/source_0.sv:6:13: error: expected Semicolon, found Identifier 'c'\n    6 |    ->> @(b) c;\n      |             ^\n<case>/source_0.sv:7:11: error: expected Semicolon, found Identifier 'b'\n    7 |    ->> @a b;\n      |           ^\n<case>/source_0.sv:8:8: error: expected expression, found Hash '#'\n    8 |    ->> #(delay_value) dest;\n      |        ^\n<case>/source_0.sv:8:23: error: expected Semicolon, found Identifier 'dest'\n    8 |    ->> #(delay_value) dest;\n      |                       ^~~~\nParsed 3 file(s): 3 descriptions, 4 errors, 0 warnings\n",
       "expectation": "Simulation",
       "name": "event_triggers::controlled_nba_triggers",
       "phase": "compile",

@@ -46,7 +46,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "events::wait_order_actions at 77:16: assert_eq result: expected 0x9, got 0x0",
+      "detail": "events::wait_order_actions at 76:16: assert_eq result: expected 0x9, got 0x0",
       "expectation": "Simulation",
       "name": "events::wait_order_actions",
       "phase": "execute",
@@ -57,7 +57,7 @@
     },
     {
       "category": "Sequential",
-      "detail": "events::wait_order_persistent_and_aliases at 95:26: assert_eq single_done: expected 0x1, got 0x0",
+      "detail": "events::wait_order_persistent_and_aliases at 94:26: assert_eq single_done: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "events::wait_order_persistent_and_aliases",
       "phase": "execute",

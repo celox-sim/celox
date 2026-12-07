@@ -79,7 +79,7 @@
     },
     {
       "category": "Functions",
-      "detail": "references::ref_element_select_past_the_element at 386:2: assert_eq kept: expected 0x5, got 0x0",
+      "detail": "references::ref_element_select_past_the_element at 387:2: assert_eq past: expected 0x0, got 0x63",
       "expectation": "Simulation",
       "name": "references::ref_element_select_past_the_element",
       "phase": "execute",
@@ -167,11 +167,11 @@
     },
     {
       "category": "Functions",
-      "detail": "references::ref_task_keeps_a_property_while_suspended at 262:2: assert_eq q: expected 0x6e, got 0xb",
+      "detail": "",
       "expectation": "Simulation",
       "name": "references::ref_task_keeps_a_property_while_suspended",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

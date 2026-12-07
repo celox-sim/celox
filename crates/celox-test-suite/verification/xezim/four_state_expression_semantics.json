@@ -129,11 +129,11 @@
     },
     {
       "category": "FourState",
-      "detail": "four_state_expression_semantics::wide_ternary_condition_known_one_dominates_unknown_bits at 322:7: assert_eq c: expected 0xa5, got 0xX (c, lower unknown bit is X)",
+      "detail": "",
       "expectation": "Simulation",
       "name": "four_state_expression_semantics::wide_ternary_condition_known_one_dominates_unknown_bits",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

@@ -127,7 +127,7 @@
     },
     {
       "category": "Combinational",
-      "detail": "comb_observer::test_named_function_inputs_evaluate_in_source_order at 276:3: assert_eq expression: expected 0xd, got 0x0",
+      "detail": "comb_observer::test_named_function_inputs_evaluate_in_source_order at 277:3: assert_eq expression: expected 0x1a, got 0xd",
       "expectation": "Simulation",
       "name": "comb_observer::test_named_function_inputs_evaluate_in_source_order",
       "phase": "execute",

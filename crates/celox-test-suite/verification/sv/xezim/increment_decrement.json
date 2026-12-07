@@ -2,7 +2,51 @@
   "cases": [
     {
       "category": "Operators",
-      "detail": "increment_decrement::increment_decrement_implication at 243:3: expect_output: expected [115, 107, 105, 112, 112, 101, 100, 32, 49, 32, 48, 10, 101, 118, 97, 108, 117, 97, 116, 101, 100, 32, 48, 32, 45, 49, 10], got [115, 107, 105, 112, 112, 101, 100, 32, 49, 32, 49, 10, 101, 118, 97, 108, 117, 97, 116, 101, 100, 32, 48, 32, 48, 10]",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "increment_decrement::increment_decrement_class_members",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "increment_decrement::increment_decrement_conditional_arms",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "increment_decrement::increment_decrement_conditional_operands",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "increment_decrement::increment_decrement_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "increment_decrement::increment_decrement_implication at 247:3: expect_output: expected [115, 107, 105, 112, 112, 101, 100, 32, 49, 32, 48, 10, 101, 118, 97, 108, 117, 97, 116, 101, 100, 32, 48, 32, 45, 49, 10], got [115, 107, 105, 112, 112, 101, 100, 32, 49, 32, 49, 10, 101, 118, 97, 108, 117, 97, 116, 101, 100, 32, 48, 32, 48, 10]",
       "expectation": "Simulation",
       "name": "increment_decrement::increment_decrement_implication",
       "phase": "execute",
@@ -13,11 +57,44 @@
     },
     {
       "category": "Operators",
-      "detail": "increment_decrement::increment_decrement_repeat_count at 259:3: expect_output: expected [114, 101, 112, 101, 97, 116, 32, 50, 32, 51, 10], got [114, 101, 112, 101, 97, 116, 32, 51, 32, 52, 10]",
+      "detail": "increment_decrement::increment_decrement_repeat_count at 263:3: expect_output: expected [114, 101, 112, 101, 97, 116, 32, 50, 32, 51, 10], got [114, 101, 112, 101, 97, 116, 32, 51, 32, 52, 10]",
       "expectation": "Simulation",
       "name": "increment_decrement::increment_decrement_repeat_count",
       "phase": "execute",
       "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "increment_decrement::increment_decrement_statement_contexts",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "increment_decrement::increment_decrement_values",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "increment_decrement::increment_decrement_vectors",
+      "phase": "execute",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

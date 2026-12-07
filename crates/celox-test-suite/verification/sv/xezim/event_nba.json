@@ -35,6 +35,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "event_nba::event_nba_snapshots",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "event_nba::event_nba_values_and_lifetime",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "event_nba::mixed_concurrent_tasks at 218:17: assert_eq ones: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "event_nba::mixed_concurrent_tasks",

@@ -24,11 +24,11 @@
     },
     {
       "category": "Types",
-      "detail": "veryl_language::parameter_expression_type_cast_widths at 102:7: expr_b: 0xfffffffe != 0x1fffe",
+      "detail": "",
       "expectation": "Simulation",
       "name": "veryl_language::parameter_expression_type_cast_widths",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

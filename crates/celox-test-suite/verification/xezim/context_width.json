@@ -57,11 +57,11 @@
     },
     {
       "category": "Types",
-      "detail": "context_width::test_runtime_arithmetic_shift_behavior at 204:3: assert_eq o_a: expected 0xe, got 0x2",
+      "detail": "",
       "expectation": "Simulation",
       "name": "context_width::test_runtime_arithmetic_shift_behavior",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

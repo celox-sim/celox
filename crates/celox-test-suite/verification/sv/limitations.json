@@ -5190,5 +5190,21 @@
         "containers::element_stores_of_their_values_preserve_event_waits"
       ]
     }
+  },
+  {
+    "id": "sv_xezim_nonpositive_repeat_memory",
+    "category": "simulator_resource_limit",
+    "phase": "execute",
+    "observed_version": "xezim version 0.11.7",
+    "reason": "The nonpositive and unknown repeat counts in this case should proceed immediately (IEEE 1800-2023 9.4.5). Xezim exhausted the 60 s timeout in one run and its memory watchdog terminated another at 36,301 MiB RSS. See the bounded reproduction before rechecking.",
+    "upstream": [],
+    "evidence": [
+      "verification/repros/sv_xezim_nonpositive_repeat.md"
+    ],
+    "cases": {
+      "xezim": [
+        "timing::blocking_intra_assignment_nonpositive_unknown_repeat"
+      ]
+    }
   }
 ]

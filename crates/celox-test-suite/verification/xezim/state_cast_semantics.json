@@ -24,11 +24,11 @@
     },
     {
       "category": "Types",
-      "detail": "state_cast_semantics::implicit_assignment_to_bit_clears_unknowns_without_mutating_source at 172:5: assert_eq c_narrow_bit: expected 0xa1, got 0xaX (c_narrow_bit)",
+      "detail": "",
       "expectation": "Simulation",
       "name": "state_cast_semantics::implicit_assignment_to_bit_clears_unknowns_without_mutating_source",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

@@ -2,11 +2,11 @@
   "cases": [
     {
       "category": "Sequential",
-      "detail": "specparam_imports::assignment_pattern_keys reads constant_value with unknown bits in a two-state run",
+      "detail": "",
       "expectation": "Simulation",
       "name": "specparam_imports::assignment_pattern_keys",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

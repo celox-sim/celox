@@ -364,9 +364,11 @@ zero. Other variables start at X, whereas the Icarus harness zeroes all
 storage, so a two-state testbench fails when it reads unknown bits from the
 design. Run both verifiers in `nix develop .#xezim` to use the release pinned
 in `flake.lock`, including when rechecking a failure recorded with an older version.
-xezim's retained failures stay executed evidence rather than exclusions:
-[`verification/xezim-review.json`](verification/xezim-review.json) classifies
-each one against IEEE 1800-2023 and names the xezim bug it reproduces.
+For a release update, regenerate the two xezim reports with `--fresh` and review
+each new or changed failure. Run the daily comparison for both suites against a
+second fresh run before queuing the update. The comparison checks the exact
+tool version, case, status, phase and diagnostic. The case classifications and
+references are in [the xezim review](verification/xezim-review.json).
 
 Local verification reuses unchanged successful results by default. Select the
 cases affected by executable source, stimulus or assertion changes:

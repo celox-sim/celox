@@ -4,7 +4,62 @@
       "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
+      "name": "always_comb::complete_case_after_local_mux",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "always_comb::covering_sensitivity_lists_settle_like_a_wildcard",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "always_comb::covering_sensitivity_lists_settle_like_a_wildcard_in_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "always_comb::explicit_list_of_every_read_settles_like_a_wildcard",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "always_comb::large_sensitivity_list_preserves_initial_wait_and_four_state_changes at 482:3: expect_output: expected [49, 48, 49, 48, 49, 48, 49, 48, 49, 32, 120, 120, 120, 120, 120, 120, 120, 120, 120, 32, 48, 10, 48, 120, 120, 120, 120, 120, 120, 120, 120, 32, 48, 120, 120, 120, 120, 120, 120, 120, 120, 32, 49, 10, 48, 120, 120, 120, 120, 120, 120, 120, 49, 32, 48, 120, 120, 120, 120, 120, 120, 120, 49, 32, 50, 10, 48, 120, 120, 120, 120, 120, 120, 120, 49, 32, 48, 120, 120, 120, 120, 120, 120, 120, 49, 32, 50, 10, 48, 120, 120, 120, 120, 120, 120, 120, 120, 32, 48, 120, 120, 120, 120, 120, 120, 120, 120, 32, 51, 10, 48, 120, 120, 120, 120, 120, 120, 120, 122, 32, 48, 120, 120, 120, 120, 120, 120, 120, 122, 32, 52, 10, 49, 120, 120, 120, 120, 120, 120, 120, 122, 32, 49, 120, 120, 120, 120, 120, 120, 120, 122, 32, 53, 10], got [49, 48, 49, 48, 49, 48, 49, 48, 49, 32, 120, 120, 120, 120, 120, 120, 120, 120, 120, 32, 48, 10, 48, 120, 120, 120, 120, 120, 120, 120, 120, 32, 48, 120, 120, 120, 120, 120, 120, 120, 120, 32, 49, 10, 48, 120, 120, 120, 120, 120, 120, 120, 49, 32, 48, 120, 120, 120, 120, 120, 120, 120, 49, 32, 49, 10, 48, 120, 120, 120, 120, 120, 120, 120, 49, 32, 48, 120, 120, 120, 120, 120, 120, 120, 49, 32, 49, 10, 48, 120, 120, 120, 120, 120, 120, 120, 120, 32, 48, 120, 120, 120, 120, 120, 120, 120, 120, 32, 49, 10, 48, 120, 120, 120, 120, 120, 120, 120, 122, 32, 48, 120, 120, 120, 120, 120, 120, 120, 122, 32, 49, 10, 49, 120, 120, 120, 120, 120, 120, 120, 122, 32, 49, 120, 120, 120, 120, 120, 120, 120, 122, 32, 49, 10]",
+      "expectation": "Simulation",
+      "name": "always_comb::large_sensitivity_list_preserves_initial_wait_and_four_state_changes",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "always_comb::multi_store_blocks_with_covering_lists_stay_processes",
       "phase": "execute",
       "status": "passed",
       "stronger_than_sv": false,
@@ -37,6 +92,72 @@
       "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
+      "name": "always_comb::settles_feedback_through_chained_concat",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "always_comb::settles_feedback_through_chained_concat_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "always_comb::settles_feedback_through_chained_mux",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "always_comb::settles_feedback_through_chained_mux_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "always_comb::settles_feedback_through_chained_qspi",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
+      "name": "always_comb::settles_feedback_through_chained_qspi_four_state",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "always_comb::settles_feedback_through_disjoint_bits_of_one_variable",
       "phase": "execute",
       "status": "passed",
@@ -51,6 +172,47 @@
       "name": "always_comb::simulates_systemverilog_always_comb_dependency",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
+      "detail": "always_comb::two_state_other_sensitivity_lists_run_at_time_zero at 201:3: expect_output: expected [49, 32, 55, 10], got [120, 32, 120, 10]",
+      "expectation": "Simulation",
+      "name": "always_comb::two_state_other_sensitivity_lists_run_at_time_zero",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": true,
+      "tag_reasons": {
+        "two_state_time_zero_settle": "Requires two-state `always @*` and sensitivity-list processes to run once at time zero, after the initial blocks, as Verilator settles them; SV has them wait for a change (IEEE 1800-2023 9.2.2.2, 9.4.2)."
+      },
+      "tags": [
+        "two_state_time_zero_settle"
+      ]
+    },
+    {
+      "category": "Combinational",
+      "detail": "always_comb::two_state_sensitivity_lists_run_at_time_zero at 178:3: expect_output: expected [49, 32, 102, 102, 102, 102, 32, 49, 10], got [120, 32, 120, 120, 120, 120, 32, 120, 10]",
+      "expectation": "Simulation",
+      "name": "always_comb::two_state_sensitivity_lists_run_at_time_zero",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": true,
+      "tag_reasons": {
+        "two_state_time_zero_settle": "Requires two-state `always @*` and sensitivity-list processes to run once at time zero, after the initial blocks, as Verilator settles them; SV has them wait for a change (IEEE 1800-2023 9.2.2.2, 9.4.2)."
+      },
+      "tags": [
+        "two_state_time_zero_settle"
+      ]
+    },
+    {
+      "category": "Combinational",
+      "detail": "always_comb::wildcard_ignores_variables_read_inside_called_functions at 132:3: assert_eq y: expected 0x3, got 0x1",
+      "expectation": "Simulation",
+      "name": "always_comb::wildcard_ignores_variables_read_inside_called_functions",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
