@@ -503,7 +503,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Type names are not valid expressions here",
                         ),
-                        ("icarus", "mixed_array_dimensions::fixed_array_of_queues") => (
+                        (
+                            "icarus",
+                            "mixed_array_dimensions::fixed_array_of_queues"
+                            | "mixed_array_dimensions::multiple_fixed_outer_dimensions",
+                        ) => (
                             "compile_error",
                             "compile",
                             "array of queue type is not yet supported",

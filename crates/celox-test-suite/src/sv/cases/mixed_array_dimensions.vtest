@@ -87,3 +87,38 @@ endmodule
   (assert_eq copied 1711)
   (assert_eq erased 1)
   (assert_eq bounds 76))
+
+(case multiple_fixed_outer_dimensions
+  (source "matrix.sv" #"
+    typedef int queue_t[$];
+    typedef queue_t row_t[4:3];
+    typedef row_t matrix_t[1:2];
+    class Store; matrix_t rows; endclass
+    module Top(output int sizes, values, saved, bounds, map_value);
+      int cells[2][3][];
+      int maps[3:2][1:2][string];
+      Store obj;
+      initial begin
+        matrix_t copy;
+        obj = new;
+        cells[0][2] = new[2];
+        cells[0][2][1] = 31;
+        cells[1][2] = new[1];
+        cells[1][2][0] = 9;
+        sizes = 100*cells[0][2].size() + 10*cells[1][2].size() + cells[0][1].size();
+        values = cells[0][2][1] + cells[1][2][0];
+        obj.rows[2][4].push_back(7);
+        obj.rows[2][3].push_back(1);
+        copy = obj.rows;
+        obj.rows[2][4][0] = 5;
+        saved = 100*copy[2][4][0] + 10*copy[2][3][0] + obj.rows[2][4][0];
+        bounds = 1000*$left(copy) + 100*$right(copy) + 10*$left(copy,2) + $right(copy,2);
+        maps[3][1]["a"] = 3;
+        maps[2][1]["a"] = 5;
+        map_value = 100*maps[3][1]["a"] + 10*maps[2][1]["a"] + maps[3][2].num();
+      end
+    endmodule
+  "#)
+  (top Top) (run_until 0)
+  (assert_eq sizes 210) (assert_eq values 40) (assert_eq saved 715)
+  (assert_eq bounds 1243) (assert_eq map_value 350))
