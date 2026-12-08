@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796746101540,
+  "lastUpdate": 1796747076780,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -482344,6 +482344,32 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-native-parallel-x86_64/heliodor_suite_smp_linux_boot_4hart_execution",
             "unit": "ms",
             "value": 2346385.502023
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "cd583c354e69e428858b0b7a21783619e8545525",
+          "message": "feat(sv): preserve wide four-state struct member constants (#5367)",
+          "timestamp": "2026-12-08T08:28:31Z",
+          "url": "https://github.com/celox-sim/celox/commit/cd583c354e69e428858b0b7a21783619e8545525"
+        },
+        "date": 1796747076780,
+        "cpu": "Intel Xeon 6975P-C",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-celox-tiered/heliodor_suite_smp_linux_boot_4hart_end_to_end",
+            "unit": "ms",
+            "value": 1369456.09975
           }
         ]
       }
