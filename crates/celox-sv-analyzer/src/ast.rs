@@ -630,9 +630,12 @@ impl std::ops::DerefMut for Type {
 
 impl Type {
     pub(crate) fn is_unpacked_union(&self) -> bool {
-        self.members
-            .first()
-            .is_some_and(|member| member.declaration().is_unpacked_union())
+        self.unpacked_struct()
+            .is_some_and(|s| !s.variants.is_empty())
+            || self
+                .members
+                .first()
+                .is_some_and(|member| member.declaration().is_unpacked_union())
     }
 
     pub(crate) fn union_has_zero_default(&self) -> bool {

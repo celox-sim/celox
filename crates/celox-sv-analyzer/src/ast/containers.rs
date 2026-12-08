@@ -2063,7 +2063,7 @@ fn index_value_in(
 /// 4-state elements wider than a container word, or `None` when the
 /// elements are equal exactly when their handles are, as equal records have
 /// one handle.
-fn element_records(target: &ContainerType, op: ContainerOp) -> Converted<Option<u64>> {
+pub(super) fn element_records(target: &ContainerType, op: ContainerOp) -> Converted<Option<u64>> {
     let mut level = target;
     let mut depth = 0;
     while let Some(inner) = level.element.container() {

@@ -2,11 +2,13 @@
 
 use super::*;
 
+mod equality;
 mod layout;
 mod selects;
 mod tagged;
+pub(in crate::ast) use equality::{comparison, comparison_type};
 pub(in crate::ast) use tagged::{
-    Construction, checked_typed_value, checked_value, construct, construction_member,
+    Construction, checked_real, checked_typed_value, checked_value, construct, construction_member,
     element_guards, member_access, member_guards,
 };
 #[cfg(test)]

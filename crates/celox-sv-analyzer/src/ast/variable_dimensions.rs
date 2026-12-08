@@ -31,9 +31,12 @@ pub(super) struct VariableDimensions {
 
 impl VariableDimensions {
     pub(crate) fn is_unpacked_union(&self) -> bool {
-        self.members
-            .first()
-            .is_some_and(|member| member.declaration().is_unpacked_union())
+        self.structure_declaration()
+            .is_some_and(|s| !s.variants.is_empty())
+            || self
+                .members
+                .first()
+                .is_some_and(|member| member.declaration().is_unpacked_union())
     }
 
     pub(super) fn new(shape: VariableShape) -> Self {

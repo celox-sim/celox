@@ -478,15 +478,28 @@ pub(super) fn selected_value(
     }
     let lvalue = selected_lvalue(root, native, tree, session, dimensions, false)?;
     let value = expr_from_lvalue(tree, &session.types, &lvalue, dimensions);
+    let storage_guards = unpacked_structs::member_tag_checks(base, native, dimensions);
     if let Expr::Ident(name) = &value
         && let Some(value) = unpacked_structs::whole(name, dimensions)
     {
-        return Ok(value);
+        return packed_structs::checked_value(storage_guards, value, tree, dimensions);
     }
-    let guards = member_context(root, native, tree, session, dimensions)?
-        .map(|(guards, _)| guards)
-        .unwrap_or_default();
-    packed_structs::checked_value(guards, value, tree, dimensions)
+    if !storage_guards.is_empty()
+        && let Expr::Ident(name) = &value
+        && let Some(shape) = dimensions.get(name).filter(|shape| shape.real)
+    {
+        return Ok(packed_structs::checked_real(
+            storage_guards,
+            value,
+            shape.shortreal,
+        ));
+    }
+    let value = packed_structs::checked_value(storage_guards, value, tree, dimensions)?;
+    let Some((guards, ty)) = member_context(root, native, tree, session, dimensions)? else {
+        return Ok(value);
+    };
+    let value = packed_structs::checked_value(guards, value, tree, dimensions)?;
+    Ok(unpacked_structs::real_from_bits(Some(ty.kind()), value))
 }
 
 fn parameter_suffix(
