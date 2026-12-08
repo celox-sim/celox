@@ -310,7 +310,7 @@ pub(in crate::ast) fn native_type(
             if (ty.is_chandle() && ty.packed_ranges.len() > 1)
                 // Each event member would need its own synchronization
                 // object (IEEE 1800-2023 15.5).
-                || ty.kind == TypeKind::Event
+                || ty.is_unpacked_union() || ty.kind == TypeKind::Event
             {
                 return None;
             }
@@ -901,9 +901,199 @@ pub(in crate::ast) fn check_value(
     })
 }
 
-/// Reject an operator applied to a whole unpacked structure value: only the
+/// The nominal union type retained for an element of this shape.
+pub(in crate::ast) fn union_element(
+    shape: &VariableDimensions,
+    table: &semantic_types::TyTable,
+) -> Option<semantic_types::TyId> {
+    shape
+        .element_type(table)
+        .filter(|&id| matches!(table.data(id), semantic_types::TyData::UnpackedUnion(_)))
+}
+/// The values one binding of an expression may read as whole unpacked
+/// unions. An unpacked union is not integral (IEEE 1800-2023 7.3): a whole
+/// value of one is assigned to a destination of its type (a variable, a
+/// formal, a result), compared for equality with another value of its type
+/// and chosen by a conditional. The binder checks every value it reads
+/// against this list, as it does a chandle, so any other context, a
+/// condition, an index, a count, an argument of a system subroutine, a
+/// member of a pattern, rejects one without a check of its own.
+#[derive(Default)]
+pub(in crate::ast) struct UnionPermits {
+    /// The native expressions that may be whole unions.
+    granted: HashSet<ExprId>,
+}
+
+impl UnionPermits {
+    /// Let `id` be a whole union if `granted`.
+    pub(in crate::ast) fn grant_if(&mut self, granted: bool, id: ExprId) {
+        if granted {
+            self.granted.insert(id);
+        }
+    }
+
+    /// Check value `id`, which the binder reads for a destination of shape
+    /// `target`, returning whether it may be a whole union.
+    #[inline(never)]
+    pub(in crate::ast) fn check(
+        &mut self,
+        session: &mut Session,
+        id: ExprId,
+        target: Option<&VariableDimensions>,
+        tree: &AnalysisContext<'_>,
+        native: &celox_sv_syntax::Declarations,
+        dims: &PackedDimensions,
+    ) -> Converted<bool> {
+        // A type query reads no value (20.6).
+        let permitted = self.granted.contains(&id)
+            || target.is_some_and(|shape| shape.is_unpacked_union() && shape.unpacked.is_empty())
+            || dims.type_query;
+        if !permitted
+            && matches!(
+                native.expression(id).kind,
+                ExprKind::Name(_)
+                    | ExprKind::Select { .. }
+                    | ExprKind::Member { .. }
+                    | ExprKind::Call { .. }
+            )
+            && native_union(id, native, tree, session, dims)?.is_some()
+        {
+            return Err(unsupported(format!(
+                "unpacked union value `{}` used as a value of another type",
+                native.token_text(native.expression(id).tokens).trim()
+            )));
+        }
+        Ok(permitted)
+    }
+
+    /// Grant the operands of an equality operator, which compares two
+    /// values of one union type ([`check_operands`] rejects any other).
+    pub(in crate::ast) fn binary(&mut self, operator: &str, left: ExprId, right: ExprId) {
+        if matches!(operator, "==" | "!=" | "===" | "!==") {
+            self.granted.extend([left, right]);
+        }
+    }
+}
+
+/// The identity of the unpacked union type of native expression `id`,
+/// judged before it is bound, or `None` when it is not a whole value of
+/// such a type. A member read is an integral value, not a whole union.
+/// Only dimension and type lookups are used, never binding: this runs for
+/// every bound expression, including on specialization paths where the
+/// fallbacks of [`native_struct`] would re-enter analysis.
+pub(in crate::ast) fn native_union(
+    id: ExprId,
+    native: &celox_sv_syntax::Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Option<semantic_types::TyId>> {
+    if !session.types.has_unpacked_union {
+        return Ok(None);
+    }
+    let id = expression_binding::ungroup(id, native);
+    // Each fixed-array index removes one unpacked dimension. A whole
+    // variable or selected element is a union once all dimensions are gone.
+    let mut base = id;
+    let mut indices = 0;
+    while let ExprKind::Select {
+        expression,
+        dimension,
+    } = &native.expression(base).kind
+    {
+        if !matches!(dimension.kind, celox_sv_syntax::DimensionKind::Index(_)) {
+            return Ok(None);
+        }
+        indices += 1;
+        base = expression_binding::ungroup(*expression, native);
+    }
+    Ok(match &native.expression(base).kind {
+        ExprKind::Name(_) | ExprKind::Member { .. } => {
+            expression_binding::scoped_name(tree, base, native)
+                .or_else(|| {
+                    expression_binding::interface_variable(base, native, tree, session, dims)
+                })
+                .or_else(|| native_member(base, native, &session.types, dims))
+                .and_then(|name| dims.get(&name))
+                .filter(|shape| indices == shape.unpacked.len())
+                .and_then(|shape| union_element(shape, &session.types))
+        }
+        ExprKind::Call { expression, .. } => {
+            expression_binding::callable_name(tree, *expression, native)
+                .and_then(|name| dims.functions.get(&name))
+                .and_then(|function| function.return_type.as_ref())
+                .and_then(|ty| ty.binding.get(&session.types))
+                .and_then(|ty| session.types.unpacked_element(ty, indices))
+                .filter(|&ty| {
+                    matches!(
+                        session.types.data(ty),
+                        semantic_types::TyData::UnpackedUnion(_)
+                    )
+                })
+        }
+        _ if indices != 0 => None,
+        ExprKind::Conditional {
+            then_expression,
+            else_expression,
+            ..
+        } => {
+            let then_owner = native_union(*then_expression, native, tree, session, dims)?;
+            let else_owner = native_union(*else_expression, native, tree, session, dims)?;
+            if then_owner != else_owner {
+                return Err(unsupported(
+                    "unpacked union in conditional operands of different types",
+                ));
+            }
+            then_owner
+        }
+        ExprKind::Pattern {
+            target: Some(_), ..
+        } if std::ptr::eq(native, tree.declarations()) => patterns::typed_shape(id, tree, dims)?
+            .filter(|shape| shape.unpacked.is_empty())
+            .and_then(|shape| union_element(&shape, &session.types)),
+        _ => None,
+    })
+}
+
+/// Check that `value` is a value of the unpacked union type `owner`, as
+/// [`check_value`] does for a structure.
+pub(in crate::ast) fn check_union_value(
+    owner: &semantic_types::TyId,
+    value: ExprId,
+    native: &celox_sv_syntax::Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<()> {
+    let value = expression_binding::ungroup(value, native);
+    // An untyped pattern takes the target's type; pattern binding rejects
+    // a union pattern itself.
+    if matches!(
+        native.expression(value).kind,
+        ExprKind::Pattern { target: None, .. }
+    ) {
+        return Ok(());
+    }
+    if let ExprKind::Conditional {
+        then_expression,
+        else_expression,
+        ..
+    } = &native.expression(value).kind
+    {
+        check_union_value(owner, *then_expression, native, tree, session, dims)?;
+        return check_union_value(owner, *else_expression, native, tree, session, dims);
+    }
+    match native_union(value, native, tree, session, dims)? {
+        Some(actual) if actual == *owner => Ok(()),
+        _ => Err(unsupported(
+            "assignment to an unpacked union of a value that is not of its type",
+        )),
+    }
+}
+
+/// Reject an operator applied to a whole unpacked structure or union value: only the
 /// equality operators, the conditional operator and assignment take one
-/// (IEEE 1800-2023 7.2, 11.2.2).
+/// (IEEE 1800-2023 7.2, 7.3, 11.2.2).
 pub(in crate::ast) fn check_operands(
     id: ExprId,
     native: &celox_sv_syntax::Declarations,
@@ -919,6 +1109,16 @@ pub(in crate::ast) fn check_operands(
             right,
         } => {
             if matches!(operator.as_str(), "==" | "!=" | "===" | "!==") {
+                let left_union = native_union(*left, native, tree, session, dims)?;
+                let right_union = native_union(*right, native, tree, session, dims)?;
+                if left_union.is_some() || right_union.is_some() {
+                    return match (left_union, right_union) {
+                        (Some(left), Some(right)) if left == right => Ok(()),
+                        _ => Err(unsupported(format!(
+                            "operator `{operator}` comparing an unpacked union with a value of another type"
+                        ))),
+                    };
+                }
                 let left_type = value_struct(*left, native, tree, session, dims);
                 let right_type = value_struct(*right, native, tree, session, dims);
                 return match (left_type, right_type) {
@@ -957,6 +1157,11 @@ pub(in crate::ast) fn check_operands(
         if value_struct(operand, native, tree, session, dims).is_some() {
             return Err(unsupported(
                 "operator, select or cast applied to an unpacked structure",
+            ));
+        }
+        if native_union(operand, native, tree, session, dims)?.is_some() {
+            return Err(unsupported(
+                "operator, select or cast applied to an unpacked union",
             ));
         }
     }

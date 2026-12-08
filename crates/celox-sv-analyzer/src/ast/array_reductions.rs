@@ -111,6 +111,9 @@ pub(super) fn bind(
             "array reduction arguments require a with expression",
         ));
     }
+    if shape.is_unpacked_union() {
+        return Err(unsupported("array reduction of unpacked union elements"));
+    }
     if expression_binding::holds_chandle(shape) {
         return Err(chandle_elements());
     }

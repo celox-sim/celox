@@ -235,6 +235,9 @@ mod floating_point;
 #[path = "frontends/systemverilog/tagged_unions.rs"]
 mod tagged_unions;
 
+#[path = "frontends/systemverilog/unions.rs"]
+mod unions;
+
 #[path = "frontends/systemverilog/references.rs"]
 mod references;
 

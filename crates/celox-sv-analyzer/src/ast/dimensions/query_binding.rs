@@ -509,7 +509,7 @@ pub(in crate::ast) fn query_value(
     };
     let structure_dims = operand_ty.and_then(|ty| session.types.unpacked_struct_dimensions(ty));
     if let Some(shape) = &mut shape
-        && (shape.chandle || structure_dims.is_some())
+        && (shape.chandle || shape.is_unpacked_union() || structure_dims.is_some())
     {
         shape.packed.clear();
     }

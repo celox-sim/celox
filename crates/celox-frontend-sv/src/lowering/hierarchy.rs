@@ -440,6 +440,12 @@ impl<'a> Hierarchy<'a> {
         if let Some(rejection) = sv::interface_covergroup_type_reference(r#type) {
             return Err(rejection);
         }
+        if r#type.is_unpacked_union() && length == components.len() {
+            return Err(sv::AnalyzerError::Unsupported(format!(
+                "hierarchical reference `{}` to an unpacked union",
+                components[..length].join(".")
+            )));
+        }
         let r#type = resolved_type(elaborated, r#type).ok_or_else(|| {
             sv::AnalyzerError::Unsupported(format!(
                 "hierarchical reference `{}` to a signal of this type",
