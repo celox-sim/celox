@@ -13,6 +13,7 @@ pub(super) fn collect(
     session: &mut Session,
     dimensions: &PackedDimensions,
     ports: &[Port],
+    implicit_nets: &[String],
     instances: &[Instance],
     subroutines: &[Subroutine],
     initial: &[InitialProcess],
@@ -24,6 +25,7 @@ pub(super) fn collect(
     }
     let native = tree.declarations();
     let mut outputs: BTreeMap<&str, BTreeMap<&str, PathChoices>> = BTreeMap::new();
+    let mut guard_signals = None;
     let mut pending = tree.body_membership()?;
     while let Some(id) = pending.pop() {
         let block = match &native.body_item(id).kind {
@@ -48,7 +50,8 @@ pub(super) fn collect(
                     let guard = bind_guard(
                         id,
                         &block_paths.specparam_ends,
-                        ports,
+                        guard_signals
+                            .get_or_insert_with(|| guard_signal_names(tree, ports, implicit_nets)),
                         tree,
                         session,
                         &block_paths.dimensions,
@@ -211,12 +214,33 @@ pub(super) fn collect(
     Ok(by_driver)
 }
 
+fn guard_signal_names(
+    tree: &AnalysisContext<'_>,
+    ports: &[Port],
+    implicit_nets: &[String],
+) -> HashSet<String> {
+    // Only declarations in this module and its eligible ports can supply
+    // signal operands (30.4.4.1). An imported package variable cannot.
+    let mut names: HashSet<_> = validation::element_variables(tree).into_keys().collect();
+    names.extend(implicit_nets.iter().cloned());
+    for port in ports {
+        if port.expression.is_none()
+            && matches!(port.direction, PortDirection::Input | PortDirection::Inout)
+        {
+            names.insert(port.name().to_owned());
+        } else {
+            names.remove(port.name());
+        }
+    }
+    names
+}
+
 /// Validate the supported Table 30-1 operands and operators before binding
 /// the expression at its own width (30.4.4.1).
 fn bind_guard(
     id: celox_sv_syntax::ExprId,
     specparam_ends: &HashMap<String, usize>,
-    ports: &[Port],
+    signals: &HashSet<String>,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
@@ -246,16 +270,12 @@ fn bind_guard(
                         false
                     }
                 } else {
-                    let port_name = instances::normalize_identifier(&name.spelling);
-                    ports.iter().any(|p| {
-                        p.name() == port_name
-                            && p.direction == PortDirection::Input
-                            && p.expression.is_none()
-                            && p.r#type
-                                .binding
-                                .get(&session.types)
-                                .is_some_and(|ty| session.types.is_integral(ty))
-                    })
+                    let key = instances::normalize_identifier(&name.spelling);
+                    signals.contains(&key) && {
+                        let ty =
+                            expression_types::type_of(tree, session, node, native, dimensions)?;
+                        session.types.is_integral(ty)
+                    }
                 }
             }
             ExprKind::Literal(value) => crate::typecheck::parse_integral_literal(value).is_some(),
@@ -298,7 +318,7 @@ fn bind_guard(
         };
         if !supported {
             return Err(unsupported(
-                "conditional module path guard requires integral input ports or their selects, integral specparams, integer literals and supported Table 30-1 operators",
+                "conditional module path guard requires integral input or inout ports, local nets or variables, integral specparams, integer literals and supported Table 30-1 operators",
             ));
         }
     }

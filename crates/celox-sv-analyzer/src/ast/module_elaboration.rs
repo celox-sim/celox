@@ -331,7 +331,8 @@ impl Module {
             scope.reject_ignored_constructs(syntax_tree, session)?;
             scope.ports_and_signals(syntax_tree, session)?;
             scope.declared_shapes(syntax_tree, session);
-            if scope.implicit_port_nets(syntax_tree)? {
+            let implicit_nets = scope.implicit_port_nets(syntax_tree)?;
+            if !implicit_nets.is_empty() {
                 scope.declared_shapes(syntax_tree, session);
             }
             scope.subroutine_arguments(syntax_tree, session)?;
@@ -352,8 +353,13 @@ impl Module {
                 let snapshot = scope.snapshot(syntax_tree);
                 session.foreign.keep_scope(&scope.name, snapshot);
             }
-            let inline_randomizations =
-                scope.bodies(syntax_tree, session, array_initial_processes, None)?;
+            let inline_randomizations = scope.bodies(
+                syntax_tree,
+                session,
+                array_initial_processes,
+                None,
+                &implicit_nets,
+            )?;
             scope.after_bodies(syntax_tree, session, inline_randomizations)
         })(session);
         generate::restore(session, previous);
@@ -494,7 +500,7 @@ impl Module {
                 );
             }
             let inline_randomizations =
-                scope.bodies(syntax_tree, session, Vec::new(), Some(classes))?;
+                scope.bodies(syntax_tree, session, Vec::new(), Some(classes), &[])?;
             scope.after_bodies(syntax_tree, session, inline_randomizations)
         })(session);
         generate::restore(session, previous);
