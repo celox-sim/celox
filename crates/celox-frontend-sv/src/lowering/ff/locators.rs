@@ -242,10 +242,18 @@ impl Ff<'_, '_> {
         // What a match contributes to the result.
         let found = if method.returns_index() { index } else { item };
         let push = |value: &str| {
+            let value = match &locator.index_record {
+                Some(record) => Expr::Call {
+                    callee: Callee::Object(Box::new(ObjectOp::Box(record.clone()))),
+                    args: vec![Some(ident(value))],
+                    arg_order: Vec::new(),
+                },
+                None => ident(value),
+            };
             Stmt::Eval(container(
                 ContainerOp::PushBack,
                 locator.result.clone(),
-                vec![ident(&result), ident(value)],
+                vec![ident(&result), value],
             ))
         };
         let mut body = Vec::new();
