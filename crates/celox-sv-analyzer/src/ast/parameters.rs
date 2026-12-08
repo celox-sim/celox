@@ -113,7 +113,7 @@ pub(super) fn element_member_markers(
     members: &[packed_structs::PackedMember],
 ) -> Vec<(String, i128)> {
     let mut markers = Vec::new();
-    for (path, offset, r#type) in packed_structs::constant_members(functions, members, env) {
+    for (path, offset, r#type, _) in packed_structs::constant_members(functions, members, env) {
         let Ok(offset) = i128::try_from(offset) else {
             continue;
         };
@@ -288,38 +288,38 @@ pub(super) fn member_keys(name: &str, env: &ConstEnv) -> Vec<String> {
 /// The typed literal of the member that `path` selects in the packed
 /// structure parameter `name`, when its constant is published.
 pub(super) fn member_literal(name: &str, path: &str, env: &ConstEnv) -> Option<String> {
-    let value = *env.get(&parameter_member_value_marker(name, path))?;
     let r#type = *env.get(&parameter_member_type_marker(name, path))?;
     let width = usize::try_from(r#type >> 1).ok()?;
     let signed = r#type & 1 != 0;
-    if width <= 128 {
+    if width <= 128 && !env.contains_key(&dimensions::parameter_member_mask_marker(name, path, 0)) {
+        let value = *env.get(&parameter_member_value_marker(name, path))?;
         return Some(format_typed_parameter_literal(value, width, signed));
     }
-    // A wider member is held 128 bits at a time.
-    let mut bits = num_bigint::BigUint::from(value as u128);
-    for chunk in 1..width.div_ceil(128) {
+    let mut bits = Vec::new();
+    let mut mask = Vec::new();
+    for chunk in 0..width.div_ceil(128) {
         let value = *env.get(&parameter_member_chunk_marker(name, path, chunk))?;
-        bits |= num_bigint::BigUint::from(value as u128) << (128 * chunk);
+        let unknown = env.get(&dimensions::parameter_member_mask_marker(name, path, chunk));
+        bits.extend_from_slice(&value.to_le_bytes());
+        if let Some(unknown) = unknown {
+            mask.resize(chunk * 16, 0);
+            mask.extend_from_slice(&unknown.to_le_bytes());
+        }
     }
     Some(typecheck::format_integral_literal_binary(
         &typecheck::IntegralLiteral {
             width,
             signed,
-            value: bits,
-            mask: num_bigint::BigUint::default(),
+            value: num_bigint::BigUint::from_bytes_le(&bits),
+            mask: num_bigint::BigUint::from_bytes_le(&mask),
         },
     ))
 }
 
-/// The widest member of a packed structure parameter that is published as a
-/// constant; a wider one is left to the contexts that have the whole value.
-const MAX_CONSTANT_MEMBER_BITS: usize = 4096;
-
 /// Publish the members of a parameter of packed structure type as constants:
 /// a member select of a parameter is a constant expression (IEEE 1800-2023
 /// 11.2.1, A.8.4 `constant_select`), of the member's declared width and sign
-/// (7.2.1). A member with unknown bits is left to the contexts that have
-/// the whole value.
+/// (7.2.1), including the conversion on reading a two-state member.
 fn insert_parameter_member_markers(
     functions: &const_functions::ConstantFunctions,
     env: &mut ConstEnv,
@@ -352,29 +352,30 @@ fn insert_parameter_member_markers(
     };
     let name = parameter.name();
     let mut count = 0i128;
-    for (path, offset, r#type) in
+    for (path, offset, r#type, two_state) in
         packed_structs::constant_members(functions, &parameter.members, env)
     {
-        if r#type.width > MAX_CONSTANT_MEMBER_BITS {
-            continue;
-        }
-        let window = (num_bigint::BigUint::from(1u8) << r#type.width) - 1u8;
-        if (&unknown >> offset) & &window != num_bigint::BigUint::default() {
-            continue;
-        }
-        // The environment holds numbers of 128 bits; a wider member is held
-        // 128 bits at a time, from its least significant bits.
-        let member = (&bits >> offset) & &window;
-        let chunk_window = num_bigint::BigUint::from(u128::MAX);
+        let member = &bits >> offset;
+        let mask = &unknown >> offset;
+        let mut values = member.iter_u64_digits();
+        let mut masks = mask.iter_u64_digits();
         for chunk in 0..r#type.width.div_ceil(128) {
-            let value =
-                u128::try_from((&member >> (128 * chunk)) & &chunk_window).unwrap_or_default();
-            let key = if chunk == 0 {
-                parameter_member_value_marker(name, &path)
-            } else {
-                parameter_member_chunk_marker(name, &path, chunk)
-            };
-            env.insert(key, value as i128);
+            let width = (r#type.width - chunk * 128).min(128);
+            let window = u128::MAX >> (128 - width);
+            let mut value = next_member_chunk(&mut values) & window;
+            let unknown = next_member_chunk(&mut masks) & window;
+            if two_state {
+                value &= !unknown;
+            } else if unknown != 0 {
+                env.insert(
+                    dimensions::parameter_member_mask_marker(name, &path, chunk),
+                    unknown as i128,
+                );
+            }
+            env.insert(
+                parameter_member_chunk_marker(name, &path, chunk),
+                value as i128,
+            );
         }
         env.insert(
             parameter_member_type_marker(name, &path),
@@ -385,6 +386,13 @@ fn insert_parameter_member_markers(
     if count > 0 {
         env.insert(parameter_members_marker(name), count);
     }
+}
+
+/// Pack two little-endian digits into one numeric environment entry.
+fn next_member_chunk(digits: &mut impl Iterator<Item = u64>) -> u128 {
+    let low = digits.next().unwrap_or(0);
+    let high = digits.next().unwrap_or(0);
+    u128::from(low) | (u128::from(high) << 64)
 }
 
 pub(super) fn is_unbounded(value: &ConstExpr, env: &ConstEnv) -> bool {

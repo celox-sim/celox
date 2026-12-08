@@ -385,10 +385,17 @@ pub(super) fn parameter_member_value_marker(name: &str, path: &str) -> String {
     format!("__parameter::member::value::{path}::{name}")
 }
 
-/// Bits `128 * chunk` and up of the value of a member wider than 128 bits,
-/// whose first 128 bits are its value marker.
+/// One 128-bit chunk of the member value, starting at bit `128 * chunk`.
 pub(super) fn parameter_member_chunk_marker(name: &str, path: &str, chunk: usize) -> String {
+    if chunk == 0 {
+        return parameter_member_value_marker(name, path);
+    }
     format!("__parameter::member::value{chunk}::{path}::{name}")
+}
+
+/// Unknown bits in a 128-bit chunk of a packed structure member.
+pub(super) fn parameter_member_mask_marker(name: &str, path: &str, chunk: usize) -> String {
+    format!("__parameter::member::mask{chunk}::{path}::{name}")
 }
 
 /// The type of that member: its width, shifted left by one, and its sign.

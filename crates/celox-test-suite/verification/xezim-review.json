@@ -3176,6 +3176,14 @@
     },
     {
       "suite": "sv",
+      "name": "packed_structs::packed_struct_parameter_member_constants",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_rest-X31",
+      "note": "In Xezim 0.11.7 the 4099-bit copy matches RAW and $bits is 4099, but ONES.payload < 0 evaluates to zero. The member is declared signed and all its bits are set. A standalone probe also reads 1xz1 from the four-bit bit member instead of 1001 (IEEE 1800-2023 7.2.1)."
+    },
+    {
+      "suite": "sv",
       "name": "procedural::disable_module_qualified_suspended_block",
       "status": "mismatch",
       "classification": "xezim_bug",

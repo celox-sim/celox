@@ -2776,6 +2776,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "execute",
                             "assert_eq early: expected 0x1, got 0x0",
                         ),
+                        ("icarus", "packed_structs::packed_struct_parameter_member_constants") => (
+                            "compile_error",
+                            "compile",
+                            "A hierarchical reference (`C.payload') is not allowed in a constant expression.",
+                        ),
                         ("icarus", "procedural::disable_block_after_wait_fork") => (
                             "mismatch",
                             "execute",

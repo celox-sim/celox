@@ -189,14 +189,15 @@ pub(in crate::ast) fn name_members(members: &mut [PackedMember], naming: &type_n
 
 /// The members of a packed structure that a constant member select can
 /// name, with the members of their members: each with its path (`a.b`), the
-/// offset of its least significant bit in the structure and its type
+/// offset of its least significant bit in the structure, its width and sign,
+/// and whether reading it converts unknown bits to zero
 /// (IEEE 1800-2023 7.2.1). Void members and the members of tagged unions,
 /// whose select depends on the tag, are left out.
 pub(in crate::ast) fn constant_members(
     functions: &const_functions::ConstantFunctions,
     members: &[PackedMember],
     const_env: &ConstEnv,
-) -> Vec<(String, usize, ExprType)> {
+) -> Vec<(String, usize, ExprType, bool)> {
     let mut found = Vec::new();
     let mut pending = vec![(String::new(), 0usize, members)];
     while let Some((prefix, base, members)) = pending.pop() {
@@ -214,7 +215,8 @@ pub(in crate::ast) fn constant_members(
             if member.r#type.packed_ranges.len() == 1 && !member.r#type.members.is_empty() {
                 pending.push((format!("{path}."), offset, &member.r#type.members));
             }
-            found.push((path, offset, r#type));
+            let two_state = matches!(member.r#type.kind, TypeKind::Bit | TypeKind::Chandle);
+            found.push((path, offset, r#type, two_state));
         }
     }
     found
