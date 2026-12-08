@@ -46,6 +46,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:4: syntax error\n<case>/source_0.sv:4: error: Invalid module item.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::large_array_parameter_elements_are_constants",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:9: error: Array a needs an array index here.\n<case>/source_0.sv:9: error: Failed to elaborate input port 'a' expression (a) in instance dut.cells of module: Cell.\n2 error(s) during elaboration.\n",
       "expectation": "Simulation",
       "name": "hierarchy::large_module_instance_array",
