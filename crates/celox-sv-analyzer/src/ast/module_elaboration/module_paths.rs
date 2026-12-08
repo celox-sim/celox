@@ -4,7 +4,7 @@
 //! Default error/reject limits then give the scalar driver full inertial
 //! behavior (30.7). Other sources or distributed delays break this equivalence.
 use super::*;
-use celox_sv_syntax::{ExprKind, ModulePathCondition};
+use celox_sv_syntax::{DimensionKind, ExprKind, ModulePathCondition};
 use continuous_delays::PathChoices;
 use std::collections::BTreeMap;
 
@@ -214,11 +214,12 @@ fn bind_guard(
     dimensions: &PackedDimensions,
 ) -> Converted<Expr> {
     let native = tree.declarations();
-    for node in tree
+    let expressions = tree
         .spans()
         .expressions
-        .within(&[native.expression(id).tokens])
-    {
+        .within(&[native.expression(id).tokens]);
+    validation::validate_zero_replications(&expressions, tree, session, dimensions)?;
+    for node in expressions {
         let supported = match &native.expression(node).kind {
             ExprKind::Name(name) => {
                 let private = block
@@ -251,12 +252,34 @@ fn bind_guard(
                 &**operator,
                 "&" | "|" | "^" | "^~" | "~^" | "==" | "!=" | "&&" | "||"
             ),
+            ExprKind::Select {
+                expression,
+                dimension,
+            } => {
+                // The selected name and any indices are checked by this same walk.
+                matches!(
+                    native.expression(*expression).kind,
+                    ExprKind::Name(_) | ExprKind::Select { .. }
+                ) && matches!(
+                    dimension.kind,
+                    DimensionKind::Index(_)
+                        | DimensionKind::Range { .. }
+                        | DimensionKind::Indexed { .. }
+                )
+            }
+            ExprKind::Replication { count, .. } => {
+                constant_binding::bind(*count, tree, session, dimensions)?
+                    .and_then(|count| {
+                        eval_ast_const_expr(&tree.functions, &count, &dimensions.const_env)
+                    })
+                    .is_some_and(|count| count >= 0)
+            }
             ExprKind::Group(_) | ExprKind::Conditional { .. } | ExprKind::Concatenation(_) => true,
             _ => false,
         };
         if !supported {
             return Err(unsupported(
-                "conditional module path guard requires whole integral input ports, integer literals and supported Table 30-1 operators",
+                "conditional module path guard requires integral input ports or their selects, integer literals and supported Table 30-1 operators",
             ));
         }
     }
