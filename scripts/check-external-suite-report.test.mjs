@@ -545,6 +545,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "hierarchy::hierarchical_parameter_packed_dimensions",
                 "hierarchy::hierarchical_real_parameters",
                 "hierarchy::hierarchical_shortreal_parameters",
+                "hierarchy::large_array_parameter_elements_are_constants",
                 "hierarchy::large_module_instance_array",
                 "hierarchy::packed_pattern_parameter_arguments_keep_types_and_unknown_bits",
                 "hierarchy::packed_pattern_parameter_arguments_preserve_wide_values",

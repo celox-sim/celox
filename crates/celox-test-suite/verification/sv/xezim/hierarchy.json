@@ -354,6 +354,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "hierarchy::large_array_parameter_elements_are_constants at 2321:20: assert_eq selected: expected 0x766e, got 0x0",
+      "expectation": "Simulation",
+      "name": "hierarchy::large_array_parameter_elements_are_constants",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::many_sibling_parameter_specializations",

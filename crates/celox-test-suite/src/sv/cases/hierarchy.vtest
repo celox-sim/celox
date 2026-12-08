@@ -2305,3 +2305,17 @@ endmodule
   (top Top)
   (modify (set bits_in 1)) (assert_eq bits_out 2)
   (modify (set bits_in 2)) (assert_eq bits_out 1))
+
+(case large_array_parameter_elements_are_constants
+  (source "large_array_parameter.sv" #"
+    module Top(output wire [14:0] selected);
+      localparam logic [4:0] TABLE [8192:0] =
+          '{8192: 5'h1d, 4096: 5'h13, 0: 5'h0e, default: 5'd3};
+      localparam logic [4:0] FIRST = TABLE[8192], MIDDLE = TABLE[4096], LAST = TABLE[0];
+      if (TABLE[4097] == 3)
+        assign selected = {FIRST, MIDDLE, LAST};
+      else
+        assign selected = '0;
+    endmodule
+  "#)
+  (top Top) (eval) (assert_eq selected 0x766e))
