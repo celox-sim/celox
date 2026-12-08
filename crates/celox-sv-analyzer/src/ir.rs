@@ -1576,6 +1576,12 @@ impl Type {
         self.unpacked_union
     }
 
+    /// Whether the first member of an unpacked union has a two-state type (7.3).
+    pub fn union_has_zero_default(&self) -> bool {
+        self.packed_structure()
+            .is_some_and(ast::Type::union_has_zero_default)
+    }
+
     /// Nominal identity of a tagged union, retained for port type checking.
     pub fn tagged_identity(&self) -> Option<&str> {
         self.tagged_identity.as_deref()

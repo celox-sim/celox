@@ -286,6 +286,7 @@ fn lower_module_with_overrides(
             signed: type_info.signed,
             is_4state: type_info.is_4state,
             is_unpacked_struct: type_info.is_unpacked_struct,
+            union_has_zero_default: type_info.union_has_zero_default,
             packed_ranges: type_info.packed_ranges,
             array_dims: type_info.array_dims,
             unpacked_ranges: type_info.unpacked_ranges,
@@ -381,6 +382,7 @@ fn lower_module_with_overrides(
             signed: type_info.signed,
             is_4state: type_info.is_4state,
             is_unpacked_struct: type_info.is_unpacked_struct,
+            union_has_zero_default: type_info.union_has_zero_default,
             packed_ranges: type_info.packed_ranges,
             array_dims: type_info.array_dims,
             unpacked_ranges: type_info.unpacked_ranges,
@@ -402,16 +404,21 @@ fn lower_module_with_overrides(
             && signal.hierarchical().is_none()
         {
             let written_mask = (BigUint::from(1u8) << type_info.width) - BigUint::from(1u8);
+            let mask = if signal.is_net() || variable.defaults_to_x() {
+                written_mask.clone()
+            } else {
+                BigUint::default()
+            };
             let value = if signal.is_net() {
                 BigUint::default()
             } else {
-                written_mask.clone()
+                mask.clone()
             };
             initial_memory_values.push(InitialStateValue {
                 address: id,
                 data: InitialStateData::Packed {
                     value,
-                    mask: written_mask.clone(),
+                    mask,
                     written_mask,
                 },
             });
@@ -472,6 +479,7 @@ fn lower_module_with_overrides(
                 signed,
                 is_4state: true,
                 is_unpacked_struct: false,
+                union_has_zero_default: false,
                 packed_ranges: vec![(width as i128 - 1, 0)],
                 array_dims: Vec::new(),
                 unpacked_ranges: Vec::new(),

@@ -184,11 +184,11 @@ impl Comb<'_, '_> {
         self.write(store, id, full(1), (node, Sources::default()))
     }
 
-    /// The default value of a variable: all X for four-state, zero otherwise.
+    /// The initial value of a variable for this activation.
     pub(super) fn default_value(&mut self, id: SourceVarId) -> Result<NodeId, sv::AnalyzerError> {
         let var = self.m.var(id);
         let width = var.width;
-        if var.is_4state && self.m.four_state {
+        if var.defaults_to_x() && self.m.four_state {
             slt_unknown(self.arena, width)
         } else {
             self.constant(0, width)

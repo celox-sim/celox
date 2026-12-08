@@ -635,6 +635,12 @@ impl Type {
             .is_some_and(|member| member.declaration().is_unpacked_union())
     }
 
+    pub(crate) fn union_has_zero_default(&self) -> bool {
+        self.members.first().is_some_and(|first| {
+            first.declaration().is_unpacked_union() && first.r#type().kind() == TypeKind::Bit
+        })
+    }
+
     /// The shape of the type, for a change that keeps its semantic type,
     /// such as a bound replaced by its value: unlike through `DerefMut`, the
     /// type keeps its binding.

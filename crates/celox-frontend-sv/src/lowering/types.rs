@@ -22,6 +22,8 @@ pub(super) struct SvSignalType {
     pub(super) is_4state: bool,
     /// Flat structure storage is selected only through analyzer-checked member windows.
     pub(super) is_unpacked_struct: bool,
+    /// An unpacked union whose first member initializes its storage to zero (7.3).
+    pub(super) union_has_zero_default: bool,
     pub(super) packed_ranges: Vec<(i128, i128)>,
     pub(super) array_dims: Vec<usize>,
     pub(super) unpacked_ranges: Vec<(i128, i128)>,
@@ -148,6 +150,7 @@ pub(super) fn signal_type_from_sv(
         signed,
         is_4state,
         is_unpacked_struct: typ.structure_identity().is_some(),
+        union_has_zero_default: typ.union_has_zero_default(),
         packed_ranges,
         array_dims,
         unpacked_ranges,
