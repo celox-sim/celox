@@ -217,55 +217,33 @@ impl Array {
         }
     }
 
-    /// The layout of a queue of the elements or of the indices.
-    fn result(&self, method: LocatorMethod) -> ContainerLayout {
-        let queue = ContainerKind::Queue { capacity: 0 };
-        let int = ContainerLayout {
-            kind: queue,
-            width: 32,
-            signed: true,
-            two_state: true,
-            handle: None,
-            enum_values: None,
-            key_enum_values: None,
-            fixed_elements: None,
-        };
-        match self {
-            Self::Container(container) if method.returns_index() => match container.layout.kind {
-                ContainerKind::Associative {
-                    key_width: Some(key_width),
-                    signed,
-                    string,
-                    object,
-                } => ContainerLayout {
-                    kind: queue,
-                    width: key_width,
-                    signed,
-                    two_state: string
-                        || object
-                        || container.key.as_ref().is_some_and(|key| {
-                            matches!(key.kind(), TypeKind::Bit | TypeKind::Chandle)
-                        }),
-                    handle: if string {
-                        Some(HandleProperty::String)
-                    } else if object {
-                        Some(HandleProperty::Object)
-                    } else {
-                        None
-                    },
-                    enum_values: None,
-                    key_enum_values: None,
-                    fixed_elements: None,
-                },
-                _ => int,
-            },
-            Self::Container(container) => ContainerLayout {
-                kind: queue,
-                ..container.layout.clone()
-            },
-            Self::Fixed { .. } if method.returns_index() => int,
-            Self::Fixed { layout, .. } => layout.clone(),
+    /// The queue of elements or indices returned by this locator (7.12.1).
+    fn result(
+        &self,
+        method: LocatorMethod,
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        dims: &PackedDimensions,
+    ) -> Converted<Arc<ContainerType>> {
+        if method.returns_index() {
+            let queue = containers::queue_of(self.index(), tree, session, dims)?;
+            return Ok(queue.container().expect("a queue type").clone());
         }
+        let (layout, record) = match self {
+            Self::Container(container) => (&container.layout, container.record.clone()),
+            Self::Fixed { layout, .. } => (layout, None),
+        };
+        Ok(Arc::new(ContainerType {
+            key: None,
+            layout: ContainerLayout {
+                kind: ContainerKind::Queue { capacity: 0 },
+                ..layout.clone()
+            },
+            element: self.element().clone(),
+            record,
+            fixed: None,
+            binding: Default::default(),
+        }))
     }
 }
 
@@ -321,22 +299,6 @@ fn parse(
     if method.returns_index() && array.wildcard_index() {
         return Err(unsupported(
             "array locator returning a wildcard associative index (IEEE 1800-2023 7.8.1)",
-        ));
-    }
-    // A queue of indices wider than 64 bits would hold them in records, as
-    // a queue of such elements does, which the indices are not built as.
-    if method.returns_index()
-        && let Array::Container(container) = &array
-        && let ContainerKind::Associative {
-            key_width: Some(key_width),
-            string: false,
-            object: false,
-            ..
-        } = container.layout.kind
-        && key_width > 64
-    {
-        return Err(unsupported(
-            "array locator index method of an associative array with indices wider than 64 bits",
         ));
     }
     // `a.min()` lists one empty argument.
@@ -520,22 +482,9 @@ pub(super) fn result_type(
     let Some(call) = parse(id, native, tree, session, dims)? else {
         return Ok(None);
     };
-    let record = match &call.array {
-        Array::Container(container) if !call.method.returns_index() => container.record.clone(),
-        _ => None,
-    };
-    Ok(Some(Arc::new(ContainerType {
-        key: None,
-        layout: call.array.result(call.method),
-        element: if call.method.returns_index() {
-            call.array.index()
-        } else {
-            call.array.element().clone()
-        },
-        record,
-        fixed: None,
-        binding: Default::default(),
-    })))
+    call.array
+        .result(call.method, tree, session, dims)
+        .map(Some)
 }
 
 /// Bind locator call `id`, if it is one.
@@ -756,10 +705,16 @@ pub(super) fn bind(
             )
         }
     };
+    let result = call.array.result(call.method, tree, session, dims)?;
     let locator = Locator {
         method: call.method,
         source,
-        result: call.array.result(call.method),
+        result: result.layout.clone(),
+        index_record: if call.method.returns_index() {
+            result.record.clone()
+        } else {
+            None
+        },
         key,
     };
     Ok(Some(classes::object_call(
