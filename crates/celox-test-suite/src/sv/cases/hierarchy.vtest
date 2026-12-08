@@ -2319,3 +2319,23 @@ endmodule
     endmodule
   "#)
   (top Top) (eval) (assert_eq selected 0x766e))
+
+(case wide_array_parameter_elements
+  (source "wide_elements.sv" #"
+module Top(output wire ok);
+  typedef logic signed [256:0] word_t;
+  localparam word_t HI = {1'b1, 127'd1, 1'bz, 127'd2, 1'bx};
+  localparam word_t LO = {1'b0, 128'h1234, 128'h5678};
+  localparam word_t T [3:1] = '{LO, HI, -257'sd1};
+  localparam word_t V = T[2];
+  typedef struct packed { logic [129:0] high; bit [126:0] low; } pair_t;
+  localparam pair_t PAIRS [1:2] = '{HI, LO};
+  localparam logic [1:0][128:0] ROWS [2] = '{ {129'd17,129'd19}, '1 };
+  if (V === HI && T[3] == LO && T[1] < 0 && T[2][128] === 1'bz &&
+      PAIRS[1].high === HI[256:127] && PAIRS[1].low == 127'd4 &&
+      ROWS[0][1] == 17 && ROWS[0][0] == 19 && T[0] === {257{1'bx}})
+    assign ok = 1;
+  else assign ok = 0;
+endmodule
+"#)
+  (four_state) (top Top) (eval) (assert_eq ok 1))

@@ -1956,6 +1956,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("icarus", "hierarchy::large_array_parameter_elements_are_constants") => {
                             ("compile_error", "compile", "Invalid module item.")
                         }
+                        ("icarus", "hierarchy::wide_array_parameter_elements") => (
+                            "compile_error",
+                            "compile",
+                            "unpacked array parameters are not supported yet",
+                        ),
                         ("icarus", "hierarchy::large_module_instance_array") => (
                             "compile_error",
                             "compile",

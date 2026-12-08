@@ -351,10 +351,9 @@ pub(super) fn parameter_elements_marker(name: &str) -> String {
 /// A fact about the published elements of the unpacked array parameter
 /// `name`: the `left` and `right` bounds of its dimension, the `type` of an
 /// element (its width shifted left by two, whether it is two-state in bit
-/// one, and its sign in bit zero), the value of the element at a storage
-/// position, the left one first, or the number of packed dimensions of an
-/// element (`packed`) and their bounds (`packed_{dimension}_{left,right}`,
-/// outermost first).
+/// one, and its sign in bit zero), the value and mask chunks of packed
+/// storage (`valueN`, `maskN`, least significant first), or the number of
+/// packed dimensions (`packed`) and their bounds, outermost first.
 pub(super) fn parameter_element_marker(name: &str, fact: impl std::fmt::Display) -> String {
     format!("__parameter::element::{fact}::{name}")
 }
@@ -368,7 +367,7 @@ pub(super) fn parameter_element_members_marker(name: &str) -> String {
 
 /// The `offset` of member `path` (`a.b` for a member of a member) in an
 /// element of the unpacked array parameter `name`, or its `type`: its width
-/// shifted left by one, and its sign.
+/// shifted left by two, the two-state flag in bit one, and the sign in bit zero.
 pub(super) fn parameter_element_member_marker(name: &str, fact: &str, path: &str) -> String {
     format!("__parameter::element_member::{fact}::{path}::{name}")
 }
