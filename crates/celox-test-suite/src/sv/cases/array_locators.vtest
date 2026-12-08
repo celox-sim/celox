@@ -418,3 +418,30 @@ endmodule
   (assert_eq by_key 1123) (assert_eq by_name_desc 15) (assert_eq by_magnitude 31)
   (assert_eq by_remainder 2413) (assert_eq by_length 7) (assert_eq property_queue 1203)
   (assert_eq property_handles 12))
+
+(case wide_associative_index_results
+  (source "wide_locator_indices.sv" #"
+module Top(output bit first_last, found_keys, distinct, empty_result);
+    typedef logic signed [95:0] key_t;
+    localparam key_t HI = 96'sd1 <<< 80;
+    int a[key_t];
+    key_t ix[$], first_key;
+    initial begin
+        a[HI + 5] = 7; a[-HI + 5] = 7; a[5] = 9;
+        ix = a.find_first_index with (item == 7);
+        first_key = ix[0];
+        ix = a.find_last_index with (item == 7);
+        first_last = first_key == -HI + 5 && ix.size() == 1 && ix[0] == HI + 5;
+        ix = a.find_index(k) with (k.index != 5);
+        found_keys = ix.size() == 2 && ix[0] != ix[1]
+                  && a[ix[0]] == 7 && a[ix[1]] == 7;
+        ix = a.unique_index();
+        distinct = ix.size() == 2 && a[ix[0]] + a[ix[1]] == 16;
+        ix = a.find_index with (item == 0);
+        empty_result = ix.size() == 0;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq first_last 1) (assert_eq found_keys 1)
+  (assert_eq distinct 1) (assert_eq empty_result 1))

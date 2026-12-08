@@ -1786,6 +1786,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Object f in celox_suite_tb.dut is not a function.",
                         ),
+                        ("icarus", "array_locators::wide_associative_index_results") => {
+                            ("compile_error", "compile", "source_0.sv:9: syntax error")
+                        }
+                        ("verilator", "array_locators::wide_associative_index_results") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq first_last: expected 0x1, got 0x0",
+                        ),
                         ("icarus", "array_locators::array_locator_unique_class_handles") => {
                             ("compile_error", "compile", "source_0.sv:18: syntax error")
                         }

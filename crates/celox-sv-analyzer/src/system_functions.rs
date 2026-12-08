@@ -1394,6 +1394,8 @@ pub struct Locator {
     pub method: LocatorMethod,
     pub source: LocatorSource,
     pub result: ContainerLayout,
+    /// Storage for an integral index wider than a heap word in the result queue.
+    pub index_record: Option<Record>,
     /// The type of the compared values; `None` for the find methods.
     pub key: Option<LocatorKey>,
 }

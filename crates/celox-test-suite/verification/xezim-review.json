@@ -5083,6 +5083,14 @@
     },
     {
       "suite": "sv",
+      "name": "array_locators::wide_associative_index_results",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_wide_associative_keys",
+      "note": "xezim 0.11.7 returns +(2^80)+5 as the first matching key and -(2^80)+5 as the last on a signed 96-bit associative array. It preserves the key bits, but orders them as unsigned. IEEE 1800-2023 7.12.1 and 7.8.4 require first and last to follow signed numerical order for this index type."
+    },
+    {
+      "suite": "sv",
       "name": "unpacked_structs::reference_formal_handles_survive_heap_collections",
       "status": "mismatch",
       "classification": "xezim_bug",
