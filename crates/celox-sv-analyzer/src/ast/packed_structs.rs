@@ -25,6 +25,7 @@ pub(super) use selects::{
 #[derive(Debug, Clone)]
 pub(in crate::ast) struct AggregateDeclaration {
     owner: Arc<str>,
+    unpacked_union: bool,
     /// `struct` or `union` of an aggregate other than a soft or tagged
     /// union, which `$typename` writes (20.6.1).
     keyword: Option<&'static str>,
@@ -42,6 +43,7 @@ impl AggregateDeclaration {
         Self {
             owner,
             keyword,
+            unpacked_union: false,
             naming: type_names::Naming::declared_in(scope),
         }
     }
@@ -49,6 +51,10 @@ impl AggregateDeclaration {
     /// `struct` or `union`, as `$typename` writes the aggregate.
     pub(in crate::ast) fn keyword(&self) -> Option<&'static str> {
         self.keyword
+    }
+
+    pub(in crate::ast) fn is_unpacked_union(&self) -> bool {
+        self.unpacked_union
     }
 
     /// The typedef that names the aggregate and the scope that declares it.

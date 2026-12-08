@@ -87,6 +87,50 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unions::unpacked_four_state at 255:3: assert_eq narrow: expected 0xZ, got 0xX",
+      "expectation": "Simulation",
+      "name": "unions::unpacked_four_state",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unions::unpacked_four_state_equality at 313:34: assert_eq same: expected 0x1, got 0xX",
+      "expectation": "Simulation",
+      "name": "unions::unpacked_four_state_equality",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unions::unpacked_overlay reads narrow with unknown bits in a two-state run",
+      "expectation": "Simulation",
+      "name": "unions::unpacked_overlay",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "unions::unpacked_whole_values at 297:3: assert_eq elem: expected 0x3c, got 0x0",
+      "expectation": "Simulation",
+      "name": "unions::unpacked_whole_values",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

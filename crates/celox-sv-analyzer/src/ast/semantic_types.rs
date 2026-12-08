@@ -236,6 +236,8 @@ pub(super) enum TyData {
     },
     /// An unpacked structure (7.2).
     UnpackedStruct(Decl),
+    /// An unpacked union (7.3).
+    UnpackedUnion(Decl),
     /// An unpacked array of `element` (7.4).
     Array {
         kind: ArrayKind,
@@ -258,6 +260,7 @@ pub(super) struct TyTable {
     closed_shapes: HashMap<u64, Vec<(crate::ast::variable_dimensions::VariableShape, TyId)>>,
     /// Whether a `chandle` type has been interned (6.14).
     chandle: bool,
+    pub(in crate::ast) has_unpacked_union: bool,
     /// The members, defaults and layout of each unpacked structure type
     /// (7.2), as the declaration of the first value converted to it gives
     /// them.
@@ -586,7 +589,8 @@ impl TyTable {
     /// structure, not a packed array of them.
     pub fn member(&self, aggregate: TyId, name: &str) -> Option<TyId> {
         let members = match self.data(aggregate) {
-            TyData::UnpackedStruct(Decl::Aggregate { members, .. }) => members,
+            TyData::UnpackedStruct(Decl::Aggregate { members, .. })
+            | TyData::UnpackedUnion(Decl::Aggregate { members, .. }) => members,
             TyData::Packed(Packed {
                 element: PackedElement::Aggregate(Decl::Aggregate { members, .. }),
                 dims,
@@ -877,6 +881,7 @@ impl TyTable {
             None => TyId(self.types.len() as u32),
         };
         let id = TyId(self.types.len() as u32);
+        self.has_unpacked_union |= matches!(data, TyData::UnpackedUnion(_));
         self.chandle |= matches!(data, TyData::Chandle);
         let data = Arc::new(data);
         self.types.push((data.clone(), canonical));

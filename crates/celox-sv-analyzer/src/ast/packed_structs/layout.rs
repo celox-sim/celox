@@ -8,6 +8,9 @@ pub(in crate::ast) enum AggregateKind {
     HardUnion,
     SoftUnion,
     TaggedUnion,
+    /// A plain unpacked union (7.3), laid out like a soft union but no
+    /// integral type.
+    UnpackedUnion,
 }
 
 /// Freeze member bounds in the declaration environment before generated scopes
@@ -39,7 +42,8 @@ pub(in crate::ast) fn capture_member_type(
     Some(ty)
 }
 
-/// Syntax-independent IEEE7.2.1/7.3.1 layout kernel.
+/// Syntax-independent IEEE 7.2.1/7.3.1 layout kernel; an unpacked union
+/// (7.3) shares the soft layout.
 pub(in crate::ast) fn native_type(
     tree: &AnalysisContext<'_>,
     kind: AggregateKind,
@@ -50,13 +54,24 @@ pub(in crate::ast) fn native_type(
     env: &ConstEnv,
 ) -> Option<Type> {
     let functions = &tree.functions;
-    let owner = Arc::new(owner);
+    let owner = Arc::new(AggregateDeclaration {
+        unpacked_union: matches!(kind, AggregateKind::UnpackedUnion),
+        ..owner
+    });
     let mut names = HashSet::default();
     let members = fields
         .into_iter()
         .map(|(name, ty, is_void)| {
             // A chandle is no packed type (IEEE 1800-2023 6.14).
             if !names.insert(name.clone()) || ty.is_chandle() {
+                return None;
+            }
+            let captured = capture_member_type(functions, ty, env)?;
+            // An unpacked union is no integral type (7.3), so no packed
+            // type holds one as a member (7.2.1). Nor does an unpacked
+            // union here: a member of one is not classified as a whole
+            // union where it is read.
+            if captured.is_unpacked_union() {
                 return None;
             }
             Some(PackedMember {
@@ -66,7 +81,7 @@ pub(in crate::ast) fn native_type(
                 tag: None,
                 is_void,
                 in_union: !matches!(kind, AggregateKind::Struct),
-                r#type: capture_member_type(functions, ty, env)?,
+                r#type: captured,
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -94,7 +109,9 @@ fn finish_type(
             if matches!(kind, AggregateKind::HardUnion) && width != 0 && width != member_width {
                 return None;
             }
-            // Soft members are right-justified in the largest member width.
+            // Soft and unpacked-union members are right-justified in the
+            // largest member width (7.3 leaves the representation of an
+            // unpacked union to the tool).
             width = width.max(member_width);
         } else {
             member.offset = width;

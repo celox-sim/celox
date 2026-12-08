@@ -64,7 +64,11 @@ pub(in crate::ast) fn call_name(
 
 /// The name `id` spells, with the scopes that qualify it: those name
 /// packages and classes, which no import of a block rebinds.
-fn scoped_name(tree: &AnalysisContext<'_>, id: ExprId, native: &Declarations) -> Option<String> {
+pub(in crate::ast) fn scoped_name(
+    tree: &AnalysisContext<'_>,
+    id: ExprId,
+    native: &Declarations,
+) -> Option<String> {
     match &native.expression(ungroup(id, native)).kind {
         ExprKind::Name(name) => Some(instances::normalize_identifier(&name.spelling)),
         ExprKind::Member {
@@ -936,6 +940,7 @@ fn bind_value_in(
         target.cloned().map(Arc::new).map(Destination::receiving),
         None,
     )];
+    let mut unions = unpacked_structs::UnionPermits::default();
     let mut values = Vec::new();
     while let Some(job) = jobs.pop() {
         match job {
@@ -947,6 +952,7 @@ fn bind_value_in(
                     &scope,
                     root,
                     &mut permits,
+                    &mut unions,
                     &mut jobs,
                     &mut values,
                     native,
@@ -1918,6 +1924,32 @@ pub(in crate::ast) fn copied_in_target<'a>(
                     ))
                     && copied_in(dimensions, name, position)
         })
+}
+
+/// Check a value bound for `target` against the unpacked union rules, as
+/// the arms above do for an unpacked structure (IEEE 1800-2023 7.3).
+#[inline(never)]
+fn check_union_target(
+    target: Option<&VariableDimensions>,
+    id: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<()> {
+    if let Some(owner) = target
+        .filter(|shape| shape.unpacked.is_empty())
+        .and_then(|shape| unpacked_structs::union_element(shape, &session.types))
+    {
+        unpacked_structs::check_union_value(&owner, id, native, tree, session, dimensions)?;
+    } else if target.is_some_and(|shape| shape.unpacked.is_empty() && shape.container().is_none())
+        && unpacked_structs::native_union(id, native, tree, session, dimensions)?.is_some()
+    {
+        return Err(unsupported(
+            "unpacked union value received by a destination that is not of its type",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

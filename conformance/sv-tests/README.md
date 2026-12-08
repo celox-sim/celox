@@ -952,3 +952,7 @@ simulation still requires a single root. Four reviewed expectations update:
 both state modes in a focused official invocation, with no other verdict
 changed among 172 cases of chapters 5, 20 and 22. Multi-root simulation
 cases (for example `20.4--printtimescale-hier`) remain unsupported.
+
+The `chapter-7/unions/unpacked/basic.sv` simulation passes in both state modes
+with integral members of an unpacked union (IEEE 1800-2023 §7.3). The case
+writes a wide member and reads the low bits through a narrow member.

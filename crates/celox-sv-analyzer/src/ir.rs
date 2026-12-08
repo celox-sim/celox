@@ -1464,6 +1464,7 @@ impl From<ast::PortDirection> for PortDirection {
 pub struct Type {
     structure: Option<std::sync::Arc<StructureType>>,
     tagged_identity: Option<String>,
+    unpacked_union: bool,
     kind: TypeKind,
     is_signed: bool,
     packed_ranges: Vec<PackedRange>,
@@ -1568,6 +1569,11 @@ impl Type {
     /// named type (IEEE 1800-2023 7.4.1).
     pub fn signed_element_depth(&self) -> Option<usize> {
         self.signed_element_depth
+    }
+
+    /// Whether this value is a plain unpacked union (IEEE 1800-2023 7.3).
+    pub fn is_unpacked_union(&self) -> bool {
+        self.unpacked_union
     }
 
     /// Nominal identity of a tagged union, retained for port type checking.
@@ -1709,6 +1715,7 @@ impl Type {
         Self {
             structure: None,
             tagged_identity: None,
+            unpacked_union: false,
             kind: TypeKind::Bit,
             is_signed: false,
             packed_ranges: vec![PackedRange::new(
@@ -1746,6 +1753,7 @@ impl Type {
                     .collect(),
             })
         });
+        let unpacked_union = r#type.is_unpacked_union();
         let tagged_identity = r#type.tagged_identity().map(str::to_owned);
         let kind = r#type.kind().into();
         let is_signed = r#type.is_signed();
@@ -1772,6 +1780,7 @@ impl Type {
         Self {
             structure,
             tagged_identity,
+            unpacked_union,
             kind,
             is_signed,
             packed_ranges,

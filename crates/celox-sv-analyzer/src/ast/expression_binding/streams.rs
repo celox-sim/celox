@@ -115,6 +115,9 @@ fn chandle() -> AnalyzerError {
 
 /// Reject the kinds of data a fixed-size stream cannot hold.
 fn check_fixed(shape: &VariableDimensions, table: &semantic_types::TyTable) -> Converted<()> {
+    if shape.is_unpacked_union() {
+        return Err(unsupported("streaming concatenation of an unpacked union"));
+    }
     if shape.container().is_some() {
         return Err(unsupported(
             "streaming concatenation of a dynamically sized array",
@@ -206,6 +209,11 @@ pub(in crate::ast) fn receiver(
     functions: &const_functions::ConstantFunctions,
     dims: &PackedDimensions,
 ) -> Converted<Receiver> {
+    if shape.is_unpacked_union() {
+        return Err(unsupported(
+            "streaming concatenation into an unpacked union",
+        ));
+    }
     if let Some(container) = shape.container() {
         return Ok(Receiver::Container(stream_container(container)?));
     }

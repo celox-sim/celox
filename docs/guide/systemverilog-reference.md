@@ -30,7 +30,6 @@ Measured conformance is published on the [verification page](/verification/).
 These constructs and clauses are not implemented and are always rejected at compile time:
 
 - **Verification and timing:** Procedural checker instances, edge-sensitive module paths, timing checks and pulse control.
-- **Unions:** Untagged unpacked unions and tagged unions with payloads that lack a packed representation.
 - **Control flow:** Task and cross-instance targets of `disable`. A `fork` inside a declaration initializer, `final`, `always_comb`, or `always_ff` also requires a process scheduler that these contexts lack.
 - **Set membership (11.4.13)** supports fixed-size unpacked arrays of packed integral or string elements, including selected rows of multidimensional variables, in `inside` expressions and `case inside` items (up to 65,536 elements per array). Open ranges can use `[$:high]` or `[low:$]`. Dynamic arrays, queues, associative arrays, array properties and effectful array expressions are unsupported in these sets outside constraints.
 - **System tasks and functions:** Unsupported IEEE 1800-2023 and Annex D calls are diagnosed by name, including in unused code.
@@ -129,6 +128,10 @@ Program region and `$exit` differences are listed under [Deviations affecting st
 | **Bind directives (23.11)** | `bind target inst ...;` in a module, an interface or the compilation unit, which binds a module, program or interface instance (with parameter values and port connections, named from the target's scope) into every instance of the module or interface `target`; an interface target takes interface instances | Bind target instance lists (`bind m: u1, u2 ...`) and target instances (`bind top.u ...`); bind directives in generate blocks; instantiations whose actuals name an interface port or interface instance of the target or of the scope holding the directive; targets that another source of the design declares (each source is parsed on its own; one compilation unit, the CLI default, is one source) |
 
 A bind directive binds once however many instances of the module holding it the design has, whereas the standard makes a second binding of the same name an error, and its instantiation also sees the declarations of `$unit` that the target scope sees, which the standard hides from it.
+
+### Untagged unpacked unions {#unpacked-unions}
+
+Plain unpacked unions support packed integral members, fixed arrays, whole-value assignments, and equality between values of the same union type. Members share storage aligned at the least significant bit of the widest member. Uninitialized storage is all X if any member is four-state. Member defaults, non-integral members, streaming, class properties, and module ports are unsupported. Tagged unions require members with a packed representation.
 
 ### Unpacked structures {#unpacked-structures}
 

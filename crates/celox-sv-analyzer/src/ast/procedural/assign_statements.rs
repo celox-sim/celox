@@ -39,6 +39,13 @@ impl BodyBuilder<'_, '_, '_> {
                     &self.dims,
                 )?;
                 self.reject_tagged_integral_target(id)?;
+                if unpacked_structs::native_union(id, native, &self.tree, self.session, &self.dims)?
+                    .is_some()
+                {
+                    return Err(unsupported(
+                        "unpacked union in the target of a concatenation assignment",
+                    ));
+                }
                 let target = expression_binding::variable_lvalue(
                     id,
                     native,
@@ -159,6 +166,18 @@ impl BodyBuilder<'_, '_, '_> {
             return Err(unsupported(format!(
                 "operator `{op}` on an unpacked structure"
             )));
+        }
+        if op != "="
+            && unpacked_structs::native_union(
+                left,
+                self.syntax().declarations(),
+                &self.tree,
+                self.session,
+                &self.dims,
+            )?
+            .is_some()
+        {
+            return Err(unsupported(format!("operator `{op}` on an unpacked union")));
         }
         let declarations = self.syntax().declarations();
         // A chandle is only assigned (IEEE 1800-2023 6.14); the destinations
@@ -559,7 +578,8 @@ impl BodyBuilder<'_, '_, '_> {
         {
             value
         } else if op == "=" {
-            expression_binding::expression(
+            expression_binding::assigned(
+                left,
                 right,
                 self.syntax().declarations(),
                 &written,

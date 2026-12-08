@@ -1686,6 +1686,10 @@
     "sv_dynamic_new_from_fixed_wide_array": {
       "title": "A dynamic array constructor loses wide elements copied from a fixed array",
       "standard": "IEEE 1800-2023 7.5.1, 7.6"
+    },
+    "sv_unpacked_union_combinational_values": {
+      "title": "Unpacked union values assigned and read in always_comb give stale or unknown results",
+      "standard": "IEEE 1800-2023 7.3, 9.2.2.2.2, 10.4, 11.4.5"
     }
   },
   "cases": [
@@ -7853,6 +7857,36 @@
       "classification": "xezim_bug",
       "bug": "sv_dynamic_new_from_fixed_wide_array",
       "note": "A standalone run on 0.11.7 fails both constructor checks (growing from three elements to four and shrinking to two). Concatenation and whole-array assignment of the same 80-bit elements both pass."
+    },
+    {
+      "suite": "sv",
+      "name": "unions::unpacked_overlay",
+      "status": "mismatch",
+      "classification": "suite_issue",
+      "note": "Reading a different member yields unknown bits. Celox right-justifies integral members and shares their storage. IEEE 1800-2023 7.3 leaves the representation to the implementation."
+    },
+    {
+      "suite": "sv",
+      "name": "unions::unpacked_four_state",
+      "status": "mismatch",
+      "classification": "suite_issue",
+      "note": "The narrow member reads X after the wide member is written with Z. This check expects the shared, right-justified member layout used by Celox (7.3)."
+    },
+    {
+      "suite": "sv",
+      "name": "unions::unpacked_whole_values",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_unpacked_union_combinational_values",
+      "note": "The value 0x3c written to arr[1].v1 in always_comb does not reach elem after arr[0] = arr[1]. A standalone initial block with the same write and copy reads 0x3c."
+    },
+    {
+      "suite": "sv",
+      "name": "unions::unpacked_four_state_equality",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_unpacked_union_combinational_values",
+      "note": "v.a is set to 8'h00 before the logical self-comparison v == v. It returns X in always_comb. In a standalone initial block the same comparison returns 1."
     }
   ]
 }
