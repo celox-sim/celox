@@ -1,1 +1,6 @@
-Address the three review findings on selected writes, numeric union equality, and matching real expressions.
+Revision history for #5389:
+
+rev 2 (content) 2026-12-08 22:38 UTC — Address the three review findings on selected writes, numeric union equality, and matching real expressions.
+rev 1 (initial) 2026-12-08 22:38 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5389,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f092d0f6757bee6f29ce3b4cafc5df9e43a3ab71","timestamp_iso":"2026-12-08T22:38:30Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"f092d0f6757bee6f29ce3b4cafc5df9e43a3ab71","new_sha":"8d5ab0127f5def42ac6bd73a94e32ef247a46d1d","timestamp_iso":"2026-12-08T22:38:30Z","reason":"Address the three review findings on selected writes, numeric union equality, and matching real expressions.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f092d0f6757bee6f29ce3b4cafc5df9e43a3ab71...8d5ab0127f5def42ac6bd73a94e32ef247a46d1d"}]} -->
