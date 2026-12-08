@@ -5,12 +5,36 @@ pub(in crate::ast) struct Construction {
     tag: TaggedMember,
     pub shape: Option<VariableDimensions>,
     signed: bool,
+    storage: Option<(Arc<unpacked_structs::UnpackedStruct>, String)>,
 }
 
 pub(in crate::ast) fn construction_member(
     shape: &VariableDimensions,
     name: &str,
 ) -> Converted<Construction> {
+    if let Some(storage) = shape
+        .structure_declaration()
+        .filter(|s| !s.variants.is_empty() && shape.unpacked.is_empty())
+    {
+        let index = storage
+            .variants
+            .iter()
+            .position(|variant| variant == name)
+            .ok_or_else(|| unsupported(format!("unknown tagged union member `{name}`")))?;
+        let tag_width = storage.members()[0].width;
+        return Ok(Construction {
+            tag: TaggedMember {
+                index,
+                tag_width,
+                payload_width: storage.width() - tag_width,
+            },
+            shape: storage
+                .member(name)
+                .map(|m| procedural::dimensions_from_type(&m.r#type)),
+            signed: false,
+            storage: Some((storage.clone(), name.into())),
+        });
+    }
     if !shape.members.first().is_some_and(PackedMember::is_tagged) {
         return Err(unsupported("tagged union expression for an untagged type"));
     }
@@ -32,6 +56,7 @@ pub(in crate::ast) fn construction_member(
         tag,
         shape: (!member.is_void).then(|| procedural::dimensions_from_type(&member.r#type)),
         signed: shape.signed,
+        storage: None,
     })
 }
 
@@ -49,6 +74,32 @@ pub(in crate::ast) fn construct(
             plan.tag.tag_width, plan.tag.index
         )));
     }
+    if let Some((storage, name)) = plan.storage {
+        let mut value = value;
+        for field in &storage.members()[1..] {
+            let part = if field.name == name {
+                let value = value
+                    .take()
+                    .ok_or_else(|| unsupported("missing tagged member value"))?;
+                let shape = procedural::dimensions_from_type(&field.r#type);
+                if shape.real {
+                    unpacked_structs::real_bits(shape.shortreal, value)
+                } else {
+                    let signed = dimensions::expression_signedness(&value, dims, &dims.const_env)
+                        .unwrap_or(false);
+                    Expr::Resize {
+                        expr: Box::new(value),
+                        width: field.width,
+                        signed,
+                    }
+                }
+            } else {
+                Expr::Literal(format!("{}'b0", field.width))
+            };
+            parts.push(part);
+        }
+        return Ok(Expr::Concat(parts));
+    }
     let width = match &plan.shape {
         Some(shape) => patterns::shape_width(&tree.functions, shape, dims)
             .ok_or_else(|| unsupported("tagged payload width"))?,
@@ -61,6 +112,9 @@ pub(in crate::ast) fn construct(
         )));
     }
     match (plan.shape, value) {
+        (Some(shape), Some(value)) if shape.real => {
+            parts.push(unpacked_structs::real_bits(shape.shortreal, value));
+        }
         (Some(shape), Some(value)) => {
             let signed =
                 dimensions::expression_signedness(&value, dims, &dims.const_env).unwrap_or(false);
@@ -158,6 +212,21 @@ pub(in crate::ast) fn element_guards(
     Ok(result.map(|ty| (guards, ty)))
 }
 
+/// A separately stored real leaf must retain its precision across the
+/// integral temporary used for a checked access.
+pub(in crate::ast) fn checked_real(guards: Vec<Expr>, value: Expr, short: bool) -> Expr {
+    let bits = unpacked_structs::real_bits(short, value);
+    let kind = if short {
+        TypeKind::Shortreal
+    } else {
+        TypeKind::Real
+    };
+    unpacked_structs::real_from_bits(
+        Some(kind),
+        checked_typed_value(guards, bits, if short { 32 } else { 64 }, false),
+    )
+}
+
 pub(in crate::ast) fn checked_value(
     guards: Vec<Expr>,
     value: Expr,
@@ -197,6 +266,9 @@ pub(in crate::ast) fn checked_typed_value(
 
 impl Type {
     pub(crate) fn tagged_identity(&self) -> Option<&str> {
+        if let Some(s) = self.unpacked_struct().filter(|s| !s.variants.is_empty()) {
+            return Some(s.identity());
+        }
         self.members
             .first()
             .filter(|member| member.is_tagged())

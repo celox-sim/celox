@@ -29,6 +29,10 @@ pub(super) fn finish_value(
             constants::unary_expr_from_text(&op, operand)
                 .ok_or_else(|| unsupported(format!("unary operator `{op}`")))?
         }
+        Finish::TaggedEquality(ty, op) => {
+            let [left, right] = operands.try_into().map_err(|_| disagreement())?;
+            packed_structs::comparison(&ty, &op, left, right, tree, dimensions)?
+        }
         Finish::Binary(op) => finish_binary(op, operands, dimensions)?,
         Finish::Bits(argument) => {
             let operand = operands.pop().ok_or_else(disagreement)?;

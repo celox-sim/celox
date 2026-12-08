@@ -45,6 +45,7 @@ pub(super) struct MatchField {
 pub(super) struct MatchMember {
     name: String,
     index: usize,
+    offset: usize,
     layout: Option<MatchLayout>,
 }
 
@@ -89,6 +90,19 @@ pub(super) struct PatternBinding {
     pub width: usize,
     pub signed: bool,
     pub value: Expr,
+}
+
+impl PatternBinding {
+    fn typed_value(&self) -> Expr {
+        unpacked_structs::real_from_bits(
+            Some(self.ty.kind()),
+            Expr::Resize {
+                expr: Box::new(self.value.clone()),
+                width: self.width,
+                signed: self.signed,
+            },
+        )
+    }
 }
 
 /// A compiled pattern: the condition under which it matches (none when it
@@ -189,6 +203,7 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
                     Ok(MatchMember {
                         name: member.name().to_owned(),
                         index,
+                        offset: member.offset(),
                         layout: if member.is_void() {
                             None
                         } else {
@@ -222,6 +237,32 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
             });
         }
         if let Some(aggregate) = ty.unpacked_struct_in(&self.session.types) {
+            if !aggregate.variants.is_empty() {
+                let mut members = Vec::new();
+                let tag_width = aggregate.members()[0].width;
+                let payload_width = aggregate.width() - tag_width;
+                let mut offset = payload_width;
+                for (index, name) in aggregate.variants.iter().enumerate() {
+                    let layout = if let Some(field) = aggregate.member(name) {
+                        offset -= field.width;
+                        Some(self.pattern_layout(&field.r#type)?)
+                    } else {
+                        None
+                    };
+                    members.push(MatchMember {
+                        name: name.clone(),
+                        index,
+                        offset,
+                        layout,
+                    });
+                }
+                return Ok(MatchLayout::Tagged {
+                    ty: ty.clone(),
+                    tag_width,
+                    payload_width,
+                    members,
+                });
+            }
             let widths = aggregate
                 .members()
                 .iter()
@@ -249,14 +290,18 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
         }
         // A chandle binds as its declared type; a constant pattern can
         // compare it only with a chandle or null (6.14, 12.6).
-        if !matches!(
-            ty.kind,
-            TypeKind::Bit
-                | TypeKind::Logic
-                | TypeKind::Reg
-                | TypeKind::Implicit
-                | TypeKind::Chandle
-        ) {
+        if ty.container().is_none()
+            && !matches!(
+                ty.kind,
+                TypeKind::Bit
+                    | TypeKind::Logic
+                    | TypeKind::Reg
+                    | TypeKind::Implicit
+                    | TypeKind::Chandle
+                    | TypeKind::Real
+                    | TypeKind::Shortreal
+            )
+        {
             return Err(unsupported("pattern matching against a non-integral value"));
         }
         let expr_type = expr_type_from_type(&self.tree.functions, ty, &self.dims.const_env)
@@ -301,6 +346,19 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
                 bindings: Vec::new(),
             }),
             Pattern::Constant(id) => {
+                if matches!(layout.ty().kind(), TypeKind::Real | TypeKind::Shortreal) {
+                    return Ok(CompiledPattern {
+                        condition: Some(Expr::Binary {
+                            left: Box::new(unpacked_structs::real_from_bits(
+                                Some(layout.ty().kind()),
+                                value.clone(),
+                            )),
+                            op: BinaryOp::Eq,
+                            right: Box::new(self.native_value(*id)?),
+                        }),
+                        bindings: Vec::new(),
+                    });
+                }
                 let constant = if layout.ty().is_chandle() {
                     expression_binding::check_chandle_assignment(
                         true,
@@ -381,7 +439,7 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
                         "pattern for void tagged union member `{name}`"
                     ))),
                     (Some(inner), Some(member_layout)) => {
-                        let payload = slice(value, 0, member_layout.width(), total);
+                        let payload = slice(value, member.offset, member_layout.width(), total);
                         let inner = self.compile_pattern(inner, member_layout, &payload, kind)?;
                         Ok(CompiledPattern {
                             condition: and(condition, inner.condition),
@@ -463,6 +521,17 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
                     unsupported("pattern matching against an unresolved aggregate layout")
                 });
         }
+        match self.session.types.data(semantic) {
+            semantic_types::TyData::Real => {
+                return Ok(type_binding::builtin_type("real", None).expect("builtin real"));
+            }
+            semantic_types::TyData::Shortreal => {
+                return Ok(
+                    type_binding::builtin_type("shortreal", None).expect("builtin shortreal")
+                );
+            }
+            _ => {}
+        }
         let semantic_types::TyData::Packed(packed) = self.session.types.data(semantic) else {
             return Err(unsupported(
                 "pattern matching against a value without an integral or aggregate type",
@@ -488,7 +557,14 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
 
     fn scrutinee_value(&mut self, id: celox_sv_syntax::ExprId, ty: &Type) -> Converted<Expr> {
         let target = (ty.is_unpacked_union() || ty.is_chandle()).then(|| dimensions_from_type(ty));
-        self.native_value_in(id, target.as_ref())
+        let value = self.native_value_in(id, target.as_ref())?;
+        Ok(
+            if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) {
+                unpacked_structs::real_bits(ty.kind() == TypeKind::Shortreal, value)
+            } else {
+                value
+            },
+        )
     }
 
     /// Evaluate scrutinee `id` once into a hidden variable: the statements
@@ -510,7 +586,12 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
         let layout = self.pattern_layout(&ty)?;
         let value = self.scrutinee_value(id, &ty)?;
         statements.extend(std::mem::replace(&mut self.pattern_prelude, outer));
-        let hidden = self.hidden(ty).1;
+        let storage = if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) {
+            vector_type(layout.width(), false)
+        } else {
+            ty
+        };
+        let hidden = self.hidden(storage).1;
         statements.push(Stmt::Assign {
             lhs: LValue::Ident(hidden.clone()),
             rhs: Expr::Resize {
@@ -546,11 +627,7 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
             }
             statements.push(Stmt::Assign {
                 lhs: LValue::Ident(unique),
-                rhs: Expr::Resize {
-                    expr: Box::new(binding.value.clone()),
-                    width: binding.width,
-                    signed: binding.signed,
-                },
+                rhs: binding.typed_value(),
                 nonblocking: false,
             });
         }
@@ -1003,11 +1080,7 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
                             )));
                         }
                         let unique = self.declare(&binding.name, binding.ty.clone());
-                        let value = Expr::Resize {
-                            expr: Box::new(binding.value.clone()),
-                            width: binding.width,
-                            signed: binding.signed,
-                        };
+                        let value = binding.typed_value();
                         substitutions.push((unique.clone(), value.clone()));
                         bindings.push(Stmt::Assign {
                             lhs: LValue::Ident(unique),

@@ -55,8 +55,9 @@ pub(in crate::ast) fn net_lvalue(
     clocking::reject_write(root, native, tree, session, dimensions)?;
     // No continuous assignment drives a chandle (6.14).
     chandles::check_target(false, root, tree, native, dimensions, session)?;
-    if direct::member_context(root, native, tree, session, dimensions)?
-        .is_some_and(|(guards, _)| !guards.is_empty())
+    if !unpacked_structs::member_tag_checks(root, native, dimensions).is_empty()
+        || direct::member_context(root, native, tree, session, dimensions)?
+            .is_some_and(|(guards, _)| !guards.is_empty())
     {
         return Err(unsupported("continuous driver of a tagged union member"));
     }

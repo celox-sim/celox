@@ -91,6 +91,21 @@ impl Ff<'_, '_> {
         op: &ObjectOp,
         args: &[Option<sv::ir::Expr>],
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
+        if let ObjectOp::TaggedEquality { width } = op {
+            let [Some(left), Some(right), Some(predicate)] = args else {
+                return Err(unsupported("tagged union comparison operands"));
+            };
+            let mut predicate = predicate.clone();
+            for (source, binding) in [left, right].into_iter().zip(sv::ir::TAGGED_OPERANDS) {
+                let saved = self.heap_operand(source, Some((*width, false)), None)?;
+                predicate = super::containers::replace_expr(
+                    &predicate,
+                    &sv::ir::Expr::Ident(binding.into()),
+                    &saved,
+                );
+            }
+            return self.hoist(&predicate);
+        }
         let mut args = args
             .iter()
             .map(|arg| {
@@ -139,6 +154,7 @@ impl Ff<'_, '_> {
             }
         }
         let result = match op {
+            ObjectOp::TaggedEquality { .. } => unreachable!("handled before evaluating arguments"),
             ObjectOp::ScopeRandomize(_) => unreachable!("lowered by `scope_randomize`"),
             ObjectOp::ArgumentValue(index) => self.heap_call(
                 ops::encode(ops::OBJECT_ARGUMENT_VALUE, u64::from(*index)),
@@ -503,6 +519,7 @@ impl Ff<'_, '_> {
             | ObjectOp::ModeSelect(..)
             | ObjectOp::ModeSelected(_)
             | ObjectOp::ModeSet(_)
+            | ObjectOp::TaggedEquality { .. }
             | ObjectOp::NewEvent => None,
         };
         if let Some(kind) = kind {

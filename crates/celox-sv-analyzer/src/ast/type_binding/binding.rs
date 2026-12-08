@@ -400,7 +400,8 @@ fn bind_in_mode(
                         let mut seen = HashSet::default();
                         for field in fields {
                             if field.random.is_some()
-                                || !field.dimensions.is_empty() && (*packed || *soft || *union)
+                                || !field.dimensions.is_empty()
+                                    && (*packed || *soft || (*union && !*tagged))
                                 || field.default.is_some() && (*packed || *soft || *union)
                             {
                                 return Ok(None);
@@ -562,6 +563,36 @@ fn bind_in_mode(
                 {
                     return Ok(None);
                 }
+                if tagged
+                    && !packed
+                    && values[start..].iter().any(|ty| {
+                        ty.container().is_some()
+                            || ty.unpacked_struct().is_some_and(|s| s.holds_container())
+                    })
+                {
+                    let fields = names
+                        .into_iter()
+                        .zip(values.split_off(start))
+                        .zip(voids)
+                        .map(|((name, ty), void)| (name, ty, void))
+                        .collect();
+                    let Some(mut ty) = unpacked_structs::tagged_storage(
+                        &tree.functions,
+                        owner,
+                        scope,
+                        fields,
+                        &context.const_env,
+                    ) else {
+                        return Ok(None);
+                    };
+                    bind_nested(&mut ty, tree, session, context);
+                    values.push(ty);
+                    continue;
+                }
+                // A container typedef cannot occupy a packed member either.
+                if values[start..].iter().any(|ty| ty.container().is_some()) && (packed || union) {
+                    return Ok(None);
+                }
                 if !packed && !union {
                     if !ranges.is_empty() {
                         return Ok(None);
@@ -677,6 +708,9 @@ fn packed_form(
     let Some(aggregate) = ty.unpacked_struct_in(&session.types).cloned() else {
         return Some(ty.clone());
     };
+    if !aggregate.variants.is_empty() || aggregate.holds_container() {
+        return None;
+    }
     let fields = aggregate
         .members()
         .iter()

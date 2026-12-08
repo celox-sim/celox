@@ -275,7 +275,7 @@ impl Parts<'_> {
             table.record_container(id, container);
         }
         if let Some(aggregate) = self.unpacked_struct
-            && table.is_unpacked_struct(id)
+            && (table.is_unpacked_struct(id) || matches!(table.data(id), TyData::UnpackedUnion(_)))
         {
             table.record_struct(id, aggregate);
         }
@@ -316,6 +316,7 @@ impl Parts<'_> {
             let members = aggregate
                 .members()
                 .iter()
+                .skip(usize::from(!aggregate.variants.is_empty()))
                 .map(|member| {
                     Some((
                         Arc::<str>::from(member.name.as_str()),
@@ -323,12 +324,17 @@ impl Parts<'_> {
                     ))
                 })
                 .collect::<Option<Arc<[_]>>>()?;
-            return Some(TyData::UnpackedStruct(self.aggregate_decl(
+            let declaration = self.aggregate_decl(
                 table,
                 aggregate.identity(),
                 members,
                 (aggregate.naming(), None),
-            )));
+            );
+            return Some(if aggregate.variants.is_empty() {
+                TyData::UnpackedStruct(declaration)
+            } else {
+                TyData::UnpackedUnion(declaration)
+            });
         }
         if self.chandle {
             return Some(TyData::Chandle);

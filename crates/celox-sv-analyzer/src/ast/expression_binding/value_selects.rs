@@ -59,6 +59,7 @@ pub(in crate::ast) struct Selection {
     pub(in crate::ast) lvalue: LValue,
     pub(in crate::ast) guards: Vec<Expr>,
     pub(in crate::ast) scope: PackedDimensions,
+    real_kind: Option<TypeKind>,
 }
 
 /// The selection that `steps` make of a value of type `ty`, as a selection
@@ -97,12 +98,12 @@ pub(in crate::ast) fn selection(
             ))),
         })
         .collect::<Converted<Vec<_>>>()?;
-    let guards = if parts.len() > 1 {
+    let (guards, real_kind) = if parts.len() > 1 {
         packed_structs::member_guards(&parts, value, &scope)?
-            .map(|(guards, _)| guards)
+            .map(|(guards, ty)| (guards, suffix.is_empty().then(|| ty.kind())))
             .unwrap_or_default()
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
     let lvalue = match (parts.len(), suffix.is_empty()) {
         (1, true) => LValue::Ident(key.to_owned()),
@@ -130,6 +131,7 @@ pub(in crate::ast) fn selection(
         lvalue,
         guards,
         scope,
+        real_kind,
     })
 }
 
@@ -168,5 +170,6 @@ pub(in crate::ast) fn read(
         &selection.lvalue,
         &selection.scope,
     );
-    packed_structs::checked_value(selection.guards, read, tree, &selection.scope)
+    let bits = packed_structs::checked_value(selection.guards, read, tree, &selection.scope)?;
+    Ok(unpacked_structs::real_from_bits(selection.real_kind, bits))
 }

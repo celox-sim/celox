@@ -60,9 +60,11 @@ pub(in crate::ast) fn native_type(
     // A tag and an opaque payload can share storage, but the union cannot
     // be used as an integer or enclosed in a packed aggregate.
     let opaque_payload = unpacked_tagged
-        && fields
-            .iter()
-            .any(|(_, ty, _)| ty.is_chandle() || ty.is_unpacked_union());
+        && fields.iter().any(|(_, ty, _)| {
+            ty.is_chandle()
+                || ty.is_unpacked_union()
+                || matches!(ty.kind, TypeKind::Real | TypeKind::Shortreal)
+        });
     let owner = Arc::new(AggregateDeclaration {
         unpacked_union: matches!(kind, AggregateKind::UnpackedUnion) || opaque_payload,
         ..owner
@@ -75,7 +77,14 @@ pub(in crate::ast) fn native_type(
             if !names.insert(name.clone()) || ty.is_chandle() && !unpacked_tagged {
                 return None;
             }
-            let captured = capture_member_type(functions, ty, env)?;
+            let captured = if unpacked_tagged
+                && ty.unpacked_ranges.is_empty()
+                && matches!(ty.kind, TypeKind::Real | TypeKind::Shortreal)
+            {
+                ty
+            } else {
+                capture_member_type(functions, ty, env)?
+            };
             // A tagged member retains its declared type; an unpacked
             // union cannot supply a packed field or an untagged overlay.
             if captured.is_unpacked_union() && !unpacked_tagged {

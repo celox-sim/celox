@@ -799,6 +799,24 @@ impl Ff<'_, '_> {
         &mut self,
         receiver: &sv::ir::Expr,
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
+        if let sv::ir::Expr::Call {
+            callee: sv::ir::Callee::Checked { check, .. },
+            args,
+            ..
+        } = receiver
+            && let [Some(condition), Some(place)] = args.as_slice()
+        {
+            self.system_task(
+                sv::ir::SystemTask::Assert,
+                &[
+                    sv::ir::SystemTaskArg::Expr(condition.clone()),
+                    sv::ir::SystemTaskArg::Str(check.message().into()),
+                ],
+                None,
+                None,
+            )?;
+            return self.freeze_receiver(place);
+        }
         let sv::ir::Expr::Call {
             callee: sv::ir::Callee::Object(op),
             args,
@@ -1390,7 +1408,11 @@ fn operand(op: ContainerOp, index: usize, count: usize) -> Operand {
 }
 
 /// `expr` with each occurrence of `from` replaced by `to`.
-fn replace_expr(expr: &sv::ir::Expr, from: &sv::ir::Expr, to: &sv::ir::Expr) -> sv::ir::Expr {
+pub(super) fn replace_expr(
+    expr: &sv::ir::Expr,
+    from: &sv::ir::Expr,
+    to: &sv::ir::Expr,
+) -> sv::ir::Expr {
     use sv::ir::Expr;
     if expr == from {
         return to.clone();

@@ -1573,6 +1573,10 @@ pub enum ScanByteArray {
 /// frontend needs no class table.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ObjectOp {
+    /// Sample both operands before comparing their active union payloads.
+    TaggedEquality {
+        width: usize,
+    },
     Randomize(celox_heap::randomization::Program),
     /// Solve the random variables in the arguments of the functions the
     /// constraints of the program call, as [`ObjectOp::Randomize`] takes its
@@ -2057,7 +2061,7 @@ impl ObjectOp {
             Self::ArrayDimension => (32, true),
             Self::Container { op, layout } => op.result_type(layout),
             Self::Random | Self::RandomCyclic { .. } => (64, false),
-            Self::ProgramRegistered(_) => (1, false),
+            Self::ProgramRegistered(_) | Self::TaggedEquality { .. } => (1, false),
             Self::ArgumentValue(_) => (64, false),
             Self::Randomize(_)
             | Self::SolveArguments(_)
@@ -2106,6 +2110,7 @@ impl ObjectOp {
 impl fmt::Display for ObjectOp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::TaggedEquality { .. } => "tagged union comparison",
             Self::ArrayDimension => "array dimension query",
             Self::Container { .. } => "container operation",
             Self::Locator(_) => "array locator method",
