@@ -473,6 +473,9 @@ pub(in crate::ast) fn select_member(
     }
     let (offset, ty) = selected_member(tree, &path, dimensions)
         .ok_or_else(|| unknown_member(&path, bound_interface, dimensions))?;
+    if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) {
+        return Err(unsupported("bit-select or part-select of a real member"));
+    }
     let relative = select(
         path[0].clone(),
         &member_dimensions(&path[0], &ty, dimensions),

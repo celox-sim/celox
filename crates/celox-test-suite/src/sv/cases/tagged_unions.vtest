@@ -381,3 +381,107 @@ module Top(output bit same, updated);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq same 1) (assert_eq updated 1))
+
+(case real_member
+  (source "real_member.sv" #"
+module Top(output bit constructed, copied, written, matched, direct_match, numeric_equal, nan_different, sampled);
+    typedef union tagged { void Empty; real R; shortreal S; } value_t;
+    value_t item, saved;
+    int calls;
+    function automatic value_t next_value();
+        calls++;
+        return item;
+    endfunction
+    initial begin
+        item = tagged R (-1.25);
+        constructed = item.R * 2.0 == -2.5;
+        saved = item;
+        item = tagged S 3;
+        copied = saved.R == -1.25 && item.S == 3.0;
+        saved.R = 2.25;
+        saved.R += 0.5;
+        written = saved.R == 2.75;
+        if (saved matches tagged R .r) matched = r == 2.75;
+        case (saved.R) matches
+            .r: direct_match = r == 2.75;
+        endcase
+        item = tagged R ($bitstoreal(64'h8000_0000_0000_0000));
+        saved = tagged R 0.0;
+        numeric_equal = item == saved;
+        sampled = next_value() == next_value();
+        sampled = sampled && calls == 2;
+        saved = tagged R ($bitstoreal(64'h7ff8_0000_0000_0000));
+        item = saved;
+        nan_different = item != saved;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq constructed 1) (assert_eq copied 1) (assert_eq written 1) (assert_eq matched 1)
+  (assert_eq direct_match 1) (assert_eq numeric_equal 1) (assert_eq nan_different 1) (assert_eq sampled 1))
+
+(case dynamic_array_member
+  (source "dynamic_array_member.sv" #"
+module Top(output bit constructed, copied, written, resized, matched, equal_values);
+    typedef union tagged { void Empty; int Words[]; } value_t;
+    int source[], result[];
+    value_t item, saved;
+    initial begin
+        source = new[3];
+        source[1] = 17;
+        item = tagged Words source;
+        source[1] = 42;
+        constructed = item.Words.size() == 3 && item.Words[1] == 17;
+        result = new[3];
+        result[1] = 17;
+        saved = tagged Words result;
+        equal_values = saved === item;
+        saved = item;
+        item.Words[1] = -5;
+        result = item.Words;
+        written = result[1] == -5;
+        item.Words = new[5](item.Words);
+        resized = item.Words.size() == 5 && item.Words[1] == -5;
+        item = tagged Empty;
+        copied = saved.Words.size() == 3 && saved.Words[1] == 17;
+        if (saved matches tagged Words .a) matched = a.size() == 3 && a[1] == 17;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq constructed 1) (assert_eq copied 1) (assert_eq written 1) (assert_eq resized 1) (assert_eq matched 1) (assert_eq equal_values 1))
+
+(case mixed_real_and_dynamic_array
+  (source "mixed_payloads.sv" #"
+module Top(output bit after_copy, fraction, empty, wide, nested);
+    typedef logic [256:0] element_t;
+    typedef element_t array_t[];
+    typedef union tagged { array_t Left; real R; array_t Right; } variant_t;
+    typedef union tagged { void None; variant_t Some; } outer_t;
+    outer_t outer;
+    variant_t v, copy;
+    array_t input_values;
+    initial begin
+        input_values = new[5001];
+        input_values[5000] = (257'd1 << 256) | 17;
+        v = tagged Right input_values;
+        copy = v;
+        v = tagged R (-0.125);
+        v.R += 0.625;
+        fraction = v.R == 0.5;
+        input_values.delete();
+        #1;
+        after_copy = copy.Right.size() == 5001;
+        if (copy matches tagged Right .words)
+            wide = words[5000] == ((257'd1 << 256) | 17);
+        v = tagged Left input_values;
+        empty = v.Left.size() == 0;
+        outer = tagged Some copy;
+        outer.Some.Right[5000] = 23;
+        v = outer.Some;
+        nested = v.Right[5000] == 23 && copy.Right[5000] != 23;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1)
+  (assert_eq fraction 1) (assert_eq after_copy 1) (assert_eq wide 1) (assert_eq empty 1) (assert_eq nested 1))

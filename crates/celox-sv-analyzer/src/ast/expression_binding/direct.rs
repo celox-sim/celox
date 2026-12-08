@@ -673,6 +673,7 @@ enum Finish {
     Tagged(packed_structs::Construction),
     Unary(String),
     Binary(String),
+    TaggedEquality(Box<Type>, String),
     /// A conditional and its element-wise merge, if the type requires one.
     Mux(Option<Callee>),
     Bits(ExprId),

@@ -27,6 +27,8 @@ pub(in crate::ast) struct UnpackedStruct {
     /// Nominal identity (IEEE 1800-2023 6.22.1): the declaration.
     owner: Arc<str>,
     members: Vec<Member>,
+    /// Source tag names, including void variants, when the leaves store a tagged union.
+    pub(in crate::ast) variants: Vec<String>,
     /// The typedef that names the type and the scope that declares it,
     /// which do not tell types apart.
     naming: type_names::Naming,
@@ -78,16 +80,20 @@ impl Leaf {
         {
             return bits;
         }
-        let function = match self.real_precision() {
-            Some(TypeKind::Real) => SystemFunction::Bitstoreal,
-            Some(TypeKind::Shortreal) => SystemFunction::Bitstoshortreal,
-            _ => return bits,
-        };
-        Expr::Call {
-            callee: Callee::System(function),
-            args: vec![Some(bits)],
-            arg_order: Vec::new(),
-        }
+        real_from_bits(self.real_precision(), bits)
+    }
+}
+
+pub(in crate::ast) fn real_from_bits(kind: Option<TypeKind>, bits: Expr) -> Expr {
+    let function = match kind {
+        Some(TypeKind::Real) => SystemFunction::Bitstoreal,
+        Some(TypeKind::Shortreal) => SystemFunction::Bitstoshortreal,
+        _ => return bits,
+    };
+    Expr::Call {
+        callee: Callee::System(function),
+        args: vec![Some(bits)],
+        arg_order: Vec::new(),
     }
 }
 
@@ -127,6 +133,7 @@ impl UnpackedStruct {
     /// Whether `other` declares the same members, defaults and layout.
     pub(in crate::ast) fn same_layout(&self, other: &Self) -> bool {
         self.owner == other.owner
+            && self.variants == other.variants
             && self.members.len() == other.members.len()
             && self
                 .members
@@ -284,6 +291,17 @@ pub(in crate::ast) fn native_type(
     fields: Vec<(String, Type, Option<Expr>)>,
     env: &ConstEnv,
 ) -> Option<Type> {
+    storage_type(functions, owner, scope, fields, Vec::new(), env)
+}
+
+fn storage_type(
+    functions: &const_functions::ConstantFunctions,
+    owner: Arc<str>,
+    scope: Option<Arc<str>>,
+    fields: Vec<(String, Type, Option<Expr>)>,
+    variants: Vec<String>,
+    env: &ConstEnv,
+) -> Option<Type> {
     let members = fields
         .into_iter()
         .map(|(name, ty, default)| {
@@ -310,7 +328,7 @@ pub(in crate::ast) fn native_type(
             if (ty.is_chandle() && ty.packed_ranges.len() > 1)
                 // Each event member would need its own synchronization
                 // object (IEEE 1800-2023 15.5).
-                || ty.is_unpacked_union() || ty.kind == TypeKind::Event
+                || ty.is_unpacked_union() && variants.is_empty() || ty.kind == TypeKind::Event
             {
                 return None;
             }
@@ -373,6 +391,7 @@ pub(in crate::ast) fn native_type(
         .try_fold(0usize, |width, member| width.checked_add(member.width))?;
     let aggregate = UnpackedStruct {
         owner,
+        variants,
         members,
         naming: type_names::Naming::declared_in(scope),
     };
@@ -393,6 +412,74 @@ pub(in crate::ast) fn native_type(
     ));
     r#type.keep_structure(Some(Arc::new(aggregate)));
     Some(r#type)
+}
+
+/// Dynamic array handles live in ordinary traced leaf variables. The tag is
+/// first in the flat value. Each constructor clears every inactive leaf so
+/// switching variants also releases the previous array at the next collection.
+const DISCRIMINANT: &str = " tagged discriminant";
+pub(in crate::ast) fn tagged_storage(
+    functions: &const_functions::ConstantFunctions,
+    owner: Arc<str>,
+    scope: Option<Arc<str>>,
+    fields: Vec<(String, Type, bool)>,
+    env: &ConstEnv,
+) -> Option<Type> {
+    let width = (usize::BITS - fields.len().checked_sub(1)?.leading_zeros()).max(1);
+    let mut tag = Type::new(TypeKind::Logic);
+    tag.packed_ranges.push(PackedRange::new(
+        ConstExpr::Literal((width - 1).to_string()),
+        ConstExpr::Literal("0".into()),
+    ));
+    let variants = fields.iter().map(|(name, _, _)| name.clone()).collect();
+    let storage = std::iter::once((DISCRIMINANT.to_owned(), tag, None))
+        .chain(
+            fields
+                .into_iter()
+                .filter(|(_, _, void)| !void)
+                .map(|(name, ty, _)| (name, ty, None)),
+        )
+        .collect();
+    storage_type(functions, owner, scope, storage, variants, env)
+}
+
+/// The discriminants checked when addressing a leaf stored separately from its tag.
+pub(in crate::ast) fn member_tag_checks(
+    id: ExprId,
+    native: &celox_sv_syntax::Declarations,
+    dims: &PackedDimensions,
+) -> Vec<Expr> {
+    let mut base = expression_binding::ungroup(id, native);
+    while let ExprKind::Select { expression, .. } = native.expression(base).kind {
+        base = expression_binding::ungroup(expression, native);
+    }
+    if !matches!(native.expression(base).kind, ExprKind::Member { .. }) {
+        return Vec::new();
+    }
+    let Some(parts) = member_path(base, native) else {
+        return Vec::new();
+    };
+    let mut path = parts[0].clone();
+    let mut checks = Vec::new();
+    for member in &parts[1..] {
+        if let Some(aggregate) = dims
+            .get(&path)
+            .and_then(VariableDimensions::structure_declaration)
+            && let Some(index) = aggregate.variants.iter().position(|name| name == member)
+        {
+            checks.push(Expr::Binary {
+                left: Box::new(Expr::Ident(format!("{path}.{DISCRIMINANT}"))),
+                op: BinaryOp::EqCase,
+                right: Box::new(Expr::Literal(format!(
+                    "{}'d{index}",
+                    aggregate.members[0].width
+                ))),
+            });
+        }
+        path.push('.');
+        path.push_str(member);
+    }
+    checks
 }
 
 /// A stored string handle must stay reachable for the lifetime of its array.
@@ -832,7 +919,7 @@ fn struct_of(
     {
         ty = *element;
     }
-    let found = table.is_unpacked_struct(ty).then_some(ty);
+    let found = (table.is_unpacked_struct(ty) || table.unpacked_struct(ty).is_some()).then_some(ty);
     debug_assert_eq!(
         found.is_some(),
         metadata,
@@ -880,7 +967,20 @@ pub(in crate::ast) fn check_value(
     while let Some(value) = pending.pop() {
         let value = expression_binding::ungroup(value, native);
         match &native.expression(value).kind {
-            ExprKind::Pattern { target: None, .. } => {}
+            ExprKind::Tagged { .. }
+                if session
+                    .types
+                    .unpacked_struct(target)
+                    .is_some_and(|s| !s.variants.is_empty()) => {}
+            ExprKind::Pattern { target: None, .. } => {
+                if session
+                    .types
+                    .unpacked_struct(target)
+                    .is_some_and(|s| !s.variants.is_empty())
+                {
+                    return Err(AnalyzerError::UnionAssignmentPattern);
+                }
+            }
             ExprKind::Conditional {
                 then_expression,
                 else_expression,
@@ -1322,7 +1422,8 @@ pub(super) fn is_struct(
     let Some(id) = id else {
         return field;
     };
-    let is_struct = table.is_unpacked_struct(table.fixed_element(id));
+    let is_struct =
+        table.is_unpacked_struct(table.fixed_element(id)) || table.unpacked_struct(id).is_some();
     debug_assert_eq!(
         is_struct, field,
         "the semantic type of an unpacked structure type"
@@ -1379,6 +1480,7 @@ mod shape_struct_tests {
     fn one_bit(default: Option<Expr>) -> Arc<UnpackedStruct> {
         Arc::new(UnpackedStruct {
             owner: "S".into(),
+            variants: Vec::new(),
             naming: type_names::Naming::default(),
             members: vec![Member {
                 name: "a".into(),
@@ -1498,6 +1600,7 @@ mod shape_struct_tests {
         ty.unpacked_ranges_mut().push(symbolic_range());
         ty.keep_structure(Some(Arc::new(UnpackedStruct {
             owner: "S".into(),
+            variants: Vec::new(),
             naming: type_names::Naming::default(),
             members: vec![Member {
                 name: "a".into(),

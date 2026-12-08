@@ -566,3 +566,55 @@ fn tagged_union_members_require_the_declared_payload_type() {
         );
     }
 }
+
+#[test]
+fn inactive_real_and_dynamic_array_members_report_runtime_errors() {
+    for access in [
+        "x = v.R;",
+        "v.R = 1.5;",
+        "a = v.A;",
+        "v.A = new[2];",
+        "i = v.A.size();",
+        "i = v.A[0];",
+        "v.A[0] = 9;",
+        "v.A.delete();",
+        "v.B[0] = 1;",
+        "v.B[3:2] = 2;",
+    ] {
+        let source = format!(
+            "module Top; union tagged {{ void Empty; real R; int A[]; bit [7:0] B; }} v;
+            real x; int a[], i; initial begin v = tagged Empty; {access} end endmodule"
+        );
+        let mut sim =
+            celox::Simulation::from_sv_sources(vec![(&source, Path::new("inactive.sv"))], "Top")
+                .build()
+                .unwrap_or_else(|error| panic!("{access}: {error}"));
+        assert!(
+            sim.run_until(0)
+                .unwrap_err()
+                .to_string()
+                .contains("tagged union member"),
+            "{access}"
+        );
+    }
+}
+
+#[test]
+fn tagged_payloads_keep_array_and_real_types() {
+    for body in [
+        "union tagged packed { void E; real R; } v; initial v = tagged E;",
+        "typedef int A[]; union tagged packed { void E; A D; } v; initial v = tagged E;",
+        "union tagged { void E; real R; } v; int a[]; initial v = tagged R a;",
+        "union tagged { void E; real R; } v; string s; initial begin v = tagged R 1; v.R = s; end",
+        "union tagged { int D[]; bit [7:0] B; } v; bit b; initial {v.B[0],b} = 3;",
+        "union tagged { void E; int D[]; } v; initial v = tagged D 17;",
+        "union tagged { void E; int D[]; } v; byte a[]; initial v = tagged D a;",
+        "union tagged { void E; int D[]; } v; initial v = '{default:0};",
+    ] {
+        let source = format!("module Top; {body} endmodule");
+        assert!(
+            celox_sv_analyzer::analyze_source(&source, Path::new("bad_payload.sv")).is_err(),
+            "{body}"
+        );
+    }
+}

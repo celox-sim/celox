@@ -18,14 +18,15 @@ impl BodyBuilder<'_, '_, '_> {
             if let celox_sv_syntax::ExprKind::Concatenation(items) = &native.expression(id).kind {
                 pending.extend(items.iter().rev().copied());
             } else {
-                if expression_binding::member_context(
-                    id,
-                    native,
-                    &self.tree,
-                    self.session,
-                    &self.dims,
-                )?
-                .is_some_and(|(guards, _)| !guards.is_empty())
+                if !unpacked_structs::member_tag_checks(id, native, &self.dims).is_empty()
+                    || expression_binding::member_context(
+                        id,
+                        native,
+                        &self.tree,
+                        self.session,
+                        &self.dims,
+                    )?
+                    .is_some_and(|(guards, _)| !guards.is_empty())
                 {
                     return Err(unsupported(
                         "concatenation assignment to a tagged union member",
@@ -618,10 +619,17 @@ impl BodyBuilder<'_, '_, '_> {
                 self.session,
                 &self.dims,
             )?;
-            assignment_op_expr(
+            let lhs = statements::expr_from_lvalue(
+                &self.tree,
+                &self.session.types,
+                read.as_ref().unwrap_or(&written),
+                &self.dims,
+            );
+            let kind = member_context.as_ref().map(|(_, ty)| ty.kind());
+            statements::assignment_op_value(
                 &self.tree,
                 self.session,
-                read.as_ref().unwrap_or(&written),
+                unpacked_structs::real_from_bits(kind, lhs),
                 op,
                 value,
                 &self.dims,
@@ -637,6 +645,11 @@ impl BodyBuilder<'_, '_, '_> {
             )
         {
             rhs = expression_binding::string_operand(rhs, &self.dims);
+        }
+        if let Some((_, ty)) = &member_context
+            && matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal)
+        {
+            rhs = unpacked_structs::real_bits(ty.kind() == TypeKind::Shortreal, rhs);
         }
         // Preserve assignment sizing before checked accesses introduce a temporary
         // (IEEE 1800-2023 11.8.2), using the selected destination width.
@@ -679,9 +692,16 @@ impl BodyBuilder<'_, '_, '_> {
             (self.dims.effect_values, self.dims.last_indices) = saved_effects;
             return Ok(prelude);
         }
-        let guards = member_context.map(|(guards, _)| guards).unwrap_or_default();
+        let mut guards =
+            unpacked_structs::member_tag_checks(left, self.syntax().declarations(), &self.dims);
+        guards.extend(member_context.into_iter().flat_map(|(guards, _)| guards));
         if let Some(deferred) = deferred_destination_checks {
             *deferred = guards;
+        } else if !guards.is_empty()
+            && let LValue::Ident(name) = &written
+            && let Some(shape) = self.dims.get(name).filter(|shape| shape.real)
+        {
+            rhs = packed_structs::checked_real(guards, rhs, shape.shortreal);
         } else {
             rhs = packed_structs::checked_value(guards, rhs, &self.tree, &self.dims)?;
         }
@@ -760,6 +780,9 @@ impl BodyBuilder<'_, '_, '_> {
             &self.dims,
         )?;
         unpacked_structs::check_assignment(name, right, &self.tree, self.session, &self.dims)?;
+        let guards =
+            unpacked_structs::member_tag_checks(left, self.syntax().declarations(), &self.dims);
+        rhs = packed_structs::checked_value(guards, rhs, &self.tree, &self.dims)?;
         parts.iter_mut().for_each(|part| self.rename_lvalue(part));
         self.rename_expr(&mut rhs);
         Ok(Some(Stmt::AssignConcat {

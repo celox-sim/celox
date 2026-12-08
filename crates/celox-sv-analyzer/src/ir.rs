@@ -36,6 +36,8 @@ pub use crate::ast::warnings::AnalyzerWarning;
 /// class property or container element comes with checks over it, which
 /// its write applies to the value at the place it captured.
 pub const PLACE_VALUE: &str = "$object_value";
+/// Bound operands of the predicate in a tagged union comparison.
+pub const TAGGED_OPERANDS: [&str; 2] = ["%tagged_left", "%tagged_right"];
 pub use crate::procedural::{
     CaseKind, CaseLabel, EventEdge, LoopKind, ParamDirection, ProcessSite, SourceSpan, StmtBase,
     SystemTaskArg,

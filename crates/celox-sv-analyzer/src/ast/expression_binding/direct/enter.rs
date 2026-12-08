@@ -286,6 +286,17 @@ fn check_received(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<()> {
+    // A real payload receives a numeric expression. Its stored IEEE bits
+    // do not make a container or a string handle assignment-compatible.
+    if let Some(shape) = target
+        .as_deref()
+        .filter(|s| s.real && s.unpacked.is_empty())
+        && let Some(ty) = shape.type_id(&mut session.types, &tree.functions, &dimensions.const_env)
+    {
+        assignments::check_assign(tree, session, id, native, dimensions, ty, || {
+            "assignment to a real value".into()
+        })?;
+    }
     // A value received by an enumerated type is of that type;
     // any other value needs a cast (IEEE 1800-2023 6.19.3,
     // 6.19.4). Only the received value itself is judged, not a
@@ -460,10 +471,15 @@ fn enter_kind(
                 )?;
             }
             permits.binary(session, operator, *left, *right, tree, native, dimensions)?;
-            (
-                Finish::Binary(operator.clone()),
-                vec![(*left, None), (*right, None)],
-            )
+            let finish = if matches!(operator.as_str(), "==" | "!=" | "===" | "!==")
+                && let Some(ty) =
+                    packed_structs::comparison_type(*left, native, tree, session, dimensions)?
+            {
+                Finish::TaggedEquality(Box::new(ty), operator.clone())
+            } else {
+                Finish::Binary(operator.clone())
+            };
+            (finish, vec![(*left, None), (*right, None)])
         }
         ExprKind::Conditional {
             condition,
