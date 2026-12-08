@@ -356,9 +356,8 @@ export interface CoverItemReport {
 	 */
 	bins: BinReport[];
 	/**
-	 * The bins that are not listed: of a cross, its automatic bins that were
-	 * not sampled; of a `default` bin array, the hits of the values beyond
-	 * those it has a bin for.
+	 * For a cross, the number of unlisted automatic bins. For a coverpoint,
+	 * the hits an older checkpoint stored without their default-bin values.
 	 */
 	omittedBins: number;
 }

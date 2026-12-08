@@ -2782,37 +2782,38 @@ fn a_build_that_takes_too_many_steps_is_a_fault() {
     );
 }
 
-/// The report lists at most [`MAX_CROSS_MISSING_ROWS`] uncovered automatic
-/// bins of a cross whatever `option.cross_num_print_missing` asks for.
+/// Table 19-1 lets the instance choose how many missing rows to report.
 #[test]
-fn the_missing_bins_a_report_lists_are_capped() {
+fn the_report_lists_the_requested_number_of_missing_cross_bins() {
     let six = |name: &str| point(name, point_type(6, false), vec![]);
     let mut heap = Heap::new();
     let key = register(
         &mut heap,
         crossing(
             "wide",
-            vec![six("a"), six("b"), six("c")],
+            vec![six("a"), six("b"), point("c", point_type(1, false), vec![])],
             vec![cross("x", &[0, 1, 2], vec![])],
         ),
     );
     let object = construct(&mut heap, key, &[]);
-    sample(&mut heap, object, &[1, 2, 3]);
-    set_option(
-        &mut heap,
-        object,
-        4,
-        OptionId::CrossNumPrintMissing,
-        0x7fff_ffff,
-    );
-    assert_eq!(heap.take_fault(), None);
-    let products = 64 * 64 * 64;
-    for item in [instance_item(&heap, 0, 3), type_item(&heap, 3)] {
-        assert_eq!(item.bins.len(), 1 + MAX_CROSS_MISSING_ROWS);
-        assert_eq!(item.bins[0].hits, 1);
-        assert_eq!(
-            item.omitted_bins,
-            products - 1 - MAX_CROSS_MISSING_ROWS as u64
+    sample(&mut heap, object, &[1, 2, 1]);
+    let products = 64 * 64 * 2;
+    for (requested, expected) in [(5000, 5000), (i32::MAX, products - 1)] {
+        set_option(
+            &mut heap,
+            object,
+            4,
+            OptionId::CrossNumPrintMissing,
+            requested as u64,
         );
+        assert_eq!(heap.take_fault(), None);
+        let report = heap.coverage_report();
+        let group = &report.covergroups[0];
+        for item in [&group.instances[0].items[3], &group.items[3]] {
+            assert_eq!(item.bins.len(), 1 + expected);
+            assert_eq!(item.bins[0].hits, 1);
+            assert!(item.bins[1..].iter().all(|bin| bin.hits == 0));
+            assert_eq!(item.omitted_bins, (products - 1 - expected) as u64);
+        }
     }
 }
