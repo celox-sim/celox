@@ -983,7 +983,7 @@ impl BodyBuilder<'_, '_, '_> {
         ) && self.effectful(source)
         {
             stmts.extend(
-                self.subroutine_call_statement(expression_binding::ungroup(source, native))?,
+                self.subroutine_call_statement(expression_binding::ungroup(source, native), false)?,
             );
             return Ok(());
         }

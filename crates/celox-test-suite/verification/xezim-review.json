@@ -815,6 +815,10 @@
       "title": "%p prints null class handles in a queue as 0 and a string literal as a number",
       "standard": "IEEE 1800-2023 21.2.1.6"
     },
+    "sv_locator_receiver_evaluated_repeatedly": {
+      "title": "A discarded array locator evaluates the index selecting its receiver more than once",
+      "standard": "IEEE 1800-2023 7.12.1, 13.4.1"
+    },
     "sv_array_locator_operand": {
       "title": "An array locator call used as an operand, such as q.find with (...).size() or an equality with the result, evaluates to an empty queue",
       "standard": "IEEE 1800-2023 7.12, 7.12.1"
@@ -5080,6 +5084,14 @@
       "classification": "xezim_bug",
       "bug": "sv_wide_associative_keys",
       "note": "Earlier review: The signed bit [127:0] indices print and order as unsigned (-1 as 340282366920938463463374607431768211455, after 0), and first and last return wrong indices. Reproduced by verification/repros/sv_wide_associative_keys.json. On 0.11.7: stdout expected 'signed -1329227995784915872903807060280344576 0', got 'signed 0 2'."
+    },
+    {
+      "suite": "sv",
+      "name": "array_locators::discarded_locator_calls",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_locator_receiver_evaluated_repeatedly",
+      "note": "On Xezim 0.11.7, a standalone void'(rows[select_row()].find(x) with (x == 9)) calls select_row twice for a one-element queue. The four calls in the shared case evaluate their receiver indices ten times in total. The predicates have no side effects."
     },
     {
       "suite": "sv",

@@ -1789,6 +1789,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Object f in celox_suite_tb.dut is not a function.",
                         ),
+                        ("icarus", "array_locators::discarded_locator_calls") => {
+                            ("compile_error", "compile", "source_0.sv:11: syntax error")
+                        }
+                        ("verilator", "array_locators::discarded_locator_calls") => (
+                            "compile_error",
+                            "compile",
+                            "source_0.sv:13:42: syntax error, unexpected ')'",
+                        ),
                         ("icarus", "array_locators::wide_associative_index_results") => {
                             ("compile_error", "compile", "source_0.sv:9: syntax error")
                         }
