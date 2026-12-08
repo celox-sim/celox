@@ -1448,16 +1448,25 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
     }
 
     fn native_value(&mut self, id: celox_sv_syntax::ExprId) -> Result<Expr, AnalyzerError> {
+        self.native_value_in(id, None)
+    }
+
+    fn native_value_in(
+        &mut self,
+        id: celox_sv_syntax::ExprId,
+        target: Option<&VariableDimensions>,
+    ) -> Result<Expr, AnalyzerError> {
         self.prepare_pattern_values(id)?;
         if let Some(value) = self.pattern_value(id)? {
             return Ok(value);
         }
-        let mut value = expression_binding::value(
+        let mut value = expression_binding::bind_value(
             id,
             self.syntax().declarations(),
             &self.tree,
             self.session,
             &self.dims,
+            target,
         )?;
         self.rename_expr(&mut value);
         Ok(value)

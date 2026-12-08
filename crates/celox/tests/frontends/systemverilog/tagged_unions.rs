@@ -491,3 +491,78 @@ endmodule
         .is_err()
     );
 }
+
+#[test]
+fn tagged_chandle_rejects_integer_payloads_and_packed_declarations() {
+    for (qualifier, statement) in [
+        ("", "item = tagged Pointer 42;"),
+        ("", "item.Pointer = 42;"),
+        ("", "n = item.Pointer + 1;"),
+        ("", "n = item;"),
+        ("", "n = item.Pointer[0];"),
+        ("", "if (item matches tagged Pointer .ptr) n = ptr + 1;"),
+        ("", "if (item matches tagged Pointer 42) n = 1;"),
+        ("packed", "item = tagged Empty;"),
+    ] {
+        let source = format!(
+            "module Top;
+                union tagged {qualifier} {{ void Empty; chandle Pointer; int Number; }} item;
+                int n;
+                initial begin {statement} end
+             endmodule"
+        );
+        assert!(
+            celox_sv_analyzer::analyze_source(&source, Path::new("tagged_chandle.sv")).is_err(),
+            "accepted union tagged {qualifier} with {statement}"
+        );
+    }
+}
+
+#[test]
+fn inactive_chandle_member_reports_runtime_errors() {
+    for access in ["h = item.Pointer;", "item.Pointer = null;"] {
+        let source = format!(
+            "module Top;
+                union tagged {{ void Empty; chandle Pointer; }} item;
+                chandle h;
+                initial begin item = tagged Empty; {access} end
+             endmodule"
+        );
+        let mut sim =
+            celox::Simulation::from_sv_sources(vec![(&source, Path::new("inactive.sv"))], "Top")
+                .build()
+                .unwrap();
+        assert!(
+            sim.run_until(0)
+                .unwrap_err()
+                .to_string()
+                .contains("tagged union member"),
+            "{access}"
+        );
+    }
+}
+
+#[test]
+fn tagged_union_members_require_the_declared_payload_type() {
+    for statement in [
+        "item = tagged Payload a_different_union;",
+        "item.Payload = a_different_union;",
+        "n = item.Payload;",
+        "union tagged packed { payload_t Bad; void Empty; } invalid;",
+    ] {
+        let source = format!(
+            "module Top;
+                typedef union {{ bit [7:0] raw; int number; }} payload_t;
+                typedef union {{ bit [7:0] raw; int number; }} different_t;
+                union tagged {{ payload_t Payload; void Empty; }} item;
+                different_t a_different_union;
+                int n;
+                initial begin {statement} end
+             endmodule"
+        );
+        assert!(
+            celox_sv_analyzer::analyze_source(&source, Path::new("tagged_types.sv")).is_err(),
+            "accepted {statement}"
+        );
+    }
+}

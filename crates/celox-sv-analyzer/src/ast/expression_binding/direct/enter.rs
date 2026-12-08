@@ -740,6 +740,11 @@ fn enter_kind(
                     "tagged member payload does not match void/non-void member",
                 ));
             }
+            if let Some(payload) = *value
+                && plan.shape.as_ref().is_some_and(|shape| shape.chandle)
+            {
+                chandles::check_assignment(true, payload, tree, native, dimensions, session)?;
+            }
             let children = value
                 .iter()
                 .map(|id| {

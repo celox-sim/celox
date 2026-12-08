@@ -7,7 +7,9 @@ pub(in crate::ast) enum AggregateKind {
     Struct,
     HardUnion,
     SoftUnion,
-    TaggedUnion,
+    TaggedUnion {
+        packed: bool,
+    },
     /// A plain unpacked union (7.3), laid out like a soft union but no
     /// integral type.
     UnpackedUnion,
@@ -54,24 +56,29 @@ pub(in crate::ast) fn native_type(
     env: &ConstEnv,
 ) -> Option<Type> {
     let functions = &tree.functions;
+    let unpacked_tagged = matches!(kind, AggregateKind::TaggedUnion { packed: false });
+    // A tag and an opaque payload can share storage, but the union cannot
+    // be used as an integer or enclosed in a packed aggregate.
+    let opaque_payload = unpacked_tagged
+        && fields
+            .iter()
+            .any(|(_, ty, _)| ty.is_chandle() || ty.is_unpacked_union());
     let owner = Arc::new(AggregateDeclaration {
-        unpacked_union: matches!(kind, AggregateKind::UnpackedUnion),
+        unpacked_union: matches!(kind, AggregateKind::UnpackedUnion) || opaque_payload,
         ..owner
     });
     let mut names = HashSet::default();
     let members = fields
         .into_iter()
         .map(|(name, ty, is_void)| {
-            // A chandle is no packed type (IEEE 1800-2023 6.14).
-            if !names.insert(name.clone()) || ty.is_chandle() {
+            // A chandle is permitted in an unpacked tagged union (7.3.2).
+            if !names.insert(name.clone()) || ty.is_chandle() && !unpacked_tagged {
                 return None;
             }
             let captured = capture_member_type(functions, ty, env)?;
-            // An unpacked union is no integral type (7.3), so no packed
-            // type holds one as a member (7.2.1). Nor does an unpacked
-            // union here: a member of one is not classified as a whole
-            // union where it is read.
-            if captured.is_unpacked_union() {
+            // A tagged member retains its declared type; an unpacked
+            // union cannot supply a packed field or an untagged overlay.
+            if captured.is_unpacked_union() && !unpacked_tagged {
                 return None;
             }
             Some(PackedMember {
@@ -118,7 +125,7 @@ fn finish_type(
             width = width.checked_add(member_width)?;
         }
     }
-    let tagged = matches!(kind, AggregateKind::TaggedUnion);
+    let tagged = matches!(kind, AggregateKind::TaggedUnion { .. });
     if tagged {
         let tag_width = (usize::BITS - members.len().checked_sub(1)?.leading_zeros()) as usize;
         for (index, member) in members.iter_mut().enumerate() {

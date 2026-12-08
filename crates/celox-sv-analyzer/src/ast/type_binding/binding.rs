@@ -446,7 +446,7 @@ fn bind_in_mode(
                             names,
                             defaults: fields.iter().map(|field| field.default).collect(),
                             ranges,
-                            packed: *packed || *soft || *tagged,
+                            packed: *packed || *soft,
                         });
                         for (field, is_void) in fields.iter().zip(voids).rev() {
                             if is_void {
@@ -546,6 +546,7 @@ fn bind_in_mode(
                     .checked_sub(names.len())
                     .ok_or_else(|| unsupported("aggregate fields"))?;
                 if union
+                    && !tagged
                     && !packed
                     && values[start..].iter().any(|ty| {
                         !semantic_types::of_declared(
@@ -617,7 +618,7 @@ fn bind_in_mode(
                 let Some(mut ty) = packed_structs::native_type(
                     tree,
                     if tagged {
-                        packed_structs::AggregateKind::TaggedUnion
+                        packed_structs::AggregateKind::TaggedUnion { packed }
                     } else if soft {
                         packed_structs::AggregateKind::SoftUnion
                     } else if union && !packed {

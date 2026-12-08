@@ -332,3 +332,52 @@ endmodule
     (assert_eq task_value 0x2a)
     (assert_eq nested_value 0x35)
     (assert_eq void_value 0x19)))
+
+(case unpacked_chandle
+  (source "tagged_chandle.sv" #"
+module Top(output bit constructed, copied, written, matched, nested, other);
+    typedef chandle handle_t;
+    typedef union tagged { void Empty; handle_t Pointer; bit [256:0] Number; } value_t;
+    typedef union tagged { void None; value_t Some; } outer_t;
+    outer_t outer;
+    handle_t h;
+    value_t value, saved;
+    initial begin
+        value = tagged Pointer h;
+        constructed = value.Pointer == null;
+        saved = value;
+        value = tagged Number (257'd1 << 256);
+        other = value.Number == (257'd1 << 256);
+        copied = saved.Pointer == h;
+        outer = tagged Some saved;
+        value = outer.Some;
+        nested = value.Pointer == h;
+        if (saved matches tagged Pointer .pointer) matched = pointer == h;
+        saved.Pointer = null;
+        written = saved.Pointer == null;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq constructed 1) (assert_eq copied 1)
+  (assert_eq written 1) (assert_eq matched 1) (assert_eq nested 1) (assert_eq other 1))
+
+(case unpacked_union_member
+  (source "tagged_union_member.sv" #"
+module Top(output bit same, updated);
+    typedef union { bit [136:0] data; int count; } inner_t;
+    typedef union tagged { void Empty; inner_t Payload; } variant_t;
+    inner_t original, result;
+    variant_t value;
+    initial begin
+        original.data = (137'd1 << 136) | 9;
+        value = tagged Payload original;
+        result = value.Payload;
+        same = result == original;
+        original.data = 17;
+        value.Payload = original;
+        updated = value.Payload.data == 17;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq same 1) (assert_eq updated 1))
