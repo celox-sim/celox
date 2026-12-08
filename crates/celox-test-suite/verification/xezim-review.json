@@ -815,6 +815,10 @@
       "title": "%p prints null class handles in a queue as 0 and a string literal as a number",
       "standard": "IEEE 1800-2023 21.2.1.6"
     },
+    "sv_large_unpacked_parameter_element_constants": {
+      "title": "Constant element selects of a large unpacked array parameter evaluate to zero",
+      "standard": "IEEE 1800-2023 6.20.2, 11.2.1"
+    },
     "sv_locator_receiver_evaluated_repeatedly": {
       "title": "A discarded array locator evaluates the index selecting its receiver more than once",
       "standard": "IEEE 1800-2023 7.12.1, 13.4.1"
@@ -4023,6 +4027,14 @@
       "classification": "xezim_bug",
       "bug": "sv_new-X3",
       "note": "std::randomize(wide) for wide_t {ALL='1} gives values other than all ones (line 24), and the function's unqualified `randomize(local_value)` fails (line 25, sv_new-X2). Repros: n3_fill_literal_enum.sv, n2_scope_randomize_enum.sv."
+    },
+    {
+      "suite": "sv",
+      "name": "hierarchy::large_array_parameter_elements_are_constants",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_large_unpacked_parameter_element_constants",
+      "note": "Xezim 0.11.7 produces 0x0000 for the concatenated parameter elements, expected 0x766e. A standalone module reading the first, middle and last elements into localparams prints 00, 00, 00 for an 8,193-element table and 1d, 13, 0e for the equivalent five-element table. Verilator 5.054 passes the large case."
     },
     {
       "suite": "sv",

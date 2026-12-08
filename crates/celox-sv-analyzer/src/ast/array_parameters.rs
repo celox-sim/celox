@@ -39,10 +39,6 @@ pub(super) struct ConstantElements {
     pub values: Vec<i128>,
 }
 
-/// The most elements of an array parameter that are published as constants
-/// of its scope.
-const MAX_CONSTANT_ELEMENTS: usize = 4096;
-
 /// The elements of the parameter `native` of a one-dimensional unpacked array
 /// type with packed integral elements, when its value (its own, or the one
 /// its instantiation binds) is a constant in `dims`. Elements wider than the
@@ -108,10 +104,7 @@ impl ArrayParameter {
         let bound =
             |bound: &ConstExpr| eval_ast_const_expr(&tree.functions, bound, &dims.const_env);
         let (left, right) = (bound(&dimension.left)?, bound(&dimension.right)?);
-        let count = usize::try_from(left.abs_diff(right))
-            .ok()?
-            .checked_add(1)
-            .filter(|count| *count <= MAX_CONSTANT_ELEMENTS)?;
+        let count = usize::try_from(left.abs_diff(right)).ok()?.checked_add(1)?;
         let process = parameter.initial_process(tree, session, dims).ok()?;
         let Some(Stmt::Assign { rhs, .. }) = process.body.into_iter().next() else {
             return None;
@@ -142,14 +135,16 @@ impl ArrayParameter {
         if width == 0 || width > 127 {
             return None;
         }
-        let window = (num_bigint::BigUint::from(1u8) << width) - 1u8;
+        // Read each element in place. Shifting the whole array value for
+        // each index would copy progressively smaller parts of the array.
         let values = (0..count)
             .map(|position| {
-                u128::try_from((&literal.value >> (position * width)) & &window)
-                    .ok()
-                    .map(|value| value as i128)
+                let offset = position * width;
+                (0..width).fold(0i128, |element, bit| {
+                    element | (i128::from(literal.value.bit((offset + bit) as u64)) << bit)
+                })
             })
-            .collect::<Option<Vec<_>>>()?;
+            .collect();
         let packed = if shape.signed_element_depth.is_some() {
             Vec::new()
         } else {
