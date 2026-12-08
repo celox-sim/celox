@@ -1207,6 +1207,8 @@ impl ObjectField {
 /// Storage and conversion contract for a one-dimensional value container.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ContainerLayout {
+    /// Elements are IEEE floating-point values of the declared width.
+    pub real: bool,
     pub kind: ContainerKind,
     pub width: u32,
     pub signed: bool,
@@ -1228,10 +1230,43 @@ pub struct ContainerLayout {
 }
 
 impl ContainerLayout {
+    /// Convert an authored element to its heap word, rounding shortreal on store.
+    pub fn encode_element<T>(&self, value: T, call: impl FnOnce(SystemFunction, T) -> T) -> T {
+        if self.real {
+            call(
+                if self.width == 32 {
+                    SystemFunction::Shortrealtobits
+                } else {
+                    SystemFunction::Realtobits
+                },
+                value,
+            )
+        } else {
+            value
+        }
+    }
+
+    /// Read a heap word as a value of the declared element type.
+    pub fn decode_element<T>(&self, word: T, call: impl FnOnce(SystemFunction, T) -> T) -> T {
+        if self.real {
+            call(
+                if self.width == 32 {
+                    SystemFunction::Bitstoshortreal
+                } else {
+                    SystemFunction::Bitstoreal
+                },
+                word,
+            )
+        } else {
+            word
+        }
+    }
+
     /// The byte sequence used to transfer formatted I/O with embedded NULs.
     pub fn byte_sequence() -> Self {
         Self {
             kind: ContainerKind::Dynamic,
+            real: false,
             width: 8,
             signed: false,
             two_state: true,
@@ -1382,7 +1417,12 @@ pub enum LocatorSource {
 /// How `min`, `max` and `unique` compare the values of the `with` expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LocatorKey {
-    Integral { width: u32, signed: bool },
+    /// IEEE double encoding used for numeric comparisons of real keys.
+    Real,
+    Integral {
+        width: u32,
+        signed: bool,
+    },
     String,
 }
 /// An array locator method call (IEEE 1800-2023 7.12.1). The arguments are

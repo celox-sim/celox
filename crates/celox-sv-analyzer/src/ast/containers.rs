@@ -274,9 +274,7 @@ fn container_type(
     tree: &AnalysisContext<'_>,
     context: &PackedDimensions,
 ) -> Converted<Type> {
-    if matches!(base.kind(), TypeKind::Real | TypeKind::Shortreal) {
-        return Err(unsupported("real dynamic container elements"));
-    }
+    let real = matches!(base.kind(), TypeKind::Real | TypeKind::Shortreal);
     // An element read through a method is not classified as a whole
     // union, which the checks of one need (7.3).
     if base.is_unpacked_union() {
@@ -328,16 +326,19 @@ fn container_type(
     };
     let layout = ContainerLayout {
         kind,
+        real,
         width: if record.is_some() {
             classes::HANDLE_WIDTH as u32
         } else {
             shape.width as u32
         },
         signed: shape.signed && record.is_none(),
-        two_state: matches!(
-            base.kind(),
-            TypeKind::Bit | TypeKind::Chandle | TypeKind::Process | TypeKind::Event
-        ) || handle.is_some(),
+        two_state: real
+            || matches!(
+                base.kind(),
+                TypeKind::Bit | TypeKind::Chandle | TypeKind::Process | TypeKind::Event
+            )
+            || handle.is_some(),
         handle,
         key_enum_values,
         // A fixed-size array element is a container of its own (7.4).
@@ -1556,10 +1557,7 @@ fn fixed_variable_row(
             let lvalue =
                 selects::lvalue_from_indices(tree, name.to_owned(), indices.clone(), dims)?;
             let value = statements::expr_from_lvalue(tree, table, &lvalue, dims);
-            match &target.record {
-                Some(record) => classes::object_call(ObjectOp::Box(record.clone()), vec![value]),
-                None => value,
-            }
+            stored_element(target, value)
         };
         indices.pop();
         values.push(value);
@@ -1838,17 +1836,29 @@ fn element_value(
     )?;
     let shape = procedural::dimensions_from_type(&target.element);
     let value = expression_binding::bind_value(id, native, tree, session, dims, Some(&shape))?;
-    if let Some(record) = &target.record {
-        return Ok(classes::object_call(
-            ObjectOp::Box(record.clone()),
-            vec![value],
-        ));
-    }
-    Ok(if target.layout.handle == Some(HandleProperty::String) {
+    let value = if target.layout.handle == Some(HandleProperty::String) {
         expression_binding::string_operand(value, dims)
     } else {
         value
-    })
+    };
+    Ok(stored_element(target, value))
+}
+
+pub(super) fn scalar_call(function: SystemFunction, value: Expr) -> Expr {
+    Expr::Call {
+        callee: Callee::System(function),
+        args: vec![Some(value)],
+        arg_order: Vec::new(),
+    }
+}
+
+/// Convert an element value to the representation used by the heap.
+fn stored_element(target: &ContainerType, value: Expr) -> Expr {
+    if let Some(record) = &target.record {
+        classes::object_call(ObjectOp::Box(record.clone()), vec![value])
+    } else {
+        target.layout.encode_element(value, scalar_call)
+    }
 }
 /// `$`, the last index of queue `receiver` of type `target`, read in an
 /// index of an element of it. A read evaluates the receiver again for the
@@ -3102,10 +3112,7 @@ pub(super) fn set(
         element_value(right, tree, session, dims, &target)?
     } else {
         let value = compound_value(op, right, &container, &index, tree, session, dims, &target)?;
-        match &target.record {
-            Some(record) => classes::object_call(ObjectOp::Box(record.clone()), vec![value]),
-            None => value,
-        }
+        stored_element(&target, value)
     };
     Ok(Some(Stmt::Eval(call(
         ContainerOp::Set,
@@ -3128,7 +3135,24 @@ fn compound_value(
     dims: &PackedDimensions,
     target: &ContainerType,
 ) -> Converted<Expr> {
-    if inlining::effectful(container) || inlining::effectful(index) {
+    // The outer write checks the active tag before evaluating its operands.
+    // A pure tag test does not make a simple member address effectful.
+    let mut place = container;
+    while let Expr::Call {
+        callee:
+            Callee::Checked {
+                check: system_functions::AccessCheck::TaggedMember,
+                ..
+            },
+        args,
+        ..
+    } = place
+        && let [Some(test), Some(member)] = args.as_slice()
+        && !inlining::effectful(test)
+    {
+        place = member;
+    }
+    if inlining::effectful(place) || inlining::effectful(index) {
         return Err(unsupported(
             "compound assignment to a dynamic element selected with a side effect",
         ));
@@ -3207,6 +3231,7 @@ mod tests {
             key: None,
             layout: ContainerLayout {
                 kind: ContainerKind::Queue { capacity: 0 },
+                real: false,
                 width: 4,
                 signed: false,
                 two_state: false,
@@ -3540,7 +3565,7 @@ pub(super) fn element_read(
             classes::object_call(ObjectOp::Load(record.fields[0]), vec![get])
         }
         Some(record) => classes::object_call(ObjectOp::Unbox(record.clone()), vec![get]),
-        None => get,
+        None => target.layout.decode_element(get, scalar_call),
     }
 }
 

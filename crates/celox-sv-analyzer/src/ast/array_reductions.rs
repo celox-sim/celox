@@ -77,7 +77,7 @@ pub(super) fn bind(
                     ContainerOp::LegacyReduceProduct | ContainerOp::LegacyReduceAnd
                 ),
             };
-        } else if container.layout.handle.is_some() {
+        } else if container.layout.handle.is_some() || container.layout.real {
             return Err(unsupported("array reduction requires integral elements"));
         }
         return Ok(Some((

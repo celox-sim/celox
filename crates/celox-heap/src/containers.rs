@@ -85,6 +85,8 @@ pub const SIGNED_ELEMENTS: u64 = 1 << 47;
 /// bit flipped when the index type is signed, so the keys order numerically
 /// (IEEE 1800-2023 7.8.4). [`PATTERN`] prints them in decimal.
 pub const WIDE_KEY: u64 = 1 << 51;
+/// Elements store floating-point encodings, compared at their declared precision.
+pub const REAL_ELEMENTS: u64 = 1 << 52;
 /// `handle_pattern(a)`: a buffer with class handle `a` as [`PATTERN`] prints
 /// an element: `null`, or `@` and the handle.
 pub const HANDLE_PATTERN: u64 = 101;
@@ -207,6 +209,13 @@ impl Layout {
     /// Whether the elements are handles of strings or objects.
     fn handle_elements(self) -> bool {
         (self.0 >> 8) & 3 != 0
+    }
+    fn real_value(self, bits: u64) -> f64 {
+        if self.width() == 32 {
+            f64::from(f32::from_bits(bits as u32))
+        } else {
+            f64::from_bits(bits)
+        }
     }
     fn bits(self) -> u64 {
         u64::MAX >> (64 - (self.0 & 127))
@@ -1057,6 +1066,9 @@ impl Heap {
                 records.map(Records::inner),
             );
         }
+        if layout.0 & REAL_ELEMENTS != 0 {
+            return u8::from(layout.real_value(x.value) == layout.real_value(y.value));
+        }
         if case {
             u8::from(x == y)
         } else if (x.value ^ y.value) & !(x.mask | y.mask) != 0 {
@@ -1647,7 +1659,12 @@ impl Heap {
                             0
                         };
                         let compare = |left: &Element, right: &Element| {
-                            let order = if strings {
+                            let order = if layout.0 & REAL_ELEMENTS != 0 {
+                                layout
+                                    .real_value(left.value)
+                                    .partial_cmp(&layout.real_value(right.value))
+                                    .expect("only ordered real values are sorted")
+                            } else if strings {
                                 self.string(left.value as Handle)
                                     .cmp(self.string(right.value as Handle))
                             } else {
@@ -1659,7 +1676,11 @@ impl Heap {
                         // X/Z comparisons yield X (11.4.4). Preserve those
                         // elements and sort the fully known runs between them;
                         // Rust's sort requires a total comparison within a run.
-                        for known in values.split_mut(|value| value.mask != 0) {
+                        for known in values.split_mut(|value| {
+                            value.mask != 0
+                                || layout.0 & REAL_ELEMENTS != 0
+                                    && layout.real_value(value.value).is_nan()
+                        }) {
                             known.sort_by(&compare);
                         }
                         *v = values.into_iter().collect();
