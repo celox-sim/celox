@@ -648,6 +648,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 8; see <case>/build.log\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Invalid module item.\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:21: error: Invalid module item.\n<case>/source_0.sv:21: syntax error\n<case>/source_0.sv:22: error: Invalid module item.\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:24: error: Invalid module item.\n",
+      "expectation": "Simulation",
+      "name": "covergroup::wide_container_bin_sets",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
