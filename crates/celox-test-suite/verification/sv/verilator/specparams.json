@@ -274,6 +274,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Warning-SPECIFYIGN: <case>/source_0.sv:9:66: Ignoring unsupported: specify block construct\n    9 |     if ({COPIES{en}} == {MATCH[idx], MATCH[7]}) (a=>private_y) = 5;\n      |                                                                  ^\n                     ... For warning description see https://verilator.org/warn/SPECIFYIGN?v=5.054\n                     ... Use \"/* verilator lint_off SPECIFYIGN */\" and lint_on around source to disable this message.\n%Warning-SPECIFYIGN: <case>/source_0.sv:13:38: Ignoring unsupported: specify block construct\n   13 |     if (en == MATCH) (a=>module_y) = 5;\n      |                                      ^\n%Error: <case>/source_0.sv:7:21: Duplicate declaration of signal: 'MATCH'\n    7 |     specparam [4:7] MATCH = 4'b0100;\n      |                     ^~~~~\n        <case>/source_0.sv:3:13: ... Location of original declaration\n    3 |   specparam MATCH = 1'b1;\n      |             ^~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "specparams::conditional_path_specparam_operands",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

@@ -148,6 +148,16 @@ fn specparam_result(tool: &str, name: &str) -> Option<(&'static str, &'static st
     }
     let case = name.strip_prefix("specparams::")?;
     Some(match (tool, case) {
+        ("icarus", "conditional_path_specparam_operands") => (
+            "compile_error",
+            "compile",
+            "'MATCH' has already been declared in this scope",
+        ),
+        ("verilator", "conditional_path_specparam_operands") => (
+            "compile_error",
+            "compile",
+            "Duplicate declaration of signal: 'MATCH'",
+        ),
         ("icarus" | "verilator", "conditional_path_selects_and_replication") => {
             ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
         }

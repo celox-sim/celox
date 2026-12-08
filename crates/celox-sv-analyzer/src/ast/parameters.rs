@@ -472,6 +472,16 @@ pub(super) fn const_expr_from_i128(value: i128) -> ConstExpr {
     }
 }
 
+pub(super) struct SpecifyBlockPaths<'a> {
+    pub paths: Vec<(
+        &'a celox_sv_syntax::ModulePath,
+        continuous_delays::PathDelay,
+    )>,
+    pub dimensions: PackedDimensions,
+    /// End of each visible specparam declaration, with private names shadowing module names.
+    pub specparam_ends: HashMap<String, usize>,
+}
+
 /// Elaborate an IEEE 1800-2023 30.3 specify block in its private block
 /// name space (3.13). Only its timing items can consume the local values.
 pub(super) fn specify_block_paths<'a>(
@@ -479,18 +489,16 @@ pub(super) fn specify_block_paths<'a>(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
-) -> Converted<
-    Vec<(
-        &'a celox_sv_syntax::ModulePath,
-        continuous_delays::PathDelay,
-    )>,
-> {
+) -> Converted<SpecifyBlockPaths<'a>> {
     let declarations = &block.declarations;
     let native = tree.declarations();
-    let mut names = HashSet::default();
+    let mut specparam_ends = HashMap::default();
     for id in declarations {
         for p in &native.parameter_declaration(*id).parameters {
-            if !names.insert(p.name.value().to_owned()) {
+            if specparam_ends
+                .insert(p.name.value().to_owned(), p.tokens.end)
+                .is_some()
+            {
                 return Err(AnalyzerError::InvalidSpecparamUse {
                     name: p.name.value().into(),
                     reason: "declared more than once in one specify block",
@@ -536,8 +544,8 @@ pub(super) fn specify_block_paths<'a>(
             }
             Ok(())
         };
-    let forbidden_in_range = names
-        .iter()
+    let forbidden_in_range = specparam_ends
+        .keys()
         .map(String::as_str)
         .chain(module_specparams.keys().copied())
         .collect::<HashSet<_>>();
@@ -554,10 +562,10 @@ pub(super) fn specify_block_paths<'a>(
         session,
         &[],
         &dimensions.const_env,
-        &names.iter().cloned().collect::<Vec<_>>(),
+        &specparam_ends.keys().cloned().collect::<Vec<_>>(),
     );
     let mut available = dimensions.clone();
-    for name in &names {
+    for name in specparam_ends.keys() {
         available.remove(name);
         available.parameter_values.remove(name);
         available.array_parameter_values.remove(name);
@@ -574,8 +582,8 @@ pub(super) fn specify_block_paths<'a>(
         .first()
         .map_or(0, |id| native.parameter_declaration(*id).tokens.start);
     let mut variables = None;
-    let mut unavailable = names
-        .iter()
+    let mut unavailable = specparam_ends
+        .keys()
         .map(String::as_str)
         .chain(
             module_specparams
@@ -647,8 +655,13 @@ pub(super) fn specify_block_paths<'a>(
             unavailable.remove(name);
         }
     }
+    // Declaration-only blocks have already been validated.
     if block.paths.is_empty() {
-        return Ok(Vec::new());
+        return Ok(SpecifyBlockPaths {
+            paths: Vec::new(),
+            dimensions: available,
+            specparam_ends,
+        });
     }
     available.const_env = env.constants.into();
     available.parameter_values.extend(env.literals);
@@ -694,7 +707,7 @@ pub(super) fn specify_block_paths<'a>(
                 return Err(invalid(qualified));
             }
             if let Some(name) = facts.bare_value_name(native, id) {
-                let check = if names.contains(name) {
+                let check = if specparam_ends.contains_key(name) {
                     Ok(())
                 } else {
                     match module_specparams.get(name) {
@@ -712,7 +725,7 @@ pub(super) fn specify_block_paths<'a>(
         validate_timing_value(delay, &scoped, session, &available, &HashSet::default())?;
         timescales::module_path_delay(delay, &scoped, session, &available)
     };
-    block
+    let paths = block
         .paths
         .iter()
         .map(|path| {
@@ -724,7 +737,15 @@ pub(super) fn specify_block_paths<'a>(
                 .collect::<Converted<Vec<_>>>()?;
             Ok((path, continuous_delays::PathDelay::new(&values)?))
         })
-        .collect()
+        .collect::<Converted<_>>()?;
+    for (name, end) in module_specparams {
+        specparam_ends.entry(name.to_owned()).or_insert(end);
+    }
+    Ok(SpecifyBlockPaths {
+        paths,
+        dimensions: available,
+        specparam_ends,
+    })
 }
 
 /// Validate all alternatives before selecting a timing constant's typical value.
