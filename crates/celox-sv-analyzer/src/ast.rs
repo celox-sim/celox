@@ -637,7 +637,9 @@ impl Type {
 
     pub(crate) fn union_has_zero_default(&self) -> bool {
         self.members.first().is_some_and(|first| {
-            first.declaration().is_unpacked_union() && first.r#type().kind() == TypeKind::Bit
+            first.declaration().is_unpacked_union()
+                && !first.is_tagged()
+                && first.r#type().kind() == TypeKind::Bit
         })
     }
 

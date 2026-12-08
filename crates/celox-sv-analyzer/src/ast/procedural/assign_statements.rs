@@ -463,13 +463,15 @@ impl BodyBuilder<'_, '_, '_> {
             let mut shape = procedural::dimensions_from_type(ty);
             // An enumerated member of a union takes any value of its bits
             // (IEEE 1800-2023 6.19.3).
-            if assignments::union_member(
-                &self.tree,
-                self.session,
-                left,
-                self.syntax().declarations(),
-                &self.dims,
-            )? {
+            if ty.has_enumeration()
+                && assignments::union_member(
+                    &self.tree,
+                    self.session,
+                    left,
+                    self.syntax().declarations(),
+                    &self.dims,
+                )?
+            {
                 shape = shape.without_enum();
             }
             if !shape.unpacked.is_empty() {

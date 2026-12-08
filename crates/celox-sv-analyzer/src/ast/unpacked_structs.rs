@@ -1017,6 +1017,19 @@ pub(in crate::ast) fn native_union(
                 .and_then(|name| dims.get(&name))
                 .filter(|shape| indices == shape.unpacked.len())
                 .and_then(|shape| union_element(shape, &session.types))
+                .or_else(|| {
+                    // A nested member of a tagged union has a declared type
+                    // in the aggregate, even when it has no signal of its own.
+                    if !matches!(native.expression(base).kind, ExprKind::Member { .. }) {
+                        return None;
+                    }
+                    let ty = expression_types::type_of(tree, session, id, native, dims).ok()?;
+                    matches!(
+                        session.types.data(ty),
+                        semantic_types::TyData::UnpackedUnion(_)
+                    )
+                    .then_some(ty)
+                })
         }
         ExprKind::Call { expression, .. } => {
             expression_binding::callable_name(tree, *expression, native)
@@ -1066,11 +1079,11 @@ pub(in crate::ast) fn check_union_value(
     dims: &PackedDimensions,
 ) -> Converted<()> {
     let value = expression_binding::ungroup(value, native);
-    // An untyped pattern takes the target's type; pattern binding rejects
-    // a union pattern itself.
+    // Patterns and tagged constructors take their type from the destination.
+    // Their binders check the target and the member payload.
     if matches!(
         native.expression(value).kind,
-        ExprKind::Pattern { target: None, .. }
+        ExprKind::Pattern { target: None, .. } | ExprKind::Tagged { .. }
     ) {
         return Ok(());
     }
