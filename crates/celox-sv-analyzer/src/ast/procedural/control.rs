@@ -2675,7 +2675,7 @@ impl BodyBuilder<'_, '_, '_> {
                                 at: offset,
                                 before: order,
                             };
-                            for mut statement in self.subroutine_call_statement(*call)? {
+                            for mut statement in self.subroutine_call_statement(*call, true)? {
                                 // The handle of a covergroup would be
                                 // sampled as the arguments are, which a
                                 // handle cannot be (19.8.1).

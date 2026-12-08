@@ -58,6 +58,8 @@ pub enum FrontendWarningKind {
         unit: bool,
         precision: bool,
     },
+    #[error("unused array locator result")]
+    UnusedLocatorResult,
     /// A design declares a module more than once and uses the first.
     #[error("module `{name}` is declared more than once; the first declaration is used")]
     DuplicateModule { name: String },
@@ -245,6 +247,9 @@ pub(crate) fn analyzer_warnings(
             FrontendWarningKind::DuplicateModule { name: name.clone() },
             None,
         ),
+        celox_sv_analyzer::ir::AnalyzerWarning::UnusedLocatorResult { site } => {
+            (FrontendWarningKind::UnusedLocatorResult, site.clone())
+        }
         celox_sv_analyzer::ir::AnalyzerWarning::ExitOutsideProgram { site } => {
             (FrontendWarningKind::ExitOutsideProgram, site.clone())
         }
@@ -334,6 +339,7 @@ impl miette::Diagnostic for FrontendWarning {
             FrontendWarningKind::MultipleAlwaysFfDrivers { .. } => "multiple_always_ff_drivers",
             FrontendWarningKind::UnpackedPortDefault { .. } => "unpacked_port_default",
             FrontendWarningKind::InferredLatch => "inferred_latch",
+            FrontendWarningKind::UnusedLocatorResult => "unused_locator_result",
             FrontendWarningKind::ExitOutsideProgram => "exit_outside_program",
             FrontendWarningKind::SharedAlwaysTemporary { .. } => "shared_always_temporary",
             FrontendWarningKind::ImplicitStaticInitializer { .. } => "implicit_static_initializer",
@@ -375,6 +381,9 @@ impl miette::Diagnostic for FrontendWarning {
             }
             FrontendWarningKind::UnpackedPortDefault { .. } => {
                 "IEEE 1800-2023 23.2.2.4 permits defaults on singular input ports; use unpacked_port_default=warn or allow to enable aggregate defaults"
+            }
+            FrontendWarningKind::UnusedLocatorResult => {
+                "use the returned queue or explicitly discard it with a void cast (IEEE 1800-2023 13.4.1)"
             }
             FrontendWarningKind::ExitOutsideProgram => {
                 "end the simulation with `$finish`, or remove the call"

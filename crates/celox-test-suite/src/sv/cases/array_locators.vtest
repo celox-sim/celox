@@ -445,3 +445,24 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq first_last 1) (assert_eq found_keys 1)
   (assert_eq distinct 1) (assert_eq empty_result 1))
+
+(case discarded_locator_calls
+  (source "discarded_locator.sv" #"
+module Top(output bit ok);
+    int rows[2][$];
+    int calls;
+    function automatic int select_row();
+        calls++;
+        return 1;
+    endfunction
+    initial begin
+        rows[1].push_back(9);
+        void'(rows[select_row()].find(x) with (x == 9));
+        rows[select_row()].find_index with (item > 0);
+        void'(rows[select_row()].unique());
+        rows[select_row()].min();
+        ok = calls == 4 && rows[1].size() == 1 && rows[1][0] == 9;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
