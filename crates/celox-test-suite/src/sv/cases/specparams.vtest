@@ -368,3 +368,38 @@ module Top(output bit ok);
 endmodule
 "#)
   (four_state) (top Top) (run_until 19) (assert_eq ok 1))
+
+(case conditional_path_selects_and_replication
+  (source "guard-selects.sv" #"
+module Cell(input wire a, input wire [4:7] mode, input wire [2:0] idx, bitpos, output wire y);
+  assign y = a;
+  specify
+    if ((mode[idx+:2] == 2'b10) && ({2{mode[6:7]}} == 4'b1010) && mode[bitpos])
+      (a=>y) = 5;
+    ifnone (a=>y) = 1;
+  endspecify
+endmodule
+module Top(output bit ok);
+  logic a;
+  logic [4:7] mode;
+  logic [2:0] idx, bitpos;
+  wire y;
+  Cell c(.*);
+  initial begin
+    a=0; mode=4'b1010; idx=4; bitpos=4;
+    #6 a=1;
+    #2 ok=(y===0);
+    #4 ok &= (y===1);
+    idx=5;
+    #1 a=0;
+    #2 ok &= (y===0);
+    idx=4; bitpos=5;
+    #1 a=1;
+    #2 ok &= (y===1);
+    bitpos=4; mode=4'b1001;
+    #1 a=0;
+    #2 ok &= (y===0);
+  end
+endmodule
+"#)
+  (top Top) (run_until 21) (assert_eq ok 1))

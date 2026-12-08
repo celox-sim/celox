@@ -402,6 +402,11 @@ mod tests {
                 "if (a+b) (a=>y)=2;",
                 "conditional module path guard",
             ),
+            (
+                "assign y=a;",
+                "if ({a{b}}) (a=>y)=2;",
+                "conditional module path guard",
+            ),
             ("assign #1 y=a;", "(a=>y)=2;", "distributed driver delay"),
         ] {
             let code = format!(

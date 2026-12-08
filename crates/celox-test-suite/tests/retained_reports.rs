@@ -148,6 +148,9 @@ fn specparam_result(tool: &str, name: &str) -> Option<(&'static str, &'static st
     }
     let case = name.strip_prefix("specparams::")?;
     Some(match (tool, case) {
+        ("icarus" | "verilator", "conditional_path_selects_and_replication") => {
+            ("mismatch", "execute", "assert_eq ok: expected 0x1, got 0x0")
+        }
         (
             "icarus",
             "conditional_module_path_selection"
