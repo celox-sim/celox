@@ -403,3 +403,42 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 21) (assert_eq ok 1))
+
+(case conditional_path_specparam_operands
+  (source "specparam-guards.sv" #"
+module Cell(input wire a, en, input wire [2:0] idx, output wire private_y, module_y);
+  specparam MATCH = 1'b1;
+  assign private_y = a;
+  assign module_y = a;
+  specify
+    specparam [4:7] MATCH = 4'b0100;
+    specparam COPIES = 2;
+    if ({COPIES{en}} == {MATCH[idx], MATCH[7]}) (a=>private_y) = 5;
+    ifnone (a=>private_y) = 1;
+  endspecify
+  specify
+    if (en == MATCH) (a=>module_y) = 5;
+    ifnone (a=>module_y) = 1;
+  endspecify
+endmodule
+module Top(output bit ok);
+  logic a, en;
+  logic [2:0] idx;
+  wire private_y, module_y;
+  Cell c(.*);
+  initial begin
+    a=0; en=0; idx=6;
+    #6 a=1;
+    #2 ok=(private_y===0 && module_y===1);
+    #4 ok &= (private_y===1 && module_y===1);
+    en=1;
+    #1 a=0;
+    #2 ok &= (private_y===0 && module_y===1);
+    #4 ok &= (private_y===0 && module_y===0);
+    en=0; idx=5;
+    #1 a=1;
+    #2 ok &= (private_y===1 && module_y===1);
+  end
+endmodule
+"#)
+  (top Top) (run_until 22) (assert_eq ok 1))

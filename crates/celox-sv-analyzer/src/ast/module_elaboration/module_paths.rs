@@ -34,7 +34,8 @@ pub(super) fn collect(
             }
             _ => continue,
         };
-        for (path, ticks) in parameters::specify_block_paths(block, tree, session, dimensions)? {
+        let block_paths = parameters::specify_block_paths(block, tree, session, dimensions)?;
+        for (path, ticks) in block_paths.paths {
             let source = terminal(&path.source, true, ports, tree, dimensions)?;
             let destination = terminal(&path.destination, false, ports, tree, dimensions)?;
             let choices = outputs
@@ -44,7 +45,14 @@ pub(super) fn collect(
                 .or_default();
             match path.condition {
                 ModulePathCondition::If(id) => {
-                    let guard = bind_guard(id, block, ports, tree, session, dimensions)?;
+                    let guard = bind_guard(
+                        id,
+                        &block_paths.specparam_ends,
+                        ports,
+                        tree,
+                        session,
+                        &block_paths.dimensions,
+                    )?;
                     if choices
                         .conditions
                         .iter()
@@ -207,7 +215,7 @@ pub(super) fn collect(
 /// the expression at its own width (30.4.4.1).
 fn bind_guard(
     id: celox_sv_syntax::ExprId,
-    block: &celox_sv_syntax::SpecifyBlock,
+    specparam_ends: &HashMap<String, usize>,
     ports: &[Port],
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -219,17 +227,27 @@ fn bind_guard(
         .expressions
         .within(&[native.expression(id).tokens]);
     validation::validate_zero_replications(&expressions, tree, session, dimensions)?;
+    let mut literals = HashMap::default();
     for node in expressions {
         let supported = match &native.expression(node).kind {
             ExprKind::Name(name) => {
-                let private = block
-                    .declarations
-                    .iter()
-                    .flat_map(|d| &native.parameter_declaration(*d).parameters)
-                    .any(|p| p.name.value() == name.value());
-                let port_name = instances::normalize_identifier(&name.spelling);
-                !private
-                    && ports.iter().any(|p| {
+                if let Some(&end) = specparam_ends.get(name.value()) {
+                    if native.expression(node).tokens.start < end {
+                        return Err(AnalyzerError::InvalidSpecparamUse {
+                            name: name.value().to_owned(),
+                            reason: "referenced before its declaration",
+                        });
+                    }
+                    let key = instances::normalize_identifier(&name.spelling);
+                    if let Some(value) = integral_specparam_literal(&key, dimensions) {
+                        literals.insert(key, value);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    let port_name = instances::normalize_identifier(&name.spelling);
+                    ports.iter().any(|p| {
                         p.name() == port_name
                             && p.direction == PortDirection::Input
                             && p.expression.is_none()
@@ -238,6 +256,7 @@ fn bind_guard(
                                 .get(&session.types)
                                 .is_some_and(|ty| session.types.is_integral(ty))
                     })
+                }
             }
             ExprKind::Literal(value) => crate::typecheck::parse_integral_literal(value).is_some(),
             ExprKind::Unary {
@@ -279,11 +298,22 @@ fn bind_guard(
         };
         if !supported {
             return Err(unsupported(
-                "conditional module path guard requires integral input ports or their selects, integer literals and supported Table 30-1 operators",
+                "conditional module path guard requires integral input ports or their selects, integral specparams, integer literals and supported Table 30-1 operators",
             ));
         }
     }
     let value = expression_binding::bind_value(id, native, tree, session, dimensions, None)?;
+    let value = if literals.is_empty() {
+        value
+    } else {
+        substitute_expr_constants_with_parameter_literals(
+            tree,
+            session,
+            value,
+            &ConstEnv::default(),
+            &literals,
+        )
+    };
     // A vector contributes its LSB, and X and Z both enable the path.
     Ok(Expr::Binary {
         left: Box::new(Expr::Resize {
@@ -294,6 +324,24 @@ fn bind_guard(
         op: BinaryOp::NeCase,
         right: Box::new(Expr::Literal("1'b0".into())),
     })
+}
+
+/// Numeric specparams carry their type separately. Wide and four-state
+/// constants retain a typed literal, including their unknown bits.
+fn integral_specparam_literal(name: &str, dimensions: &PackedDimensions) -> Option<Expr> {
+    if let Some(value) = dimensions.parameter_values.get(name) {
+        return match value {
+            Expr::Literal(text) if crate::typecheck::parse_integral_literal(text).is_some() => {
+                Some(value.clone())
+            }
+            _ => None,
+        };
+    }
+    let value = *dimensions.const_env.get(name)?;
+    let ty = parameter_type_from_const_env(&dimensions.const_env, name)?;
+    Some(Expr::Literal(format_typed_parameter_literal(
+        value, ty.width, ty.signed,
+    )))
 }
 
 /// Resolve the authored identifier to the same canonical name as its port

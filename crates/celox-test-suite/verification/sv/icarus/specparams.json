@@ -263,6 +263,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "Icarus build exit status: 1; see <case>/build.log\n<case>/source_0.sv:7: error: 'MATCH' has already been declared in this scope.\n<case>/source_0.sv:3:      : It was declared here as a parameter.\n",
+      "expectation": "Simulation",
+      "name": "specparams::conditional_path_specparam_operands",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

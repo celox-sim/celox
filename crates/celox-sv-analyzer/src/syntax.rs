@@ -407,6 +407,11 @@ mod tests {
                 "if ({a{b}}) (a=>y)=2;",
                 "conditional module path guard",
             ),
+            (
+                "assign y=a;",
+                "specparam D=2.5; if (D) (a=>y)=2;",
+                "conditional module path guard",
+            ),
             ("assign #1 y=a;", "(a=>y)=2;", "distributed driver delay"),
         ] {
             let code = format!(
@@ -416,6 +421,31 @@ mod tests {
             assert!(
                 matches!(&err, AnalyzerError::Unsupported(text) if text.contains(reason)),
                 "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn module_path_guards_respect_specparam_scope_and_declaration_order() {
+        let escaped = r"module M(input wire a, output wire y);
+            assign y=a;
+            specify
+              specparam [129:0] \guard.mask = 130'bx1;
+              if (\guard.mask [0]) (a=>y)=2;
+            endspecify
+        endmodule";
+        crate::analyze_source(escaped, Path::new("guard.sv")).unwrap();
+        for body in [
+            "specify if (D) (a=>y)=1; endspecify specparam D=1;",
+            "specparam D=1; specify if (D) (a=>y)=1; specparam D=0; endspecify",
+        ] {
+            let source =
+                format!("module M(input wire a, output wire y); assign y=a; {body} endmodule");
+            let error = crate::analyze_source(&source, Path::new("guard.sv")).unwrap_err();
+            assert!(
+                matches!(&error, AnalyzerError::InvalidSpecparamUse { name, reason }
+                if name == "D" && *reason == "referenced before its declaration"),
+                "{error}"
             );
         }
     }
