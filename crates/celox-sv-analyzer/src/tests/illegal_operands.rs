@@ -398,6 +398,20 @@ fn timing_replications_of_zero_need_a_positive_sibling() {
     }
     let source = "module Top; specify specparam D=1:2:{{0{1'b1}},3'd4}; endspecify endmodule";
     analyze_source(source, Path::new("replica.sv")).unwrap();
+    for (guard, valid) in [("{0{a}}", false), ("{{0{a}}, b}", true)] {
+        let source = format!(
+            "module Top(input wire a,b, output wire y); assign y=a; specify if ({guard}) (a=>y)=3; endspecify endmodule"
+        );
+        let result = analyze_source(&source, Path::new("guard.sv"));
+        if valid {
+            result.unwrap();
+        } else {
+            assert!(matches!(
+                result.unwrap_err().source_error(),
+                AnalyzerError::InvalidReplication(_)
+            ));
+        }
+    }
 }
 
 #[test]

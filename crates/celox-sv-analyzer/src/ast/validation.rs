@@ -499,6 +499,51 @@ pub(super) fn zero_replication(
         == Some(0)
 }
 
+/// A zero replication must be a direct operand of a concatenation with
+/// a positive-size sibling (11.4.12.1), including in specify expressions.
+pub(super) fn validate_zero_replications(
+    expressions: &[celox_sv_syntax::ExprId],
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<()> {
+    use celox_sv_syntax::ExprKind;
+    let native = tree.declarations();
+    let zero: HashSet<_> = expressions
+        .iter()
+        .copied()
+        .filter(|&id| {
+            matches!(native.expression(id).kind, ExprKind::Replication { .. })
+                && zero_replication(id, native, tree, session, dimensions)
+        })
+        .collect();
+    if zero.is_empty() {
+        return Ok(());
+    }
+    let mut allowed = HashSet::default();
+    for &id in expressions {
+        if let ExprKind::Concatenation(operands)
+        | ExprKind::Replication {
+            expressions: operands,
+            ..
+        } = &native.expression(id).kind
+        {
+            let children = operands
+                .iter()
+                .map(|&id| expression_binding::ungroup(id, native));
+            if children.clone().any(|id| !zero.contains(&id)) {
+                allowed.extend(children.filter(|id| zero.contains(id)));
+            }
+        }
+    }
+    if !zero.is_subset(&allowed) {
+        return Err(AnalyzerError::InvalidReplication(
+            "a replication of zero copies requires a positive-size concatenation operand".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Whether native expression `id` is a real operand: a real literal, or a
 /// parameter of the design element declared `real`, `shortreal` or
 /// `realtime` (IEEE 1800-2023 5.7.2, 6.12).

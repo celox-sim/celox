@@ -752,17 +752,7 @@ fn validate_timing_value(
         .spans()
         .expressions
         .within(&[native.expression(root).tokens]);
-    let zero: HashSet<_> = expressions
-        .iter()
-        .copied()
-        .filter(|&id| {
-            matches!(
-                native.expression(id).kind,
-                celox_sv_syntax::ExprKind::Replication { .. }
-            ) && validation::zero_replication(id, native, tree, session, dimensions)
-        })
-        .collect();
-    let mut allowed = HashSet::default();
+    validation::validate_zero_replications(&expressions, tree, session, dimensions)?;
     for id in expressions {
         use celox_sv_syntax::ExprKind;
         match &native.expression(id).kind {
@@ -781,16 +771,6 @@ fn validate_timing_value(
                 expressions: operands,
                 ..
             } => {
-                // A zero repetition contributes no bits. Its immediate
-                // concatenation needs another operand of positive width (11.4.12.1).
-                if !zero.is_empty() {
-                    let children = operands
-                        .iter()
-                        .map(|&id| expression_binding::ungroup(id, native));
-                    if children.clone().any(|id| !zero.contains(&id)) {
-                        allowed.extend(children.filter(|id| zero.contains(id)));
-                    }
-                }
                 for &operand in operands {
                     let real =
                         match expression_types::type_of(tree, session, operand, native, dimensions)
@@ -815,11 +795,6 @@ fn validate_timing_value(
             }
             _ => {}
         }
-    }
-    if !zero.is_subset(&allowed) {
-        return Err(AnalyzerError::InvalidReplication(
-            "a replication of zero copies requires a positive-size concatenation operand".into(),
-        ));
     }
     Ok(())
 }
