@@ -70,7 +70,15 @@ pub(super) fn element_keys(name: &str, env: &ConstEnv) -> Vec<String> {
         dimensions::parameter_element_marker(name, "right"),
         dimensions::parameter_element_marker(name, "type"),
     ];
-    keys.extend((0..elements).map(|position| dimensions::parameter_element_marker(name, position)));
+    if let Some(width) = env
+        .get(&dimensions::parameter_element_marker(name, "type"))
+        .and_then(|ty| usize::try_from(ty >> 2).ok())
+        .and_then(|width| width.checked_mul(elements))
+    {
+        for chunk in 0..width.div_ceil(128) {
+            keys.extend(array_chunk_keys(name, chunk));
+        }
+    }
     let packed = dimensions::parameter_element_marker(name, "packed");
     if let Some(count) = env.get(&packed).copied() {
         for dimension in 0..count {
@@ -113,7 +121,9 @@ pub(super) fn element_member_markers(
     members: &[packed_structs::PackedMember],
 ) -> Vec<(String, i128)> {
     let mut markers = Vec::new();
-    for (path, offset, r#type, _) in packed_structs::constant_members(functions, members, env) {
+    for (path, offset, r#type, two_state) in
+        packed_structs::constant_members(functions, members, env)
+    {
         let Ok(offset) = i128::try_from(offset) else {
             continue;
         };
@@ -123,7 +133,9 @@ pub(super) fn element_member_markers(
         ));
         markers.push((
             parameter_element_member_marker(name, "type", &path),
-            ((r#type.width as i128) << 1) | i128::from(r#type.signed),
+            ((r#type.width as i128) << 2)
+                | (i128::from(two_state) << 1)
+                | i128::from(r#type.signed),
         ));
     }
     if !markers.is_empty() {
@@ -149,34 +161,15 @@ pub(super) fn array_element_member_literal(
     let offset =
         usize::try_from(*env.get(&parameter_element_member_marker(name, "offset", path))?).ok()?;
     let r#type = *env.get(&parameter_element_member_marker(name, "type", path))?;
-    let width = usize::try_from(r#type >> 1).ok()?;
-    let signed = r#type & 1 != 0;
-    let count = usize::try_from(*env.get(&dimensions::parameter_elements_marker(name))?).ok()?;
-    let left = *env.get(&dimensions::parameter_element_marker(name, "left"))?;
-    let right = *env.get(&dimensions::parameter_element_marker(name, "right"))?;
-    let element = *env.get(&dimensions::parameter_element_marker(name, "type"))?;
-    if index < left.min(right) || index > left.max(right) {
-        if element & 2 != 0 {
-            return Some(format_typed_parameter_literal(0, width, signed));
-        }
-        let signing = if signed { "s" } else { "" };
-        return Some(format!("{width}'{signing}b{}", "x".repeat(width)));
-    }
-    let position = usize::try_from(index.abs_diff(left))
-        .ok()
-        .filter(|position| *position < count)?;
-    let value = *env.get(&dimensions::parameter_element_marker(name, position))? as u128;
-    let member = value.checked_shr(u32::try_from(offset).ok()?).unwrap_or(0)
-        & if width >= 128 {
-            u128::MAX
-        } else {
-            (1u128 << width) - 1
-        };
-    Some(format_typed_parameter_literal(
-        member as i128,
-        width,
-        signed,
-    ))
+    let width = usize::try_from(r#type >> 2).ok()?;
+    array_element_field(
+        name,
+        index,
+        Ok((offset, width)),
+        r#type & 1 != 0,
+        r#type & 2 != 0,
+        env,
+    )
 }
 
 /// The constants that publish the elements of an unpacked array parameter:
@@ -189,7 +182,7 @@ pub(super) fn element_markers(
     let mut markers = vec![
         (
             dimensions::parameter_elements_marker(name),
-            elements.values.len() as i128,
+            (elements.storage.width / elements.width) as i128,
         ),
         (
             dimensions::parameter_element_marker(name, "left"),
@@ -206,11 +199,13 @@ pub(super) fn element_markers(
                 | i128::from(elements.signed),
         ),
     ];
-    markers.extend(
-        elements.values.iter().enumerate().map(|(position, value)| {
-            (dimensions::parameter_element_marker(name, position), *value)
-        }),
-    );
+    let mut values = elements.storage.value.iter_u64_digits();
+    let mut masks = elements.storage.mask.iter_u64_digits();
+    for chunk in 0..elements.storage.width.div_ceil(128) {
+        let [value_key, mask_key] = array_chunk_keys(name, chunk);
+        markers.push((value_key, next_chunk(&mut values) as i128));
+        markers.push((mask_key, next_chunk(&mut masks) as i128));
+    }
     if !elements.packed.is_empty() {
         markers.push((
             dimensions::parameter_element_marker(name, "packed"),
@@ -244,24 +239,95 @@ pub(super) fn hide_constant_types(
 /// range reads the value of a nonexistent entry of the element type: zero
 /// for a two-state type and X otherwise (IEEE 1800-2023 Table 7-1).
 pub(super) fn array_element_literal(name: &str, index: i128, env: &ConstEnv) -> Option<String> {
-    let count = usize::try_from(*env.get(&dimensions::parameter_elements_marker(name))?).ok()?;
+    let ty = env.get(&dimensions::parameter_element_marker(name, "type"))?;
+    let width = usize::try_from(ty >> 2).ok()?;
+    array_element_field(name, index, Ok((0, width)), ty & 1 != 0, ty & 2 != 0, env)
+}
+
+/// Value and X/Z mask of one 128-bit chunk in the packed array storage.
+fn array_chunk_keys(name: &str, chunk: usize) -> [String; 2] {
+    [
+        dimensions::parameter_element_marker(name, format!("value{chunk}")),
+        dimensions::parameter_element_marker(name, format!("mask{chunk}")),
+    ]
+}
+
+/// Read only the storage chunks overlapping this field, including a field
+/// that crosses an element or chunk boundary.
+fn array_storage_literal(
+    name: &str,
+    offset: usize,
+    width: usize,
+    signed: bool,
+    two_state: bool,
+    env: &ConstEnv,
+) -> Option<String> {
+    use num_bigint::BigUint;
+    let first = offset / 128;
+    let end = offset.checked_add(width)?.div_ceil(128);
+    let mut values = Vec::new();
+    let mut masks = Vec::new();
+    for chunk in first..end {
+        let [value_key, mask_key] = array_chunk_keys(name, chunk);
+        let mut value = *env.get(&value_key)?;
+        let mask = *env.get(&mask_key)?;
+        if two_state {
+            value &= !mask;
+        } else if mask != 0 {
+            masks.resize((chunk - first) * 16, 0);
+            masks.extend_from_slice(&mask.to_le_bytes());
+        }
+        values.extend_from_slice(&value.to_le_bytes());
+    }
+    let window = (BigUint::from(1u8) << width) - 1u8;
+    let field = |bytes: &[u8]| (BigUint::from_bytes_le(bytes) >> (offset % 128)) & &window;
+    let value = field(&values);
+    let mask = field(&masks);
+    if width <= 128 && mask.bits() == 0 {
+        return Some(format_typed_parameter_literal(
+            u128::try_from(value).ok()? as i128,
+            width,
+            signed,
+        ));
+    }
+    Some(typecheck::format_integral_literal_binary(
+        &typecheck::IntegralLiteral {
+            width,
+            signed,
+            value,
+            mask,
+        },
+    ))
+}
+
+/// Select a field relative to an unpacked element. Either index may be
+/// out of range, in which case the selected type determines the fill.
+fn array_element_field(
+    name: &str,
+    index: i128,
+    field: Result<(usize, usize), usize>,
+    signed: bool,
+    two_state: bool,
+    env: &ConstEnv,
+) -> Option<String> {
+    let ty = env.get(&dimensions::parameter_element_marker(name, "type"))?;
+    let stride = usize::try_from(ty >> 2).ok()?;
     let left = *env.get(&dimensions::parameter_element_marker(name, "left"))?;
     let right = *env.get(&dimensions::parameter_element_marker(name, "right"))?;
-    let r#type = *env.get(&dimensions::parameter_element_marker(name, "type"))?;
-    let width = usize::try_from(r#type >> 2).ok()?;
-    let signed = r#type & 1 != 0;
-    if index < left.min(right) || index > left.max(right) {
-        if r#type & 2 != 0 {
-            return Some(format_typed_parameter_literal(0, width, signed));
+    let invalid_width = match field {
+        Ok((offset, width)) if (left.min(right)..=left.max(right)).contains(&index) => {
+            let position = usize::try_from(index.abs_diff(left)).ok()?;
+            let start = position.checked_mul(stride)?.checked_add(offset)?;
+            return array_storage_literal(name, start, width, signed, two_state, env);
         }
-        let signing = if signed { "s" } else { "" };
-        return Some(format!("{width}'{signing}b{}", "x".repeat(width)));
-    }
-    let position = usize::try_from(index.abs_diff(left))
-        .ok()
-        .filter(|p| *p < count)?;
-    let value = *env.get(&dimensions::parameter_element_marker(name, position))?;
-    Some(format_typed_parameter_literal(value, width, signed))
+        Ok((_, width)) | Err(width) => width,
+    };
+    let fill = if two_state || ty & 2 != 0 { "0" } else { "x" };
+    let signing = if signed { "s" } else { "" };
+    Some(format!(
+        "{invalid_width}'{signing}b{}",
+        fill.repeat(invalid_width)
+    ))
 }
 
 /// The keys of the member constants `env` holds for the packed structure
@@ -362,8 +428,8 @@ fn insert_parameter_member_markers(
         for chunk in 0..r#type.width.div_ceil(128) {
             let width = (r#type.width - chunk * 128).min(128);
             let window = u128::MAX >> (128 - width);
-            let mut value = next_member_chunk(&mut values) & window;
-            let unknown = next_member_chunk(&mut masks) & window;
+            let mut value = next_chunk(&mut values) & window;
+            let unknown = next_chunk(&mut masks) & window;
             if two_state {
                 value &= !unknown;
             } else if unknown != 0 {
@@ -389,7 +455,7 @@ fn insert_parameter_member_markers(
 }
 
 /// Pack two little-endian digits into one numeric environment entry.
-fn next_member_chunk(digits: &mut impl Iterator<Item = u64>) -> u128 {
+fn next_chunk(digits: &mut impl Iterator<Item = u64>) -> u128 {
     let low = digits.next().unwrap_or(0);
     let high = digits.next().unwrap_or(0);
     u128::from(low) | (u128::from(high) << 64)
@@ -2087,26 +2153,19 @@ pub(super) fn array_element_select_literal(
         })
         .collect::<Option<Vec<_>>>()?;
     let bounds = bounds.as_slice();
-    let count = usize::try_from(*env.get(&dimensions::parameter_elements_marker(name))?).ok()?;
-    let left = *env.get(&dimensions::parameter_element_marker(name, "left"))?;
-    let right = *env.get(&dimensions::parameter_element_marker(name, "right"))?;
-    let r#type = *env.get(&dimensions::parameter_element_marker(name, "type"))?;
-    let width = usize::try_from(r#type >> 2).ok()?;
-    let fill = if r#type & 2 != 0 { '0' } else { 'x' };
+    let ty = env.get(&dimensions::parameter_element_marker(name, "type"))?;
+    let width = usize::try_from(ty >> 2).ok()?;
     if selects.is_empty() || selects.len() > bounds.len() || packed_width(bounds) != Some(width) {
         return None;
     }
-    if index < left.min(right) || index > left.max(right) {
-        let selected = packed_width(&bounds[selects.len()..])?;
-        return Some(format!("{selected}'b{}", fill.to_string().repeat(selected)));
-    }
-    let position = usize::try_from(index.abs_diff(left))
-        .ok()
-        .filter(|p| *p < count)?;
-    packed_select_literal(bounds, selects, false, fill, || {
-        env.get(&dimensions::parameter_element_marker(name, position))
-            .copied()
-    })
+    array_element_field(
+        name,
+        index,
+        packed_element_window(bounds, selects)?,
+        false,
+        ty & 2 != 0,
+        env,
+    )
 }
 
 /// The number of bits of packed dimensions `bounds`.
@@ -3110,28 +3169,19 @@ pub(super) fn substitute_typed_parameter_literals_with_lookup(
 /// constants of `constants` (see [`element_markers`]), as one literal of
 /// its elements with the element of the left bound least significant: how
 /// a constant function holds such an array when it receives it.
-fn array_parameter_literal(name: &str, constants: &ConstEnv) -> Option<String> {
+pub(super) fn array_parameter_literal(name: &str, constants: &ConstEnv) -> Option<String> {
     let count =
         usize::try_from(*constants.get(&dimensions::parameter_elements_marker(name))?).ok()?;
     let r#type = *constants.get(&dimensions::parameter_element_marker(name, "type"))?;
     let width = usize::try_from(r#type >> 2).ok()?;
-    if count == 0 || width == 0 {
-        return None;
-    }
-    let mut value = num_bigint::BigUint::default();
-    let window = (num_bigint::BigUint::from(1u8) << width) - 1u8;
-    for position in (0..count).rev() {
-        let element = *constants.get(&dimensions::parameter_element_marker(name, position))?;
-        value = (value << width) | (num_bigint::BigUint::from(element as u128) & &window);
-    }
-    Some(typecheck::format_integral_literal_binary(
-        &typecheck::IntegralLiteral {
-            width: width.checked_mul(count)?,
-            signed: false,
-            value,
-            mask: num_bigint::BigUint::default(),
-        },
-    ))
+    array_storage_literal(
+        name,
+        0,
+        width.checked_mul(count)?,
+        false,
+        r#type & 2 != 0,
+        constants,
+    )
 }
 
 /// `value` with each argument of a constant function call that names an

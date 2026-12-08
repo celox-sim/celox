@@ -4054,6 +4054,14 @@
     },
     {
       "suite": "sv",
+      "name": "hierarchy::wide_array_parameter_elements",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_rest-X1",
+      "note": "Xezim 0.11.7 selects the false generate arm. In a standalone probe the 257-bit signed and four-state copies match, but neither 129-bit packed subelement of ROWS[0] compares equal to its initializer (17 and 19). The mixed-state structure's bit member also compares unknown instead of converting its X bit to zero (7.2.1)."
+    },
+    {
+      "suite": "sv",
       "name": "timing::edge_nonblocking_updates_keep_later_writes_of_other_bits",
       "status": "mismatch",
       "classification": "xezim_bug",

@@ -35,15 +35,13 @@ pub(super) struct ConstantElements {
     pub packed: Vec<(i128, i128)>,
     /// The whole value, as later array parameters of the scope read it.
     pub value: Expr,
-    /// The elements in storage order, the left one first.
-    pub values: Vec<i128>,
+    /// Packed storage, with the leftmost element in the least significant bits.
+    pub storage: typecheck::IntegralLiteral,
 }
 
 /// The elements of the parameter `native` of a one-dimensional unpacked array
 /// type with packed integral elements, when its value (its own, or the one
-/// its instantiation binds) is a constant in `dims`. Elements wider than the
-/// numeric environment holds, or with unknown bits, leave the parameter to
-/// the variable that holds it.
+/// its instantiation binds) is a constant in `dims`.
 /// Also the shape of the variable that holds it, which a later array
 /// parameter that takes its value names.
 pub(super) fn constant_elements_and_shape(
@@ -127,24 +125,18 @@ impl ArrayParameter {
         else {
             return None;
         };
-        let literal = typecheck::parse_integral_literal(&text)?;
-        if literal.mask != num_bigint::BigUint::default() || literal.width % count != 0 {
+        let mut storage = typecheck::parse_integral_literal(&text)?;
+        if storage.width == 0 || storage.width % count != 0 {
             return None;
         }
-        let width = literal.width / count;
-        if width == 0 || width > 127 {
-            return None;
-        }
-        // Read each element in place. Shifting the whole array value for
-        // each index would copy progressively smaller parts of the array.
-        let values = (0..count)
-            .map(|position| {
-                let offset = position * width;
-                (0..width).fold(0i128, |element, bit| {
-                    element | (i128::from(literal.value.bit((offset + bit) as u64)) << bit)
-                })
-            })
-            .collect();
+        let width = storage.width / count;
+        let text = if shape.is_2state && storage.mask.bits() != 0 {
+            storage.value ^= &storage.value & &storage.mask;
+            storage.mask = num_bigint::BigUint::default();
+            typecheck::format_integral_literal_binary(&storage)
+        } else {
+            text
+        };
         let packed = if shape.signed_element_depth.is_some() {
             Vec::new()
         } else {
@@ -171,7 +163,7 @@ impl ArrayParameter {
             signed: shape.signed,
             two_state: shape.is_2state,
             value: Expr::Literal(text),
-            values,
+            storage,
         })
     }
 }
