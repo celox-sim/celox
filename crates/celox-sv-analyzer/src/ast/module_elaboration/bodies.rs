@@ -14,6 +14,7 @@ impl ScopeElaboration<'_> {
         session: &mut Session,
         array_initial_processes: Vec<InitialProcess>,
         only_classes: Option<&HashSet<String>>,
+        implicit_nets: &[String],
     ) -> Result<Vec<classes::constraints::InlineRequest>, AnalyzerError> {
         self.locals = Vec::new();
         let mut switches = Vec::new();
@@ -295,6 +296,7 @@ impl ScopeElaboration<'_> {
                 session,
                 &self.packed_dimensions,
                 &self.ports,
+                implicit_nets,
                 &self.instances,
                 &self.subroutines,
                 &self.initial_processes,

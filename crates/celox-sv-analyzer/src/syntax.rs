@@ -426,6 +426,24 @@ mod tests {
     }
 
     #[test]
+    fn module_path_guards_require_local_signal_declarations_of_integral_type() {
+        for declaration in ["import pkg::*;", "real mode;", "logic mode [2];"] {
+            let source = format!(
+                "package pkg; bit mode; endpackage
+                 module M(input wire a, output wire y);
+                   {declaration} assign y=a;
+                   specify if (mode) (a=>y)=2; endspecify
+                 endmodule"
+            );
+            let error = crate::analyze_source(&source, Path::new("guard.sv")).unwrap_err();
+            assert!(
+                matches!(&error, AnalyzerError::Unsupported(message) if message.contains("conditional module path guard")),
+                "{declaration}: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn module_path_guards_respect_specparam_scope_and_declaration_order() {
         let escaped = r"module M(input wire a, output wire y);
             assign y=a;
