@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796691412841,
+  "lastUpdate": 1796694538543,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -481589,6 +481589,37 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-native-parallel-x86_64/heliodor_suite_66_smp_linux_boot_2hart_execution",
             "unit": "ms",
             "value": 470244.565269
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "77d5154d06101df2b22a7ab06fce47753a3dbaa1",
+          "message": "test(test-suite): validate external comparison evidence against xezim 0.11.7 (#5334)",
+          "timestamp": "2026-12-07T11:44:32Z",
+          "url": "https://github.com/celox-sim/celox/commit/77d5154d06101df2b22a7ab06fce47753a3dbaa1"
+        },
+        "date": 1796694538543,
+        "cpu": "Intel Xeon 6975P-C",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-native-parallel-x86_64/heliodor_suite_66_smp_linux_boot_4hart_compilation",
+            "unit": "ms",
+            "value": 236840.692309
+          },
+          {
+            "name": "heliodor-native-parallel-x86_64/heliodor_suite_66_smp_linux_boot_4hart_execution",
+            "unit": "ms",
+            "value": 1768790.791545
           }
         ]
       }
