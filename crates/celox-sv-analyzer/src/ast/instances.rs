@@ -3,6 +3,23 @@
 use super::*;
 mod connections;
 
+/// Number of elements in an inclusive instance range, in either direction.
+pub(super) fn instance_count(left: i128, right: i128) -> Converted<usize> {
+    usize::try_from(left.abs_diff(right))
+        .ok()
+        .and_then(|span| span.checked_add(1))
+        .ok_or_else(|| unsupported("instance array length exceeds addressable storage"))
+}
+
+/// Reserve storage only for objects the elaborator actually materializes.
+pub(super) fn reserve_instances<T>(objects: &mut Vec<T>, additional: usize) -> Converted<()> {
+    objects.try_reserve(additional).map_err(|error| {
+        unsupported(format!(
+            "cannot allocate storage for {additional} instance array elements: {error}"
+        ))
+    })
+}
+
 pub(super) fn instances_from_scope(
     syntax_tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -433,12 +450,10 @@ fn instances_from_native_declaration(
             };
             let left = eval_ast_const_expr(&syntax_tree.functions, range.left(), const_env);
             let right = eval_ast_const_expr(&syntax_tree.functions, range.right(), const_env);
-            let bounds = left
-                .zip(right)
-                .filter(|(left, right)| left.abs_diff(*right) < 4096)
-                .ok_or_else(|| {
-                    AnalyzerError::Unsupported("module instance array bounds".to_string())
-                })?;
+            let bounds = left.zip(right).ok_or_else(|| {
+                AnalyzerError::Unsupported("module instance array bounds".to_string())
+            })?;
+            instance_count(bounds.0, bounds.1)?;
             Some(bounds)
         };
         let imported = scope::imported(syntax_tree);

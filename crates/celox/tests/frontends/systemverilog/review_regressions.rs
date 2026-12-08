@@ -5576,6 +5576,13 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
+            "with an unaddressable index",
+            r#"
+            module Child; endmodule
+            module Top; Child c[128'h1_00000000_00000000:64'hffffffffffffffff](); endmodule
+        "#,
+        ),
+        (
             "combinational expression",
             r#"
             module Top(input logic a, output logic y); assign y = unknown(a); endmodule

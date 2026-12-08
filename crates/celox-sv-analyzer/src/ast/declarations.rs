@@ -514,11 +514,38 @@ pub(super) fn signals_from_body_item(
         let dimensions = declared_scope(tree, session, env, aliases, signals);
         for instance in &gate.instances {
             let count = comb_process::gate_instance_count(instance, tree, session, &dimensions)?;
-            for index in 0..count {
+            let delayed = count > 1 && gate.delay.is_some();
+            let lanes = if let Some(name) = selected_name {
+                // Internal state names end in `$<lane>$state`, `$<lane>$inputN`
+                // or `$<lane>$delayed`. Look up only the requested lane.
+                let Some(index) = name
+                    .rsplit('$')
+                    .nth(1)
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .filter(|&index| index < count)
+                else {
+                    continue;
+                };
+                index..index + 1
+            } else {
+                let state_signals = if primitive.sequential {
+                    primitive.ports.len()
+                } else {
+                    0
+                };
+                let slots = count
+                    .checked_mul(state_signals + usize::from(delayed))
+                    .ok_or_else(|| {
+                        unsupported("primitive state size exceeds addressable storage")
+                    })?;
+                instances::reserve_instances(signals, slots)?;
+                0..count
+            };
+            for index in lanes {
                 primitives::signals(
                     &primitives::base(gate, instance, index),
                     primitive,
-                    count > 1 && gate.delay.is_some(),
+                    delayed,
                     selected_name,
                     signals,
                 );

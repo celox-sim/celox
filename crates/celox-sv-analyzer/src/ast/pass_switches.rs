@@ -136,6 +136,7 @@ pub(super) fn collect(
         } else {
             None
         };
+        instances::reserve_instances(switches, count)?;
         for bit in 0..count {
             let endpoint = |(name, left, right): &(String, i128, i128)| Terminal {
                 name: name.clone(),

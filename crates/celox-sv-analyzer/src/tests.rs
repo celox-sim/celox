@@ -9444,16 +9444,41 @@ fn gate_delays_and_local_switch_terminal_limits() {
             .contains("requires a locally driven wire or tri net"),
         "{error}"
     );
-    // An array of instances has one range (IEEE 1800-2023 28.3.5).
-    let error = analyze_source(
-        "module Top(input logic a,b,output wire y); and g[1:0][1:0](y,a,b); endmodule",
-        Path::new("gates.sv"),
+    for source in [
+        "module Top(input a, output wire [3:0] y); buf g[1:0][1:0](y,a); endmodule",
+        "primitive buffer(y,a); output y; input a; table 0:0; 1:1; endtable endprimitive
+         module Top(input a, output wire [3:0] y); buffer g[1:0][1:0](y,a); endmodule",
+    ] {
+        let error = analyze_source(source, Path::new("primitive-ranges.sv")).unwrap_err();
+        assert!(
+            matches!(&error, AnalyzerError::Parse(reason) if reason.contains("only one range")),
+            "{error}"
+        );
+    }
+    // A packed logic gate needs just one vector operation.
+    analyze_source(
+        "module Top(input a, output wire [1000000:0] y); buf g[1000000:0](y,a); endmodule",
+        Path::new("packed-gate.sv"),
     )
-    .unwrap_err();
+    .unwrap();
+    for source in [
+        "module Top(input a, output wire y); buf g[128'h7fffffffffffffffffffffffffffffff:0](y,a); endmodule",
+        "module Child; endmodule module Top; Child c[128'h7fffffffffffffffffffffffffffffff:0](); endmodule",
+    ] {
+        let error = analyze_source(source, Path::new("expanded-instances.sv")).unwrap_err();
+        assert!(
+            matches!(&error, AnalyzerError::Unsupported(reason) if reason.contains("addressable storage")),
+            "{error}"
+        );
+    }
+    // A count can fit usize while a vector of that many drivers cannot.
+    // Use the host address width so this fails before allocating on any host.
+    let last = usize::MAX / 2;
+    let source =
+        format!("module Top(input a, output wire y); buf g[128'd{last}:0](y,a); endmodule");
+    let error = analyze_source(&source, Path::new("scalar-drivers.sv")).unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains("gate primitive instantiation with a multidimensional instance array"),
+        matches!(&error, AnalyzerError::Unsupported(reason) if reason.contains("cannot allocate storage")),
         "{error}"
     );
     for source in [
