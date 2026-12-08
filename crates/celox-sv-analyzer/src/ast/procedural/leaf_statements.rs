@@ -433,7 +433,7 @@ impl BodyBuilder<'_, '_, '_> {
                 // the statement's effects (12.6.3).
                 self.prepare_pattern_values(*id)?;
                 stmts.append(&mut self.pattern_prelude);
-                stmts.extend(self.subroutine_call_statement(*id)?);
+                stmts.extend(self.subroutine_call_statement(*id, true)?);
                 Ok(stmts)
             }
             StatementKind::Assertion { .. } => Err(unsupported("concurrent assertion")),

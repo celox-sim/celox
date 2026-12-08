@@ -35,12 +35,6 @@ pub(in crate::ast) fn statement_root(
     } else {
         root
     };
-    if matches!(
-        native.expression(root).kind,
-        ExprKind::ArrayMethodWith { .. }
-    ) {
-        return Err(unsupported("array method with expression"));
-    }
     Ok(root)
 }
 
@@ -54,6 +48,12 @@ pub(in crate::ast) fn statement(
     signatures: &HashMap<String, Vec<String>>,
 ) -> Converted<Option<Expr>> {
     let root = statement_root(root, discarded, native)?;
+    if matches!(
+        native.expression(root).kind,
+        ExprKind::ArrayMethodWith { .. }
+    ) {
+        return Err(unsupported("array method with expression"));
+    }
     let callee = match native.expression(root).kind {
         ExprKind::Call { expression, .. } => expression,
         _ => root,
@@ -94,23 +94,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn array_method_with_semantics_are_explicitly_rejected() {
-        // Locator method values are bound by `locators` and the ordering
-        // methods by `procedural::ordering`; other methods and a discarded
-        // locator call still reject a with clause.
-        for body in [
-            "initial void'(a.find() with (item > 0));",
-            "localparam N = 0 && a.sum() with (item); initial q = N;",
-        ] {
-            let result = crate::analyze_source(
-                &format!("module M; int a[3], q; {body} endmodule"),
-                Path::new("array-method-with.sv"),
-            );
-            assert!(
-                matches!(result, Err(AnalyzerError::Unsupported(ref construct)) if construct.contains("array method with expression")),
-                "{body}: {result:?}"
-            );
-        }
+    fn unsupported_reduction_predicate_is_checked_in_skipped_constant_operand() {
+        let result = crate::analyze_source(
+            "module M; int a[3]; localparam N = 0 && a.sum() with (item); endmodule",
+            Path::new("array-method-with.sv"),
+        );
+        assert!(
+            matches!(result, Err(AnalyzerError::Unsupported(ref construct)) if construct.contains("array method with expression")),
+            "{result:?}"
+        );
     }
 
     #[test]

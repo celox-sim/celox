@@ -325,13 +325,32 @@ impl BodyBuilder<'_, '_, '_> {
     pub(super) fn subroutine_call_statement(
         &mut self,
         root: celox_sv_syntax::ExprId,
+        warn_on_unused_result: bool,
     ) -> Result<Vec<Stmt>, AnalyzerError> {
         // A pattern predicate in an argument is prepared first, so the
         // conversion below substitutes its result (12.6.3).
         self.prepare_pattern_values(root)?;
         let native = self.syntax().declarations();
+        let discarded = matches!(
+            native.expression(root).kind,
+            celox_sv_syntax::ExprKind::Cast { .. }
+        );
+        let query_root = expression_binding::call_statement_root(root, discarded, native)?;
+        if let Some(mut value) =
+            locators::bind(query_root, native, &self.tree, self.session, &self.dims)?
+        {
+            if !discarded && warn_on_unused_result {
+                let site = source_span(native.expression(query_root).tokens, &self.tree);
+                warnings::append(
+                    &mut self.session.diagnostics,
+                    [warnings::AnalyzerWarning::UnusedLocatorResult { site }],
+                );
+            }
+            self.rename_expr(&mut value);
+            return Ok(vec![Stmt::Eval(value)]);
+        }
         if let Some((mut value, _)) =
-            array_reductions::bind(root, native, &self.tree, self.session, &self.dims)?
+            array_reductions::bind(query_root, native, &self.tree, self.session, &self.dims)?
         {
             self.rename_expr(&mut value);
             return Ok(vec![Stmt::Eval(value)]);
@@ -339,9 +358,14 @@ impl BodyBuilder<'_, '_, '_> {
         if let Some(stmts) = self.ordering_statement(root)? {
             return Ok(stmts);
         }
-        if let Some(mut value) =
-            containers::value(root, native, &self.tree, self.session, &self.dims, true)?
-        {
+        if let Some(mut value) = containers::value(
+            query_root,
+            native,
+            &self.tree,
+            self.session,
+            &self.dims,
+            true,
+        )? {
             self.rename_expr(&mut value);
             return Ok(vec![Stmt::Eval(value)]);
         }
@@ -379,41 +403,7 @@ impl BodyBuilder<'_, '_, '_> {
                 Ok(Vec::new())
             };
         }
-        let discarded = matches!(
-            self.syntax().declarations().expression(root).kind,
-            celox_sv_syntax::ExprKind::Cast { .. }
-        );
         {
-            let query_root = expression_binding::call_statement_root(
-                root,
-                discarded,
-                self.syntax().declarations(),
-            )?;
-            if discarded
-                && let Some((mut value, _)) = array_reductions::bind(
-                    query_root,
-                    native,
-                    &self.tree,
-                    self.session,
-                    &self.dims,
-                )?
-            {
-                self.rename_expr(&mut value);
-                return Ok(vec![Stmt::Eval(value)]);
-            }
-            if discarded
-                && let Some(mut value) = containers::value(
-                    query_root,
-                    native,
-                    &self.tree,
-                    self.session,
-                    &self.dims,
-                    true,
-                )?
-            {
-                self.rename_expr(&mut value);
-                return Ok(vec![Stmt::Eval(value)]);
-            }
             if matches!(
                 native.expression(query_root).kind,
                 celox_sv_syntax::ExprKind::RandomizeWith { .. }
@@ -477,8 +467,7 @@ impl BodyBuilder<'_, '_, '_> {
                 }]);
             }
         }
-        let root =
-            expression_binding::call_statement_root(root, discarded, self.syntax().declarations())?;
+        let root = query_root;
         let declarations = self.syntax().declarations();
         let (callee, arguments) = match &declarations.expression(root).kind {
             celox_sv_syntax::ExprKind::Call {

@@ -286,6 +286,7 @@ test("every retained baseline accepts only its existing failures", () => {
           tool === "icarus"
             ? [
                 "array_locators::array_locator_unique_class_handles",
+                "array_locators::discarded_locator_calls",
                 "array_locators::ordering_methods_with_expressions",
                 "array_locators::wide_associative_index_results",
                 "checkers::compilation_unit_event_and_data",
@@ -735,6 +736,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "wide_container_elements::integral_reductions",
               ]
             : [
+                "array_locators::discarded_locator_calls",
                 "array_locators::wide_associative_index_results",
                 "checkers::compilation_unit_event_and_data",
                 "checkers::grouped_clocks_and_type_operands",

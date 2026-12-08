@@ -82,6 +82,17 @@
     },
     {
       "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error: <case>/source_0.sv:13:42: syntax error, unexpected ')'\n   13 |         void'(rows[select_row()].unique());\n      |                                          ^\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.054 for more assistance.\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "array_locators::discarded_locator_calls",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "array_locators::wide_associative_index_results at 446:3: assert_eq first_last: expected 0x1, got 0x0",
       "expectation": "Simulation",
       "name": "array_locators::wide_associative_index_results",

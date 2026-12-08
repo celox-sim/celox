@@ -145,3 +145,26 @@ fn locators_of_packed_arrays_of_enumerations_compare_their_bits() {
         ["'{2} '{1}", "'{1}"]
     );
 }
+
+#[test]
+fn only_implicitly_discarded_locator_results_warn() {
+    let source = "module Top;
+        int q[$], r[$];
+        initial begin
+            q.find with (item > 0);
+            void'(q.unique());
+            r = q.min();
+        end
+    endmodule";
+    let sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("locator.sv"))], "Top")
+        .build()
+        .unwrap();
+    let [celox::CompilationWarning::SystemVerilog(warning)] = sim.warnings() else {
+        panic!("unexpected warnings: {:?}", sim.warnings());
+    };
+    assert!(matches!(
+        warning.kind,
+        celox::SvFrontendWarningKind::UnusedLocatorResult
+    ));
+    assert_eq!(warning.location.as_ref().unwrap().line, 4);
+}

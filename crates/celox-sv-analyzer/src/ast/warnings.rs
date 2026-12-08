@@ -24,6 +24,8 @@ pub enum AnalyzerWarning {
         element: String,
         site: Option<SourceSpan>,
     },
+    /// A locator called as a statement without an explicit void cast (13.4.1).
+    UnusedLocatorResult { site: Option<SourceSpan> },
     /// An ignored `$exit` in a function outside a program (IEEE 1800-2023 24.7).
     ExitOutsideProgram { site: Option<SourceSpan> },
     /// A static variable whose declaration specifies an initialization value
