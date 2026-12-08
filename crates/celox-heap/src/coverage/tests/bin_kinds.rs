@@ -2110,7 +2110,7 @@ fn a_wide_coverpoint_matches_patterns_as_a_narrow_one() {
 }
 
 #[test]
-fn a_default_bin_array_has_a_bin_for_a_limited_number_of_values() {
+fn a_default_bin_array_counts_each_distinct_sampled_value() {
     let mut heap = Heap::new();
     let key = register(
         &mut heap,
@@ -2132,7 +2132,8 @@ fn a_default_bin_array_has_a_bin_for_a_limited_number_of_values() {
     sample(&mut heap, object, &[1]);
     // Values of more than a word, which are negative: all bits from 64 on
     // are set.
-    for value in 1..=MAX_DEFAULT_ARRAY as u64 + 3 {
+    let negatives = 4103usize;
+    for value in (1..=negatives as u64).chain([negatives as u64]) {
         call(&mut heap, op::POINT, 1, 0, [object.into(), value, 0]);
         call(
             &mut heap,
@@ -2146,40 +2147,37 @@ fn a_default_bin_array_has_a_bin_for_a_limited_number_of_values() {
     assert_eq!(heap.take_fault(), None);
     let report = heap.coverage_report();
     let item = &report.covergroups[0].instances[0].items[0];
-    // The bin of `zero` and one for each of the first values; the samples
-    // of the four values after them are counted together, here and in the
-    // report of the type.
-    assert_eq!(item.bins.len(), 1 + MAX_DEFAULT_ARRAY);
-    assert_eq!(item.omitted_bins, 4);
-    assert_eq!(report.covergroups[0].items[0].omitted_bins, 4);
-    // The values are in their order: the negative ones first.
-    let most_negative = -(1i128 << 64) + 1;
+    // One declared bin, one positive default value, and all negative values.
+    let distinct = negatives + 1;
+    assert_eq!(item.bins.len(), 1 + distinct);
+    assert_eq!(item.omitted_bins, 0);
+    assert_eq!(report.covergroups[0].items[0].bins, item.bins);
+    assert_eq!(report.covergroups[0].items[0].omitted_bins, 0);
+    let negative = -(1i128 << 64);
+    assert_eq!(item.bins[1].name, format!("others[{}]", negative + 1));
+    assert_eq!(item.bins[1].hits, 1);
     assert_eq!(
-        (item.bins[1].name.as_str(), item.bins[1].hits),
-        (format!("others[{most_negative}]").as_str(), 1)
+        item.bins[negatives].name,
+        format!("others[{}]", negative + negatives as i128)
     );
-    assert_eq!(
-        (
-            item.bins[MAX_DEFAULT_ARRAY].name.as_str(),
-            item.bins[MAX_DEFAULT_ARRAY].hits
-        ),
-        ("others[1]", 2)
-    );
-    // A value that the array counts is 24 bytes of the heap.
-    assert_eq!(heap.content_size(), size + MAX_DEFAULT_ARRAY * 24);
-    // The samples it has no bin for are contents of the heap too.
-    let restored: Heap = postcard::from_bytes(&postcard::to_allocvec(&heap).unwrap()).unwrap();
+    assert_eq!(item.bins[negatives].hits, 2);
+    assert_eq!(item.bins[distinct].name, "others[1]");
+    assert_eq!(item.bins[distinct].hits, 2);
+    assert_eq!(heap.content_size(), size + distinct * 24);
+    // An older checkpoint may also carry hits whose values it did not save.
+    heap.coverage.instances[0].default_arrays[0].overflow = 7;
+    let mut restored: Heap = postcard::from_bytes(&postcard::to_allocvec(&heap).unwrap()).unwrap();
     assert!(restored.same_contents(&heap));
-    assert_eq!(restored.coverage_report(), report);
-    let mut clone = heap.clone();
-    call(&mut clone, op::POINT, 1, 0, [object.into(), 77, 0]);
-    call(&mut clone, op::POINT, 1, 1, [object.into(), 1, 0]);
-    call(&mut clone, op::SAMPLE_END, 0, 0, [object.into(), 0, 0]);
-    assert_eq!(
-        clone.coverage_report().covergroups[0].instances[0].items[0].omitted_bins,
-        5
-    );
-    assert!(!clone.same_contents(&heap));
+    call(&mut restored, op::POINT, 1, 0, [object.into(), 77, 0]);
+    call(&mut restored, op::POINT, 1, 1, [object.into(), 1, 0]);
+    call(&mut restored, op::SAMPLE_END, 0, 0, [object.into(), 0, 0]);
+    let continued = restored.coverage_report();
+    let group = &continued.covergroups[0];
+    for item in [&group.instances[0].items[0], &group.items[0]] {
+        assert_eq!(item.bins.len(), 2 + distinct);
+        assert_eq!(item.omitted_bins, 7);
+    }
+    assert!(!restored.same_contents(&heap));
 }
 
 #[test]

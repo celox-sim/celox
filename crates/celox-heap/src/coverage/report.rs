@@ -9,7 +9,7 @@ use super::compute::{Score, TypeScores};
 use super::cross::Crossed;
 use super::descriptor::{BinKind, CrossDescriptor, PointDescriptor, TypeDescriptor};
 use super::shape::{BinClass, BinId, NameTag, bin_name};
-use super::{Instance, MAX_CROSS_MISSING_ROWS, Registry, compute};
+use super::{Instance, Registry, compute};
 
 /// The covergroup coverage of a simulation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -94,14 +94,11 @@ pub struct CoverItemReport {
     /// each value that was sampled. Of a cross, the bins it declares that
     /// have a cross product, then its automatic bins that were sampled,
     /// then as many of the others as `option.cross_num_print_missing` asks
-    /// for (IEEE 1800-2023 Table 19-1), for the type as many as the
-    /// instance that asks for most, and at most
-    /// [`MAX_CROSS_MISSING_ROWS`](super::MAX_CROSS_MISSING_ROWS).
+    /// for (IEEE 1800-2023 Table 19-1). A type uses the largest request
+    /// among its instances.
     pub bins: Vec<BinReport>,
-    /// The bins that are not listed. For a `default` bin array, the hits of
-    /// the values beyond those it has a bin for
-    /// ([`MAX_DEFAULT_ARRAY`](super::MAX_DEFAULT_ARRAY)). For a cross, the
-    /// number of automatic bins that were not sampled and are not listed.
+    /// For a cross, the number of unlisted automatic bins. For a coverpoint,
+    /// the hits an older checkpoint stored without their default-bin values.
     pub omitted_bins: u64,
 }
 
@@ -236,9 +233,7 @@ fn crossed_names(descriptor: &TypeDescriptor, cross: &CrossDescriptor) -> Vec<St
 /// The number of uncovered automatic bins of a cross that a report lists
 /// where `option.cross_num_print_missing` is `option`.
 fn print_missing(option: i32) -> usize {
-    usize::try_from(option)
-        .unwrap_or(0)
-        .min(MAX_CROSS_MISSING_ROWS)
+    usize::try_from(option).unwrap_or(0)
 }
 
 /// Cross `cross` of the type `ty`, with the bins of all its instances,

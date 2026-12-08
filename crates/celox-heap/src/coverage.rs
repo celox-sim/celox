@@ -112,8 +112,8 @@ pub const MAX_FILTER_CANDIDATES: usize = 1 << 20;
 /// needs more is a [`Fault::Coverage`].
 pub const MAX_WILDCARD_EXPANSION: usize = 1 << 16;
 
-/// The most values a `default` bin array has a bin for (19.5). The samples
-/// of further values are counted together.
+/// Former limit on the number of values tracked by a `default[]` bin.
+#[deprecated(note = "default bin arrays now track every distinct sampled value")]
 pub const MAX_DEFAULT_ARRAY: usize = 1 << 12;
 
 /// The most classes of cross products that the bins of a cross tell apart
@@ -144,9 +144,8 @@ pub const MAX_CROSS_CLASSES: usize = 1 << 20;
 /// and [`Heap::overall_coverage`] find it however many steps it takes.
 pub const MAX_CROSS_WORK: u64 = 1 << 26;
 
-/// The most uncovered automatic bins that the report lists of a cross,
-/// whatever `option.cross_num_print_missing` asks for; the others are
-/// counted in `omitted_bins`.
+/// Former limit on the uncovered automatic bins listed in a cross report.
+#[deprecated(note = "cross_num_print_missing now controls the number of missing rows")]
 pub const MAX_CROSS_MISSING_ROWS: usize = 1 << 12;
 
 /// The most states the transitions of a coverpoint have (19.5.2): a step
@@ -488,21 +487,15 @@ struct Instance {
 /// sampled and is in no other bin (19.5).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct DefaultArray {
-    /// The hits of each value, at most [`MAX_DEFAULT_ARRAY`] values.
+    /// Hit counts keyed by the sampled value.
     hits: BTreeMap<ValueKey, u64>,
-    /// The hits of the values that have no bin as there are that many.
+    /// Hits older checkpoints stored without their sampled values.
     overflow: u64,
 }
 
 impl DefaultArray {
     fn hit(&mut self, value: ValueKey) {
-        if let Some(hits) = self.hits.get_mut(&value) {
-            *hits += 1;
-        } else if self.hits.len() < MAX_DEFAULT_ARRAY {
-            self.hits.insert(value, 1);
-        } else {
-            self.overflow += 1;
-        }
+        *self.hits.entry(value).or_default() += 1;
     }
 }
 
@@ -2368,9 +2361,8 @@ impl Heap {
     /// The coverage of every covergroup type that has an instance, with
     /// the bins of the types and of the instances and their hits. Of a
     /// cross it lists the bins that were sampled and as many of the others
-    /// as `option.cross_num_print_missing` asks for, up to
-    /// [`MAX_CROSS_MISSING_ROWS`], so what it lists does not grow with the
-    /// number of cross products. It finds the coverage of each type once.
+    /// as `option.cross_num_print_missing` requests. It computes the coverage
+    /// of each type once.
     pub fn coverage_report(&self) -> CoverageReport {
         report::report(&self.coverage, &mut 0)
     }

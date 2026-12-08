@@ -812,9 +812,8 @@ as it was (see the [CLI guide](./cocotb#run-an-hdl-testbench-directly)).
   ignored value is no `default` value. A sample with x or z bits that no
   bin lists with those bits is such a sample, so `illegal_bins b = default`
   reports it in four-state simulation. A `default[]` array has a bin for
-  each of the first 4,096 values that are sampled, named with the value (a
-  value with x or z bits as a sized binary literal, `b[4'b1x0z]`); the
-  samples of further values are counted in `omitted_bins` of the report.
+  each distinct default value sampled. Its name includes the value, using
+  a sized binary literal for x or z bits, such as `b[4'b1x0z]`.
   A coverpoint with a `default` bin of `bins` has no automatic bins, and
   where it declares no other `bins` it has no bin to cover (19.11.1).
 - **Wildcard bins** (19.5.4) list the values their x, z and `?` bits stand
@@ -1007,8 +1006,8 @@ as it was (see the [CLI guide](./cocotb#run-an-hdl-testbench-directly)).
   and takes no part in the coverage (19.11.2).
 - **Crosses are not listed product by product.** A report lists the bins
   a cross declares, its automatic bins that were sampled, then as many
-  others as `option.cross_num_print_missing` asks for, at most 4,096; the
-  number of the others is in `omitted_bins`. A construction ends the
+  others as `option.cross_num_print_missing` requests. The report gives
+  the remaining count in `omitted_bins`. A construction ends the
   simulation with an error where the bins of a cross tell more than
   1,048,576 classes of cross products apart, where a cross has more than
   2^128 cross products, and where sorting the cross products into its
