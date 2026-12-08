@@ -6047,6 +6047,14 @@
     },
     {
       "suite": "sv",
+      "name": "covergroup::wide_container_bin_sets",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_set_expression_bins_have_no_value",
+      "note": "Xezim 0.11.7 prints 0 0 for all three samples. The queue contains two distinct signed 137-bit values with the same low 64 bits and the dynamic array contains the second value. Sampling A and then B must give 50 0 and 100 100 (19.5.1.2)."
+    },
+    {
+      "suite": "sv",
       "name": "covergroup::tolerance_ranges_of_a_bin",
       "status": "compile_error",
       "classification": "xezim_bug",

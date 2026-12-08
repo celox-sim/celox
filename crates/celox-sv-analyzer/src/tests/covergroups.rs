@@ -1600,7 +1600,7 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
         (
             "bit [3:0] x; covergroup cg; coverpoint x { bins b = '{1, 2}; } endgroup",
             "covergroup bins of a set expression that is neither a dynamic array, a queue or an \
-             array of an object with integral elements of at most 64 bits nor an array parameter \
+             array of an object with integral elements nor an array parameter \
              with integral elements (IEEE 1800-2023 19.5.1.2)",
         ),
         // The values of a wildcard transition value matched as a pattern
@@ -1646,7 +1646,7 @@ fn unsupported_coverpoint_constructs_are_rejected_where_used() {
              localparam bit [3:0] T [2] = '{4, 5}; localparam bit SEL = 1; \
              covergroup cg; coverpoint x { bins a[] = (SEL ? S : T); } endgroup",
             "covergroup bins of a set expression that is neither a dynamic array, a queue or an \
-             array of an object with integral elements of at most 64 bits nor an array parameter \
+             array of an object with integral elements nor an array parameter \
              with integral elements (IEEE 1800-2023 19.5.1.2)",
         ),
         (

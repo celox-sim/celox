@@ -3044,6 +3044,14 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             | "covergroup::embedded_covergroup_samples_through_a_virtual_interface"
                             | "covergroup::constructions_of_declaration_initializers_sample",
                         ) => ("compile_error", "compile", "Invalid class item"),
+                        ("icarus", "covergroup::wide_container_bin_sets") => {
+                            ("compile_error", "compile", "Invalid module item.")
+                        }
+                        ("verilator", "covergroup::wide_container_bin_sets") => (
+                            "compile_error",
+                            "compile",
+                            "syntax error, unexpected '(', expecting with-then-(",
+                        ),
                         ("icarus", "covergroup::set_expression_is_the_values_of_a_bin") => (
                             "compile_error",
                             "compile",

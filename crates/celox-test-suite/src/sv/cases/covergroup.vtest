@@ -1736,3 +1736,39 @@ endmodule"#)
 endmodule"#)
  (top Top) (run_to_finish)
  (expect_output "100.00 75.00 75.00\n"))
+
+(case wide_container_bin_sets
+ (source "wide_sets.sv" #"
+module Top;
+  typedef bit signed [136:0] word_t;
+  typedef word_t queue_t[$];
+  typedef word_t array_t[];
+  localparam word_t A = {1'b1,72'd3,64'd42};
+  localparam word_t B = {1'b0,72'd3,64'd42};
+  function automatic queue_t choices();
+    queue_t q;
+    q.push_back(A);
+    q.push_back(B);
+    return q;
+  endfunction
+  function automatic array_t subset();
+    array_t a = new[1];
+    a[0] = B;
+    return a;
+  endfunction
+  word_t v;
+  covergroup cg;
+    p: coverpoint v { bins vals[] = choices(); }
+    s: coverpoint v { bins vals[] = subset(); }
+  endgroup
+  cg c = new;
+  initial begin
+    v = 42; c.sample();
+    $display("%0.0f %0.0f", c.p.get_inst_coverage(), c.s.get_inst_coverage());
+    v = A; c.sample();
+    $display("%0.0f %0.0f", c.p.get_inst_coverage(), c.s.get_inst_coverage());
+    v = B; c.sample();
+    $display("%0.0f %0.0f", c.p.get_inst_coverage(), c.s.get_inst_coverage());
+  end
+endmodule"#)
+ (top Top) (run_until 0) (expect_output "0 0\n50 0\n100 100\n"))
