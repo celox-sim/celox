@@ -13,17 +13,16 @@ impl ScopeElaboration<'_> {
     /// of the default net type of the module (IEEE 1800-2023 6.10, 22.8),
     /// declared before the connections are bound. Under `default_nettype
     /// none` such an identifier is an error. An implicit `.name` or `.*`
-    /// connection declares none (23.3.2.3, 23.3.2.4). Returns whether the
-    /// scope declared one.
+    /// connection declares none (23.3.2.3, 23.3.2.4). Returns the names declared in this scope.
     ///
     /// The instances of generate blocks declare none here: their actuals
     /// stay as bound before.
     pub(super) fn implicit_port_nets(
         &mut self,
         syntax_tree: &AnalysisContext<'_>,
-    ) -> Result<bool, AnalyzerError> {
+    ) -> Result<Vec<String>, AnalyzerError> {
         let Some(unit) = syntax_tree.scope_handle().unit(syntax_tree.declarations()) else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
         if unit.external
             || !matches!(
@@ -31,7 +30,7 @@ impl ScopeElaboration<'_> {
                 celox_sv_syntax::UnitKind::Module | celox_sv_syntax::UnitKind::Program
             )
         {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let native = syntax_tree.declarations();
         // The identifiers in source order, each once.
@@ -56,7 +55,7 @@ impl ScopeElaboration<'_> {
             }
         }
         if candidates.is_empty() {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let declared = self.declared_names(syntax_tree, unit)?;
         // An interface instance or port connected to an interface port.
@@ -75,7 +74,7 @@ impl ScopeElaboration<'_> {
             })
             .collect();
         let Some(first) = implicit.first() else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
         let Some(net_type) = unit.default_nettype.as_deref() else {
             return Err(AnalyzerError::UndeclaredIdentifier {
@@ -86,10 +85,10 @@ impl ScopeElaboration<'_> {
         };
         self.signals.extend(
             implicit
-                .into_iter()
-                .map(|name| type_binding::implicit_net(name, net_type)),
+                .iter()
+                .map(|name| type_binding::implicit_net(name.clone(), net_type)),
         );
-        Ok(true)
+        Ok(implicit)
     }
 
     /// The names the scope of `unit` itself declares, among all its items,

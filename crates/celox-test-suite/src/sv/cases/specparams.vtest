@@ -442,3 +442,59 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 22) (assert_eq ok 1))
+
+(case conditional_path_local_signals
+  (source "local_path_guards.sv" #"
+module Buffer(input wire src, output wire dst);
+  assign dst = src;
+endmodule
+module Cell(input wire a, capture, allow, input wire [4:7] pattern,
+            input wire [2:0] idx, input wire [1:0] permission,
+            inout wire pad, output wire y);
+  logic [4:7] saved;
+  wire [7:4] controls;
+  always @(posedge capture) saved <= pattern;
+  assign controls = {1'b0,permission,1'b0};
+  Buffer gate_enable(.src(allow), .dst(enabled));
+  assign y = a;
+  specify
+    if (saved[idx] && (controls[6:5] == 2'b11) && pad && enabled) (a=>y)=5;
+    ifnone (a=>y)=1;
+  endspecify
+endmodule
+module Top(output bit ok);
+  logic a, capture, drive, allow;
+  logic [4:7] pattern;
+  logic [2:0] idx;
+  logic [1:0] permission;
+  wire pad, y;
+  assign pad=drive;
+  Cell c(.*);
+  initial begin
+    a=0; capture=0; drive=1; allow=1; pattern=4'b0100; idx=5; permission=3;
+    #1 capture=1;
+    #1 capture=0;
+    #4 a=1;
+    #1 drive=0;
+    #1 ok=(y===0);
+    #4 ok &= (y===1);
+    a=0;
+    #2 ok &= (y===0);
+    drive=1; idx=6;
+    #1 a=1;
+    #2 ok &= (y===1);
+    idx=5; permission=2;
+    #1 a=0;
+    #2 ok &= (y===0);
+    permission=3; pattern=0;
+    #1 capture=1;
+    #2 a=1;
+    #2 ok &= (y===1);
+    pattern=4'b0100; capture=0; allow=0;
+    #1 capture=1;
+    #1 a=0;
+    #2 ok &= (y===0);
+  end
+endmodule
+"#)
+  (top Top) (run_until 29) (assert_eq ok 1))
