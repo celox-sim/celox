@@ -5685,6 +5685,14 @@
     },
     {
       "suite": "sv",
+      "name": "specparams::conditional_path_specparam_operands",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_specparam_block_scope",
+      "note": "A private MATCH shadows the module specparam of the same name in one specify block. In the other block Xezim 0.11.7 takes the fast path at time 13, where the module MATCH selects the slow path. In a standalone comparison the output is already low at time 15; renaming the module specparam gives the expected high output."
+    },
+    {
+      "suite": "sv",
       "name": "specparams::isolated_specify_blocks",
       "status": "mismatch",
       "classification": "xezim_bug",
