@@ -131,6 +131,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "array_locators::wide_associative_index_results at 446:3: assert_eq first_last: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "array_locators::wide_associative_index_results",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
