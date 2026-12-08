@@ -583,6 +583,8 @@ mod tests {
             r#"module Top(output int q);
             function automatic int unknown_local(); logic [7:0] x; return x === 8'b0; endfunction
             function automatic int bit_local(); bit [7:0] x; return x == 8'b0; endfunction
+            typedef union { bit [256:0] a; logic [256:0] b; } u_t;
+            function automatic u_t union_default(); endfunction
             assign q = 0;
         endmodule"#,
         );
@@ -597,6 +599,9 @@ mod tests {
                 evaluator.value("bit_local").unwrap().value,
                 BigUint::from(1u8)
             );
+            let union = evaluator.value("union_default").unwrap();
+            assert_eq!(union.value, BigUint::default());
+            assert_eq!(union.mask, BigUint::default());
         }
     }
     #[test]

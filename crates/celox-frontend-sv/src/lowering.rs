@@ -238,6 +238,8 @@ struct SvVariable {
     is_4state: bool,
     /// Flat structure storage is selected only through analyzer-checked member windows.
     is_unpacked_struct: bool,
+    /// An unpacked union whose first member initializes its storage to zero (7.3).
+    union_has_zero_default: bool,
     packed_ranges: Vec<(i128, i128)>,
     array_dims: Vec<usize>,
     unpacked_ranges: Vec<(i128, i128)>,
@@ -286,6 +288,10 @@ pub(crate) struct ForceSlot {
 }
 
 impl SvVariable {
+    fn defaults_to_x(&self) -> bool {
+        self.is_4state && !self.union_has_zero_default
+    }
+
     fn to_symbolic_variable(&self) -> SymbolicVariable {
         SymbolicVariable {
             path: self.path.clone(),
