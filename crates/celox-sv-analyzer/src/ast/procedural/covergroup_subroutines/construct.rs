@@ -1118,7 +1118,7 @@ impl Construction<'_> {
         let native = self.site.tree.declarations();
         let not_supported = || {
             unsupported(
-                "covergroup bins of a set expression that is neither a dynamic array, a queue or an array of an object with integral elements of at most 64 bits nor an array parameter with integral elements (IEEE 1800-2023 19.5.1.2)",
+                "covergroup bins of a set expression that is neither a dynamic array, a queue or an array of an object with integral elements nor an array parameter with integral elements (IEEE 1800-2023 19.5.1.2)",
             )
         };
         self.check_operand(builder, set, place, false)?;
@@ -1143,17 +1143,23 @@ impl Construction<'_> {
                     "the values of {place} are an associative array (IEEE 1800-2023 19.5.1.2)"
                 )));
             }
-            if container.layout.handle.is_some()
-                || container.record.is_some()
-                || container.element.container().is_some()
-                || container.layout.width > 64
-            {
-                return Err(not_supported());
-            }
             let layout = container.layout.clone();
-            let ty = heap::ValueType {
-                width: layout.width,
-                signed: layout.signed,
+            let ty = match &container.record {
+                // Wide integrals are stored as a record containing a single field.
+                Some(record) if !container.element_is_unpacked_struct(&builder.session.types) => {
+                    let field = record.fields[0];
+                    heap::ValueType {
+                        width: field.width,
+                        signed: field.signed,
+                    }
+                }
+                None if layout.handle.is_none() && container.element.container().is_none() => {
+                    heap::ValueType {
+                        width: layout.width,
+                        signed: layout.signed,
+                    }
+                }
+                _ => return Err(not_supported()),
             };
             let mut value = builder.covergroup_value(set, None)?;
             self.check_calls(builder, &value, place)?;
@@ -1199,10 +1205,14 @@ impl Construction<'_> {
                     },
                     vec![
                         self.cg(),
-                        containers::call(
-                            ContainerOp::Get,
-                            layout,
-                            vec![Expr::Ident(array), Expr::Ident(at.clone())],
+                        containers::element_read(
+                            &container,
+                            &builder.session.types,
+                            containers::call(
+                                ContainerOp::Get,
+                                layout,
+                                vec![Expr::Ident(array), Expr::Ident(at.clone())],
+                            ),
                         ),
                     ],
                 ))],
