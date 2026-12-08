@@ -916,6 +916,7 @@ fn ensure_parent_output_signals(
             signed: false,
             is_4state: true,
             is_unpacked_struct: false,
+            union_has_zero_default: false,
             packed_ranges: Vec::new(),
             array_dims: Vec::new(),
             unpacked_ranges: Vec::new(),

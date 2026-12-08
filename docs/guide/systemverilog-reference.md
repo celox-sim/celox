@@ -131,7 +131,7 @@ A bind directive binds once however many instances of the module holding it the 
 
 ### Untagged unpacked unions {#unpacked-unions}
 
-Plain unpacked unions support packed integral members, fixed arrays, whole-value assignments, and equality between values of the same union type. Members share storage aligned at the least significant bit of the widest member. Uninitialized storage is all X if any member is four-state. Member defaults, non-integral members, streaming, class properties, and module ports are unsupported. Tagged unions require members with a packed representation.
+Plain unpacked unions support packed integral members, fixed arrays, whole-value assignments, and equality between values of the same union type. Members share storage aligned at the least significant bit of the widest member. The first member determines the default value (7.3). Explicit member initializers, non-integral members, streaming, class properties, and module ports are unsupported. Tagged unions require members with a packed representation.
 
 ### Unpacked structures {#unpacked-structures}
 

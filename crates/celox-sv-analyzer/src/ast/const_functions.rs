@@ -2286,7 +2286,7 @@ fn call_in_frame(
     let (return_name, return_type) = function.return_var.as_ref()?;
     frame.declare(return_name, return_type)?;
     frame.return_width = Some(frame.type_of(return_name)?.0);
-    let initial = frame.initial_value(return_name)?;
+    let initial = frame.initial_value(return_name, return_type)?;
     frame.set(return_name, initial)?;
     match frame.block(&function.body)? {
         Flow::Return(Some(value)) => {
@@ -2484,9 +2484,11 @@ impl<'a> Frame<'a> {
         }
     }
 
-    fn initial_value(&self, name: &str) -> Option<Value> {
-        let runtime = self.budget.two_state;
-        if runtime == Some(true) || self.scope.two_state.contains(name) {
+    fn initial_value(&self, name: &str, ty: &crate::ir::Type) -> Option<Value> {
+        if self.budget.two_state == Some(true)
+            || ty.kind() == crate::ir::TypeKind::Bit
+            || ty.union_has_zero_default()
+        {
             return Some(Value::integer(0));
         }
         let (width, _) = self.type_of(name)?;
@@ -3111,7 +3113,7 @@ impl<'a> Frame<'a> {
                 self.declare(name, &r#type)?;
                 let value = match init {
                     Some(init) => self.assignment_value(init, self.type_of(name)?.0)?,
-                    None => self.initial_value(name)?,
+                    None => self.initial_value(name, &r#type)?,
                 };
                 self.set(name, value)?;
             }

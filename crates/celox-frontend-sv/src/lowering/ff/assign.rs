@@ -134,7 +134,7 @@ impl Ff<'_, '_> {
     pub(super) fn default_reg(&mut self, id: SourceVarId) -> RegisterId {
         let var = self.m.var(id);
         let width = var.width;
-        let unknown = var.is_4state && self.m.four_state;
+        let unknown = var.defaults_to_x() && self.m.four_state;
         let reg = if unknown {
             self.b.alloc_logic(width)
         } else {

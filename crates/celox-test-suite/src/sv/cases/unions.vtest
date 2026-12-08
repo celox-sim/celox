@@ -318,3 +318,34 @@ endmodule
   (assert_eq eq (fourstate 1 1)) (assert_eq same 1)
   (modify (set raw 0x01))
   (assert_eq eq 0))
+
+(case unpacked_default_first_member
+  (four_state)
+  (source "union_default.sv" #"
+module Top(input bit touch, output bit static_zero, array_zero, auto_zero, comb_zero, first_x, later_x);
+    typedef union { bit [256:0] a; logic [256:0] b; } zero_t;
+    typedef union { logic [256:0] b; bit [256:0] a; } x_t;
+    zero_t scalar, words[3], zero_word;
+    x_t unknown_word, unknown_words[3];
+    function automatic bit fresh(input bit overwrite);
+        zero_t local_word, reference_word;
+        reference_word.a = '0;
+        fresh = local_word == reference_word;
+        if (overwrite) local_word.b = 'x;
+    endfunction
+    always_comb comb_zero = fresh(touch);
+    initial begin
+        zero_word.a = '0;
+        static_zero = scalar == zero_word;
+        array_zero = (words[0] == zero_word) && (words[2] == zero_word);
+        auto_zero = fresh(1'b1) && fresh(1'b0);
+        first_x = (unknown_word.b === 'x) && (unknown_words[0].b === 'x) && (unknown_words[2].b === 'x);
+        scalar.b = 'x;
+        later_x = scalar.b === 'x;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq static_zero 1) (assert_eq array_zero 1) (assert_eq auto_zero 1)
+  (assert_eq first_x 1) (assert_eq later_x 1) (assert_eq comb_zero 1)
+  (modify (set touch 1)) (assert_eq comb_zero 1))
