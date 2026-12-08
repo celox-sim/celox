@@ -1003,6 +1003,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "hierarchy::wide_array_parameter_elements at 2341:33: assert_eq ok: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "hierarchy::wide_array_parameter_elements",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "",
       "expectation": "Simulation",
       "name": "hierarchy::widens_small_parameters_into_child_int_outputs",

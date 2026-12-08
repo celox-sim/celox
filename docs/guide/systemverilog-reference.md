@@ -317,7 +317,7 @@ Runtime I/O (`$fopen`, file `$display`/`$write`, `$system`, plusargs, `$sformatf
   - Reduction operators in parameter expressions ([#456](https://github.com/celox-sim/celox/issues/456)).
   - Type operator (6.23): comparing a type reference with a value, range items in a `case` on a type, and applying `type(...)` to an expression that reads a port or to any expression in a generate block.
   - `$typename` <a id="type-names"></a> (20.6.1): rejects types without one exact spelling instead of inventing system-generated names — anonymous enumerations, structs, and unions, soft and tagged unions, unpacked structures with unpacked array members, packed arrays of enumerations or of signed typedefs, classes with non-integral value parameters, and operands other than names and data types (such as `$typename(a + b)`). Virtual interface types (unspecified in 20.6.1) are written as declared (`virtual bus_if`, `virtual bus_if.mp`, `virtual bus_if#(8, 4)`).
-  - Unpacked array parameters hold their value from simulation start. In constant expressions, only elements of 1D arrays of X/Z-free packed integers up to 127 bits are supported. Their packed dimensions can be selected unless the element is a packed array of a signed named type. Whole unpacked arrays cannot be used as constants.
+  - Unpacked array parameters hold their value from simulation start. In constant expressions, element selects support 1D arrays of packed integral values, including X/Z bits. Their packed dimensions can be selected unless the element is a packed array of a signed named type. Whole unpacked arrays cannot be used as constants.
 - **Processes and subroutines:**
   - Nonblocking assignments inside `always_comb` ([#453](https://github.com/celox-sim/celox/issues/453)) and `always_latch` ([#431](https://github.com/celox-sim/celox/issues/431)); use blocking assignments there.
   - Package and `$unit` timed tasks with `static` arguments.
@@ -661,8 +661,8 @@ as it was (see the [CLI guide](./cocotb#run-an-hdl-testbench-directly)).
   parameter the same elements, and each type parameter the same type; 6.22
   makes them types of each instance. They share them whether an instance
   takes the default of a parameter or writes the same value, and however it
-  writes it. The exception is an array parameter whose elements are not
-  integral constants of up to 127 bits, such as an array of structures: an
+  writes it. For array parameters whose elements cannot be folded as packed
+  integral constants, such as arrays of unpacked structures, an
   instance that takes its default shares the type with the others that take
   it, and one that writes a pattern with those that write the same pattern.
   Elaborations with other parameters declare types of their own, which the

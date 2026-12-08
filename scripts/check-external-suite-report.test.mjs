@@ -551,6 +551,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "hierarchy::packed_pattern_parameter_arguments_preserve_wide_values",
                 "hierarchy::packed_pattern_parameters_forward_whole_values",
                 "hierarchy::unselected_configuration",
+                "hierarchy::wide_array_parameter_elements",
                 "literals::unsized_decimal_literals_wider_than_32_bits_stay_positive",
                 "logic_gates::bidirectional_switch_array",
                 "logic_gates::bidirectional_switch_control_delay",

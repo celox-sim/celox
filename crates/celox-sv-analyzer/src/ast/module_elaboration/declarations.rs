@@ -510,7 +510,14 @@ impl ScopeElaboration<'_> {
                     &self.enum_constants.exprs,
                 );
             }
-            if let Stmt::Assign { rhs, .. } = &process.body[0] {
+            if let Stmt::Assign { rhs, .. } = &mut process.body[0] {
+                // Initialize the signal with the same folded value used by
+                // elaboration, including wide and four-state parameter references.
+                if let Some(value) =
+                    parameters::array_parameter_literal(parameter.signal.name(), &self.const_env)
+                {
+                    *rhs = Expr::Literal(value);
+                }
                 self.packed_dimensions
                     .array_parameter_values
                     .insert(parameter.signal.name.clone(), rhs.clone());
