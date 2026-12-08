@@ -311,3 +311,29 @@
   (tick clk) (assert_eq whole 0x35)
   (set index 2) (eval) (assert_eq q (fourstate 15 15))
   (tick clk) (assert_eq whole 0x35))
+
+(case packed_struct_parameter_member_constants
+  (four_state)
+  (source "member_constants.sv" #"
+module Top(output wire wide_ok, states_ok);
+  typedef struct packed {
+    logic [1:0] header;
+    logic signed [4098:0] payload;
+    logic [3:0] states;
+    bit [3:0] flags;
+    logic [2:0] tail;
+  } config_t;
+  localparam logic [4098:0] RAW =
+      {1'b1,1'bx,{3968{1'b0}},1'bz,{127{1'b0}},1'b1};
+  localparam config_t C = {2'b10,RAW,4'b01xz,4'b1xz1,3'b011};
+  localparam config_t ONES = '1;
+  localparam logic [4098:0] COPY = C.payload;
+  if (COPY === RAW && ONES.payload < 0 && $bits(C.payload) == 4099)
+    assign wide_ok = 1;
+  else assign wide_ok = 0;
+  if (C.states === 4'b01xz && C.flags === 4'b1001 && C.tail == 3)
+    assign states_ok = 1;
+  else assign states_ok = 0;
+endmodule
+"#)
+  (top Top) (eval) (assert_eq wide_ok 1) (assert_eq states_ok 1))

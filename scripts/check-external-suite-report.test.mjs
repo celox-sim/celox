@@ -572,6 +572,7 @@ test("every retained baseline accepts only its existing failures", () => {
                 "operators::let_in_subroutines_and_procedural_blocks",
                 "operators::one_bit_casts",
                 "operators::unbounded_inside_ranges",
+                "packed_structs::packed_struct_parameter_member_constants",
                 "procedural::disable_block_after_wait_fork",
                 "procedural::disable_prefix_named_block",
                 "procedural::dpi_exports_leave_subroutines_unchanged",

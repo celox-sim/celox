@@ -129,6 +129,17 @@
     },
     {
       "category": "Types",
+      "detail": "Icarus build exit status: 13; see <case>/build.log\n<case>/source_0.sv:14: error: A hierarchical reference (`C.payload') is not allowed in a constant expression.\n<case>/source_0.sv:15: error: A hierarchical reference (`ONES.payload') is not allowed in a constant expression.\n<case>/source_0.sv:15: error: Cannot evaluate genvar conditional expression: (((COPY)===(RAW))&&((ONES.payload)<('sd0)))&&(($bits(C.payload))==('sd4099))\n<case>/source_0.sv:15: error: A hierarchical reference (`ONES.payload') is not allowed in a constant expression.\n<case>/source_0.sv:15: error: Cannot evaluate genvar conditional expression: (((COPY)===(RAW))&&((ONES.payload)<('sd0)))&&(($bits(C.payload))==('sd4099))\n<case>/source_0.sv:18: error: A hierarchical reference (`C.states') is not allowed in a constant expression.\n<case>/source_0.sv:18: error: A hierarchical reference (`C.flags') is not allowed in a constant expression.\n<case>/source_0.sv:18: error: A hierarchical reference (`C.tail') is not allowed in a constant expression.\n<case>/source_0.sv:18: error: Cannot evaluate genvar conditional expression: (((C.states)===(4'b01xz))&&((C.flags)===(4'd9)))&&((C.tail)==('sd3))\n<case>/source_0.sv:18: error: A hierarchical reference (`C.states') is not allowed in a constant expression.\n<case>/source_0.sv:18: error: A hierarchical reference (`C.flags') is not allowed in a constant expression.\n<case>/source_0.sv:18: error: A hierarchical reference (`C.tail') is not allowed in a constant expression.\n<case>/source_0.sv:18: error: Cannot evaluate genvar conditional expression: (((C.states)===(4'b01xz))&&((C.flags)===(4'd9)))&&((C.tail)==('sd3))\n13 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "packed_structs::packed_struct_parameter_member_constants",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
       "detail": "",
       "expectation": "Simulation",
       "name": "packed_structs::packed_struct_parameterized_ports",
