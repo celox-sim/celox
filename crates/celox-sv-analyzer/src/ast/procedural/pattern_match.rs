@@ -204,7 +204,7 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
                 members,
             });
         }
-        if ty.packed_ranges.len() == 1 && !ty.members.is_empty() {
+        if ty.packed_ranges.len() == 1 && !ty.members.is_empty() && !ty.is_unpacked_union() {
             let fields = ty
                 .members
                 .iter()
@@ -247,11 +247,15 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
                 fields,
             });
         }
-        // Only an integral value has a flat layout; a string, real or
-        // handle member cannot be sliced into bits for a pattern.
+        // A chandle binds as its declared type; a constant pattern can
+        // compare it only with a chandle or null (6.14, 12.6).
         if !matches!(
             ty.kind,
-            TypeKind::Bit | TypeKind::Logic | TypeKind::Reg | TypeKind::Implicit
+            TypeKind::Bit
+                | TypeKind::Logic
+                | TypeKind::Reg
+                | TypeKind::Implicit
+                | TypeKind::Chandle
         ) {
             return Err(unsupported("pattern matching against a non-integral value"));
         }
@@ -297,7 +301,19 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
                 bindings: Vec::new(),
             }),
             Pattern::Constant(id) => {
-                let constant = self.native_value(*id)?;
+                let constant = if layout.ty().is_chandle() {
+                    expression_binding::check_chandle_assignment(
+                        true,
+                        *id,
+                        &self.tree,
+                        self.syntax().declarations(),
+                        &self.dims,
+                        self.session,
+                    )?;
+                    self.native_chandle_value(*id)?
+                } else {
+                    self.scrutinee_value(*id, layout.ty())?
+                };
                 // Compare at the common width of the value and the
                 // constant: a wider constant is extended, never
                 // truncated to the value's width (11.6.1). Two signed
@@ -470,6 +486,11 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
         Ok(ty)
     }
 
+    fn scrutinee_value(&mut self, id: celox_sv_syntax::ExprId, ty: &Type) -> Converted<Expr> {
+        let target = (ty.is_unpacked_union() || ty.is_chandle()).then(|| dimensions_from_type(ty));
+        self.native_value_in(id, target.as_ref())
+    }
+
     /// Evaluate scrutinee `id` once into a hidden variable: the statements
     /// that do it, the variable's flat value and the value's layout.
     pub(super) fn pattern_scrutinee(
@@ -487,7 +508,7 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
         };
         let ty = self.scrutinee_type(id)?;
         let layout = self.pattern_layout(&ty)?;
-        let value = self.native_value(id)?;
+        let value = self.scrutinee_value(id, &ty)?;
         statements.extend(std::mem::replace(&mut self.pattern_prelude, outer));
         let hidden = self.hidden(ty).1;
         statements.push(Stmt::Assign {
@@ -964,7 +985,7 @@ impl<'a, 'b, 'c> BodyBuilder<'a, 'b, 'c> {
                 PredicateClause::Match(scrutinee, pattern) => {
                     let ty = self.scrutinee_type(*scrutinee)?;
                     let layout = self.pattern_layout(&ty)?;
-                    let mut value = self.native_value(*scrutinee)?;
+                    let mut value = self.scrutinee_value(*scrutinee, &ty)?;
                     if inlining::calls_subroutine(&value) {
                         return Ok(None);
                     }

@@ -126,7 +126,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 ### タグなしの unpacked union {#unpacked-unions}
 
-タグなしの unpacked union は packed な整数メンバ、固定長配列、同じ union 型の値の代入と等値比較に対応します。メンバは最も幅の広いメンバの下位ビットを共有します。初期値を省略すると、最初のメンバの型の既定値になります（7.3）。メンバ宣言での明示的な初期化、非整数メンバ、ストリーミング、クラスプロパティ、モジュールポートは未対応です。tagged union のメンバには packed 表現が必要です。
+タグなしの unpacked union は packed な整数メンバ、固定長配列、同じ union 型の値の代入と等値比較に対応します。メンバは最も幅の広いメンバの下位ビットを共有します。初期値を省略すると、最初のメンバの型の既定値になります（7.3）。メンバ宣言での明示的な初期化、非整数メンバ、ストリーミング、クラスプロパティ、モジュールポートは未対応です。unpacked の tagged union は `chandle` や対応する unpacked union をメンバにできます。7.3.2 が値メンバに packed 型を求めるのは `union tagged packed` です。
 
 ### unpacked 構造体 {#unpacked-structures}
 
