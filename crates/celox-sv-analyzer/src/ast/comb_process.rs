@@ -395,35 +395,34 @@ fn logic_gate_processes(
                     None
                 }
             });
-            let mut instances = (0..count)
-                .rev()
-                .map(|index| {
-                    let data = bit(&rhs, index);
-                    // A high-impedance drive strength releases this data level
-                    // even when the enable is unknown (28.6, 28.11).
-                    let data = match high_z {
-                        Some(level) => Expr::Mux {
-                            condition: Box::new(binary(
-                                BinaryOp::EqCase,
-                                data.clone(),
-                                Expr::Literal(level.into()),
-                            )),
-                            then_expr: Box::new(Expr::Literal("1'bz".into())),
-                            else_expr: Box::new(data),
-                        },
-                        None => data,
-                    };
-                    Expr::Mux {
-                        condition: Box::new(bit(&control, index)),
-                        then_expr: Box::new(data),
-                        else_expr: Box::new(Expr::Literal("1'bz".into())),
-                    }
-                })
-                .collect::<Vec<_>>();
+            let mut lanes = Vec::new();
+            instances::reserve_instances(&mut lanes, count)?;
+            for index in (0..count).rev() {
+                let data = bit(&rhs, index);
+                // A high-impedance drive strength releases this data level
+                // even when the enable is unknown (28.6, 28.11).
+                let data = match high_z {
+                    Some(level) => Expr::Mux {
+                        condition: Box::new(binary(
+                            BinaryOp::EqCase,
+                            data.clone(),
+                            Expr::Literal(level.into()),
+                        )),
+                        then_expr: Box::new(Expr::Literal("1'bz".into())),
+                        else_expr: Box::new(data),
+                    },
+                    None => data,
+                };
+                lanes.push(Expr::Mux {
+                    condition: Box::new(bit(&control, index)),
+                    then_expr: Box::new(data),
+                    else_expr: Box::new(Expr::Literal("1'bz".into())),
+                });
+            }
             rhs = if count == 1 {
-                instances.pop().unwrap()
+                lanes.pop().unwrap()
             } else {
-                Expr::Concat(instances)
+                Expr::Concat(lanes)
             };
         }
         for &output in outputs {
@@ -496,6 +495,15 @@ fn connect_gate_output(
         processes.push(gate_output_process(tree, parts, rhs, dimensions));
     } else if width == Some(1) {
         // Every instance drives the one-bit output.
+        instances::reserve_instances(processes, count)?;
+        // A UDP or controlled gate already produced one scalar expression
+        // per lane. Move them to the drivers without cloning the entire vector.
+        if let Expr::Concat(lanes) = rhs {
+            for lane in lanes.into_iter().rev() {
+                processes.push(gate_output_process(tree, parts.clone(), lane, dimensions));
+            }
+            return Ok(());
+        }
         for bit in 0..count {
             let rhs = if count == 1 {
                 rhs.clone()
@@ -558,13 +566,7 @@ pub(super) fn gate_instance_count(
                         "gate primitive instantiation with nonconstant instance array bounds",
                     )
                 })?;
-            let span = left.abs_diff(right);
-            if span >= 4096 {
-                return Err(unsupported(
-                    "gate primitive instantiation with more than 4096 instances",
-                ));
-            }
-            Ok(span as usize + 1)
+            instances::instance_count(left, right)
         }
         _ => Err(AnalyzerError::Parse(
             "a primitive instance array may have only one range (IEEE 1800-2023 28.3.5, 29.8)"
@@ -695,7 +697,8 @@ fn primitive_processes(
             .initial
             .map(|value| expression_binding::value(value, native, tree, session, dimensions))
             .transpose()?;
-        let mut values = Vec::with_capacity(count);
+        let mut values = Vec::new();
+        instances::reserve_instances(&mut values, count)?;
         for (index, inputs) in inputs.iter().enumerate().rev() {
             let base = primitives::base(gate, instance, index);
             let mut value = if primitive.sequential {

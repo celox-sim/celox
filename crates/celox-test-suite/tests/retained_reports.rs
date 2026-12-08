@@ -1934,6 +1934,11 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "Unsupported: Unbounded ('$') outside of queue or string operations",
                         ),
+                        ("icarus", "hierarchy::large_module_instance_array") => (
+                            "compile_error",
+                            "compile",
+                            "Array a needs an array index here.",
+                        ),
                         ("icarus", "hierarchy::hierarchical_real_parameters") => (
                             "mismatch",
                             "execute",

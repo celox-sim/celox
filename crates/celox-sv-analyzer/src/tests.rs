@@ -9455,18 +9455,30 @@ fn gate_delays_and_local_switch_terminal_limits() {
             "{error}"
         );
     }
+    // A packed logic gate needs just one vector operation.
     analyze_source(
-        "module Top(input a, output wire [4095:0] y); buf g[4095:0](y,a); endmodule",
-        Path::new("primitive-size.sv"),
+        "module Top(input a, output wire [1000000:0] y); buf g[1000000:0](y,a); endmodule",
+        Path::new("packed-gate.sv"),
     )
     .unwrap();
-    let error = analyze_source(
-        "module Top(input a, output wire [4096:0] y); buf g[4096:0](y,a); endmodule",
-        Path::new("primitive-size.sv"),
-    )
-    .unwrap_err();
+    for source in [
+        "module Top(input a, output wire y); buf g[128'h7fffffffffffffffffffffffffffffff:0](y,a); endmodule",
+        "module Child; endmodule module Top; Child c[128'h7fffffffffffffffffffffffffffffff:0](); endmodule",
+    ] {
+        let error = analyze_source(source, Path::new("expanded-instances.sv")).unwrap_err();
+        assert!(
+            matches!(&error, AnalyzerError::Unsupported(reason) if reason.contains("addressable storage")),
+            "{error}"
+        );
+    }
+    // A count can fit usize while a vector of that many drivers cannot.
+    // Use the host address width so this fails before allocating on any host.
+    let last = usize::MAX / 2;
+    let source =
+        format!("module Top(input a, output wire y); buf g[128'd{last}:0](y,a); endmodule");
+    let error = analyze_source(&source, Path::new("scalar-drivers.sv")).unwrap_err();
     assert!(
-        matches!(&error, AnalyzerError::Unsupported(reason) if reason.contains("more than 4096")),
+        matches!(&error, AnalyzerError::Unsupported(reason) if reason.contains("cannot allocate storage")),
         "{error}"
     );
     for source in [

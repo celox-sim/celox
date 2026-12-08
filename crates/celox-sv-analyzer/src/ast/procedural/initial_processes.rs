@@ -459,6 +459,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                     )?,
                     None => Expr::Literal("1'bx".into()),
                 };
+                instances::reserve_instances(&mut processes, count)?;
                 for (index, inputs) in inputs.into_iter().enumerate() {
                     let mut body = primitives::process(
                         primitive,
