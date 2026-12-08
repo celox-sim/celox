@@ -9444,16 +9444,29 @@ fn gate_delays_and_local_switch_terminal_limits() {
             .contains("requires a locally driven wire or tri net"),
         "{error}"
     );
-    // An array of instances has one range (IEEE 1800-2023 28.3.5).
+    for source in [
+        "module Top(input a, output wire [3:0] y); buf g[1:0][1:0](y,a); endmodule",
+        "primitive buffer(y,a); output y; input a; table 0:0; 1:1; endtable endprimitive
+         module Top(input a, output wire [3:0] y); buffer g[1:0][1:0](y,a); endmodule",
+    ] {
+        let error = analyze_source(source, Path::new("primitive-ranges.sv")).unwrap_err();
+        assert!(
+            matches!(&error, AnalyzerError::Parse(reason) if reason.contains("only one range")),
+            "{error}"
+        );
+    }
+    analyze_source(
+        "module Top(input a, output wire [4095:0] y); buf g[4095:0](y,a); endmodule",
+        Path::new("primitive-size.sv"),
+    )
+    .unwrap();
     let error = analyze_source(
-        "module Top(input logic a,b,output wire y); and g[1:0][1:0](y,a,b); endmodule",
-        Path::new("gates.sv"),
+        "module Top(input a, output wire [4096:0] y); buf g[4096:0](y,a); endmodule",
+        Path::new("primitive-size.sv"),
     )
     .unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains("gate primitive instantiation with a multidimensional instance array"),
+        matches!(&error, AnalyzerError::Unsupported(reason) if reason.contains("more than 4096")),
         "{error}"
     );
     for source in [

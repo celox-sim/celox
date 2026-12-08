@@ -551,19 +551,24 @@ pub(super) fn gate_instance_count(
             let range =
                 constant_binding::bind_unpacked_dimension(dimension, tree, session, dimensions)?;
             let bound = |expr| eval_ast_const_expr(&tree.functions, expr, &dimensions.const_env);
-            bound(range.left())
+            let (left, right) = bound(range.left())
                 .zip(bound(range.right()))
-                .map(|(left, right)| left.abs_diff(right))
-                .filter(|&span| span < 4096)
-                .map(|span| span as usize + 1)
                 .ok_or_else(|| {
                     unsupported(
                         "gate primitive instantiation with nonconstant instance array bounds",
                     )
-                })
+                })?;
+            let span = left.abs_diff(right);
+            if span >= 4096 {
+                return Err(unsupported(
+                    "gate primitive instantiation with more than 4096 instances",
+                ));
+            }
+            Ok(span as usize + 1)
         }
-        _ => Err(unsupported(
-            "gate primitive instantiation with a multidimensional instance array",
+        _ => Err(AnalyzerError::Parse(
+            "a primitive instance array may have only one range (IEEE 1800-2023 28.3.5, 29.8)"
+                .into(),
         )),
     }
 }
