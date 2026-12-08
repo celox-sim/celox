@@ -1725,6 +1725,17 @@ fn member_constants_follow_their_parameter() {
         member_literal("other", "a.b", &env).as_deref(),
         Some("8'd9")
     );
+    let mask = dimensions::parameter_member_mask_marker("pkg::cfg", "a.b", 0);
+    env.insert(mask.clone(), 3);
+    assert!(binding_keys("pkg::cfg", &env, 0).contains(&mask));
+    assert_eq!(
+        scope::split_marker(&mask),
+        Some(("__parameter::member::mask0::a.b::", "pkg::cfg"))
+    );
+    assert_eq!(
+        member_literal("pkg::cfg", "a.b", &env).as_deref(),
+        Some("4'sb01zx")
+    );
     assert_eq!(member_literal("other", "a", &env), None);
 }
 
