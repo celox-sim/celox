@@ -797,3 +797,17 @@ endmodule
   (modify (set connected 0)) (assert_eq observed 8)
   (modify (set connected 1)) (assert_eq observed (fourstate 15 7))
   (modify (set connected 0)) (assert_eq observed 8))
+
+(case large_packed_gate_array
+  (source "wide_gate.sv" #"
+module Top(input logic [2:0] bits_in, output wire [2:0] bits_out);
+    wire [2047:0] high, middle_high, middle_low, low;
+    wire msb;
+    not g[4:8196]({msb, high, middle_high, middle_low, low},
+                  {bits_in[2], {4095{1'b0}}, bits_in[1], {4095{1'b1}}, bits_in[0]});
+    assign bits_out = {msb, middle_high[0], low[0]};
+endmodule
+"#)
+  (top Top)
+  (modify (set bits_in 5)) (assert_eq bits_out 2)
+  (modify (set bits_in 2)) (assert_eq bits_out 5))

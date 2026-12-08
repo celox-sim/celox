@@ -86,26 +86,41 @@ pub(super) fn lower_instances(
         // lower bound, so the hierarchy uses the declared indices; each keeps
         // its position in declaration order, which decides its connections.
         let array_index_base = match instance.array_range() {
-            Some((left, right)) => usize::try_from(left.min(right)).map_err(|_| {
-                sv::AnalyzerError::Unsupported(format!(
-                    "module instance array `{}` with a negative index",
-                    instance.name()
-                ))
-            })?,
+            Some((left, right)) => {
+                // Every declared index must fit the hierarchy's address type.
+                let base = left.min(right);
+                if base < 0 {
+                    return Err(sv::AnalyzerError::Unsupported(format!(
+                        "module instance array `{}` with a negative index",
+                        instance.name()
+                    )));
+                }
+                usize::try_from(left.max(right)).map_err(|_| {
+                    sv::AnalyzerError::Unsupported(format!(
+                        "module instance array `{}` with an unaddressable index",
+                        instance.name()
+                    ))
+                })?;
+                base as usize
+            }
             None => 0,
         };
-        let elements = instance.array_len().map_or(vec![None], |len| {
-            let descending = instance
-                .array_range()
-                .is_some_and(|(left, right)| left >= right);
-            (0..len)
-                .map(|offset| {
-                    let position = if descending { len - 1 - offset } else { offset };
-                    Some((position, len))
-                })
-                .collect()
-        });
-        for array_element in elements {
+        let array_len = instance.array_len();
+        let count = array_len.unwrap_or(1);
+        instances.try_reserve(count).map_err(|error| {
+            sv::AnalyzerError::Unsupported(format!(
+                "cannot allocate storage for {count} module instances of `{}`: {error}",
+                instance.name()
+            ))
+        })?;
+        let descending = instance
+            .array_range()
+            .is_some_and(|(left, right)| left >= right);
+        for offset in 0..count {
+            let array_element = array_len.map(|len| {
+                let position = if descending { len - 1 - offset } else { offset };
+                (position, len)
+            });
             instances.push(LoweredSvInstance {
                 module_name: instance.module_name().to_string(),
                 instance_name: instance.name().to_string(),
@@ -339,6 +354,7 @@ pub(super) fn array_element_connections(
             ) else {
                 return Ok(connection.clone());
             };
+            let distributed_width = (port_width as u128) * (count as u128);
             if port_var.kind == VariableKind::Ref {
                 if actual_width == port_width {
                     return Ok(connection.clone());
@@ -348,7 +364,7 @@ pub(super) fn array_element_connections(
                         .get(name)
                         .and_then(|id| parent_variables.get(id))
                         .is_some_and(|variable| {
-                            variable.array_dims == [count] && actual_width == port_width * count
+                            variable.array_dims == [count] && actual_width as u128 == distributed_width
                         })
                 {
                     return Err(unsupported(format!(
@@ -375,14 +391,13 @@ pub(super) fn array_element_connections(
                 ParserError::illegal_context(
                     "systemverilog module instance array connection",
                     format!(
-                        "`{}` is {actual_width} bits wide; a {port_width}-bit port of {count} elements needs {port_width} or {} bits",
-                        connection.formal,
-                        port_width * count
+                        "`{}` is {actual_width} bits wide; a {port_width}-bit port of {count} elements needs {port_width} or {distributed_width} bits",
+                        connection.formal
                     ),
                     None,
                 )
             };
-            if actual_width != port_width * count {
+            if actual_width as u128 != distributed_width {
                 return Err(mismatch());
             }
             let sv::ir::Expr::Ident(name) = actual_expr else {

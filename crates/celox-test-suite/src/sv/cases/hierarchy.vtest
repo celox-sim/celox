@@ -2288,3 +2288,20 @@ config Other;
 endconfig : Other
 "#)
   (top Top) (eval) (assert_eq y 3))
+
+(case large_module_instance_array
+  (source "wide_instances.sv" #"
+module Cell(input wire a, output wire y);
+    assign y = ~a;
+endmodule
+module Top(input logic [1:0] bits_in, output wire [1:0] bits_out);
+    wire a[0:4096], y[0:4096];
+    assign a[0] = bits_in[1];
+    assign a[4096] = bits_in[0];
+    Cell cells[20:4116](a, y);
+    assign bits_out = {y[0], y[4096]};
+endmodule
+"#)
+  (top Top)
+  (modify (set bits_in 1)) (assert_eq bits_out 2)
+  (modify (set bits_in 2)) (assert_eq bits_out 1))

@@ -46,6 +46,17 @@
     },
     {
       "category": "Hierarchy",
+      "detail": "Icarus build exit status: 2; see <case>/build.log\n<case>/source_0.sv:9: error: Array a needs an array index here.\n<case>/source_0.sv:9: error: Failed to elaborate input port 'a' expression (a) in instance dut.cells of module: Cell.\n2 error(s) during elaboration.\n",
+      "expectation": "Simulation",
+      "name": "hierarchy::large_module_instance_array",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Hierarchy",
       "detail": "Icarus 13.0 reports that unpacked array parameters are not supported (IEEE 1800-2023 6.20.2) and rejects the typed assignment pattern of a struct parameter. Verilator passes the struct-parameter case; its internal error on the $isunbounded array query is recorded separately.",
       "expectation": "Simulation",
       "known_issue": {

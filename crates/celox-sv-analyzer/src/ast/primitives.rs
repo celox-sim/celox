@@ -81,7 +81,9 @@ pub(super) fn inputs(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<Vec<Vec<Expr>>> {
-    let mut lanes = vec![Vec::new(); count];
+    let mut lanes = Vec::new();
+    instances::reserve_instances(&mut lanes, count)?;
+    lanes.resize_with(count, Vec::new);
     for &id in instance.terminals.iter().skip(1) {
         let value = expression_binding::value(id, tree.declarations(), tree, session, dimensions)?;
         let width = expr_static_width(tree, &value, dimensions);
