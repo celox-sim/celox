@@ -98,17 +98,14 @@ impl<B: SimBackend> Simulation<B> {
             .collect();
         sim.sv_vcd.source_writer = true;
         sim.sv_vcd.pending = false;
-        let (ptr, size) = sim.backend.memory_as_ptr();
-        // SAFETY: execution is suspended and the caller guarantees valid selections.
-        let memory = unsafe { std::slice::from_raw_parts(ptr, size) };
-        writer.checkpoint(
+        writer.checkpoint_backend(
             if sim.sv_vcd.suspended {
                 "dumpoff"
             } else {
                 "dumpall"
             },
             self.state.time(),
-            memory,
+            &sim.backend,
             &sim.source_vcd_external_values(),
         )?;
         writer.flush()?;

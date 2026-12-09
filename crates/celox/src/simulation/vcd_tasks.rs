@@ -180,6 +180,9 @@ impl<B: SimBackend> Simulator<B> {
                             continue;
                         }
                         let signal = self.backend.resolve_signal(address);
+                        let Some(width) = self.waveform_width(address, signal.width) else {
+                            continue;
+                        };
                         if signal
                             .array_layout
                             .is_some_and(|array| array.element_stride * 8 != array.element_width)
@@ -190,7 +193,7 @@ impl<B: SimBackend> Simulator<B> {
                             scope: scope.clone(),
                             name,
                             offset: signal.offset,
-                            width: signal.width,
+                            width,
                             is_4state: self.backend.layout().four_state && signal.is_4state,
                         });
                     }
@@ -262,12 +265,9 @@ impl<B: SimBackend> Simulator<B> {
                 self.sv_vcd.suspended =
                     site.operation == 4 || (site.operation == 5 && self.sv_vcd.suspended);
                 let external = self.vcd_external_values();
-                let (ptr, size) = self.backend.memory_as_ptr();
-                // SAFETY: backend execution is suspended at this host boundary.
-                let memory = unsafe { std::slice::from_raw_parts(ptr, size) };
                 if let Some(writer) = self.vcd_writer.as_mut() {
                     writer
-                        .checkpoint(command, timestamp, memory, &external)
+                        .checkpoint_backend(command, timestamp, &self.backend, &external)
                         .map_err(io_error)?;
                 }
             }
@@ -341,12 +341,10 @@ impl<B: SimBackend> Simulator<B> {
             .collect::<Vec<_>>();
         writer.add_external_signals(&external_descs)?;
         if self.sv_vcd.suspended {
-            let (ptr, size) = self.backend.memory_as_ptr();
-            let memory = unsafe { std::slice::from_raw_parts(ptr, size) };
-            writer.checkpoint(
+            writer.checkpoint_backend(
                 "dumpoff",
                 timestamp,
-                memory,
+                &self.backend,
                 &self.source_vcd_external_values(),
             )?;
         }

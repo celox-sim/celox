@@ -10,6 +10,7 @@ enum Kind {
     Bit,
     Word,
     Generic,
+    String,
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +33,12 @@ struct FixedSignal {
     previous: u64,
 }
 
+struct StringSignal {
+    suffix: VcdRecordSuffix,
+    offset: usize,
+    previous: Vec<u8>,
+}
+
 enum GenericSource {
     Memory { offset: usize, is_4state: bool },
     External { index: usize },
@@ -51,6 +58,7 @@ pub(super) struct TracePlan {
     bits: Vec<FixedSignal>,
     words: Vec<FixedSignal>,
     generic: Vec<GenericSignal>,
+    strings: Vec<StringSignal>,
     /// Includes values queued in VcdOutput, even after a partial write fails.
     previous: Vec<u8>,
     memory_required: usize,
@@ -58,6 +66,24 @@ pub(super) struct TracePlan {
 
 impl TracePlan {
     pub(super) fn add_memory(&mut self, desc: &VcdSignalDesc) {
+        if desc.width == 0 {
+            let index = self.strings.len();
+            self.memory_required = self.memory_required.max(
+                desc.offset
+                    .checked_add(celox_heap::HANDLE_BYTES)
+                    .expect("VCD string memory range overflows"),
+            );
+            self.strings.push(StringSignal {
+                suffix: VcdRecordSuffix::new(0, ""),
+                offset: desc.offset,
+                previous: Vec::new(),
+            });
+            self.push(Entry {
+                kind: Kind::String,
+                index,
+            });
+            return;
+        }
         let size = desc.width.div_ceil(8);
         let end = size
             .checked_mul(if desc.is_4state { 2 } else { 1 })
@@ -136,6 +162,7 @@ impl TracePlan {
     pub(super) fn suffix(&mut self, index: usize) -> &mut VcdRecordSuffix {
         let entry = self.entries[index];
         match entry.kind {
+            Kind::String => &mut self.strings[entry.index].suffix,
             Kind::Bit => &mut self.bits[entry.index].suffix,
             Kind::Word => &mut self.words[entry.index].suffix,
             Kind::Generic => &mut self.generic[entry.index].suffix,
@@ -145,6 +172,7 @@ impl TracePlan {
     fn memory_end(&self, entry: Entry) -> usize {
         // Memory ranges were checked for overflow at registration.
         match entry.kind {
+            Kind::String => self.strings[entry.index].offset + celox_heap::HANDLE_BYTES,
             Kind::Bit => self.bits[entry.index].offset + 1,
             Kind::Word => self.words[entry.index].offset + 8,
             Kind::Generic => {
@@ -163,6 +191,7 @@ impl TracePlan {
         &mut self,
         memory: &[u8],
         external: &[(BigUint, BigUint)],
+        heap: Option<&celox_heap::Heap>,
         selected: Option<&[usize]>,
         output: &mut VcdOutput<W>,
     ) -> std::io::Result<()> {
@@ -195,7 +224,7 @@ impl TracePlan {
                 };
                 // SAFETY: all selected memory ranges were validated above.
                 unsafe {
-                    self.write_run::<INITIAL, W>(run, memory, external, output)?;
+                    self.write_run::<INITIAL, W>(run, memory, external, heap, output)?;
                 }
             }
         } else if self.runs.len() > self.entries.len() / 2 {
@@ -213,7 +242,7 @@ impl TracePlan {
                 };
                 // SAFETY: the complete memory range was validated above.
                 unsafe {
-                    self.write_run::<INITIAL, W>(run, memory, external, output)?;
+                    self.write_run::<INITIAL, W>(run, memory, external, heap, output)?;
                 }
             }
         } else {
@@ -223,7 +252,7 @@ impl TracePlan {
                 }
                 // SAFETY: the complete memory range was validated above.
                 unsafe {
-                    self.write_run::<INITIAL, W>(self.runs[index], memory, external, output)?;
+                    self.write_run::<INITIAL, W>(self.runs[index], memory, external, heap, output)?;
                 }
             }
         }
@@ -239,6 +268,7 @@ impl TracePlan {
         run: Run,
         memory: &[u8],
         external: &[(BigUint, BigUint)],
+        heap: Option<&celox_heap::Heap>,
         output: &mut VcdOutput<W>,
     ) -> std::io::Result<()> {
         match run.kind {
@@ -254,6 +284,21 @@ impl TracePlan {
                     output,
                 )
             },
+            Kind::String => {
+                for signal in &mut self.strings[run.start..run.end] {
+                    if output.limit_reached() {
+                        break;
+                    }
+                    output.stats.comparisons += 1;
+                    let value = super::waveform_string(heap, memory, signal.offset)?;
+                    if INITIAL || signal.previous != value {
+                        signal.previous.clear();
+                        signal.previous.extend_from_slice(value);
+                        output.string_record(value, &signal.suffix)?;
+                    }
+                }
+                Ok(())
+            }
             Kind::Generic => {
                 let signals = &self.generic[run.start..run.end];
                 for (index, signal) in signals.iter().enumerate() {

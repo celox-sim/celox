@@ -172,6 +172,35 @@ impl<W: Write + Seek> WaveformWriter<W> {
         }
     }
 
+    /// Emit a checkpoint with access to the current SystemVerilog strings.
+    pub fn checkpoint_backend<B: crate::backend::SimBackend>(
+        &mut self,
+        command: &str,
+        timestamp: u64,
+        backend: &B,
+        external: &[(BigUint, BigUint)],
+    ) -> io::Result<()> {
+        let (ptr, size) = backend.memory_as_ptr();
+        // SAFETY: backend execution is suspended during the checkpoint.
+        let memory = unsafe { std::slice::from_raw_parts(ptr, size) };
+        match self {
+            Self::Vcd(writer) => writer.checkpoint_with_heap(
+                command,
+                timestamp,
+                memory,
+                external,
+                Some(backend.heap()),
+            ),
+            Self::Fst(writer) => writer.checkpoint_with_heap(
+                command,
+                timestamp,
+                memory,
+                external,
+                Some(backend.heap()),
+            ),
+        }
+    }
+
     pub fn dump(&mut self, timestamp: u64, memory: &[u8]) -> io::Result<()> {
         match self {
             Self::Vcd(writer) => writer.dump(timestamp, memory),

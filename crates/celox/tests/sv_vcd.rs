@@ -1005,3 +1005,58 @@ fn dumpfile_with_fst_extension_records_fst() {
         "{changes:?}"
     );
 }
+
+#[test]
+fn dumps_string_values_and_resumes_at_current_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    for ext in ["vcd", "fst"] {
+        let path = dir.path().join(format!("messages.{ext}"));
+        let source = format!(
+            r#"module Top;
+                timeunit 1ns; timeprecision 1ns;
+                string message;
+                initial begin
+                    $dumpfile("{}"); $dumpvars(0, message);
+                    #1; message = "a b\\slash\n";
+                    #1; $dumpoff; message = "hidden";
+                    #1; message = "resumed"; $dumpon;
+                    #1; message = "";
+                end
+            endmodule"#,
+            path.display()
+        );
+        let mut sim = Simulation::from_sv_sources(vec![(&source, Path::new("text.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
+        sim.run_until(5).unwrap();
+        sim.flush_vcd().unwrap();
+        drop(sim);
+        if ext == "vcd" {
+            let trace = std::fs::read_to_string(&path).unwrap();
+            assert!(trace.contains("$var string 0 ! message $end"), "{trace}");
+            let changes: Vec<_> = trace.lines().filter(|line| line.starts_with('s')).collect();
+            assert_eq!(
+                changes,
+                ["s !", r"sa\040b\\slash\012 !", "s !", "sresumed !", "s !"]
+            );
+        } else {
+            let mut wave = wellen::simple::read(&path).unwrap();
+            let hierarchy = wave.hierarchy();
+            let var = hierarchy.lookup_var(&["Top"], "message").unwrap();
+            let id = hierarchy[var].signal_ref();
+            wave.load_signals(&[id]);
+            let changes: Vec<_> = wave
+                .get_signal(id)
+                .unwrap()
+                .iter_changes()
+                .map(|(_, value)| {
+                    let wellen::SignalValueRef::String(text) = value else {
+                        panic!("expected FST string, found {value:?}");
+                    };
+                    text.to_owned()
+                })
+                .collect();
+            assert_eq!(changes, ["", "a b\\slash\n", "", "resumed", ""]);
+        }
+    }
+}
