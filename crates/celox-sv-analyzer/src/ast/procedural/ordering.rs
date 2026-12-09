@@ -62,19 +62,20 @@ impl BodyBuilder<'_, '_, '_> {
             }
             (target, None)
         } else {
-            let Some(array) = containers::array_variable_name(*base, &self.tree) else {
+            let Some((array, prefix)) = containers::fixed_receiver(*base, &self.tree) else {
                 return Ok(None);
             };
             let Some(shape) = self
                 .dims
                 .get(&array)
-                .filter(|s| s.container().is_none() && s.unpacked.len() == 1)
+                .filter(|s| s.container().is_none() && s.unpacked.len() == prefix.len() + 1)
             else {
                 return Ok(None);
             };
-            let Some(declared) = type_names::declared_type(shape).cloned() else {
+            let Some(mut declared) = type_names::declared_type(shape).cloned() else {
                 return Ok(None);
             };
+            declared.unpacked_ranges_mut().drain(..prefix.len());
             self.native_lvalue(*base, false)?;
             let target = containers::fixed_storage(
                 &declared,
@@ -83,7 +84,7 @@ impl BodyBuilder<'_, '_, '_> {
                 &self.dims,
                 "ordering receiver",
             )?;
-            (target, Some(array))
+            (target, Some((array, prefix)))
         };
         if predicate.is_some() && !sort {
             return Err(unsupported(
@@ -116,7 +117,7 @@ impl BodyBuilder<'_, '_, '_> {
             return Err(unsupported("ordering method arguments"));
         }
         let descending = op == ContainerOp::Rsort;
-        let Some(array) = fixed_array else {
+        let Some((array, prefix)) = fixed_array else {
             if matches!(target.layout.kind, ContainerKind::Associative { .. }) {
                 return Err(unsupported(
                     "an associative array has no ordering methods (IEEE 1800-2023 7.12.2)",
@@ -157,17 +158,33 @@ impl BodyBuilder<'_, '_, '_> {
                 ));
             }
         }
-        let mut elements = containers::fixed_array_literal(
-            *base,
+        let mut stmts = Vec::new();
+        if predicate.is_some() {
+            self.save_ordering_receiver(*base, &mut stmts)?;
+        } else {
+            self.save_destination(*base, true, &mut stmts)?;
+        }
+        let mut indices = prefix
+            .into_iter()
+            .map(|id| {
+                constant_binding::bind(id, &self.tree, self.session, &self.dims)?
+                    .ok_or_else(|| unsupported("fixed subarray index"))
+            })
+            .collect::<Converted<Vec<_>>>()?;
+        let ranges = &self.dims.get(&array).expect("fixed receiver").unpacked[indices.len()..];
+        let mut elements = containers::fixed_variable_row(
+            &array,
+            ranges,
+            &mut indices,
+            &target,
             &self.tree,
             &self.session.types,
             &self.dims,
-            &target,
         )?;
         self.rename_expr(&mut elements);
         let ordered = self.declare("$celox_ordered", containers::of((*target).clone()));
         let ident = || Expr::Ident(ordered.clone());
-        let mut stmts = vec![
+        stmts.extend([
             Stmt::Local {
                 name: ordered.clone(),
                 init: None,
@@ -177,7 +194,7 @@ impl BodyBuilder<'_, '_, '_> {
                 rhs: elements,
                 nonblocking: false,
             },
-        ];
+        ]);
         if predicate.is_some() || (sort && target.record.is_some()) {
             stmts.extend(self.sort_by_key(
                 ident(),
@@ -194,25 +211,27 @@ impl BodyBuilder<'_, '_, '_> {
             )));
         }
         let (left, right) = target.fixed.expect("the range of a fixed-size array");
-        let indices: Vec<i128> = if left <= right {
+        let element_indices: Vec<i128> = if left <= right {
             (left..=right).collect()
         } else {
             (right..=left).rev().collect()
         };
         // The container holds the elements in that order, the one at
         // position `k` the array's `k`-th from its left index.
-        for (position, index) in indices.into_iter().enumerate() {
+        for (position, index) in element_indices.into_iter().enumerate() {
             let get = containers::call(
                 ContainerOp::Get,
                 layout.clone(),
                 vec![ident(), Expr::Literal(position.to_string())],
             );
+            indices.push(parameters::const_expr_from_i128(index));
             let mut lhs = selects::lvalue_from_indices(
                 &self.tree,
                 array.clone(),
-                vec![ConstExpr::Literal(index.to_string())],
+                indices.clone(),
                 &self.dims,
             )?;
+            indices.pop();
             self.rename_lvalue(&mut lhs);
             stmts.push(Stmt::Assign {
                 lhs,

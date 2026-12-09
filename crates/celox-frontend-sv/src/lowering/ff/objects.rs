@@ -209,7 +209,9 @@ impl Ff<'_, '_> {
             }
             ObjectOp::ArrayDimension => unreachable!("handled by array_dimension"),
             ObjectOp::Container { .. } => unreachable!("handled by container_call"),
-            ObjectOp::Locator(_) => unreachable!("handled by locator"),
+            ObjectOp::Locator(_) | ObjectOp::ProjectedReduction { .. } => {
+                unreachable!("handled by array method lowering")
+            }
             ObjectOp::Pattern(_) => unreachable!("handled by aggregate_pattern"),
             ObjectOp::RecordArrayBits(_) => unreachable!("handled by record_array_bits"),
             ObjectOp::Concat(_) => unreachable!("handled by container_concat"),
@@ -474,7 +476,9 @@ impl Ff<'_, '_> {
         let kind = match op {
             ObjectOp::ArrayDimension => unreachable!("handled by array_dimension"),
             ObjectOp::Container { .. } => unreachable!("handled by container_call"),
-            ObjectOp::Locator(_) => unreachable!("handled by locator"),
+            ObjectOp::Locator(_) | ObjectOp::ProjectedReduction { .. } => {
+                unreachable!("handled by array method lowering")
+            }
             ObjectOp::Pattern(_) => unreachable!("handled by aggregate_pattern"),
             ObjectOp::RecordArrayBits(_) => unreachable!("handled by record_array_bits"),
             ObjectOp::Concat(_) => unreachable!("handled by container_concat"),

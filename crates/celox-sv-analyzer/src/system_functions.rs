@@ -1412,8 +1412,19 @@ pub enum LocatorSource {
     Container(ContainerLayout),
     /// A fixed-size unpacked array, from its left to its right bound; the
     /// first argument reads the element at the index local.
-    Fixed { left: i64, right: i64 },
+    Fixed { left: i128, right: i128 },
 }
+impl LocatorSource {
+    /// The signed traversal position must represent both endpoints.
+    pub fn fixed_index_width(left: i128, right: i128) -> usize {
+        let signed_bits = |bound: i128| {
+            let magnitude = if bound < 0 { !bound } else { bound };
+            (1 + i128::BITS - magnitude.leading_zeros()) as usize
+        };
+        signed_bits(left).max(signed_bits(right)).max(32)
+    }
+}
+
 /// How `min`, `max` and `unique` compare the values of the `with` expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LocatorKey {
@@ -1704,6 +1715,14 @@ pub enum ObjectOp {
     Unbox(Record),
     /// An array locator method, see [`Locator`].
     Locator(Locator),
+    /// A 7.12.3 reduction over a projected element. Arguments name the source,
+    /// projection and its element, index and accumulator locals.
+    ProjectedReduction {
+        source: LocatorSource,
+        op: ContainerOp,
+        width: usize,
+        signed: bool,
+    },
     /// One-based runtime dimension selector and its possible integer results.
     /// A missing result denotes a dimension that is illegal to query (20.7).
     ArrayDimension,
@@ -2100,6 +2119,7 @@ impl ObjectOp {
         match self {
             Self::ArrayDimension => (32, true),
             Self::Container { op, layout } => op.result_type(layout),
+            Self::ProjectedReduction { width, signed, .. } => (*width, *signed),
             Self::Random | Self::RandomCyclic { .. } => (64, false),
             Self::ProgramRegistered(_) | Self::TaggedEquality { .. } => (1, false),
             Self::ArgumentValue(_) => (64, false),
@@ -2154,6 +2174,7 @@ impl fmt::Display for ObjectOp {
             Self::ArrayDimension => "array dimension query",
             Self::Container { .. } => "container operation",
             Self::Locator(_) => "array locator method",
+            Self::ProjectedReduction { .. } => "array reduction with expression",
             Self::Pattern(_) => "assignment pattern text",
             Self::RecordArrayBits(_) => "record array bit-stream size",
             Self::Concat(_) => "unpacked array concatenation",

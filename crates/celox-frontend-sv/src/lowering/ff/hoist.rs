@@ -550,6 +550,7 @@ impl Ff<'_, '_> {
                     };
                     self.record_array_bits(size, array)?
                 }
+                sv::ir::ObjectOp::ProjectedReduction { source, op, width, .. } => self.projected_reduction(source.clone(), *op, *width, args)?,
                 sv::ir::ObjectOp::Locator(locator) => self.locator(locator.clone(), args)?,
                 sv::ir::ObjectOp::Pattern(pattern) => {
                     self.aggregate_pattern(pattern.clone(), args)?

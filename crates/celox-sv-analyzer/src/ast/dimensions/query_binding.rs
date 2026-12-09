@@ -1246,8 +1246,8 @@ pub(in crate::ast) fn shape(
                     values.push(shape);
                     continue;
                 }
-                if let Some((_, shape)) =
-                    array_reductions::bind(id, native, tree, session, context)?
+                if let Some(shape) =
+                    array_reductions::query_shape(id, native, tree, session, context)?
                 {
                     values.push(shape);
                     continue;

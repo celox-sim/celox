@@ -54,6 +54,18 @@ fn literal(value: &str) -> Expr {
     Expr::Literal(value.to_string())
 }
 
+fn row_selectors(captures: &[Option<Expr>]) -> Result<Vec<Stmt>, sv::AnalyzerError> {
+    captures
+        .chunks(2)
+        .map(|pair| {
+            let [Some(Expr::Ident(name)), Some(value)] = pair else {
+                return Err(unsupported("invalid fixed subarray selector"));
+            };
+            Ok(local(name, Some(value.clone())))
+        })
+        .collect()
+}
+
 impl Ff<'_, '_> {
     /// Sum the current string widths across the flattened fixed array or
     /// selected subarray. Use the ordinary counted-loop lowering so large
@@ -227,6 +239,7 @@ impl Ff<'_, '_> {
             Some(with),
             Some(Expr::Ident(item)),
             Some(Expr::Ident(index)),
+            captures @ ..,
         ] = args
         else {
             return Err(unsupported("invalid array locator call"));
@@ -237,7 +250,7 @@ impl Ff<'_, '_> {
             this.m.variables.get_mut(&id).unwrap().value_kind = celox_design::ValueKind::ObjRef;
             name
         };
-        let mut stmts = Vec::new();
+        let mut stmts = row_selectors(captures)?;
         let result = handle(self, "locator");
         stmts.push(local(
             &result,
@@ -499,6 +512,75 @@ impl Ff<'_, '_> {
         Ok(ident(&result))
     }
 
+    pub(super) fn projected_reduction(
+        &mut self,
+        source: LocatorSource,
+        op: ContainerOp,
+        width: usize,
+        args: &[Option<Expr>],
+    ) -> Result<Expr, sv::AnalyzerError> {
+        let [
+            Some(array),
+            Some(projection),
+            Some(Expr::Ident(item)),
+            Some(Expr::Ident(position)),
+            Some(Expr::Ident(index)),
+            Some(Expr::Ident(acc)),
+            captures @ ..,
+        ] = args
+        else {
+            return Err(unsupported("invalid projected array reduction"));
+        };
+        let identity = match op {
+            ContainerOp::ReduceProduct | ContainerOp::LegacyReduceProduct => format!("{width}'d1"),
+            ContainerOp::ReduceAnd | ContainerOp::LegacyReduceAnd => {
+                format!("{width}'b{}", "1".repeat(width))
+            }
+            _ => format!("{width}'d0"),
+        };
+        let mut stmts = row_selectors(captures)?;
+        stmts.push(local(acc, Some(literal(&identity))));
+        let (element, mut init, condition, step, last) =
+            self.traversal(source, array, position, false, &mut stmts);
+        if matches!(
+            op,
+            ContainerOp::LegacyReduceProduct | ContainerOp::LegacyReduceAnd
+        ) {
+            init.push(Stmt::If {
+                condition: condition.clone(),
+                then_body: Vec::new(),
+                else_body: vec![assign(acc, literal("0"))],
+            });
+        }
+        let mut body = Vec::new();
+        if position != index {
+            body.push(local(index, Some(ident(position))));
+        }
+        body.extend([
+            local(item, Some(element)),
+            assign(
+                acc,
+                binary(
+                    ident(acc),
+                    op.reduction().expect("reduction operator"),
+                    projection.clone(),
+                ),
+            ),
+        ]);
+        body.extend(last);
+        stmts.push(Stmt::Loop {
+            kind: LoopKind::For,
+            init,
+            condition: Some(condition),
+            step,
+            body,
+        });
+        if !self.exec_block(&stmts)? {
+            return Err(unsupported("array reduction that does not complete"));
+        }
+        Ok(ident(acc))
+    }
+
     /// The loop that visits the elements of the array of a locator call or
     /// an [`AggregatePattern`] in order, or backward from the last: the
     /// element at the index local, the loop's initialization, condition and
@@ -597,7 +679,8 @@ impl Ff<'_, '_> {
                 };
                 // The `int` index stops at the last element instead of
                 // stepping past a bound at the end of its range.
-                let bound = |value: i64| literal(&format!("32'sh{:08x}", value as i32 as u32));
+                let width = LocatorSource::fixed_index_width(left, right);
+                let bound = |value: i128| literal(&format!("{width}'sh{:x}", value as u128));
                 last = Some(Stmt::If {
                     condition: binary(ident(index), BinaryOp::Eq, bound(to)),
                     then_body: vec![Stmt::Break],

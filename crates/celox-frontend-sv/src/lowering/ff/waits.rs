@@ -143,6 +143,7 @@ impl Ff<'_, '_> {
                         | sv::ir::ObjectOp::ClassOf
                         | sv::ir::ObjectOp::Box(_)
                         | sv::ir::ObjectOp::Locator(_)
+                        | sv::ir::ObjectOp::ProjectedReduction { .. }
                         | sv::ir::ObjectOp::Concat(_)
                 ) || matches!(op, sv::ir::ObjectOp::Container { op, .. } if !op.mutates())
             })

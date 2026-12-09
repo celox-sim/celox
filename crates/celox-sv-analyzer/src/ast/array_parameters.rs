@@ -28,6 +28,7 @@ pub(super) struct ConstantElements {
     pub width: usize,
     pub signed: bool,
     pub two_state: bool,
+    pub real: bool,
     /// The bounds of the packed dimensions of an element, outermost first,
     /// which its constant selects take (one `[width-1:0]` for an integer
     /// atom); none when they are not known, or for an element of a named
@@ -89,8 +90,7 @@ impl ArrayParameter {
         let [dimension] = shape.unpacked.as_slice() else {
             return None;
         };
-        if shape.real
-            || shape.string
+        if shape.string
             || shape.chandle
             || shape.class_in(&session.types).is_some()
             || shape.container().is_some()
@@ -137,7 +137,7 @@ impl ArrayParameter {
         } else {
             text
         };
-        let packed = if shape.signed_element_depth.is_some() {
+        let packed = if shape.real || shape.signed_element_depth.is_some() {
             Vec::new()
         } else {
             let mut packed = shape
@@ -162,6 +162,7 @@ impl ArrayParameter {
             packed,
             signed: shape.signed,
             two_state: shape.is_2state,
+            real: shape.real,
             value: Expr::Literal(text),
             storage,
         })

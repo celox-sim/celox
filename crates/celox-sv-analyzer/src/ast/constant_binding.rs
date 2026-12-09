@@ -157,6 +157,17 @@ fn bind_in_context(
     let mut values = Vec::new();
     while let Some(job) = jobs.pop() {
         match job {
+            Job::Enter(id)
+                if matches!(
+                    native.expression(id).kind,
+                    ExprKind::ArrayMethodWith { .. }
+                        | ExprKind::Member { .. }
+                        | ExprKind::Call { .. }
+                ) && let Some(value) =
+                    array_reductions::constant(id, native, tree, session, query_dimensions)? =>
+            {
+                values.push(value);
+            }
             Job::Enter(id) if timescales::is_query(id, native) => {
                 values.push(ConstExpr::Literal(
                     parameters::format_typed_parameter_literal(
@@ -291,12 +302,13 @@ fn bind_in_context(
                                 };
                                 for index in left.min(right)..=left.max(right) {
                                     let Some(text) =
-                                        parameters::array_element_literal(&name, index, env)
+                                        parameters::array_element_value(&name, index, env)
+                                            .and_then(|value| expr_to_const(session, value))
                                     else {
                                         return Ok(None);
                                     };
                                     ranges.push(false);
-                                    operands.push(Job::Value(ConstExpr::Literal(text)));
+                                    operands.push(Job::Value(text));
                                 }
                             }
                             DimensionKind::Index(id) => {
@@ -852,9 +864,10 @@ fn bind_in_context(
                     .collect::<Option<Vec<_>>>();
                 if let Some([index]) = constant_indices.as_deref()
                     && let Some(literal) =
-                        parameters::array_element_literal(&name, *index, &dimensions.const_env)
+                        parameters::array_element_value(&name, *index, &dimensions.const_env)
+                            .and_then(|value| expr_to_const(session, value))
                 {
-                    values.push(ConstExpr::Literal(literal));
+                    values.push(literal);
                 } else if let Some([index, selects @ ..]) = constant_indices.as_deref()
                     && let Some(literal) = parameters::array_element_select_literal(
                         &name,

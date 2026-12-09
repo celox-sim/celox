@@ -579,7 +579,8 @@ module Top(output bit [63:0] dp, da, qp, qa, ap, aa, sp, sa, output bit [3:0] fl
         qp = q.product(); qa = q.and();
         ap = numbers.product(); aa = numbers.and();
         sp = words.product(); sa = words.and();
-        flags[0] = values.sum() == 0 && values.or() == 0 && values.xor() == 0;
+        flags[0] = values.sum() == 0 && values.or() == 0 && values.xor() == 0
+            && (values.product with (item)) == dp && (values.and with (item)) == da;
         q = {6, 3};
         flags[1] = q.product() == 18 && q.and() == 2;
         numbers[-5] = 6; numbers[10] = 3;

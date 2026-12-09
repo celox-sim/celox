@@ -583,12 +583,21 @@ impl ScopeElaboration<'_> {
         syntax_tree: &AnalysisContext<'_>,
         session: &mut Session,
     ) -> Result<(), AnalyzerError> {
-        self.instances = instances_from_scope(
-            syntax_tree,
+        let mut counter = procedural::first_local(syntax_tree, session);
+        self.instances = locators::with_locals(
             session,
-            &self.const_env,
+            &mut counter,
+            &mut self.locals,
             &self.packed_dimensions,
-            self.interfaces,
+            |session, scope| {
+                instances_from_scope(
+                    syntax_tree,
+                    session,
+                    &self.const_env,
+                    scope,
+                    self.interfaces,
+                )
+            },
         )?;
         let mut instance_names = HashSet::default();
         if let Some(instance) = self

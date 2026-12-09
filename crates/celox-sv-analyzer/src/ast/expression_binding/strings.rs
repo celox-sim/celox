@@ -348,6 +348,12 @@ pub(in crate::ast) fn native_string(
     {
         return ty.string && ty.unpacked.is_empty();
     }
+    if !dimensions.locator_iterators.is_empty()
+        && let Ok(Some(Expr::Ident(index))) = locators::index(id, native, tree, session, dimensions)
+        && dimensions.get(&index).is_some_and(|shape| shape.string)
+    {
+        return true;
+    }
     if fixed_array_element(tree, session, id, native, dimensions) {
         return true;
     }

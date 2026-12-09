@@ -486,3 +486,53 @@ endmodule
   (top Top)
   (run_until 0)
   (assert_eq ok 7))
+
+(case order_selected_string_row
+  (source "rows.sv" #"
+module Top(output bit ok);
+  string rows[2][3] = '{'{"one","two","three"}, '{"pear","fig","apple"}};
+  int i = 1;
+  int calls = 0;
+  string found[$];
+  int total;
+  function automatic int row();
+    calls++;
+    return i;
+  endfunction
+  initial begin
+    rows[row()].sort();
+    rows[0].reverse();
+    found = rows[row()].find(word) with (word.len() == 3);
+    total = rows[row()].sum with (item.len());
+    ok = total == 12 && found.size() == 1 && found[0] == "fig" && calls == 3
+      && rows[0][0] == "three" && rows[0][2] == "one"
+      && rows[1][0] == "apple" && rows[1][2] == "pear";
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
+(case reverse_row_selector_once
+  (source "reverse.sv" #"
+module Top(output bit ok);
+  int rows[2][2], i;
+  initial begin
+    rows = '{'{1,2}, '{3,4}};
+    rows[i++].reverse();
+    ok = i==1 && rows[0][0]==2 && rows[0][1]==1 && rows[1][0]==3;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
+(case continuous_locator
+  (source "locator.sv" #"
+module Top(input int n, output int count);
+  int a[2], found[$];
+  always_comb begin a[0]=n; a[1]=2; end
+  assign found = a.find with (item > 1);
+  assign count = found.size();
+endmodule
+"#)
+  (top Top) (set n 0) (eval) (assert_eq count 1)
+  (set n 3) (eval) (assert_eq count 2))

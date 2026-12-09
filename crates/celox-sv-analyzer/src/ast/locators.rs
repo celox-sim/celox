@@ -117,6 +117,25 @@ impl LocalSink {
     }
 }
 
+/// Give an implicit process its array-method locals, as in a procedural body.
+pub(super) fn with_locals<T>(
+    session: &mut Session,
+    counter: &mut usize,
+    locals: &mut Vec<LocalVariable>,
+    dims: &PackedDimensions,
+    bind: impl FnOnce(&mut Session, &PackedDimensions) -> Converted<T>,
+) -> Converted<T> {
+    let sink = LocalSink::new(session, *counter);
+    let mut scope = dims.clone();
+    scope.locator_locals = Some(sink.clone());
+    let result = bind(session, &scope);
+    let declared = sink.take(session);
+    *counter += declared.len();
+    locals.extend(declared);
+    sink.close(session);
+    result
+}
+
 /// The iterator of an enclosing `with` expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Iterator {
@@ -133,6 +152,13 @@ pub(super) struct Iterator {
 }
 
 impl Iterator {
+    pub(super) fn hide_index(scope: &mut PackedDimensions) {
+        Arc::make_mut(&mut scope.locator_iterators)
+            .last_mut()
+            .unwrap()
+            .wildcard_index = true;
+    }
+
     pub(super) fn scope(
         dims: &PackedDimensions,
         names: (&str, &str),
@@ -174,6 +200,15 @@ impl Iterator {
             .insert(index.to_string(), index_type.is_signed());
         scope
     }
+}
+
+pub(super) fn record_handle_type() -> Type {
+    let mut handle = Type::new(TypeKind::Object);
+    handle.packed_ranges.push(PackedRange::new(
+        ConstExpr::Literal("31".into()),
+        ConstExpr::Literal("0".into()),
+    ));
+    handle
 }
 
 /// The array a locator method searches.
@@ -387,19 +422,19 @@ fn array(
         }
         return Ok(Some(Array::Container(container)));
     }
-    let ExprKind::Name(name) = &native
-        .expression(expression_binding::ungroup(base, native))
-        .kind
-    else {
+    let Some((name, prefix)) = containers::fixed_receiver(base, tree) else {
         return Ok(None);
     };
-    let Some(shape) = dims.get(&instances::normalize_identifier(&name.spelling)) else {
+    let Some(shape) = dims.get(&name) else {
         return Ok(None);
     };
     if containers::holds_container(shape, tree, session, dims) || shape.unpacked.is_empty() {
         return Ok(None);
     }
-    if shape.unpacked.len() != 1 {
+    if prefix.len() >= shape.unpacked.len() {
+        return Ok(None);
+    }
+    if shape.unpacked.len() != prefix.len() + 1 {
         return Err(unsupported(
             "array locator method on a multidimensional unpacked array",
         ));
@@ -416,8 +451,8 @@ fn array(
             .map(i64::from)
             .ok_or_else(|| unsupported("array locator method bound outside int"))
     };
-    let left = bound(&shape.unpacked[0].left)?;
-    let right = bound(&shape.unpacked[0].right)?;
+    let left = bound(&shape.unpacked[prefix.len()].left)?;
+    let right = bound(&shape.unpacked[prefix.len()].right)?;
     let element = if shape.real {
         type_binding::builtin_type(if shape.shortreal { "shortreal" } else { "real" }, None)
             .expect("builtin floating-point type")
@@ -519,12 +554,7 @@ pub(super) fn bind(
     let tokens = native.expression(id).tokens;
     let site = format!("{}.{}", tokens.start, tokens.end);
     let local_type = if record.is_some() {
-        let mut handle = Type::new(TypeKind::Object);
-        handle.packed_ranges.push(PackedRange::new(
-            ConstExpr::Literal("31".into()),
-            ConstExpr::Literal("0".into()),
-        ));
-        handle
+        record_handle_type()
     } else {
         element.clone()
     };
@@ -547,39 +577,19 @@ pub(super) fn bind(
     );
     let (predicate, key) = match call.predicate {
         Some(predicate) => {
-            // The iterator is visible in the with expression only (7.12).
-            let mut scope = dims.clone();
-            let shape = procedural::dimensions_from_type(&element);
-            for key in
-                parameters::binding_keys(&call.iterator, &scope.const_env, shape.packed.len())
-            {
-                scope.const_env.remove(&key);
-            }
-            scope.parameter_values.remove(&call.iterator);
-            if record.is_some() {
-                scope.remove(&call.iterator);
-                scope.expression_signedness.remove(&call.iterator);
-            } else {
-                scope.insert(call.iterator.clone(), shape);
-                scope
-                    .expression_signedness
-                    .insert(call.iterator.clone(), element.is_signed());
-            }
-            Arc::make_mut(&mut scope.locator_iterators).push(Iterator {
-                source: call.iterator.clone(),
-                method: call.index_method.clone(),
-                index: index.clone(),
-                wildcard_index: call.array.wildcard_index(),
-                record: record
+            let mut scope = Iterator::scope(
+                dims,
+                (&call.iterator, &call.index_method),
+                &index,
+                &element,
+                &call.array.index(),
+                record
                     .clone()
                     .map(|container| (container, iterator.clone())),
-            });
-            // `item.index` reads the index local by its own name.
-            let index_type = call.array.index();
-            scope.insert(index.clone(), procedural::dimensions_from_type(&index_type));
-            scope
-                .expression_signedness
-                .insert(index.clone(), index_type.is_signed());
+            );
+            if call.array.wildcard_index() {
+                Iterator::hide_index(&mut scope);
+            }
             // A find tests its expression as a Boolean, and `unique`
             // compares the values for equality, either of which takes a
             // chandle (6.14); the order `min` and `max` take does not.
@@ -666,6 +676,7 @@ pub(super) fn bind(
     if matches!(call.method, LocatorMethod::Min | LocatorMethod::Max) && key.is_none() {
         return Err(AnalyzerError::Parse("invalid array locator call".into()));
     }
+    let mut captures = Vec::new();
     let (source, array) = match &call.array {
         Array::Container(container) => (
             LocatorSource::Container(container.layout.clone()),
@@ -681,8 +692,8 @@ pub(super) fn bind(
             let position = containers::fixed_position(storage, Expr::Ident(index.clone()))?;
             (
                 LocatorSource::Fixed {
-                    left: *left,
-                    right: *right,
+                    left: i128::from(*left),
+                    right: i128::from(*right),
                 },
                 containers::element_read(
                     storage,
@@ -695,37 +706,16 @@ pub(super) fn bind(
                 ),
             )
         }
-        Array::Fixed {
-            left,
-            right,
-            element,
-            ..
-        } => {
-            let ExprKind::Name(name) = &native
-                .expression(expression_binding::ungroup(call.base, native))
-                .kind
-            else {
-                return Err(AnalyzerError::Parse("invalid array locator call".into()));
-            };
-            let name = instances::normalize_identifier(&name.spelling);
-            let lvalue = selects::lvalue_from_indices(
-                tree,
-                name,
-                vec![ConstExpr::Ident(index.clone())],
-                dims,
-            )?;
-            let value = statements::expr_from_lvalue(tree, &session.types, &lvalue, dims);
-            let value = if matches!(element.kind(), TypeKind::String) {
-                expression_binding::string_call(StringOp::FromHandle, vec![value])
-            } else {
-                value
-            };
+        Array::Fixed { left, right, .. } => {
+            let (array, initializers) =
+                fixed_element(call.base, &index, &site, tree, session, dims)?;
+            captures = initializers;
             (
                 LocatorSource::Fixed {
-                    left: *left,
-                    right: *right,
+                    left: i128::from(*left),
+                    right: i128::from(*right),
                 },
-                value,
+                array,
             )
         }
     };
@@ -741,10 +731,55 @@ pub(super) fn bind(
         },
         key,
     };
-    Ok(Some(classes::object_call(
-        ObjectOp::Locator(locator),
-        vec![array, predicate, Expr::Ident(iterator), Expr::Ident(index)],
-    )))
+    let mut args = vec![array, predicate, Expr::Ident(iterator), Expr::Ident(index)];
+    args.extend(captures);
+    Ok(Some(classes::object_call(ObjectOp::Locator(locator), args)))
+}
+
+/// Read a row element at the method's iterator index. Evaluate the row's
+/// selectors once before traversal, even if the predicate changes their values.
+pub(super) fn fixed_element(
+    base: ExprId,
+    index: &str,
+    site: &str,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<(Expr, Vec<Expr>)> {
+    let (name, prefix) = containers::fixed_receiver(base, tree).expect("fixed method receiver");
+    let sink = dims
+        .locator_locals
+        .as_ref()
+        .expect("array method in procedural scope");
+    let mut indices = Vec::new();
+    let mut captures = Vec::new();
+    for (n, selector) in prefix.into_iter().enumerate() {
+        let value = expression_binding::value(selector, tree.declarations(), tree, session, dims)?;
+        let bits = dimensions::bound_bits_type(tree, &value, dims)
+            .ok_or_else(|| unsupported("fixed array selector type"))?;
+        let local = sink.declare(
+            &format!("{site}.row{n}"),
+            "$celox_row",
+            procedural::vector_type(bits.width, bits.signed),
+            tree,
+            session,
+            dims,
+        );
+        indices.push(ConstExpr::Ident(local.clone()));
+        captures.extend([Expr::Ident(local), value]);
+    }
+    indices.push(ConstExpr::Ident(index.to_string()));
+    let string = dims
+        .get(&name)
+        .is_some_and(|s| s.string && s.unpacked.len() == indices.len());
+    let lhs = selects::lvalue_from_indices(tree, name, indices, dims)?;
+    let value = statements::expr_from_lvalue(tree, &session.types, &lhs, dims);
+    let value = if string {
+        expression_binding::string_call(StringOp::FromHandle, vec![value])
+    } else {
+        value
+    };
+    Ok((value, captures))
 }
 
 /// The container and the record handle of the iterator that `id` names when
