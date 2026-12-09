@@ -173,13 +173,19 @@ fn lower_module_with_overrides(
         .signals()
         .iter()
         .any(|signal| signal.name() == sv::ASSERTIONS_OFF);
+    let character_targets = subroutine_character_targets(&module);
     let fallbacks = module
         .ff_processes()
         .iter()
         .enumerate()
         .map(|(index, process)| {
-            runs_as_process(&module, process, &constants, &parameter_types)
-                || shares_foreign_variable(&module, process, foreign_writes)
+            runs_as_process(
+                &module,
+                process,
+                &character_targets,
+                &constants,
+                &parameter_types,
+            ) || shares_foreign_variable(&module, process, foreign_writes)
                 || sharing.contains(&index)
                 || tables.writes_armed_input(&module, process)
                 || (assertion_control && controls_assertions(&module, process))

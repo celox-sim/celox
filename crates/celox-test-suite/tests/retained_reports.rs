@@ -2037,6 +2037,33 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                         ("xezim", "hierarchy::unselected_configuration") => {
                             ("compile_error", "compile", "unexpected token: \"config\"")
                         }
+                        (
+                            "icarus",
+                            "string::character_nba_edge"
+                            | "string::character_nba_order"
+                            | "string::character_nba_unknown_array_index",
+                        ) => ("runtime_error", "execute", "of_ASSIGN_VEC4_OFF_D"),
+                        ("icarus", "string::character_nba_fixed_array") => {
+                            ("compile_error", "compile", "eval_logic_into_integer")
+                        }
+                        ("icarus", "string::character_nba_timing") => {
+                            ("compile_error", "compile", "show_stmt_assign_sig_string")
+                        }
+                        ("verilator", "string::character_nba_fixed_array") => (
+                            "compile_error",
+                            "compile",
+                            "lvalue required as left operand of assignment",
+                        ),
+                        ("verilator", "string::character_nba_order") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq after_nba: expected 0x1, got 0x0",
+                        ),
+                        ("verilator", "string::character_nba_timing") => (
+                            "compile_error",
+                            "compile",
+                            "Unsupported: repeat event control",
+                        ),
                         ("icarus", "string::foreach_iterates_the_characters") => {
                             ("compile_error", "compile", "syntax error")
                         }

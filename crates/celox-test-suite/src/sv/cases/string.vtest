@@ -871,3 +871,140 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq chosen 80) (assert_eq ambiguous 32) (assert_eq scalar_bits 0)
   (assert_eq both_equal 56))
+
+(case character_nba_order
+  (source "character_nba_order.sv" #"
+module Top(output bit before_nba, after_nba);
+  string word = "abc", reverse_order = "abc", replacement = "abc", saved;
+  byte character = "Z";
+  int index = 1;
+  initial begin
+    #1;
+    saved = word;
+    word <= "rst";
+    word[0] <= "X";
+    word[2] <= "Y";
+    reverse_order[0] <= "X";
+    reverse_order <= "end";
+    replacement[index] <= character;
+    index = 2;
+    character = "Q";
+    replacement = "uvw";
+    before_nba = word == "abc" && replacement == "uvw";
+    #1;
+    after_nba = word == "XsY" && reverse_order == "end"
+      && replacement == "uZw" && saved == "abc";
+  end
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq before_nba 1) (assert_eq after_nba 1))
+
+(case character_nba_fixed_array
+  (source "character_nba_fixed_array.sv" #"
+module Top(output bit same);
+  string words[3:2][0:1] = '{'{"abc", "def"}, '{"ghi", "jkl"}};
+  int row = 3, col, character, calls;
+  bit [200:0] wide = (201'd1 << 200) | 1;
+  function automatic byte next_byte();
+    calls++;
+    return 8'h50 + calls;
+  endfunction
+  initial begin
+    #1;
+    words[row--][col++][character++] <= next_byte();
+    words[3][0][character++] <= next_byte();
+    words[2][1] <= "mno";
+    words[2][1][2] <= 16'h015a;
+    words[3][0] = "uvw";
+    words[2][0][-1] <= "X";
+    words[2][0][3] <= "X";
+    words[2][0][1] <= 0;
+    words[4][0][1] <= "X";
+    words[2][0][64'h1_0000_0000] <= "X";
+    words[2][0][wide] <= #0 "X";
+    wide = 1;
+    words[2][0][wide] <= #0 "V";
+    #1;
+    same = row == 2 && col == 1 && character == 2 && calls == 2
+      && words[3][0] == "QRw" && words[3][1] == "def"
+      && words[2][0] == "gVi" && words[2][1] == "mnZ";
+  end
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq same 1))
+
+(case character_nba_edge
+  (source "character_nba_edge.sv" #"
+module Top(input bit clk, output bit same);
+  string word = "abc";
+  task automatic patch(input int pos, input byte val);
+    word[pos] <= val;
+  endtask
+  always @(posedge clk) begin
+    word <= "uvw";
+    for (int i = 0; i < 2; i++)
+      patch(i, 8'h41+i);
+  end
+  initial begin #2; same = word == "ABw"; end
+endmodule
+"#)
+  (top Top) (run_until 0) (set clk 1) (run_until 2) (assert_eq same 1))
+
+(case character_nba_unknown_array_index
+  (source "character_nba_unknown_array_index.sv" #"
+module Top(output bit same);
+  string words[2] = '{"abc", "def"}, blank;
+  logic chosen = 1'bx;
+  initial begin
+    #1;
+    words[chosen][0] <= "X";
+    chosen = 1'bz;
+    words[chosen][1] <= "Y";
+    blank[0] <= "Z";
+    words[0][chosen] <= "X";
+    chosen = 1;
+    words[chosen][0] <= "Q";
+    #1;
+    same = words[0] == "abc" && words[1] == "Qef" && blank == "";
+  end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 2) (assert_eq same 1))
+
+(case character_nba_timing
+  (source "character_nba_timing.sv" #"
+module Top(output bit sampled, delayed, triggered, blocking_ok);
+  string words[2] = '{"abc", "def"};
+  int row, pos;
+  byte ch = "A";
+  bit clk;
+  string other[2] = '{"123", "456"};
+  int dest;
+  byte payload = "Q";
+  initial begin
+    other[dest][1] = @(posedge clk) payload;
+    blocking_ok = other[0] == "123" && other[1] == "tQv";
+  end
+  initial begin
+    #1;
+    words[row][pos++] <= #2 ch++;
+    for (int i = 0; i < 2; i++) begin
+      words[i][pos] <= @(posedge clk) ch++;
+    end
+    words[1][pos] <= repeat(2) @(posedge clk) "Z";
+    row = 1;
+    pos = 0;
+    words[0] = "uvw";
+    sampled = ch == "D" && words[0] == "uvw" && words[1] == "def";
+    #3;
+    delayed = words[0] == "Avw" && words[1] == "def";
+    dest = 1; payload = "Y"; other[1] = "tuv";
+    clk = 1; #1;
+    triggered = words[0] == "ABw" && words[1] == "dCf";
+    clk = 0; #1; clk = 1; #1;
+    triggered &= words[0] == "ABw" && words[1] == "dZf";
+  end
+endmodule
+"#)
+  (top Top) (run_until 7)
+  (assert_eq sampled 1) (assert_eq delayed 1) (assert_eq triggered 1) (assert_eq blocking_ok 1))

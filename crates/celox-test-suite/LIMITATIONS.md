@@ -2275,8 +2275,6 @@ independence, invalid indices and receiver indices with calls or increments.
 IEEE 1800-2023 6.16.2 defines `putc` as equivalent to a character assignment;
 6.16.11-14 define integer conversion methods. Each authored receiver index is
 evaluated once, before bounds guards and string read/write lowering reuse it.
-Nonblocking character assignments remain explicitly rejected: lowering them
-as whole-string nonblocking assignments would lose independent character updates.
 
 Verilator 5.052 reports an internal ARRAYSEL type error in all three two-state
 cases; the four-state case is a capability skip. The

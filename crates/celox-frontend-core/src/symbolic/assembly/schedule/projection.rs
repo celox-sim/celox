@@ -700,6 +700,7 @@ fn timing_read_roots(
                     [
                         Some(site.value),
                         site.delay_slot,
+                        site.string_index,
                         site.position.map(|position| position.offset),
                         site.position.map(|position| position.width),
                         site.pending,

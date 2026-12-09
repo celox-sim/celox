@@ -965,6 +965,21 @@ add = ["native-image"]
 [sv.cases."scan::sscanf_string_inputs_and_discarded_return"]
 add = ["native-image"]
 
+[sv.cases."string::character_nba_edge"]
+add = ["native-image", "interpreter", "hotspot"]
+
+[sv.cases."string::character_nba_fixed_array"]
+add = ["native-image", "interpreter", "hotspot"]
+
+[sv.cases."string::character_nba_order"]
+add = ["native-image", "interpreter", "hotspot"]
+
+[sv.cases."string::character_nba_timing"]
+add = ["native-image", "interpreter", "hotspot"]
+
+[sv.cases."string::character_nba_unknown_array_index"]
+add = ["native-image", "interpreter", "hotspot"]
+
 [sv.cases."string_format::sformatf_in_expressions"]
 add = ["native-image"]
 

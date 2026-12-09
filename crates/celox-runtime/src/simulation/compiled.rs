@@ -122,10 +122,14 @@ impl<B: SimBackend> SimulationState<B> {
                     })))
             || (!native_nbas && (!pending.nba_queue.is_empty() || !pending.delayed_nba.is_empty()))
             || pending
+                .nba_queue
+                .iter()
+                .any(|update| update.string_index.is_some())
+            || pending
                 .delayed_nba
                 .values()
                 .flatten()
-                .any(|(program, _)| *program)
+                .any(|(program, update)| *program || update.string_index.is_some())
             || !pending.nba_events.is_empty()
             || pending.waiters.iter().any(|(process, _)| {
                 scheduler.waits.get(process).is_none_or(Option::is_none)
@@ -428,6 +432,7 @@ impl<B: SimBackend> SimulationState<B> {
                         lsb: site.lsb,
                         width: site.width,
                         value: update,
+                        string_index: None,
                         drive: false,
                         at_event: Default::default(),
                     };

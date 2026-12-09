@@ -65,6 +65,7 @@ pub(super) fn select_nba_paths(
         // publication of the NBA region may take.
         if site.delay > 0
             || site.delay_slot.is_some()
+            || site.string_index.is_some()
             || site.re_nba
             || processes[site.process].frame.is_some()
         {

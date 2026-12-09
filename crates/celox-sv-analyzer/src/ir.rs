@@ -2552,6 +2552,24 @@ impl Expr {
         matches!(self, Self::Literal(text) if text == "$")
     }
 
+    /// The subscript and replacement byte of a lowered string character write.
+    /// A blocking write evaluates the complete `putc` expression. An NBA
+    /// samples only these operands and updates the then-current handle.
+    pub fn string_character_write(&self) -> Option<(&Self, &Self)> {
+        let Self::Call {
+            callee: Callee::String(StringOp::Putc),
+            args,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let [_, Some(index), Some(byte)] = args.as_slice() else {
+            return None;
+        };
+        Some((index, byte))
+    }
+
     /// `self` with each identifier `name` replaced by `value`, also in the
     /// positions of its selects; `None` when a position reads `name` and
     /// `value` cannot be written in one.

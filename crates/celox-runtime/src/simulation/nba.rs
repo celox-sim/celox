@@ -45,11 +45,26 @@ impl<B: SimBackend> SimulationState<B> {
                 .activations
                 .get(process)
                 .is_some_and(|activation| activation.parent.is_none());
+        // A string position must fit the heap address space. Test the complete
+        // subscript before conversion, including high bits outside a machine word.
+        let string_index = if let Some(slot) = refs.string_index {
+            let (value, unknown) = read(backend, slot);
+            let Ok(index) = u64::try_from(value) else {
+                return Ok(());
+            };
+            if unknown != BigUint::default() {
+                return Ok(());
+            }
+            Some(index)
+        } else {
+            None
+        };
         let update = NbaUpdate {
             target: refs.target,
             lsb,
             width,
             value: read(backend, refs.value),
+            string_index,
             drive: refs.re_nba,
             at_event: if refs.re_nba && !deferred {
                 (BigUint::from(1u8) << width) - 1u8
@@ -369,6 +384,7 @@ impl<B: SimBackend> SimulationState<B> {
                         lsb,
                         width,
                         value: read(backend, value),
+                        string_index: None,
                         drive: false,
                         at_event: Default::default(),
                     };
@@ -384,6 +400,7 @@ impl<B: SimBackend> SimulationState<B> {
                     lsb,
                     width,
                     value: Value::default(),
+                    string_index: None,
                     drive: false,
                     at_event: Default::default(),
                 };
@@ -406,6 +423,34 @@ impl<B: SimBackend> SimulationState<B> {
         new: NbaValue<'_>,
     ) -> Result<(), Halt> {
         let target = update.target;
+        let character_value;
+        let new = if let Some(index) = update.string_index {
+            // The array element (if any) and the byte were captured at issue.
+            // Other assignments may have replaced the string in the meantime.
+            let handle = (&read(backend, target).0 >> update.lsb)
+                .iter_u32_digits()
+                .next()
+                .unwrap_or(0);
+            let byte = update.value.0.iter_u32_digits().next().unwrap_or(0) as u8;
+            let heap = backend.heap_mut();
+            let Some(&old) = usize::try_from(index)
+                .ok()
+                .and_then(|i| heap.string(handle).get(i))
+            else {
+                return Ok(());
+            };
+            if byte == 0 || old == byte {
+                return Ok(());
+            }
+            use celox_heap::ops;
+            let buffer = heap.call(ops::COPY, u64::from(handle), 0, 0);
+            heap.call(ops::PUTC, buffer, index, u64::from(byte));
+            let result = heap.call(ops::FREEZE, buffer, 0, 0);
+            character_value = (result.into(), BigUint::default());
+            NbaValue::Queued(&character_value)
+        } else {
+            new
+        };
         let narrow = |signal: SignalRef| {
             signal.width <= 64
                 && signal.array_layout.is_none()
@@ -431,6 +476,7 @@ impl<B: SimBackend> SimulationState<B> {
                     target: update.target,
                     lsb: update.lsb,
                     width: update.width,
+                    string_index: update.string_index,
                     drive: update.drive,
                     at_event: BigUint::default(),
                 }
@@ -498,6 +544,9 @@ pub struct NbaUpdate {
     pub lsb: usize,
     pub width: usize,
     pub value: Value,
+    /// If present, the low byte of the value replaces this character at publication.
+    #[serde(default)]
+    pub string_index: Option<u64>,
     /// A synchronous drive (IEEE 1800-2023 14.16): of the drives of the
     /// same bits that mature in one Re-NBA region, only the last is driven
     /// (14.16.2).
@@ -576,6 +625,7 @@ impl NbaUpdate {
                 plane(&self.value.0, &later.value.0),
                 plane(&self.value.1, &later.value.1),
             ),
+            string_index: None,
             drive: true,
             at_event: (earlier_at_event & &kept) | (later_at_event & &taken),
         }
@@ -626,6 +676,7 @@ mod tests {
                             lsb,
                             width,
                             value: (BigUint::from(new & low_bits(width)), BigUint::default()),
+                            string_index: None,
                             drive: false,
                             at_event: Default::default(),
                         };

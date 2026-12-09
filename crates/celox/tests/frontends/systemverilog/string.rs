@@ -77,27 +77,44 @@ fn fixed_string_array_state_roundtrip() {
 }
 
 #[test]
-fn nonblocking_string_array_character_assignments_remain_unsupported() {
-    let source = r#"
-        module Top;
-            string words[2];
-            initial begin
-                words[0][0] <= "x";
-                words[0][1] <= "y";
-            end
-        endmodule
-    "#;
-    let Err(error) = Simulator::from_sv_sources(vec![(source, Path::new("strings.sv"))], "Top")
-        .build_cranelift()
-    else {
-        panic!("nonblocking string array character assignments accepted");
-    };
-    assert!(
-        error
-            .to_string()
-            .contains("nonblocking assignment to a string array character"),
-        "{error}"
-    );
+fn automatic_strings_cannot_receive_nonblocking_character_assignments() {
+    for declaration in ["automatic string s;", "automatic string s[1];"] {
+        let lhs = if declaration.contains('[') {
+            "s[0][0]"
+        } else {
+            "s[0]"
+        };
+        let source = format!("module Top; initial begin {declaration} {lhs} <= 65; end endmodule");
+        let Err(error) =
+            Simulator::from_sv_sources(vec![(&source, Path::new("strings.sv"))], "Top")
+                .build_cranelift()
+        else {
+            panic!("accepted an NBA to {lhs}")
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("nonblocking character assignment to an automatic string"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_static_string_formal_survives_character_nba_publication() {
+    let source = r#"`timescale 1ps/1ps
+module Top(output bit same);
+    task static replace(input string text);
+        text[0] <= "X";
+        #1; same = text == "Xbc";
+    endtask
+    initial replace("abc");
+endmodule"#;
+    let mut sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("formal.sv"))], "Top")
+        .build_native()
+        .unwrap();
+    sim.run_until(2).unwrap();
+    assert_eq!(sim.get(sim.signal("same")), 1u8.into());
 }
 
 #[test]
