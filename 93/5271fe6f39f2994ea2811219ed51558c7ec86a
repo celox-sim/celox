@@ -1,0 +1,6 @@
+Revision history for #5412:
+
+rev 2 (rebase) 2026-12-09 04:40 UTC — Synchronize remaining PRs with master after #5404 landed with the original commit in its ancestry.
+rev 1 (initial) 2026-12-09 04:40 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5412,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"9f7cdfa036c63930e392f18a53bedccc4de47d44","timestamp_iso":"2026-12-09T04:40:39Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"9f7cdfa036c63930e392f18a53bedccc4de47d44","new_sha":"245c48cccc6dc83f11f807d8aa0c7eec796c82b2","timestamp_iso":"2026-12-09T04:40:39Z","reason":"Synchronize remaining PRs with master after #5404 landed with the original commit in its ancestry.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/9f7cdfa036c63930e392f18a53bedccc4de47d44...245c48cccc6dc83f11f807d8aa0c7eec796c82b2"}]} -->
