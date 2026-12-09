@@ -179,6 +179,14 @@ workflows:
         - 'actions/create-github-app-token@v3'
         - 'cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877'
         - 'peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1'
+    '.github/workflows/update-sv-tests.yml':
+        - 'actions/checkout@v7'
+        - 'actions/create-github-app-token@v3'
+        - 'actions/download-artifact@v8'
+        - 'actions/setup-python@v7'
+        - 'actions/upload-artifact@v7'
+        - 'dtolnay/rust-toolchain@master'
+        - 'peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1'
     '.github/workflows/updatecli.yml':
         - 'actions/checkout@v7'
         - 'actions/create-github-app-token@v3'

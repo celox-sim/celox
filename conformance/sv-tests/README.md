@@ -1,16 +1,14 @@
 # sv-tests conformance
 
-CI runs the unmodified [sv-tests `tools/runner`](https://github.com/chipsalliance/sv-tests/blob/db159ad8e9cbbd62036569d240153f753258f640/tools/runner)
+CI runs the unmodified [sv-tests `tools/runner`](https://github.com/chipsalliance/sv-tests/blob/master/tools/runner)
 at the commit in [`revision`](revision), using the Celox
 [`BaseRunner` adapter](runners/celox.py). [`run.py`](run.py) launches that official
 runner in a subprocess for every `.sv` file, as the upstream Makefile does.
 It compares the official verdicts with [`expected.tsv`](expected.tsv).
 Each test has separate `2state` and `4state` rows (`test`, `state_mode`, `result`).
 
-The corpus matches the public dashboard's **main tests** at
-[build 40150201340](https://github.com/chipsalliance/sv-tests/actions/runs/40150201340)
-(2026-10-25, revision `db159ad8e9cbbd62036569d240153f753258f640`): **1,650 cases
-per state mode**, comprising 1,028 checked-in cases and 622 generated cases.
+The corpus matches the public dashboard's **main tests**. [`corpus.json`](corpus.json)
+records the corresponding upstream build, its date and the case counts.
 [`prepare.py`](prepare.py) runs upstream's unmodified `template_generator`,
 `easyUVM`, and `uvm-examples` generators. It verifies the pinned checkout and
 library submodules, generates into a fresh temporary tree, checks the reviewed
@@ -513,8 +511,13 @@ Both state modes run by default. Use `--state-mode 2state` or
 selects the default. After reviewing changed verdicts, add `--update` to rewrite
 expectations. A single-mode update preserves the other mode’s rows. Missing
 cases and changed results are checked independently for each selected mode.
-Update `revision`, the reviewed counts/provenance in `corpus.json`, and the
-measured expectations together when upgrading upstream.
+The **Update sv-tests** GitHub Actions workflow checks for a newer successful
+upstream scheduled dashboard build every Monday at 04:23 UTC and on manual
+dispatch. It opens or refreshes one PR with the pin, dashboard provenance,
+case counts, input-issue revision and documentation tags. It measures new
+cases in both state modes and removes rows for deleted cases. Existing verdicts
+stay in place so the PR checks surface any change that needs review. The
+workflow adds `merge-ready` so successful updates land through the merge queue.
 
 ## Historical baseline reviews
 
