@@ -434,6 +434,9 @@ pub(in crate::ast) fn validate(
             ExprKind::Copy(_) => {
                 return Err(unsupported("shallow copy in skipped operand"));
             }
+            ExprKind::ArrayMethodWith { .. } if array_reductions::is_reduction(id, native) => {
+                expression_types::type_of(tree, session, id, native, dims)?;
+            }
             ExprKind::ArrayMethodWith { .. }
             | ExprKind::RandomizeWith { .. }
             | ExprKind::ConstraintForeach { .. }
@@ -716,6 +719,13 @@ pub(in crate::ast) fn literal_widths(
         visited.push(id);
         let add = |jobs: &mut Vec<_>, id| jobs.push((id, evaluated, shape));
         match &native.expression(id).kind {
+            ExprKind::ArrayMethodWith {
+                expression,
+                predicate,
+            } if array_reductions::is_reduction(id, native) => {
+                add(&mut jobs, *expression);
+                add(&mut jobs, *predicate);
+            }
             ExprKind::ArrayMethodWith { .. }
             | ExprKind::RandomizeWith { .. }
             | ExprKind::ConstraintForeach { .. }

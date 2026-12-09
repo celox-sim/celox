@@ -79,6 +79,10 @@ pub(super) fn element_keys(name: &str, env: &ConstEnv) -> Vec<String> {
             keys.extend(array_chunk_keys(name, chunk));
         }
     }
+    let real = dimensions::parameter_element_marker(name, "real");
+    if env.contains_key(&real) {
+        keys.push(real);
+    }
     let packed = dimensions::parameter_element_marker(name, "packed");
     if let Some(count) = env.get(&packed).copied() {
         for dimension in 0..count {
@@ -199,6 +203,12 @@ pub(super) fn element_markers(
                 | i128::from(elements.signed),
         ),
     ];
+    if elements.real {
+        markers.push((
+            dimensions::parameter_element_marker(name, "real"),
+            elements.width as i128,
+        ));
+    }
     let mut values = elements.storage.value.iter_u64_digits();
     let mut masks = elements.storage.mask.iter_u64_digits();
     for chunk in 0..elements.storage.width.div_ceil(128) {
@@ -238,10 +248,25 @@ pub(super) fn hide_constant_types(
 /// array parameter `name`, when its elements are published. An index out of
 /// range reads the value of a nonexistent entry of the element type: zero
 /// for a two-state type and X otherwise (IEEE 1800-2023 Table 7-1).
-pub(super) fn array_element_literal(name: &str, index: i128, env: &ConstEnv) -> Option<String> {
+pub(super) fn array_element_value(name: &str, index: i128, env: &ConstEnv) -> Option<Expr> {
     let ty = env.get(&dimensions::parameter_element_marker(name, "type"))?;
     let width = usize::try_from(ty >> 2).ok()?;
-    array_element_field(name, index, Ok((0, width)), ty & 1 != 0, ty & 2 != 0, env)
+    let text = array_element_field(name, index, Ok((0, width)), ty & 1 != 0, ty & 2 != 0, env)?;
+    Some(unpacked_structs::real_from_bits(
+        array_element_precision(name, env),
+        Expr::Literal(text),
+    ))
+}
+
+pub(super) fn array_element_precision(name: &str, env: &ConstEnv) -> Option<TypeKind> {
+    env.get(&dimensions::parameter_element_marker(name, "real"))
+        .map(|width| {
+            if *width == 32 {
+                TypeKind::Shortreal
+            } else {
+                TypeKind::Real
+            }
+        })
 }
 
 /// Value and X/Z mask of one 128-bit chunk in the packed array storage.
@@ -3440,7 +3465,11 @@ pub(super) fn real_literal(
     } else {
         value
     };
-    Some(if value.is_finite() {
+    Some(real_value_literal(value))
+}
+
+pub(super) fn real_value_literal(value: f64) -> Expr {
+    if value.is_finite() {
         Expr::Literal(format!("{value:?}"))
     } else {
         Expr::Call {
@@ -3448,7 +3477,7 @@ pub(super) fn real_literal(
             args: vec![Some(Expr::Literal(format!("64'h{:x}", value.to_bits())))],
             arg_order: Vec::new(),
         }
-    })
+    }
 }
 
 /// The resolved scalar type of the constants declared by this native enum.

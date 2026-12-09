@@ -67,7 +67,8 @@ pub(super) fn result(
     {
         return None;
     }
-    let receiver = type_of(tree, session, *receiver, native, dims).ok()?;
+    let receiver_expr = *receiver;
+    let receiver = type_of(tree, session, receiver_expr, native, dims).ok()?;
     match session.types.data(receiver).clone() {
         TyData::Array { kind, element } => {
             // 7.12.1: locators return a queue of elements, or a queue of
@@ -91,7 +92,23 @@ pub(super) fn result(
             // to combine.
             if reduction.is_some() {
                 return match predicate {
-                    Some(predicate) => type_of(tree, session, predicate, native, dims).ok(),
+                    Some(predicate) => {
+                        let scope = array_reductions::projection_scope(
+                            receiver_expr,
+                            id,
+                            tree,
+                            session,
+                            dims,
+                        );
+                        type_of(
+                            tree,
+                            session,
+                            predicate,
+                            native,
+                            scope.as_ref().unwrap_or(dims),
+                        )
+                        .ok()
+                    }
                     None => (!session.types.is_unpacked_struct(element)).then_some(element),
                 };
             }

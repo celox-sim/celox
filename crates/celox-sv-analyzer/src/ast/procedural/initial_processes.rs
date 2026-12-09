@@ -751,13 +751,21 @@ fn declaration_initializer(
             native,
             &lhs,
         )?,
-        None => expression_binding::expression(
-            native,
-            tree.declarations(),
-            &lhs,
-            tree,
+        None => locators::with_locals(
             session,
+            state.counter,
+            state.locals,
             item_dimensions,
+            |session, scope| {
+                expression_binding::expression(
+                    native,
+                    tree.declarations(),
+                    &lhs,
+                    tree,
+                    session,
+                    scope,
+                )
+            },
         )?,
     };
     let LValue::Ident(name) = lhs else {

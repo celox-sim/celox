@@ -1,4 +1,4 @@
-//! Integral unpacked array reductions (IEEE 1800-2023 7.12.3).
+//! Unpacked array reductions (IEEE 1800-2023 7.12.3).
 use super::*;
 use celox_sv_syntax::{Declarations, ExprId, ExprKind};
 use system_functions::ContainerOp;
@@ -23,16 +23,49 @@ pub(super) fn reduction_op(name: &str) -> Option<ContainerOp> {
     })
 }
 
-pub(super) fn bind(
-    id: ExprId,
-    native: &Declarations,
-    tree: &AnalysisContext<'_>,
-    session: &mut Session,
-    dims: &PackedDimensions,
-) -> Converted<Option<(Expr, VariableDimensions)>> {
-    let callee = match &native.expression(id).kind {
+fn iterator_names(call: ExprId, native: &Declarations) -> Converted<(String, String)> {
+    let arguments = match &native.expression(call).kind {
+        ExprKind::Call { arguments, .. } => arguments.as_slice(),
+        _ => &[],
+    };
+    let argument = |arg: &celox_sv_syntax::Argument| match arg.value {
+        None if arg.name.is_none() => Ok(None),
+        Some(value) if arg.name.is_none() => match &native.expression(value).kind {
+            ExprKind::Name(name) => Ok(Some(instances::normalize_identifier(&name.spelling))),
+            _ => Err(unsupported("array reduction iterator argument")),
+        },
+        _ => Err(unsupported("named array reduction argument")),
+    };
+    let (iterator, index_method) = match arguments {
+        [] => (None, None),
+        [item] => (argument(item)?, None),
+        [item, method] => (argument(item)?, argument(method)?),
+        _ => return Err(unsupported("array reduction arguments")),
+    };
+    Ok((
+        iterator.unwrap_or_else(|| "item".into()),
+        index_method.unwrap_or_else(|| "index".into()),
+    ))
+}
+
+struct Call {
+    call: ExprId,
+    base: ExprId,
+    projection: Option<ExprId>,
+    op: ContainerOp,
+}
+
+fn parse(id: ExprId, native: &Declarations) -> Option<Call> {
+    let (call, projection) = match native.expression(id).kind {
+        ExprKind::ArrayMethodWith {
+            expression,
+            predicate,
+        } => (expression, Some(predicate)),
+        _ => (id, None),
+    };
+    let callee = match &native.expression(call).kind {
         ExprKind::Call { expression, .. } => *expression,
-        _ => id,
+        _ => call,
     };
     let ExprKind::Member {
         expression: base,
@@ -40,12 +73,305 @@ pub(super) fn bind(
         name,
     } = &native.expression(callee).kind
     else {
-        return Ok(None);
+        return None;
     };
     if separator != "." {
+        return None;
+    }
+    let op = reduction_op(name.spelling.as_str())?;
+    Some(Call {
+        call,
+        base: *base,
+        projection,
+        op,
+    })
+}
+
+pub(super) fn is_reduction(id: ExprId, native: &Declarations) -> bool {
+    parse(id, native).is_some()
+}
+
+fn check_arguments(
+    call: ExprId,
+    projection: Option<ExprId>,
+    native: &Declarations,
+) -> Converted<()> {
+    if projection.is_none()
+        && let ExprKind::Call { arguments, .. } = &native.expression(call).kind
+        && arguments
+            .iter()
+            .any(|arg| arg.value.is_some() || arg.name.is_some())
+    {
+        return Err(unsupported(
+            "array reduction arguments require a with expression",
+        ));
+    }
+    Ok(())
+}
+
+fn fixed_element_type(shape: &VariableDimensions, dimensions: usize) -> Converted<Type> {
+    let mut element = type_names::declared_type(shape)
+        .cloned()
+        .ok_or_else(|| unsupported("array reduction element type"))?;
+    element.unpacked_ranges_mut().drain(..dimensions);
+    Ok(element)
+}
+
+fn container_index(container: &ContainerType) -> Type {
+    if container.layout.kind.wildcard_index() {
+        type_binding::builtin_type("string", None).unwrap()
+    } else {
+        container.key.clone().unwrap_or_else(procedural::int_type)
+    }
+}
+
+/// The iterator shadows surrounding declarations even in a type-only query.
+pub(super) fn projection_scope(
+    receiver: ExprId,
+    call: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Option<PackedDimensions> {
+    let (element, index_type) = if let Some(container) =
+        containers::native_type(receiver, tree.declarations(), tree, session, dims).ok()?
+    {
+        (container.element.clone(), container_index(&container))
+    } else {
+        let (name, prefix) = containers::fixed_receiver(receiver, tree)?;
+        let shape = dims.get(&name)?;
+        shape.unpacked.get(prefix.len())?;
+        (
+            fixed_element_type(shape, prefix.len() + 1).ok()?,
+            procedural::int_type(),
+        )
+    };
+    let (item, index) = iterator_names(call, tree.declarations()).ok()?;
+    Some(locators::Iterator::scope(
+        dims,
+        (&item, &index),
+        "$celox_index",
+        &element,
+        &index_type,
+        None,
+    ))
+}
+
+fn numeric_type(data: &semantic_types::TyData) -> Converted<Type> {
+    Ok(match data {
+        semantic_types::TyData::Packed(bits) => {
+            let mut ty = Type::new(if bits.four_state {
+                TypeKind::Logic
+            } else {
+                TypeKind::Bit
+            });
+            ty.is_signed = bits.signed;
+            ty.packed_ranges = bits
+                .dims
+                .iter()
+                .map(|range| {
+                    PackedRange::new(
+                        ConstExpr::Literal(range.left.to_string()),
+                        ConstExpr::Literal(range.right.to_string()),
+                    )
+                })
+                .collect();
+            ty
+        }
+        semantic_types::TyData::Real => type_binding::builtin_type("real", None).unwrap(),
+        semantic_types::TyData::Shortreal => type_binding::builtin_type("shortreal", None).unwrap(),
+        _ => {
+            return Err(unsupported(
+                "array reduction operator is undefined for the projected type",
+            ));
+        }
+    })
+}
+
+/// Evaluate a method of a constant array at elaboration (11.2.1). Use
+/// the same typed element literals as a constant subscript, including X/Z.
+pub(super) fn constant(
+    id: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Option<ConstExpr>> {
+    let Some(Call {
+        call,
+        base,
+        projection: predicate,
+        op,
+    }) = parse(id, native)
+    else {
+        return Ok(None);
+    };
+    let Some(name) = expression_binding::native_name(tree, base, native) else {
+        return Ok(None);
+    };
+    let fact = |key| {
+        dims.const_env
+            .get(&dimensions::parameter_element_marker(&name, key))
+            .copied()
+    };
+    let (Some(left), Some(right), Some(encoding)) = (fact("left"), fact("right"), fact("type"))
+    else {
+        return Ok(None);
+    };
+    check_arguments(call, predicate, native)?;
+    let width =
+        usize::try_from(encoding >> 2).map_err(|_| unsupported("constant array element width"))?;
+    let signed = encoding & 1 != 0;
+    let mut element = procedural::vector_type(width, signed);
+    if encoding & 2 != 0 {
+        element.kind = TypeKind::Bit;
+    }
+    if let Some(kind) = parameters::array_element_precision(&name, &dims.const_env) {
+        element.kind = kind;
+    }
+    let (item, method) = iterator_names(call, native)?;
+    let index = "$celox_index";
+    let scope = locators::Iterator::scope(
+        dims,
+        (&item, &method),
+        index,
+        &element,
+        &procedural::int_type(),
+        None,
+    );
+    let (value, ty) = if let Some(predicate) = predicate {
+        let value = expression_binding::value(predicate, native, tree, session, &scope)?;
+        let id = expression_types::type_of(tree, session, predicate, native, &scope)?;
+        (value, numeric_type(session.types.data(id))?)
+    } else {
+        (Expr::Ident(item.clone()), element)
+    };
+    let floating = matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal);
+    let mut acc = match op {
+        ContainerOp::ReduceProduct => 1.0,
+        ContainerOp::ReduceSum => 0.0,
+        _ if floating => return Err(unsupported("bitwise array reduction of a real value")),
+        _ => 0.0,
+    };
+    let mut values = Vec::new();
+    for offset in 0..=left.abs_diff(right) {
+        let subscript = if left <= right {
+            left.wrapping_add_unsigned(offset)
+        } else {
+            left.wrapping_sub_unsigned(offset)
+        };
+        let Some(literal) = parameters::array_element_value(&name, subscript, &dims.const_env)
+        else {
+            return Ok(None);
+        };
+        let bindings = [
+            (item.clone(), literal),
+            (
+                index.into(),
+                Expr::Literal(format!("32'sh{:08x}", subscript as u32)),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let projected = substitute_expr_constants_with_parameter_literals(
+            tree,
+            session,
+            value.clone(),
+            &scope.const_env,
+            &bindings,
+        );
+        if floating {
+            let Some(v) = expr_to_const(session, projected)
+                .and_then(|v| typecheck::eval_real_const_expr(&v.into(), &*scope.const_env))
+            else {
+                return Ok(None);
+            };
+            acc = if op == ContainerOp::ReduceSum {
+                acc + v
+            } else {
+                acc * v
+            };
+            if ty.kind() == TypeKind::Shortreal {
+                acc = f64::from(acc as f32);
+            }
+        } else {
+            values.push(projected);
+        }
+    }
+    if floating {
+        return Ok(expr_to_const(session, parameters::real_value_literal(acc)));
+    }
+    let width = casts::expr_type_from_type(&tree.functions, &ty, &dims.const_env)
+        .ok_or_else(|| unsupported("constant reduction result width"))?
+        .width;
+    let signed = ty.is_signed();
+    let result = Expr::Resize {
+        expr: Box::new(integral_fold(op, width, values.into_iter())),
+        width,
+        signed,
+    };
+    Ok(selects::indexed_expression_value(
+        tree, session, result, dims,
+    ))
+}
+
+/// Shape queries do not evaluate the receiver or projection (20.6, 20.7).
+pub(super) fn query_shape(
+    id: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Option<VariableDimensions>> {
+    let Some(call) = parse(id, native) else {
+        return Ok(None);
+    };
+    let Ok(receiver) = expression_types::type_of(tree, session, call.base, native, dims) else {
+        return Ok(None);
+    };
+    if !matches!(
+        session.types.data(receiver),
+        semantic_types::TyData::Array { .. }
+    ) {
         return Ok(None);
     }
-    let Some(mut op) = reduction_op(name.spelling.as_str()) else {
+    check_arguments(call.call, call.projection, native)?;
+    let result = expression_types::type_of(tree, session, id, native, dims)?;
+    let data = session.types.data(result);
+    if matches!(data, semantic_types::TyData::Chandle) {
+        return Err(chandle_elements());
+    }
+    let ty = numeric_type(data)?;
+    check_operator(call.op, &ty)?;
+    Ok(Some(procedural::dimensions_from_type(&ty)))
+}
+
+fn check_operator(op: ContainerOp, ty: &Type) -> Converted<()> {
+    if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal)
+        && !matches!(
+            op,
+            ContainerOp::ReduceSum | ContainerOp::ReduceProduct | ContainerOp::LegacyReduceProduct
+        )
+    {
+        return Err(unsupported("bitwise array reduction of a real value"));
+    }
+    Ok(())
+}
+
+pub(super) fn bind(
+    id: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Option<(Expr, VariableDimensions)>> {
+    let Some(Call {
+        call,
+        base,
+        projection,
+        mut op,
+    }) = parse(id, native)
+    else {
         return Ok(None);
     };
     if timescales::analysis_options(tree).legacy_empty_reductions {
@@ -55,14 +381,18 @@ pub(super) fn bind(
             _ => op,
         };
     }
-    if let Some(container) = containers::native_type(*base, native, tree, session, dims)? {
-        if let ExprKind::Call { arguments, .. } = &native.expression(id).kind
-            && !arguments.is_empty()
-        {
-            return Err(unsupported(
-                "array reduction arguments require a with expression",
-            ));
-        }
+    let container = containers::native_type(base, native, tree, session, dims)?;
+    let fixed = containers::fixed_receiver(base, tree)
+        .and_then(|(name, prefix)| Some((name.clone(), prefix, dims.get(&name)?)))
+        .filter(|(_, prefix, shape)| shape.unpacked.len() > prefix.len());
+    if container.is_none() && fixed.is_none() {
+        return Ok(None);
+    }
+    check_arguments(call, projection, native)?;
+    if let Some(container) = &container
+        && projection.is_none()
+        && !container.layout.real
+    {
         if expression_binding::type_holds_chandle(&container.element) {
             return Err(chandle_elements());
         }
@@ -77,7 +407,7 @@ pub(super) fn bind(
                     ContainerOp::LegacyReduceProduct | ContainerOp::LegacyReduceAnd
                 ),
             };
-        } else if container.layout.handle.is_some() || container.layout.real {
+        } else if container.layout.handle.is_some() {
             return Err(unsupported("array reduction requires integral elements"));
         }
         return Ok(Some((
@@ -85,32 +415,207 @@ pub(super) fn bind(
                 op,
                 container.layout.clone(),
                 vec![expression_binding::value(
-                    *base, native, tree, session, dims,
+                    base, native, tree, session, dims,
                 )?],
             ),
             procedural::dimensions_from_type(&container.element),
         )));
     }
-    let ExprKind::Name(receiver) = &native
-        .expression(expression_binding::ungroup(*base, native))
-        .kind
-    else {
-        return Ok(None);
-    };
-    let receiver = instances::normalize_identifier(&receiver.spelling);
-    let Some(shape) = dims.get(&receiver) else {
-        return Ok(None);
-    };
-    if !containers::holds_container(shape, tree, session, dims) && shape.unpacked.is_empty() {
-        return Ok(None);
-    }
-    if let ExprKind::Call { arguments, .. } = &native.expression(id).kind
-        && !arguments.is_empty()
+    if projection.is_some()
+        || container.is_some()
+        || fixed
+            .as_ref()
+            .is_some_and(|(_, prefix, shape)| !prefix.is_empty() || shape.real)
     {
-        return Err(unsupported(
-            "array reduction arguments require a with expression",
-        ));
+        let (iterator, index_method) = iterator_names(call, native)?;
+        let (iterator, index_method) = (iterator.as_str(), index_method.as_str());
+        let (element, index_type) = if let Some(container) = &container {
+            (container.element.clone(), container_index(container))
+        } else {
+            let (_, prefix, shape) = fixed.as_ref().unwrap();
+            (
+                fixed_element_type(shape, prefix.len() + 1)?,
+                procedural::int_type(),
+            )
+        };
+        let record = container.as_ref().filter(|c| c.record.is_some());
+        let sink = dims
+            .locator_locals
+            .as_ref()
+            .ok_or_else(|| unsupported("array reduction in this expression context"))?;
+        let tokens = native.expression(id).tokens;
+        let site = format!("{}.{}", tokens.start, tokens.end);
+        let index_name = sink.declare(
+            &format!("{site}.index"),
+            index_method,
+            index_type.clone(),
+            tree,
+            session,
+            dims,
+        );
+        let item = sink.declare(
+            &format!("{site}.item"),
+            iterator,
+            if record.is_some() {
+                locators::record_handle_type()
+            } else {
+                element.clone()
+            },
+            tree,
+            session,
+            dims,
+        );
+        let mut scope = locators::Iterator::scope(
+            dims,
+            (iterator, index_method),
+            &index_name,
+            &element,
+            &index_type,
+            record.map(|c| (c.clone(), item.clone())),
+        );
+        if container
+            .as_ref()
+            .is_some_and(|c| c.layout.kind.wildcard_index())
+        {
+            locators::Iterator::hide_index(&mut scope);
+        }
+        let (mut projection, ty) = if let Some(predicate) = projection {
+            let projection = expression_binding::value(predicate, native, tree, session, &scope)?;
+            let id = expression_types::type_of(tree, session, predicate, native, &scope)?;
+            let ty = numeric_type(session.types.data(id))?;
+            (projection, ty)
+        } else {
+            (Expr::Ident(item.clone()), element.clone())
+        };
+        let real = matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal);
+        check_operator(op, &ty)?;
+        if !ty.unpacked_ranges.is_empty()
+            || matches!(
+                ty.kind(),
+                TypeKind::String | TypeKind::Chandle | TypeKind::Object
+            )
+        {
+            return Err(unsupported(
+                "array reduction operator is undefined for the element type",
+            ));
+        }
+        let width = casts::expr_type_from_type(&tree.functions, &ty, &dims.const_env)
+            .ok_or_else(|| unsupported("array reduction result type"))?
+            .width;
+        let signed = ty.is_signed();
+        let (source, array, position, captures) = if let Some(c) = &container {
+            let receiver = expression_binding::value(base, native, tree, session, dims)?;
+            if let Some((left, right)) = c.fixed {
+                let saved = sink.declare(
+                    &format!("{site}.array"),
+                    "$celox_array",
+                    locators::record_handle_type(),
+                    tree,
+                    session,
+                    dims,
+                );
+                let captures = vec![Expr::Ident(saved.clone()), receiver];
+                let position = containers::fixed_position(c, Expr::Ident(index_name.clone()))?;
+                (
+                    system_functions::LocatorSource::Fixed { left, right },
+                    c.layout.decode_element(
+                        containers::call(
+                            ContainerOp::Get,
+                            c.layout.clone(),
+                            vec![Expr::Ident(saved), position],
+                        ),
+                        containers::scalar_call,
+                    ),
+                    index_name.clone(),
+                    captures,
+                )
+            } else {
+                (
+                    system_functions::LocatorSource::Container(c.layout.clone()),
+                    receiver,
+                    index_name.clone(),
+                    Vec::new(),
+                )
+            }
+        } else {
+            let (_, prefix, shape) = fixed.as_ref().unwrap();
+            let range = &shape.unpacked[prefix.len()];
+            let bound = |expr: &ConstExpr| {
+                eval_ast_const_expr(&tree.functions, expr, &dims.const_env)
+                    .ok_or_else(|| unsupported("array reduction bound"))
+            };
+            let (left, right) = (bound(&range.left)?, bound(&range.right)?);
+            let source = system_functions::LocatorSource::Fixed { left, right };
+            // The observable index is an int (7.12.4); the array subscript must
+            // retain all bits of its declared bounds.
+            let width = system_functions::LocatorSource::fixed_index_width(left, right);
+            let position = if width > 32 {
+                sink.declare(
+                    &format!("{site}.position"),
+                    "$celox_position",
+                    procedural::vector_type(width, true),
+                    tree,
+                    session,
+                    dims,
+                )
+            } else {
+                index_name.clone()
+            };
+            let (array, captures) =
+                locators::fixed_element(base, &position, &site, tree, session, dims)?;
+            (source, array, position, captures)
+        };
+        procedural::rename_expr_idents(&mut projection, &mut |name| {
+            if name == iterator {
+                name.clone_from(&item);
+            }
+            None
+        });
+        let acc = sink.declare(
+            &format!("{site}.result"),
+            "$celox_sum",
+            ty.clone(),
+            tree,
+            session,
+            dims,
+        );
+        let mut args = vec![
+            array,
+            projection,
+            Expr::Ident(item),
+            Expr::Ident(position),
+            Expr::Ident(index_name),
+            Expr::Ident(acc),
+        ];
+        args.extend(captures);
+        return Ok(Some((
+            unpacked_structs::real_from_bits(
+                real.then_some(ty.kind()),
+                classes::object_call(
+                    ObjectOp::ProjectedReduction {
+                        source,
+                        op,
+                        width,
+                        signed,
+                    },
+                    args,
+                ),
+            ),
+            procedural::dimensions_from_type(&ty),
+        )));
     }
+    let (receiver, _, shape) = fixed.expect("fixed integral reduction");
+    fixed_integral(receiver, shape, op, tree, session, dims)
+}
+
+fn fixed_integral(
+    receiver: String,
+    shape: &VariableDimensions,
+    op: ContainerOp,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Option<(Expr, VariableDimensions)>> {
     if shape.is_unpacked_union() {
         return Err(unsupported("array reduction of unpacked union elements"));
     }
@@ -118,12 +623,11 @@ pub(super) fn bind(
         return Err(chandle_elements());
     }
     if shape.unpacked.len() != 1
-        || shape.real
         || shape.string
         || expression_binding::objects::shape_class(shape, tree, session, dims).is_some()
     {
         return Err(unsupported(
-            "array reduction requires one-dimensional integral elements",
+            "array reduction operator is undefined for the element type",
         ));
     }
     let width = shape
@@ -151,6 +655,22 @@ pub(super) fn bind(
         lsb: ConstExpr::Literal((index * width).to_string()),
         signed: shape.signed,
     });
+    let result = integral_fold(op, width, elements);
+    // A method result is self-determined: assignment context must not widen
+    // intermediate additions or products past the element type.
+    let mut result_shape = shape.clone();
+    result_shape.unpacked.clear();
+    Ok(Some((
+        Expr::Resize {
+            expr: Box::new(result),
+            width,
+            signed: shape.signed,
+        },
+        result_shape,
+    )))
+}
+
+fn integral_fold(op: ContainerOp, width: usize, elements: impl Iterator<Item = Expr>) -> Expr {
     let identity = match op {
         ContainerOp::ReduceProduct | ContainerOp::LegacyReduceProduct => format!("{width}'d1"),
         ContainerOp::ReduceAnd | ContainerOp::LegacyReduceAnd => {
@@ -179,17 +699,5 @@ pub(super) fn bind(
         }
         level = next;
     }
-    let result = level.pop().expect("reduction identity");
-    // A method result is self-determined: assignment context must not widen
-    // intermediate additions or products past the element type.
-    let mut result_shape = shape.clone();
-    result_shape.unpacked.clear();
-    Ok(Some((
-        Expr::Resize {
-            expr: Box::new(result),
-            width,
-            signed: shape.signed,
-        },
-        result_shape,
-    )))
+    level.pop().expect("reduction identity")
 }
