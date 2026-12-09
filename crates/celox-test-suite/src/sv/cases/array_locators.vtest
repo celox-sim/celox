@@ -536,3 +536,83 @@ endmodule
 "#)
   (top Top) (set n 0) (eval) (assert_eq count 1)
   (set n 3) (eval) (assert_eq count 2))
+
+(case wide_locator_values_and_keys
+  (source "wide.sv" #"
+module Top(output bit minimum, maximum, distinct_values, distinct_indices, matched);
+  typedef logic signed [192:0] word_t;
+  localparam word_t HI = 193'd1 << 170;
+  word_t rows[1][5:2], q[$], values[$];
+  int indices[$];
+  bit [2:0] values_seen, indices_seen;
+  initial begin
+    rows[0] = '{HI+1, -HI+1, HI+1, 193'd1};
+    values = rows[0].min();
+    minimum = values.size()==1 && values[0]==-HI+1;
+    values = rows[0].find with (item == HI+1);
+    matched = values.size()==2 && values[0]==HI+1 && values[1]==HI+1;
+    q = '{HI+1, -HI+1, HI+1, 193'd1};
+    values = q.max();
+    maximum = values.size()==1 && values[0]==HI+1;
+    values = q.unique();
+    foreach (values[i]) begin
+      if (values[i]==HI+1) values_seen[0]=1;
+      if (values[i]==-HI+1) values_seen[1]=1;
+      if (values[i]==1) values_seen[2]=1;
+    end
+    distinct_values = values.size()==3 && values_seen==7;
+    indices = rows[0].unique_index with (item ^ HI);
+    foreach (indices[i]) begin
+      if (indices[i]==5 || indices[i]==3) indices_seen[0]=1;
+      if (indices[i]==4) indices_seen[1]=1;
+      if (indices[i]==2) indices_seen[2]=1;
+    end
+    distinct_indices = indices.size()==3 && indices_seen==7;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq minimum 1) (assert_eq maximum 1)
+  (assert_eq distinct_values 1) (assert_eq distinct_indices 1) (assert_eq matched 1))
+
+(case wide_locator_indices
+  (source "wide_index.sv" #"
+module Top(output bit ok);
+  int a[88'h100000000000000000001:88'h100000000000000000000], indices[$];
+  initial begin
+    a = '{5,7};
+    indices = a.find_index with (item + item.index == 6);
+    ok = indices.size()==1 && indices[0]==1;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
+(case wide_locator_unknown_keys
+  (source "unknown.sv" #"
+module Top(output bit ok);
+  typedef logic [159:0] word_t;
+  word_t xs, zs, q[$], result[$];
+  int indices[$];
+  bit [2:0] values_seen, indices_seen;
+  initial begin
+    xs = '0; xs[137] = 1'bx;
+    zs = '0; zs[137] = 1'bz;
+    q = '{xs, zs, xs, '0, zs};
+    result = q.unique with (item);
+    indices = q.unique_index();
+    foreach (result[i]) begin
+      if (result[i]===xs) values_seen[0]=1;
+      if (result[i]===zs) values_seen[1]=1;
+      if (result[i]==='0) values_seen[2]=1;
+    end
+    foreach (indices[i]) begin
+      if (indices[i]==0 || indices[i]==2) indices_seen[0]=1;
+      if (indices[i]==1 || indices[i]==4) indices_seen[1]=1;
+      if (indices[i]==3) indices_seen[2]=1;
+    end
+    ok = result.size()==3 && indices.size()==3 && values_seen==7 && indices_seen==7;
+  end
+endmodule
+"#)
+  (four_state)
+  (top Top) (run_until 0) (assert_eq ok 1))

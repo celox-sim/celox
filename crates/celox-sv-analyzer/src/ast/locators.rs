@@ -8,8 +8,7 @@
 use super::*;
 use celox_sv_syntax::{Declarations, ExprId, ExprKind};
 use system_functions::{
-    ContainerKind, ContainerLayout, ContainerOp, HandleProperty, Locator, LocatorKey,
-    LocatorMethod, LocatorSource,
+    ContainerKind, ContainerLayout, ContainerOp, Locator, LocatorKey, LocatorMethod, LocatorSource,
 };
 
 /// Where the locals that locator methods declare while a procedural body
@@ -215,10 +214,9 @@ pub(super) fn record_handle_type() -> Type {
 enum Array {
     Container(Arc<ContainerType>),
     Fixed {
-        left: i64,
-        right: i64,
+        left: i128,
+        right: i128,
         element: Type,
-        layout: ContainerLayout,
         /// The container that holds a fixed-size array class property,
         /// whose positions are not its indices (see
         /// `classes::Property::storage`).
@@ -264,10 +262,11 @@ impl Array {
             let queue = containers::queue_of(self.index(), tree, session, dims)?;
             return Ok(queue.container().expect("a queue type").clone());
         }
-        let (layout, record) = match self {
-            Self::Container(container) => (&container.layout, container.record.clone()),
-            Self::Fixed { layout, .. } => (layout, None),
+        let Self::Container(container) = self else {
+            let queue = containers::queue_of(self.element().clone(), tree, session, dims)?;
+            return Ok(queue.container().expect("a queue type").clone());
         };
+        let (layout, record) = (&container.layout, container.record.clone());
         Ok(Arc::new(ContainerType {
             key: None,
             layout: ContainerLayout {
@@ -403,20 +402,10 @@ fn array(
         if let Some((left, right)) = container.fixed
             && (left != 0 || right < left)
         {
-            if container.record.is_some() {
-                return Err(unsupported(
-                    "array locator method on a fixed-size array class property of unpacked structures whose range does not run from 0 up",
-                ));
-            }
-            // Its bounds are within `int` (see `containers::fixed_storage`).
             return Ok(Some(Array::Fixed {
-                left: left as i64,
-                right: right as i64,
+                left,
+                right,
                 element: container.element.clone(),
-                layout: ContainerLayout {
-                    kind: ContainerKind::Queue { capacity: 0 },
-                    ..container.layout.clone()
-                },
                 storage: Some(container),
             }));
         }
@@ -446,10 +435,7 @@ fn array(
     }
     let bound = |expr: &ConstExpr| {
         eval_ast_const_expr(&tree.functions, expr, &dims.const_env)
-            // The index local is an `int` (7.12.4).
-            .and_then(|value| i32::try_from(value).ok())
-            .map(i64::from)
-            .ok_or_else(|| unsupported("array locator method bound outside int"))
+            .ok_or_else(|| unsupported("nonconstant fixed array bounds"))
     };
     let left = bound(&shape.unpacked[prefix.len()].left)?;
     let right = bound(&shape.unpacked[prefix.len()].right)?;
@@ -481,33 +467,10 @@ fn array(
         ty.keep_enumeration(shape.retained_enumeration());
         ty
     };
-    let width = casts::expr_type_from_type(&tree.functions, &element, &dims.const_env)
-        .map(|shape| shape.width)
-        .filter(|width| (1..=64).contains(width))
-        .ok_or_else(|| unsupported("array locator method on elements wider than 64 bits"))?;
-    let handle = if shape.string {
-        Some(HandleProperty::String)
-    } else if expression_binding::objects::shape_class(shape, tree, session, dims).is_some() {
-        Some(HandleProperty::Object)
-    } else {
-        None
-    };
-    let layout = ContainerLayout {
-        kind: ContainerKind::Queue { capacity: 0 },
-        width: width as u32,
-        real: shape.real,
-        signed: shape.signed,
-        two_state: shape.real || shape.is_2state || handle.is_some(),
-        enum_values: None,
-        key_enum_values: None,
-        fixed_elements: None,
-        handle,
-    };
     Ok(Some(Array::Fixed {
         left,
         right,
         element,
-        layout,
         storage: None,
     }))
 }
@@ -547,7 +510,11 @@ pub(super) fn bind(
     // An element kept as a record is read through its record handle, as
     // `q[i].m` reads it.
     let record = match &call.array {
-        Array::Container(container) if container.record.is_some() => Some(container.clone()),
+        Array::Container(container)
+        | Array::Fixed {
+            storage: Some(container),
+            ..
+        } if container.record.is_some() => Some(container.clone()),
         _ => None,
     };
     // The tokens of the call tell it apart from the calls in its arguments.
@@ -575,6 +542,21 @@ pub(super) fn bind(
         session,
         dims,
     );
+    let position = match &call.array {
+        Array::Fixed { left, right, .. }
+            if LocatorSource::fixed_index_width(*left, *right) > 32 =>
+        {
+            sink.declare(
+                &format!("{site}.position"),
+                "$celox_position",
+                procedural::vector_type(LocatorSource::fixed_index_width(*left, *right), true),
+                tree,
+                session,
+                dims,
+            )
+        }
+        _ => index.clone(),
+    };
     let (predicate, key) = match call.predicate {
         Some(predicate) => {
             let mut scope = Iterator::scope(
@@ -610,17 +592,16 @@ pub(super) fn bind(
                 Some(LocatorKey::Real)
             } else {
                 let r#type = dimensions::bound_bits_type(tree, &value, &scope)
-                    .filter(|r#type| (1..=64).contains(&r#type.width))
-                    .ok_or_else(|| {
-                        unsupported("array locator with expression wider than 64 bits")
-                    })?;
+                    .ok_or_else(|| unsupported("nonintegral locator comparison key"))?;
                 value = Expr::Resize {
                     expr: Box::new(value),
                     width: r#type.width,
                     signed: r#type.signed,
                 };
                 Some(LocatorKey::Integral {
-                    width: r#type.width as u32,
+                    width: r#type.width.try_into().map_err(|_| {
+                        unsupported("locator key width exceeds addressable storage")
+                    })?,
                     signed: r#type.signed,
                 })
             };
@@ -651,21 +632,25 @@ pub(super) fn bind(
                         "array locator method comparing nonintegral elements requires a with expression",
                     ));
                 }
-                Array::Container(container) if container.record.is_some() => {
-                    return Err(unsupported(
-                        "array locator method comparing elements wider than 64 bits requires a with expression",
-                    ));
+                _ => {
+                    let bits =
+                        casts::expr_type_from_type(&tree.functions, &element, &dims.const_env)
+                            .ok_or_else(|| unsupported("nonintegral locator comparison key"))?;
+                    LocatorKey::Integral {
+                        width: bits.width.try_into().map_err(|_| {
+                            unsupported("locator key width exceeds addressable storage")
+                        })?,
+                        signed: bits.signed,
+                    }
                 }
-                Array::Container(container) => LocatorKey::Integral {
-                    width: container.layout.width,
-                    signed: container.layout.signed,
-                },
-                Array::Fixed { layout, .. } => LocatorKey::Integral {
-                    width: layout.width,
-                    signed: layout.signed,
-                },
             };
-            (Expr::Ident(iterator.clone()), Some(key))
+            let value = Expr::Ident(iterator.clone());
+            let value = if let Some(container) = &record {
+                containers::element_read(container, &session.types, value)
+            } else {
+                value
+            };
+            (value, Some(key))
         }
     };
     let predicate = if key == Some(LocatorKey::Real) {
@@ -689,31 +674,39 @@ pub(super) fn bind(
             ..
         } => {
             let receiver = expression_binding::value(call.base, native, tree, session, dims)?;
-            let position = containers::fixed_position(storage, Expr::Ident(index.clone()))?;
+            let saved = sink.declare(
+                &format!("{site}.array"),
+                "$celox_array",
+                record_handle_type(),
+                tree,
+                session,
+                dims,
+            );
+            captures = vec![Expr::Ident(saved.clone()), receiver];
+            let offset = containers::fixed_position(storage, Expr::Ident(position.clone()))?;
+            let value = containers::call(
+                ContainerOp::Get,
+                storage.layout.clone(),
+                vec![Expr::Ident(saved), offset],
+            );
             (
                 LocatorSource::Fixed {
-                    left: i128::from(*left),
-                    right: i128::from(*right),
+                    left: *left,
+                    right: *right,
                 },
-                containers::element_read(
-                    storage,
-                    &session.types,
-                    containers::call(
-                        ContainerOp::Get,
-                        storage.layout.clone(),
-                        vec![receiver, position],
-                    ),
-                ),
+                storage
+                    .layout
+                    .decode_element(value, containers::scalar_call),
             )
         }
         Array::Fixed { left, right, .. } => {
             let (array, initializers) =
-                fixed_element(call.base, &index, &site, tree, session, dims)?;
+                fixed_element(call.base, &position, &site, tree, session, dims)?;
             captures = initializers;
             (
                 LocatorSource::Fixed {
-                    left: i128::from(*left),
-                    right: i128::from(*right),
+                    left: *left,
+                    right: *right,
                 },
                 array,
             )
@@ -724,14 +717,38 @@ pub(super) fn bind(
         method: call.method,
         source,
         result: result.layout.clone(),
-        index_record: if call.method.returns_index() {
+        box_result: if call.method.returns_index()
+            || matches!(&call.array, Array::Fixed { storage: None, .. })
+        {
             result.record.clone()
+        } else {
+            None
+        },
+        // A queue of keys supplies its record layout when a key spans heap words.
+        seen_record: if let Some(LocatorKey::Integral { width, signed }) = key
+            && matches!(
+                call.method,
+                LocatorMethod::Unique | LocatorMethod::UniqueIndex
+            ) {
+            let ty = containers::queue_of(
+                procedural::vector_type(width as usize, signed),
+                tree,
+                session,
+                dims,
+            )?;
+            ty.container().expect("a queue type").record.clone()
         } else {
             None
         },
         key,
     };
-    let mut args = vec![array, predicate, Expr::Ident(iterator), Expr::Ident(index)];
+    let mut args = vec![
+        array,
+        predicate,
+        Expr::Ident(iterator),
+        Expr::Ident(index),
+        Expr::Ident(position),
+    ];
     args.extend(captures);
     Ok(Some(classes::object_call(ObjectOp::Locator(locator), args)))
 }
