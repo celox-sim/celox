@@ -24,7 +24,7 @@ def test_paths(directory):
             if p.is_file() and p.suffix.lower() == ".sv"}
 
 
-def prepare(root):
+def prepare(root, *, refresh_counts=False):
     revision = (HERE / "revision").read_text().strip()
     if git(root, "rev-parse", "HEAD") != revision:
         raise ValueError(f"sv-tests must be checked out at {revision}")
@@ -49,7 +49,7 @@ def prepare(root):
                            cwd=root, env=environment, check=True)
         generated = staging / "generated"
         fresh = test_paths(generated)
-        if len(fresh) != counts["generated_cases"]:
+        if not refresh_counts and len(fresh) != counts["generated_cases"]:
             raise ValueError(f"incomplete main-test generation: {len(fresh)} cases")
         destination = root / "tests/generated"
         stale = test_paths(destination) - fresh
@@ -57,8 +57,11 @@ def prepare(root):
             raise ValueError(f"unexpected generated cases; use a clean checkout: {sorted(stale)}")
         shutil.copytree(generated, destination, dirs_exist_ok=True)
     actual = len(test_paths(root / "tests"))
-    if actual != counts["main_cases"]:
+    if not refresh_counts and actual != counts["main_cases"]:
         raise ValueError(f"main-test corpus has {actual} cases, expected {counts['main_cases']}")
+    if refresh_counts:
+        counts.update(main_cases=actual, generated_cases=len(fresh))
+        (HERE / "corpus.json").write_text(json.dumps(counts, indent=2) + "\n")
     print(f"sv-tests main: {actual} cases ({len(fresh)} generated), revision {revision}")
 
 
