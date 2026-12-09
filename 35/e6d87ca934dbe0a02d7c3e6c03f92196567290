@@ -1,1 +1,6 @@
-Reconcile the localized string waveform rows with the merged fixed-array subroutine documentation from #5392.
+Revision history for #5395:
+
+rev 2 (content) 2026-12-09 01:34 UTC — Reconcile the localized string waveform rows with the merged fixed-array subroutine documentation from #5392.
+rev 1 (initial) 2026-12-09 01:34 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5395,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"7d4b34e95c6c43e65dfd8766890f5edd48b79b48","timestamp_iso":"2026-12-09T01:34:08Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"7d4b34e95c6c43e65dfd8766890f5edd48b79b48","new_sha":"35e6d87ca934dbe0a02d7c3e6c03f92196567290","timestamp_iso":"2026-12-09T01:34:08Z","reason":"Reconcile the localized string waveform rows with the merged fixed-array subroutine documentation from #5392.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/7d4b34e95c6c43e65dfd8766890f5edd48b79b48...35e6d87ca934dbe0a02d7c3e6c03f92196567290"}]} -->
