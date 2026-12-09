@@ -222,7 +222,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 | 観点 | 対応 | 未対応 |
 | --- | --- | --- |
 | **スカラ `string` 変数とメソッド** | 標準 `string` 演算・メソッド（`atoreal`・`realtoa` を含む）、階層参照（generate ブロック内を含む）、`inside` / `case inside` での文字列の一致比較と両端を含む辞書順の範囲（`["a":"z"]`）、`$display`/`$sformatf`、VPI での文字列の読み書き（deposit）、DPI-C の `string` 引数/戻り値、`$value$plusargs` の `%s` による `string` 出力先、およびファイル I/O（`$fopen`、`$fdisplay`/`$fwrite`、`$writememh`/`$writememb`、`$fgets`、`$ferror`、`$sscanf`/`$fscanf` の入力/書式）。波形では FST の可変長文字列と VCD の GTKWave 文字列拡張に対応 | TypeScript API での `string` 値 |
-| **`string` の固定長 unpacked 配列** | 代入パターン、配列全体および部分配列のコピー、サブルーチン引数と関数の戻り値、添字読み書き、非破壊メソッド、完全要素に対するブロッキング文字書き込みと `putc`/`itoa`/`hextoa`/`octtoa`/`bintoa` | ノンブロッキング文字書き込み。配列全体や部分配列に対するメソッド呼び出し |
+| **`string` の固定長 unpacked 配列** | 代入パターン、配列全体および部分配列のコピー、サブルーチン引数と関数の戻り値、添字読み書き、配列全体の locator メソッド、要素の非破壊メソッド、完全要素に対するブロッキング文字書き込みと `putc`/`itoa`/`hextoa`/`octtoa`/`bintoa` | ノンブロッキング文字書き込み。部分配列のメソッド呼び出しと `with` 付きリダクション |
 
 ### 参照引数 {#reference-arguments}
 
