@@ -228,7 +228,7 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 | Aspect | Supported | Not supported |
 | --- | --- | --- |
 | **Scalar `string` variables and methods** | Standard `string` operations and methods (including `atoreal` and `realtoa`), hierarchical names (including generate blocks), `inside` / `case inside` string equality and inclusive lexicographic ranges (`["a":"z"]`), `$display`/`$sformatf`, VPI string reads and deposits, DPI-C `string` arguments/results, `$value$plusargs` `%s` into a `string` destination, and file I/O (`$fopen`, `$fdisplay`/`$fwrite`, `$writememh`/`$writememb`, `$fgets`, `$ferror`, `$sscanf`/`$fscanf` source/format) | `string` values in VCD/FST output and the TypeScript API |
-| **Fixed unpacked arrays of `string`** | Assignment patterns, whole-array and subarray copies, indexed reads/writes, non-mutating element methods, and blocking character writes plus `putc`/`itoa`/`hextoa`/`octtoa`/`bintoa` on complete elements | Nonblocking character writes; method calls on whole arrays or subarrays; array-valued `string` subroutine arguments or return values |
+| **Fixed unpacked arrays of `string`** | Assignment patterns, whole-array and subarray copies, subroutine arguments and function results, indexed reads/writes, non-mutating element methods, and blocking character writes plus `putc`/`itoa`/`hextoa`/`octtoa`/`bintoa` on complete elements | Nonblocking character writes; method calls on whole arrays or subarrays |
 
 ### Reference arguments {#reference-arguments}
 

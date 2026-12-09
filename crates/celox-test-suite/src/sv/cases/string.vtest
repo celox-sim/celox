@@ -1,5 +1,72 @@
 (group string (category types))
 
+(case fixed_array_subroutine_calls
+  (source "string_array_calls.sv" #"
+module Top(output bit ok);
+  typedef string pair_t[1:2];
+  pair_t words, result, saved;
+  function automatic pair_t swapped(input pair_t arg);
+    pair_t tmp;
+    tmp[1] = arg[2];
+    tmp[2] = arg[1];
+    arg[1] = "local";
+    return tmp;
+  endfunction
+  task automatic update(inout pair_t arg, output pair_t original);
+    original = arg;
+    arg[1].putc(0, "X");
+  endtask
+  initial begin
+    words = '{"alpha", "beta"};
+    result = swapped(words);
+    update(result, saved);
+    ok = words[1] == "alpha" && words[2] == "beta"
+      && saved[1] == "beta" && saved[2] == "alpha"
+      && result[1] == "Xeta" && result[2] == "alpha";
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
+(case fixed_array_subroutine_result_select
+  (source "string_array_result.sv" #"
+module Top(output bit ok);
+  typedef string words_t[3:1];
+  int calls, idx = 2;
+  words_t labels = '{"left", "middle", "right"};
+  function automatic words_t identity(input words_t arg); calls++; return arg; endfunction
+  function automatic int width_of(input words_t arg); return $bits(arg); endfunction
+  initial begin
+    ok = identity(labels)[idx++] == "middle"
+      && width_of(identity(labels)) == (4 + 6 + 5) * 8;
+    ok = ok && identity(labels)[99] == "";
+    ok = ok && idx == 3 && calls == 3;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))
+
+(case fixed_array_subroutine_suspension
+  (source "suspended_string_array.sv" #"
+module Top(output bit ok);
+  typedef string row_t[5];
+  row_t rows[2], result;
+  task automatic hold(input row_t saved, ref row_t current, output row_t copied);
+    #2;
+    copied = saved;
+    current[4] = "updated";
+  endtask
+  initial begin
+    rows[1] = '{"one", "two", "three", "four", "five"};
+    hold(rows[1], rows[0], result);
+    ok = result[0] == "one" && result[4] == "five"
+      && rows[1][4] == "changed" && rows[0][4] == "updated";
+  end
+  initial begin #1; rows[1][4] = "changed"; end
+endmodule
+"#)
+  (top Top) (run_until 2) (assert_eq ok 1))
+
 (case fixed_array_mutations
   (source "string_array_mutations.sv" #"
 module Top(output bit same);

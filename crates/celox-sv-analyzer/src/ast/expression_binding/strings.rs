@@ -455,6 +455,32 @@ pub(in crate::ast) fn native_string(
     }
 }
 
+/// The declared shape of a string array returned by a function.
+pub(super) fn array_result(
+    id: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Option<Type> {
+    let ExprKind::Call { expression, .. } = native.expression(ungroup(id, native)).kind else {
+        return None;
+    };
+    let name = super::direct::function_name(tree, session, expression, native, dimensions)?;
+    dimensions
+        .function_return_types
+        .get(&name)
+        .and_then(|metadata| metadata.pattern_type.as_ref())
+        .or_else(|| {
+            dimensions
+                .functions
+                .get(&name)
+                .and_then(|function| function.return_type.as_ref())
+        })
+        .filter(|ty| ty.kind() == TypeKind::String && !ty.unpacked_ranges().is_empty())
+        .cloned()
+}
+
 /// Only an index that consumes every unpacked dimension selects one string.
 /// A slice or a remaining subarray is still an array, including extent one.
 pub(in crate::ast) fn fixed_array_element(
@@ -480,6 +506,9 @@ pub(in crate::ast) fn fixed_array_element(
     }
     if indices == 0 {
         return false;
+    }
+    if let Some(ty) = array_result(id, native, tree, session, dimensions) {
+        return ty.unpacked_ranges().len() == indices;
     }
     // Only the trailing selects consume the string array's dimensions.
     // The remaining path can still have generate or instance indices.

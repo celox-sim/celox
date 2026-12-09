@@ -408,19 +408,11 @@ impl Comb<'_, '_> {
                     .subroutine(name)
                     .cloned()
                     .ok_or_else(|| unsupported(format!("function `{name}`")))?;
-                let (width, signed, is_4state) = match &subroutine.return_type {
-                    Some(r#type) => self.m.type_shape(r#type)?,
-                    None => (1, false, false),
+                let (temp, temp_name) = match &subroutine.return_type {
+                    Some(ty) => self.m.function_result_temp(ty)?,
+                    None => self.m.temp("call", 1, false, false),
                 };
-                let (temp, temp_name) = self.m.temp("call", width, signed, is_4state);
-                self.m.variables.get_mut(&temp).unwrap().float = subroutine
-                    .return_type
-                    .as_ref()
-                    .and_then(|ty| match ty.kind() {
-                        sv::ir::TypeKind::Real => Some(celox_sir::FloatPrecision::F64),
-                        sv::ir::TypeKind::Shortreal => Some(celox_sir::FloatPrecision::F32),
-                        _ => None,
-                    });
+                let (width, signed) = (self.m.var(temp).width, self.m.var(temp).signed);
                 let node =
                     coerce_node_width(self.arena, node, Some(width), signed).map_err(slt_error)?;
                 self.write(store, temp, full(width), (node, sources))?;

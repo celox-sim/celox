@@ -192,6 +192,13 @@ fn working(var_id: SourceVarId) -> Addr {
 }
 
 impl<'p, 'a> Ff<'p, 'a> {
+    fn record_element_width(&mut self, id: SourceVarId) {
+        if let Some(width) = unpacked_element_width(self.m.var(id)) {
+            self.element_widths.insert(stable(id), width);
+            self.element_widths.insert(working(id), width);
+        }
+    }
+
     pub fn new(m: &'p mut ProcModule<'a>, random_seed: u32) -> Self {
         let mut element_widths = HashMap::default();
         for (&id, variable) in m.variables.iter() {

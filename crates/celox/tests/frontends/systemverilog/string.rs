@@ -41,28 +41,6 @@ fn string_array_mutations_require_a_complete_element() {
 }
 
 #[test]
-fn string_arrays_in_subroutine_interfaces_remain_unsupported() {
-    let source = r#"
-        module Top;
-            function automatic int count(input string words[2]);
-                return words[0].len();
-            endfunction
-        endmodule
-    "#;
-    let Err(error) = Simulator::from_sv_sources(vec![(source, Path::new("strings.sv"))], "Top")
-        .build_cranelift()
-    else {
-        panic!("array-valued string subroutine interfaces are unsupported");
-    };
-    assert!(
-        error
-            .to_string()
-            .contains("fixed string arrays in subroutine interfaces"),
-        "{error}"
-    );
-}
-
-#[test]
 fn fixed_string_array_state_roundtrip() {
     let source = r#"
         module Top(output bit same);
