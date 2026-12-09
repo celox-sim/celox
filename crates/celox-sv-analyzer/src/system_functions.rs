@@ -1457,8 +1457,8 @@ pub enum ContainerOp {
     /// Convert a SystemVerilog fixed-array index to a zero-based heap
     /// position. Invalid indices produce -1 (7.4.6).
     Position {
-        left: i32,
-        right: i32,
+        left: i128,
+        right: i128,
     },
     Shuffle,
     Reverse,

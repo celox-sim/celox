@@ -411,6 +411,14 @@ impl BodyBuilder<'_, '_, '_> {
                     self.effect(operand, updating, stmts)?;
                 }
             }
+            // The receiver is evaluated once, outside the iteration. An update
+            // in the predicate belongs to each visit and cannot be hoisted here.
+            ExprKind::ArrayMethodWith {
+                expression,
+                predicate,
+            } if !updating.contains(predicate) => {
+                self.effect(*expression, updating, stmts)?;
+            }
             // The callee, then each actual.
             ExprKind::Call {
                 expression,

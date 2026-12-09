@@ -562,7 +562,7 @@ pub(super) fn bind(
                 index_name.clone()
             };
             let (array, captures) =
-                locators::fixed_element(base, &position, &site, tree, session, dims)?;
+                locators::fixed_element(base, &position, &site, None, tree, session, dims)?;
             (source, array, position, captures)
         };
         procedural::rename_expr_idents(&mut projection, &mut |name| {
