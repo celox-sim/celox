@@ -1,8 +1,8 @@
 {
   "scope": "main",
-  "main_cases": 1650,
-  "generated_cases": 622,
+  "main_cases": 1646,
+  "generated_cases": 618,
   "reference_report": "https://chipsalliance.github.io/sv-tests-results/",
-  "reference_build": "https://github.com/chipsalliance/sv-tests/actions/runs/40150201340",
-  "reference_date": "2026-10-25"
+  "reference_build": "https://github.com/chipsalliance/sv-tests/actions/runs/47959387133",
+  "reference_date": "2026-12-08"
 }

@@ -1,5 +1,5 @@
 {
-  "revision": "db159ad8e9cbbd62036569d240153f753258f640",
+  "revision": "675d15ea69c931be9fdcd7220b44ce92715c8108",
   "cases": {
     "chapter-10/10.3--proc-assignment--bad.sv": [
       "10.3",
@@ -4526,10 +4526,6 @@
       "uvm-1.2",
       "uvm-examples"
     ],
-    "generated/uvm-examples/uart_example.sv": [
-      "uvm",
-      "uvm-examples"
-    ],
     "generated/uvm-examples/uvm_ac_config_db.sv": [
       "uvm",
       "uvm-examples"
@@ -4559,18 +4555,6 @@
       "uvm-examples"
     ],
     "generated/uvm-examples/uvm_id_register.sv": [
-      "uvm",
-      "uvm-examples"
-    ],
-    "generated/uvm-examples/uvm_interrupts_parallel_processing.sv": [
-      "uvm",
-      "uvm-examples"
-    ],
-    "generated/uvm-examples/uvm_interrupts_prioritized.sv": [
-      "uvm",
-      "uvm-examples"
-    ],
-    "generated/uvm-examples/uvm_interrupts_simple.sv": [
       "uvm",
       "uvm-examples"
     ],
