@@ -378,8 +378,8 @@ impl BodyBuilder<'_, '_, '_> {
                 &ty,
             )?;
         }
-        if let Some(stmt) = self.string_character_assignment(op, nonblocking, left, right)? {
-            return Ok(vec![stmt]);
+        if let Some(stmts) = self.string_character_assignment(op, nonblocking, left, right)? {
+            return Ok(stmts);
         }
         if let Some(stmts) = self.property_assignment(op, nonblocking, left, right)? {
             return Ok(stmts);
@@ -731,6 +731,24 @@ impl BodyBuilder<'_, '_, '_> {
             } => self.place_assignment(*place, *select, guards, whole, rhs, nonblocking),
             mut lhs => {
                 self.rename_lvalue(&mut lhs);
+                if nonblocking
+                    && matches!(
+                        &rhs,
+                        Expr::Call {
+                            callee: Callee::String(StringOp::Putc),
+                            ..
+                        }
+                    )
+                    && !self.design_storage(lhs.name())
+                    // Static subroutine formals are registered before their
+                    // persistent storage is hoisted from the completed body.
+                    && !self.owner.as_ref().and_then(|owner| self.state.subroutine_statics.get(owner))
+                        .is_some_and(|statics| statics.values().any(|(name, _)| name == lhs.name()))
+                {
+                    return Err(unsupported(
+                        "nonblocking character assignment to an automatic string",
+                    ));
+                }
                 self.rename_expr(&mut rhs);
                 Ok(vec![Stmt::Assign {
                     lhs,
@@ -800,7 +818,7 @@ impl BodyBuilder<'_, '_, '_> {
         nonblocking: bool,
         left: celox_sv_syntax::ExprId,
         right: celox_sv_syntax::ExprId,
-    ) -> Result<Option<Stmt>, AnalyzerError> {
+    ) -> Result<Option<Vec<Stmt>>, AnalyzerError> {
         let native = self.syntax().declarations();
         let celox_sv_syntax::ExprKind::Select {
             expression,

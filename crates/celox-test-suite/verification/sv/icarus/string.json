@@ -520,6 +520,61 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "native testbench failed: signal: 6 (SIGABRT); see runtime.log and protocol.log\nvvp: vthread.cc:1275: bool of_ASSIGN_VEC4_OFF_D(vthread_t, vvp_code_t): Assertion `sig' failed.\ntimeout: the monitored command dumped core\n",
+      "expectation": "Simulation",
+      "name": "string::character_nba_edge",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\n<case>/source_0.sv:20: warning: ignoring out of bounds l-value array access words[4][0].\nivl: eval_expr.c:206: eval_logic_into_integer: Assertion `number_is_immediate(expr, IMM_WID, 1)' failed.\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "string::character_nba_fixed_array",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "native testbench failed: signal: 6 (SIGABRT); see runtime.log and protocol.log\nvvp: vthread.cc:1275: bool of_ASSIGN_VEC4_OFF_D(vthread_t, vvp_code_t): Assertion `sig' failed.\ntimeout: the monitored command dumped core\n",
+      "expectation": "Simulation",
+      "name": "string::character_nba_order",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 134; see <case>/build.log\nivl: stmt_assign.c:919: show_stmt_assign_sig_string: Assertion `part == 0' failed.\nAborted (core dumped)\n",
+      "expectation": "Simulation",
+      "name": "string::character_nba_timing",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "native testbench failed: signal: 6 (SIGABRT); see runtime.log and protocol.log\nvvp: vthread.cc:1275: bool of_ASSIGN_VEC4_OFF_D(vthread_t, vvp_code_t): Assertion `sig' failed.\ntimeout: the monitored command dumped core\n",
+      "expectation": "Simulation",
+      "name": "string::character_nba_unknown_array_index",
+      "phase": "execute",
+      "status": "runtime_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

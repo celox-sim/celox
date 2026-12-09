@@ -282,6 +282,39 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 2; see <case>/build.log\nVdut___024root__0.cpp:131:34: error: lvalue required as left operand of assignment\nVdut___024root__0.cpp:139:34: error: lvalue required as left operand of assignment\nVdut___024root__0.cpp:148:34: error: lvalue required as left operand of assignment\nVdut___024root__0.cpp:152:34: error: lvalue required as left operand of assignment\nVdut___024root__0.cpp:156:34: error: lvalue required as left operand of assignment\nVdut___024root__0.cpp:160:34: error: lvalue required as left operand of assignment\nVdut___024root__0.cpp:164:34: error: lvalue required as left operand of assignment\nVdut___024root__0.cpp:168:34: error: lvalue required as left operand of assignment\nVdut___024root__0.cpp:173:34: error: lvalue required as left operand of assignment",
+      "expectation": "Simulation",
+      "name": "string::character_nba_fixed_array",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::character_nba_order at 900:52: assert_eq after_nba: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::character_nba_order",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:20:22: Unsupported: repeat event control\n   20 |     words[1][pos] <= repeat(2) @(posedge clk) \"Z\";\n      |                      ^~~~~~\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error: Exiting due to 1 error(s)\n",
+      "expectation": "Simulation",
+      "name": "string::character_nba_timing",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

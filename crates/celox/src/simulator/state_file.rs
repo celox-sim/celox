@@ -628,9 +628,10 @@ impl<B: SimBackend> Simulator<B> {
         let kernel = |index: usize| state.activations.get(index).map_or(index, |a| a.kernel);
         let mut name_nba = |update: &celox_runtime::NbaUpdate| -> Result<NbaRecord, StateError> {
             let target = path(update.target);
-            let string_ids = objects
-                .get(&update.target.offset)
-                .is_some_and(|o| o.strings);
+            let string_ids = update.string_index.is_none()
+                && objects
+                    .get(&update.target.offset)
+                    .is_some_and(|o| o.strings);
             let mut value = update.value.0.to_bytes_le();
             if string_ids {
                 if !update.lsb.is_multiple_of(celox_design::HANDLE_WIDTH)
@@ -654,6 +655,7 @@ impl<B: SimBackend> Simulator<B> {
                 width: update.width as u64,
                 value,
                 mask: update.value.1.to_bytes_le(),
+                string_index: update.string_index,
                 drive: update.drive,
             })
         };
@@ -1052,6 +1054,7 @@ impl<B: SimBackend> Simulator<B> {
                         BigUint::from_bytes_le(&update.value),
                         BigUint::from_bytes_le(&update.mask),
                     ),
+                    string_index: update.string_index,
                     drive: update.drive,
                     at_event: Default::default(),
                 }),

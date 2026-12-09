@@ -188,10 +188,6 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 | **Ordering and comparison (7.12.2)** | `sort`/`rsort` without `with` on unpacked structs or class handles; ordering multidimensional fixed arrays or fixed array variables of unpacked structs; comparison of containers of unpacked structs with dynamic-array, queue, or associative-array members; `==`/`!=` on containers of unpacked structs that mix 2-state and 4-state members or have 4-state members wider than 64 bits in all |
 | **Queries and subroutine formals** | Type queries (`$bits`, …) on `string`- or class-valued queue pop results; queries selecting a nested variable-size dimension or using a nonconstant dimension number on mixed arrays. Inner-dimension queries on other dynamic containers. Associative bound queries; function return values of container type; class properties or container elements as `output`/`inout` actuals; actuals whose element type differs from the formal's |
 
-### Strings {#strings}
-
-Fixed unpacked arrays of `string` do not support nonblocking character writes.
-
 ### Reference arguments {#reference-arguments}
 
 | Aspect | Not supported |

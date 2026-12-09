@@ -1355,6 +1355,7 @@ fn lower_statements(
                 let site = NbaSite {
                     delay: 0,
                     delay_slot: None,
+                    string_index: None,
                     process: lowering.process,
                     target: source_id(target.signal()),
                     lsb: target.lsb(),

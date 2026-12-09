@@ -71,11 +71,12 @@
 //! Version 10 adds the ordered list of activation references for pending event-controlled NBAs.
 //! In version 11 each queued assignment carries a flag after its mask. A set flag
 //! identifies an array of little-endian string IDs referring to the strings section.
+//! Version 12 adds an optional 64-bit character offset to queued NBA records.
 
 use std::io::{self, Read, Write};
 
 const MAGIC: &[u8; 8] = b"CXSTATE\0";
-const VERSION: u16 = 11;
+const VERSION: u16 = 12;
 
 mod activations;
 use activations::*;
@@ -260,6 +261,8 @@ pub struct NbaRecord {
     pub target: String,
     /// The value stores portable string IDs, one per handle-sized element.
     pub string_ids: bool,
+    /// A sampled subscript for a string character update. Its value holds one byte.
+    pub string_index: Option<u64>,
     pub lsb: u64,
     pub width: u64,
     /// Little-endian bytes of the assigned value and its unknown bits.
@@ -322,7 +325,9 @@ impl StateFile {
             .map(|schedule| &schedule.processes)
             .filter(|processes| **processes != ProcessRecord::default());
         let version = processes.map_or(1, |p| {
-            if p.queued_nbas().any(|n| n.string_ids) {
+            if p.queued_nbas().any(|n| n.string_index.is_some()) {
+                12
+            } else if p.queued_nbas().any(|n| n.string_ids) {
                 11
             } else if !p.nba_observers.is_empty() {
                 10
@@ -783,6 +788,12 @@ fn put_nba(w: &mut impl Write, update: &NbaRecord, version: u16) -> io::Result<(
     if version >= 11 {
         w.write_all(&[u8::from(update.string_ids)])?;
     }
+    if version >= 12 {
+        w.write_all(&[u8::from(update.string_index.is_some())])?;
+        if let Some(index) = update.string_index {
+            w.write_all(&index.to_le_bytes())?;
+        }
+    }
     Ok(())
 }
 
@@ -794,6 +805,11 @@ fn get_nba(r: &mut impl Read, version: u16) -> Result<NbaRecord, StateFileError>
         value: get_len_bytes(r)?,
         mask: get_len_bytes(r)?,
         string_ids: version >= 11 && get_flag(r)?,
+        string_index: if version >= 12 && get_flag(r)? {
+            Some(get_u64(r)?)
+        } else {
+            None
+        },
         drive: false,
     })
 }
@@ -1047,6 +1063,7 @@ mod tests {
                     inactive: vec!["$process[3].status".into()],
                     nba_queue: vec![NbaRecord {
                         target: "q".into(),
+                        string_index: None,
                         string_ids: false,
                         lsb: 2,
                         width: 3,
@@ -1204,6 +1221,24 @@ mod tests {
         let mut bytes = Vec::new();
         file.write_to(&mut bytes).unwrap();
         assert_eq!(bytes[8..10], 11u16.to_le_bytes());
+        assert_eq!(StateFile::read_from(bytes.as_slice()).unwrap(), file);
+    }
+
+    #[test]
+    fn string_character_updates_round_trip_in_v12() {
+        let mut file = sample();
+        let processes = &mut file.schedule.as_mut().unwrap().processes;
+        let whole = processes.nba_queue[0].clone();
+        let byte = NbaRecord {
+            string_index: Some(1_u64 << 48),
+            ..whole.clone()
+        };
+        processes.nba_queue.push(byte.clone());
+        processes.re_nba_queue = vec![byte.clone(), whole.clone()];
+        processes.delayed_nba = vec![(27, false, whole), (27, false, byte)];
+        let mut bytes = Vec::new();
+        file.write_to(&mut bytes).unwrap();
+        assert_eq!(bytes[8..10], 12u16.to_le_bytes());
         assert_eq!(StateFile::read_from(bytes.as_slice()).unwrap(), file);
     }
 

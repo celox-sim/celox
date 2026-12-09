@@ -565,7 +565,7 @@ impl BodyBuilder<'_, '_, '_> {
     /// a variable of the module, or a local with a static lifetime, which
     /// keeps its storage between activations (6.21). An automatic local or
     /// argument belongs to its activation.
-    fn design_storage(&self, name: &str) -> bool {
+    pub(super) fn design_storage(&self, name: &str) -> bool {
         !self.state.locals.iter().any(|local| local.name == name)
             || self.state.statics.iter().any(|(local, _)| local == name)
     }

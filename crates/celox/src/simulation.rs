@@ -461,7 +461,7 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
             return;
         }
         for update in updates {
-            if update.lsb.is_multiple_of(8) {
+            if update.string_index.is_none() && update.lsb.is_multiple_of(8) {
                 retain_handle_slots(
                     &mut self.heap.process_roots,
                     &slots,

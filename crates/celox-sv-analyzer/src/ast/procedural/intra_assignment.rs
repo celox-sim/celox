@@ -66,10 +66,9 @@ impl BodyBuilder<'_, '_, '_> {
             self.delayed_nonblocking = false;
             let delay = delay?;
             output.extend(target_effects);
-            let [assignment] =
-                <[Stmt; 1]>::try_from(self.assignment_value("=", true, (left, right))?).map_err(
-                    |_| unsupported("delayed assignment to a class property or container element"),
-                )?;
+            let (indices, assignment) =
+                timed_target(self.assignment_value("=", true, (left, right))?)?;
+            output.extend(indices);
             output.push(Stmt::DelayedNonblocking {
                 control: Box::new(delay),
                 assignment: Box::new(assignment),
@@ -102,19 +101,28 @@ impl BodyBuilder<'_, '_, '_> {
             }
         }
         let mut destination_checks = Vec::new();
-        let Ok([mut assignment]) =
-            <[Stmt; 1]>::try_from(self.assignment_value_with_deferred_checks(
-                "=",
-                nonblocking,
-                (left, right),
-                (!nonblocking).then_some(&mut destination_checks),
-            )?)
-        else {
-            return Err(unsupported("complex intra-assignment target"));
-        };
+        let (indices, mut assignment) = timed_target(self.assignment_value_with_deferred_checks(
+            "=",
+            nonblocking,
+            (left, right),
+            (!nonblocking).then_some(&mut destination_checks),
+        )?)?;
         let rhs = match &mut assignment {
             Stmt::Assign { rhs, .. } | Stmt::AssignConcat { rhs, .. } => rhs,
             _ => return Err(unsupported("complex intra-assignment target")),
+        };
+        // Sample the byte at issue. Keep the character operation so publication
+        // edits the string value that is current when the event fires.
+        let rhs = match rhs {
+            Expr::Call {
+                callee: Callee::String(StringOp::Putc),
+                args,
+                ..
+            } => args
+                .last_mut()
+                .and_then(Option::as_mut)
+                .expect("putc has a byte argument"),
+            value => value,
         };
         let (saved_source, saved) = if scalar_value {
             self.hidden_of(left)?
@@ -150,6 +158,7 @@ impl BodyBuilder<'_, '_, '_> {
         }
         let mut after = self.repeated_control(control, repeat_count, nonblocking, &mut output)?;
         after.extend(target_effects);
+        after.extend(indices);
         after.push(assignment);
         if nonblocking {
             output.push(super::timing::arm(after));
@@ -158,6 +167,29 @@ impl BodyBuilder<'_, '_, '_> {
         }
         Ok(output)
     }
+}
+
+/// Fixed string elements capture their array indices in a prelude before
+/// the final character assignment. Other timed targets have one assignment.
+fn timed_target(mut statements: Vec<Stmt>) -> Converted<(Vec<Stmt>, Stmt)> {
+    let Some(assignment) = statements.pop() else {
+        return Err(unsupported("complex intra-assignment target"));
+    };
+    if !statements.is_empty()
+        && !matches!(
+            &assignment,
+            Stmt::Assign {
+                rhs: Expr::Call {
+                    callee: Callee::String(StringOp::Putc),
+                    ..
+                },
+                ..
+            }
+        )
+    {
+        return Err(unsupported("complex intra-assignment target"));
+    }
+    Ok((statements, assignment))
 }
 
 #[cfg(test)]

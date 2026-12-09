@@ -17,7 +17,7 @@ impl Ff<'_, '_> {
         target: SourceVarId,
         lsb: usize,
         width: usize,
-        staged: SourceVarId,
+        (staged, string_index): (SourceVarId, Option<SourceVarId>),
         position: Option<NbaPosition<SourceVarId>>,
     ) -> Result<(), sv::AnalyzerError> {
         use celox_frontend_core::process::NBA_POSITION_WIDTH;
@@ -51,7 +51,19 @@ impl Ff<'_, '_> {
             self.copy_variable(source, slot);
             slot
         });
+        let string_index = string_index.map(|source| {
+            let var = self.m.var(source);
+            let (slot, _) = self.m.temp(
+                "nba_unit_string_index",
+                var.width,
+                var.signed,
+                var.is_4state,
+            );
+            self.copy_variable(source, slot);
+            slot
+        });
         if let Some(resume) = self.resume_frame() {
+            resume.staging.extend(string_index);
             resume.staging.extend(delay_slot);
             resume.staging.insert(value);
             if let Some(slots) = slots {
@@ -62,6 +74,7 @@ impl Ff<'_, '_> {
         self.m.function_sites.nba.push(NbaSite {
             delay,
             delay_slot,
+            string_index,
             process: 0,
             target,
             lsb,

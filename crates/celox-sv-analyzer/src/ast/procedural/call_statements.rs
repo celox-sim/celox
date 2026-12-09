@@ -200,7 +200,7 @@ impl BodyBuilder<'_, '_, '_> {
         op: StringOp,
         args: Vec<Expr>,
         nonblocking: bool,
-    ) -> Result<Stmt, AnalyzerError> {
+    ) -> Result<Vec<Stmt>, AnalyzerError> {
         let native = self.syntax().declarations();
         if let Some((property, receiver)) = expression_binding::object_property(
             &self.tree,
@@ -233,7 +233,7 @@ impl BodyBuilder<'_, '_, '_> {
                 vec![handle, value],
             );
             self.rename_expr(&mut store);
-            return Ok(Stmt::Eval(store));
+            return Ok(vec![Stmt::Eval(store)]);
         }
         if expression_binding::fixed_string_array_element(
             &self.tree,
@@ -242,11 +242,6 @@ impl BodyBuilder<'_, '_, '_> {
             native,
             &self.dims,
         ) {
-            if nonblocking {
-                return Err(unsupported(
-                    "nonblocking assignment to a string array character",
-                ));
-            }
             // Capture authored indices before flattening repeats them in bounds
             // and range guards. The method's arguments may change those indices.
             let mut indices = Vec::new();
@@ -297,11 +292,7 @@ impl BodyBuilder<'_, '_, '_> {
             let rhs =
                 expression_binding::string_call(op, receiver.into_iter().chain(args).collect());
             body.extend(self.emit_assign(written, rhs, nonblocking)?);
-            return Ok(Stmt::If {
-                condition: Expr::Literal("1'b1".into()),
-                then_body: body,
-                else_body: Vec::new(),
-            });
+            return Ok(body);
         }
         let (written, _) = self.native_lvalue(string, false)?;
         let LValue::Ident(name) = &written else {
@@ -311,15 +302,7 @@ impl BodyBuilder<'_, '_, '_> {
         };
         let receiver = (op == StringOp::Putc).then(|| Expr::Ident(name.clone()));
         let rhs = expression_binding::string_call(op, receiver.into_iter().chain(args).collect());
-        let mut stmts = self.emit_assign(written, rhs, nonblocking)?;
-        Ok(match stmts.as_slice() {
-            [_] => stmts.remove(0),
-            _ => Stmt::If {
-                condition: Expr::Literal("1'b1".into()),
-                then_body: stmts,
-                else_body: Vec::new(),
-            },
-        })
+        self.emit_assign(written, rhs, nonblocking)
     }
 
     pub(super) fn subroutine_call_statement(
@@ -398,7 +381,7 @@ impl BodyBuilder<'_, '_, '_> {
                 .collect::<Result<Vec<_>, _>>()?;
             // A method that returns a value has no effect as a statement.
             return if op.updates_receiver() {
-                Ok(vec![self.string_update(string, op, args, false)?])
+                self.string_update(string, op, args, false)
             } else {
                 Ok(Vec::new())
             };
