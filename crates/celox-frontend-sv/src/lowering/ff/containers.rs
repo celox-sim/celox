@@ -95,13 +95,15 @@ impl Ff<'_, '_> {
     fn fixed_array_position(
         &mut self,
         index: &sv::ir::Expr,
-        left: i32,
-        right: i32,
+        left: i128,
+        right: i128,
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
         use sv::ir::{BinaryOp as B, Expr as E};
         let value = self.heap_operand(index, None, None)?;
         let signed = self.expr_signed(&value);
-        let literal = |n: i32| E::Literal(format!("64'sh{:016x}", i64::from(n) as u64));
+        let width = sv::ir::LocatorSource::fixed_index_width(left, right).max(64);
+        let bound = |n: i128| E::Literal(format!("{width}'sh{:x}", n as u128));
+        let word = |n: i128| E::Literal(format!("64'sh{:016x}", n as u64));
         let binary = |left: E, op, right: E| E::Binary {
             left: Box::new(left),
             op,
@@ -109,17 +111,13 @@ impl Ff<'_, '_> {
         };
         let low = left.min(right);
         let high = left.max(right);
-        let invalid = literal(-1);
+        let invalid = word(-1);
         if !signed && high < 0 {
             return Ok(invalid);
         }
-        let upper = binary(value.clone(), B::Le, literal(high));
+        let upper = binary(value.clone(), B::Le, bound(high));
         let in_range = if signed || low > 0 {
-            binary(
-                binary(value.clone(), B::Ge, literal(low)),
-                B::LogicAnd,
-                upper,
-            )
+            binary(binary(value.clone(), B::Ge, bound(low)), B::LogicAnd, upper)
         } else {
             upper
         };
@@ -130,9 +128,9 @@ impl Ff<'_, '_> {
             signed,
         };
         let offset = if left <= right {
-            binary(index, B::Sub, literal(left))
+            binary(index, B::Sub, word(left))
         } else {
-            binary(literal(left), B::Sub, index)
+            binary(word(left), B::Sub, index)
         };
         Ok(E::Mux {
             condition: Box::new(known_valid),
