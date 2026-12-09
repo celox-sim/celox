@@ -77,8 +77,6 @@ impl VariableDimensions {
     /// identity and the class of a handle element.
     pub(super) fn unpacked_element(&self, table: &semantic_types::TyTable) -> VariableDimensions {
         let mut element = self.derived(VariableShape {
-            real: false,
-            shortreal: false,
             unpacked: self.shape.unpacked[1..].to_vec(),
             ..self.clone_shape()
         });

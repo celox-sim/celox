@@ -1490,6 +1490,30 @@ pub(super) fn array_variable_name(id: ExprId, tree: &AnalysisContext<'_>) -> Opt
     }
 }
 
+/// A fixed unpacked variable and the indices that select a row from it.
+pub(super) fn fixed_receiver(
+    mut id: ExprId,
+    tree: &AnalysisContext<'_>,
+) -> Option<(String, Vec<ExprId>)> {
+    let native = tree.declarations();
+    let mut indices = Vec::new();
+    while let ExprKind::Select {
+        expression,
+        dimension,
+    } = &native
+        .expression(expression_binding::ungroup(id, native))
+        .kind
+    {
+        let celox_sv_syntax::DimensionKind::Index(index) = dimension.kind else {
+            return None;
+        };
+        indices.push(index);
+        id = *expression;
+    }
+    indices.reverse();
+    Some((array_variable_name(id, tree)?, indices))
+}
+
 /// Materialize the sequence of a one-dimensional fixed-size variable
 /// from its left bound to its right bound (7.6).
 pub(super) fn fixed_array_literal(
@@ -1520,7 +1544,7 @@ pub(super) fn fixed_array_literal(
 /// Pack a row of an ordinary unpacked variable in declaration order.
 /// Its indices come from the source ranges, which may differ from the
 /// receiving ranges in both origin and direction (7.6).
-fn fixed_variable_row(
+pub(super) fn fixed_variable_row(
     name: &str,
     ranges: &[UnpackedDimension],
     indices: &mut Vec<ConstExpr>,

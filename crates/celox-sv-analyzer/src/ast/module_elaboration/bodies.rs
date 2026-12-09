@@ -16,9 +16,8 @@ impl ScopeElaboration<'_> {
         only_classes: Option<&HashSet<String>>,
         implicit_nets: &[String],
     ) -> Result<Vec<classes::constraints::InlineRequest>, AnalyzerError> {
-        self.locals = Vec::new();
         let mut switches = Vec::new();
-        let mut local_counter = procedural::first_local(syntax_tree, session);
+        let mut local_counter = procedural::first_local(syntax_tree, session) + self.locals.len();
         // The declarations of the covergroups with `ref` formals (IEEE
         // 1800-2023 19.3).
         let mut reference_sites = Vec::new();

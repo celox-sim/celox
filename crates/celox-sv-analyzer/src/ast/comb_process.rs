@@ -94,9 +94,13 @@ fn comb_processes_from_item(
     match &syntax_tree.declarations().body_item(item.id).kind {
         celox_sv_syntax::BodyItemKind::Assign(id) => {
             let assign = syntax_tree.declarations().assign_statement(*id);
-            for mut process in
-                continuous_assignments(assign, syntax_tree, session, packed_dimensions)?
-            {
+            for mut process in locators::with_locals(
+                session,
+                state.counter,
+                state.locals,
+                packed_dimensions,
+                |session, scope| continuous_assignments(assign, syntax_tree, session, scope),
+            )? {
                 process.condition = condition.clone();
                 process.drive_strength = drive_strength(assign.strength.as_ref())?;
                 processes.push(substitute_process_constants_with_parameter_literals(
@@ -160,9 +164,15 @@ fn comb_processes_from_item(
                     continuous_delays::ticks(delay, syntax_tree, session, packed_dimensions)
                 })
                 .transpose()?;
-            for assignment in
-                net_declaration_assignments(declaration, syntax_tree, session, packed_dimensions)?
-            {
+            for assignment in locators::with_locals(
+                session,
+                state.counter,
+                state.locals,
+                packed_dimensions,
+                |session, scope| {
+                    net_declaration_assignments(declaration, syntax_tree, session, scope)
+                },
+            )? {
                 let assignment = substitute_assignment_constants_with_parameter_literals(
                     syntax_tree,
                     session,
