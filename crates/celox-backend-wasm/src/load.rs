@@ -352,57 +352,36 @@ pub(super) fn compile_load_dynamic(
             instrs.push(Instruction::I64And);
             instrs.push(Instruction::I64ShrU);
 
-            // If bit_shift > 0 and op_width > 57, bits may cross a 64-bit boundary.
-            // For the top chunk, we handle this by loading the next 8 bytes and
-            // ORing in the spilled high bits: next_word << (64 - bit_shift).
-            // This is always safe for single-chunk values and for the last chunk
-            // of multi-chunk values.
-            if c == num_chunks - 1 {
-                // Load next 8 bytes at addr + 8
-                instrs.push(Instruction::I64Const(base_offset as i64));
+            // An unaligned 64-bit chunk may need up to seven more bits.
+            // Read the following byte only when it contributes to this chunk.
+            let used = (op_width - c * 64).min(64);
+            if used + 7 > 64 {
+                instrs.push(Instruction::LocalGet(dyn_bit_offset_local));
+                instrs.push(Instruction::I64Const(7));
+                instrs.push(Instruction::I64And);
+                instrs.push(Instruction::I64Const((64 - used) as i64));
+                instrs.push(Instruction::I64GtU);
+                instrs.push(Instruction::If(wasm_encoder::BlockType::Result(
+                    wasm_encoder::ValType::I64,
+                )));
                 instrs.push(Instruction::LocalGet(dyn_bit_offset_local));
                 instrs.push(Instruction::I64Const(3));
                 instrs.push(Instruction::I64ShrU);
-                instrs.push(Instruction::I64Add);
-                instrs.push(Instruction::I64Const(((c + 1) * 8) as i64));
-                instrs.push(Instruction::I64Add);
                 instrs.push(Instruction::I32WrapI64);
-                instrs.push(Instruction::I64Load(wasm_encoder::MemArg {
-                    offset: 0,
+                instrs.push(Instruction::I64Load8U(wasm_encoder::MemArg {
+                    offset: (base_offset + (c + 1) * 8) as u64,
                     align: 0,
                     memory_index: 0,
                 }));
-                // Shift left by (64 - bit_shift). If bit_shift == 0, shift by 64
-                // which gives 0 in WASM (i64.shl masks shift to 0..63, 64 & 63 = 0).
-                // So when bit_shift = 0, next_word << 64 = next_word << 0 = next_word,
-                // which is wrong. We need to handle this: if bit_shift == 0, result is 0.
-                // Use: (64 - bit_shift) & 63 as shift amount, then mask result with
-                // (bit_shift != 0) check.
-                // Alternatively: shift left by (64 - bit_shift), then AND with
-                // a mask that's 0 when bit_shift == 0.
-                //
-                // Simplest approach: compute complement_shift = (-bit_shift) & 63 = (64 - bit_shift) & 63.
-                // When bit_shift=0: complement_shift=0, so next_word << 0 = next_word.
-                // We'd OR in a nonzero value incorrectly. Fix by multiplying with (bit_shift != 0):
                 instrs.push(Instruction::I64Const(0));
                 instrs.push(Instruction::LocalGet(dyn_bit_offset_local));
                 instrs.push(Instruction::I64Const(7));
                 instrs.push(Instruction::I64And);
-                // Stack: [next_word, 0, bit_shift]
                 instrs.push(Instruction::I64Sub);
-                // Stack: [next_word, -bit_shift]  (i.e., 64 - bit_shift when taken mod 64)
                 instrs.push(Instruction::I64Shl);
-                // Stack: [next_word << ((64 - bit_shift) & 63)]
-                // When bit_shift = 0: this is next_word << 0 = next_word. We need to zero it.
-                // Multiply by (bit_shift != 0):
-                instrs.push(Instruction::LocalGet(dyn_bit_offset_local));
-                instrs.push(Instruction::I64Const(7));
-                instrs.push(Instruction::I64And);
+                instrs.push(Instruction::Else);
                 instrs.push(Instruction::I64Const(0));
-                instrs.push(Instruction::I64Ne);
-                instrs.push(Instruction::I64ExtendI32U);
-                instrs.push(Instruction::I64Mul);
-                // Now OR into the shifted low word
+                instrs.push(Instruction::End);
                 instrs.push(Instruction::I64Or);
             }
         } else {
