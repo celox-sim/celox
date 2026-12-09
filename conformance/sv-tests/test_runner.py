@@ -8,6 +8,9 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+
+import update_revision
 
 SPEC = importlib.util.spec_from_file_location("sv_tests_run", Path(__file__).with_name("run.py"))
 runner = importlib.util.module_from_spec(SPEC)
@@ -117,6 +120,23 @@ sys.exit(code)
     def case(self, metadata="", body="", mode="2state"):
         (self.tests / "fixture.sv").write_text(f"/*\n:tags: fixture\n:description: fixture\n{metadata}*/\n{body}\n")
         return runner.run_case(self.root, self.driver, self.out, "fixture.sv", mode)
+
+    def test_revision_update_measures_only_new_rows_and_drops_deleted_cases(self):
+        path = self.root / "expected.tsv"
+        runner.write_expected(path, {("kept.sv", "2state"): "fail", ("kept.sv", "4state"): "skip",
+                                     ("removed.sv", "2state"): "pass"})
+        (self.tests / "kept.sv").write_text("/*\n:tags: fixture\n:description: kept\n*/\n")
+        (self.tests / "new.sv").write_text("/*\n:tags: fixture\n:description: new\n*/\n")
+        with patch.object(update_revision, "HERE", self.root):
+            update_revision.update_expectations(self.root, self.driver, self.out)
+            before = path.read_bytes()
+            update_revision.update_expectations(self.root, None, self.out)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(runner.read_expected(path), {
+            ("kept.sv", "2state"): "fail", ("kept.sv", "4state"): "skip",
+            ("new.sv", "2state"): "pass", ("new.sv", "4state"): "pass",
+        })
+        self.assertFalse((self.out / "2state" / "kept.sv").exists())
 
     def test_official_metadata_defaults_priority_negative_and_assertions(self):
         self.assertEqual(self.case()["mode"], "elaboration")
