@@ -192,10 +192,7 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 
 ### Strings {#strings}
 
-| Aspect | Supported | Not supported |
-| --- | --- | --- |
-| **Scalar `string` variables and methods** | Standard `string` operations and methods (including `atoreal` and `realtoa`), hierarchical names (including generate blocks), `inside` / `case inside` string equality and inclusive lexicographic ranges (`["a":"z"]`), `$display`/`$sformatf`, VPI string reads and deposits, DPI-C `string` arguments/results, `$value$plusargs` `%s` into a `string` destination, and file I/O (`$fopen`, `$fdisplay`/`$fwrite`, `$writememh`/`$writememb`, `$fgets`, `$ferror`, `$sscanf`/`$fscanf` source/format). Waveforms record variable-length bytes in FST and use the GTKWave string extension in VCD | `string` values in the TypeScript API |
-| **Fixed unpacked arrays of `string`** | Assignment patterns, whole-array and subarray copies, subroutine arguments and function results, indexed reads/writes, locator methods on whole arrays, non-mutating element methods, and blocking character writes plus `putc`/`itoa`/`hextoa`/`octtoa`/`bintoa` on complete elements | Nonblocking character writes; methods on subarrays and reductions with a `with` clause |
+Fixed unpacked arrays of `string` have limitations on nonblocking character writes, subarray methods, and reductions with `with`.
 
 ### Reference arguments {#reference-arguments}
 

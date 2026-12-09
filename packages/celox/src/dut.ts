@@ -20,6 +20,11 @@ import { isFourStateValue } from "./types.js";
 // Internal dirty-tracking state shared between DUT and Simulator/Simulation
 // ---------------------------------------------------------------------------
 
+type DutHandle = Pick<
+	NativeHandle,
+	"evalComb" | "encodeString" | "decodeString"
+>;
+
 /**
  * Mutable state shared between the DUT accessor and its owning
  * Simulator/Simulation instance.  The Simulator clears `dirty` after
@@ -237,7 +242,7 @@ export function createDut<P>(
 	buffer: ArrayBuffer | SharedArrayBuffer,
 	layout: Record<string, SignalLayout>,
 	portDefs: Record<string, PortInfo>,
-	handle: NativeHandle,
+	handle: DutHandle,
 	state: DirtyState,
 	hierarchy?: HierarchyNode,
 ): P {
@@ -335,7 +340,7 @@ export function createDut<P>(
 export function createChildDut(
 	buffer: ArrayBuffer | SharedArrayBuffer,
 	hierarchy: HierarchyNode,
-	handle: NativeHandle,
+	handle: DutHandle,
 	state: DirtyState,
 ): object {
 	const view = new DataView(buffer);
@@ -419,6 +424,20 @@ export function createChildDut(
 	return obj;
 }
 
+function decodeString(handle: DutHandle, value: bigint): string {
+	if (!handle.decodeString)
+		throw new Error("String signals require string support in the addon");
+	return handle.decodeString(Number(value));
+}
+
+function encodeString(handle: DutHandle, value: unknown): bigint {
+	if (typeof value !== "string")
+		throw new TypeError("Expected a SystemVerilog string value");
+	if (!handle.encodeString)
+		throw new Error("String signals require string support in the addon");
+	return BigInt(handle.encodeString(value));
+}
+
 /** Define a single scalar signal property on the target object. */
 function defineSignalProperty(
 	target: object,
@@ -426,29 +445,45 @@ function defineSignalProperty(
 	view: DataView,
 	sig: SignalLayout,
 	port: PortInfo | undefined,
-	handle: NativeHandle,
+	handle: DutHandle,
 	state: DirtyState,
 ): void {
 	const isOutput = port?.direction === "output";
 	const isInput = port?.direction === "input";
 
+	const read = (): bigint => {
+		if (state.disposed) throw new Error("Simulator has been disposed");
+		// Output reads: lazy evalComb if dirty
+		if (state.dirty && !isInput) {
+			handle.evalComb();
+			state.dirty = false;
+		}
+		return readSignal(view, sig);
+	};
+	const checkWrite = (): void => {
+		if (state.disposed) throw new Error("Simulator has been disposed");
+		if (isOutput) {
+			throw new Error(`Cannot write to output port '${name}'`);
+		}
+	};
+	if (sig.typeKind === "string") {
+		Object.defineProperty(target, name, {
+			get: (): string => decodeString(handle, read()),
+			set(value: string) {
+				checkWrite();
+				writeSignal(view, sig, encodeString(handle, value));
+				state.dirty = true;
+				state.written = true;
+			},
+			enumerable: true,
+		});
+		return;
+	}
+
 	Object.defineProperty(target, name, {
-		get(): bigint {
-			if (state.disposed) throw new Error("Simulator has been disposed");
-			// Output reads: lazy evalComb if dirty
-			if (state.dirty && !isInput) {
-				handle.evalComb();
-				state.dirty = false;
-			}
-			return readSignal(view, sig);
-		},
-
+		get: read,
 		set(value: bigint | number | symbol | FourStateValue) {
-			if (state.disposed) throw new Error("Simulator has been disposed");
-			if (isOutput) {
-				throw new Error(`Cannot write to output port '${name}'`);
-			}
-
+			checkWrite();
 			if (value === Symbol.for("veryl:X")) {
 				if (!sig.is4state) {
 					throw new Error(`Port '${name}' is not 4-state; cannot assign X`);
@@ -501,7 +536,7 @@ function createNestedDut(
 	layout: Record<string, SignalLayout>,
 	members: Record<string, PortInfo>,
 	prefix: string,
-	handle: NativeHandle,
+	handle: DutHandle,
 	state: DirtyState,
 ): object {
 	const obj = Object.create(null);
@@ -798,7 +833,7 @@ function createArrayDut(
 	view: DataView,
 	baseSig: SignalLayout,
 	port: PortInfo,
-	handle: NativeHandle,
+	handle: DutHandle,
 	state: DirtyState,
 ): object {
 	const dims = port.arrayDims!;
@@ -815,26 +850,40 @@ function createArrayDut(
 		totalElements,
 	);
 
+	const read = (index: number): bigint => {
+		if (state.disposed) throw new Error("Simulator has been disposed");
+		assertArrayIndex(index, totalElements);
+		if (state.dirty && !isInput) {
+			handle.evalComb();
+			state.dirty = false;
+		}
+		return storage.read(index, false);
+	};
+	const checkWrite = (index: number): void => {
+		if (state.disposed) throw new Error("Simulator has been disposed");
+		assertArrayIndex(index, totalElements);
+		if (isOutput) {
+			throw new Error("Cannot write to output array port");
+		}
+	};
+	if (baseSig.typeKind === "string") {
+		return {
+			length: totalElements,
+			at: (index: number): string => decodeString(handle, read(index)),
+			set(index: number, value: string): void {
+				checkWrite(index);
+				storage.write(index, false, encodeString(handle, value));
+				state.dirty = true;
+				state.written = true;
+			},
+		};
+	}
+
 	return {
 		length: totalElements,
-
-		at(index: number): bigint {
-			if (state.disposed) throw new Error("Simulator has been disposed");
-			assertArrayIndex(index, totalElements);
-			if (state.dirty && !isInput) {
-				handle.evalComb();
-				state.dirty = false;
-			}
-			return storage.read(index, false);
-		},
-
+		at: read,
 		set(index: number, value: bigint | number | symbol | FourStateValue): void {
-			if (state.disposed) throw new Error("Simulator has been disposed");
-			assertArrayIndex(index, totalElements);
-			if (isOutput) {
-				throw new Error("Cannot write to output array port");
-			}
-
+			checkWrite(index);
 			if (value === Symbol.for("veryl:X")) {
 				if (!is4state) {
 					throw new Error("Array port is not 4-state; cannot assign X");

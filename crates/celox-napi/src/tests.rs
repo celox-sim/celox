@@ -1014,6 +1014,32 @@ fn gen_ts_from_sv_source_reports_module_ports() {
 }
 
 #[test]
+fn gen_ts_sv_port_types_follow_the_signal_and_array_element_type() {
+    let json = gen_ts_from_source(vec![NapiSourceFile {
+        content: "module Top(input string text, output string labels[2:0], input bit [7:0] bytes[4], output logic [159:0] count); endmodule".into(),
+        path: "Top.sv".into(),
+    }], None).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let module = &value["modules"][0];
+    assert_eq!(
+        module["ports"]["labels"]["arrayDims"],
+        serde_json::json!([3])
+    );
+    assert_eq!(module["ports"]["bytes"]["width"], 8);
+    let dts = module["dtsContent"].as_str().unwrap();
+    assert!(dts.contains("text: string;"), "{dts}");
+    assert!(
+        dts.contains("readonly labels: { at(i: number): string; readonly length: number }"),
+        "{dts}"
+    );
+    assert!(
+        dts.contains("bytes: { at(i: number): bigint; set(i: number, value: bigint): void;"),
+        "{dts}"
+    );
+    assert!(dts.contains("readonly count: bigint;"), "{dts}");
+}
+
+#[test]
 fn simulator_handle_compiles_systemverilog_sources() {
     let handle = NativeSimulatorHandle::new(
         vec![NapiSourceFile {

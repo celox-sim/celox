@@ -3,7 +3,7 @@
  * the compiler worker's handle is built from `.sv` sources and driven by
  * the playground runtime, exactly as the browser does for SV examples.
  */
-import { loadNativeAddon } from "@celox-sim/celox";
+import { createSimulatorBridge, loadNativeAddon, Simulator } from "@celox-sim/celox";
 import { describe, expect, test } from "vitest";
 import {
 	type CompilerHandle,
@@ -21,6 +21,7 @@ const isWasm =
 	process.env.NAPI_RS_FORCE_WASI === "error";
 
 type WasmAddon = {
+	WasmRuntimeHeap: typeof import("../src/celox-wasm-loader").WasmRuntimeHeap;
 	NativeSimulatorHandle: new (
 		sources: { content: string; path: string }[],
 		top: string,
@@ -57,6 +58,53 @@ describe.skipIf(!isWasm)("SystemVerilog (playground WASM)", () => {
 		expect(result.modules[0].ports.a.width).toBe(16);
 		expect(result.modules[0].ports.sum.width).toBe(17);
 	});
+
+	test("shares SystemVerilog string ports with the WASM execution heap", () => {
+		const sim = Simulator.create<{ text: string; readonly size: bigint }>({
+			__celox_module: true,
+			name: "Top",
+			ports: {
+				text: { direction: "input", type: "string", width: 32 },
+				size: { direction: "output", type: "bit", width: 32 },
+			},
+			events: [],
+			sources: [{ path: "top.sv", content:
+				"module Top(input string text, output int size); assign size = text.len(); endmodule" }],
+		}, { __nativeCreate: createSimulatorBridge(loadNativeAddon()) });
+		try {
+			sim.dut.text = "abc\xff";
+			expect(sim.dut.size).toBe(4n);
+			expect(sim.dut.text).toBe("abc\xff");
+		} finally {
+			sim.dispose();
+		}
+	});
+
+	for (const create of [createPlaygroundSimulator, createPlaygroundSimulation]) {
+		test(`${create.name} runs strings against its own heap`, () => {
+			const addon = loadNativeAddon() as unknown as WasmAddon;
+			const handle = new addon.NativeSimulatorHandle([{ path: "Top.sv", content: `
+				module Top(input string text, input string words[2], output string copy, output int size);
+					assign copy = words[1];
+					assign size = text.len();
+				endmodule
+			` }], "Top");
+			const compiled = (() => {
+				try { return compiledFromHandle(handle, false); }
+				finally { handle.dispose(); }
+			})();
+			type Ports = { text: string; words: { at(i: number): string; set(i: number, v: string): void }; readonly copy: string; readonly size: bigint };
+			const sim = create<Ports>(compiled, undefined, new addon.WasmRuntimeHeap());
+			try {
+				sim.dut.text = "abc\xff";
+				sim.dut.words.set(1, sim.dut.text.toUpperCase().slice(0, 3));
+				expect(sim.dut.words.at(1)).toBe("ABC");
+				expect(sim.dut.copy).toBe("ABC");
+				expect(sim.dut.size + 1n).toBe(5n);
+				expect(() => { sim.dut.text = "π"; }).toThrow(/byte/);
+			} finally { sim.dispose(); }
+		});
+	}
 
 	test("adds two numbers with an SV always_comb adder", () => {
 		const sim = createPlaygroundSimulator(compileExample("sv_adder", "Adder"));

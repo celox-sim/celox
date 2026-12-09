@@ -2,6 +2,66 @@
 
 use super::*;
 
+/// A fresh execution heap for kernels compiled in a different worker.
+#[napi]
+pub struct WasmRuntimeHeap {
+    heap: celox_heap::Heap,
+}
+
+#[napi]
+impl WasmRuntimeHeap {
+    #[napi(constructor)]
+    pub fn new() -> Self {
+        Self {
+            heap: celox_heap::Heap::new(),
+        }
+    }
+
+    #[napi]
+    pub fn encode_string(&mut self, text: String) -> Result<u32> {
+        Ok(self.heap.intern(&sv_string_bytes(&text)?))
+    }
+
+    #[napi]
+    pub fn decode_string(&self, handle: u32) -> String {
+        js_string(self.heap.string(handle))
+    }
+
+    #[napi]
+    pub fn heap_call(&mut self, code: BigInt, a: BigInt, b: BigInt, c: BigInt) -> Result<BigInt> {
+        use celox_heap::ops::{MEMORY_FILE_MESSAGE, MEMORY_FILE_RANGE};
+        if matches!(code.get_u64().1, MEMORY_FILE_RANGE..=MEMORY_FILE_MESSAGE) {
+            return Err(Error::from_reason(
+                "memory files ($readmemh, $readmemb) are not supported in the Playground",
+            ));
+        }
+        Ok(call_heap(&mut self.heap, code, a, b, c))
+    }
+
+    #[napi]
+    pub fn dispose(&mut self) {
+        self.heap = celox_heap::Heap::new();
+    }
+}
+
+impl Default for WasmRuntimeHeap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn call_heap(heap: &mut celox_heap::Heap, code: BigInt, a: BigInt, b: BigInt, c: BigInt) -> BigInt {
+    fn bits(value: BigInt) -> u64 {
+        let word = value.words.first().copied().unwrap_or(0);
+        if value.sign_bit {
+            word.wrapping_neg()
+        } else {
+            word
+        }
+    }
+    napi_bigint(heap.call(bits(code), bits(a), bits(b), bits(c)))
+}
+
 // ---------------------------------------------------------------------------
 //  WASM32 NativeSimulatorHandle — compiles Veryl to WASM bytecode
 // ---------------------------------------------------------------------------
@@ -283,6 +343,16 @@ impl NativeSimulatorHandle {
         })
     }
 
+    #[napi]
+    pub fn decode_string(&self, handle: u32) -> Result<String> {
+        Ok(js_string(self.heap.string(handle)))
+    }
+
+    #[napi]
+    pub fn encode_string(&mut self, text: String) -> Result<u32> {
+        Ok(self.heap.intern(&sv_string_bytes(&text)?))
+    }
+
     /// Returns the signal layout as a JSON string.
     #[napi(getter)]
     pub fn layout_json(&self) -> String {
@@ -357,15 +427,7 @@ impl NativeSimulatorHandle {
     /// `celox_heap::ops`), such as the load of a memory file.
     #[napi]
     pub fn heap_call(&mut self, code: BigInt, a: BigInt, b: BigInt, c: BigInt) -> BigInt {
-        fn bits(value: BigInt) -> u64 {
-            let word = value.words.first().copied().unwrap_or(0);
-            if value.sign_bit {
-                word.wrapping_neg()
-            } else {
-                word
-            }
-        }
-        napi_bigint(self.heap.call(bits(code), bits(a), bits(b), bits(c)))
+        call_heap(&mut self.heap, code, a, b, c)
     }
 
     /// The heap of the generated modules of `program`.

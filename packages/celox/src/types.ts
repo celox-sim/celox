@@ -40,7 +40,7 @@ export interface ModuleDefinition<Ports = Record<string, unknown>> {
 /** Metadata for a single port / interface member. */
 export interface PortInfo {
 	readonly direction: "input" | "output" | "inout" | "internal";
-	readonly type: "clock" | "reset" | "logic" | "bit";
+	readonly type: "clock" | "reset" | "logic" | "bit" | "string";
 	readonly width: number;
 	readonly arrayDims?: readonly number[];
 	readonly is4state?: boolean;
@@ -102,7 +102,20 @@ export interface NativeSimulationCheckpoint extends NativeCheckpoint {
 	readonly time: number;
 }
 
-interface FrontendSimulatorHandleMetadata {
+export interface StringHeapAccess {
+	decodeString?(handle: number): string;
+	encodeString?(text: string): number;
+}
+
+/** Bind native methods to their owning addon instance. */
+export function bindStringHeap(raw: StringHeapAccess): StringHeapAccess {
+	return {
+		decodeString: raw.decodeString?.bind(raw),
+		encodeString: raw.encodeString?.bind(raw),
+	};
+}
+
+interface FrontendSimulatorHandleMetadata extends StringHeapAccess {
 	readonly layoutJson: string;
 	readonly eventsJson: string;
 	readonly hierarchyJson: string;
@@ -192,7 +205,7 @@ export type FrontendSimulatorHandle =
  * Opaque handle returned by NAPI for event-based simulation.
  * @internal
  */
-export interface NativeSimulatorHandle {
+export interface NativeSimulatorHandle extends StringHeapAccess {
 	tick(eventId: number): void;
 	tickN(eventId: number, count: number): void;
 	/**
@@ -377,7 +390,7 @@ export interface BinReport {
 	covered: boolean;
 }
 
-export interface NativeSimulationHandle {
+export interface NativeSimulationHandle extends StringHeapAccess {
 	addClock(eventId: number, period: number, initialDelay: number): void;
 	schedule(eventId: number, time: number, value: number): void;
 	runUntil(endTime: number): void;

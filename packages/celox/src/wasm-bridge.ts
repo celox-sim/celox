@@ -1,3 +1,4 @@
+import { bindStringHeap } from "./types.js";
 /**
  * WASM bridge for running simulation via browser WebAssembly.
  *
@@ -276,6 +277,7 @@ export function createWasmSimulatorBridge(
 		(combInstance.exports.run as CallableFunction)(),
 	);
 	const handle: NativeSimulatorHandle = {
+		...bindStringHeap(raw),
 		tick(eventId: number): void {
 			if (edges) {
 				edges.tick(eventId);
@@ -358,6 +360,7 @@ export async function createWasmSimulatorBridgeAsync(
 		(combInstance.exports.run as CallableFunction)(),
 	);
 	const handle: NativeSimulatorHandle = {
+		...bindStringHeap(raw),
 		tick(eventId: number): void {
 			if (edges) {
 				edges.tick(eventId);

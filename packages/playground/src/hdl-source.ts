@@ -116,14 +116,19 @@ type SvDirection = (typeof SV_DIRECTIONS)[number];
 
 interface PortShape {
 	direction: SvDirection;
-	kind: "logic" | "bit";
+	kind: "logic" | "bit" | "string";
 	width: number;
+}
+
+function svPortKind(type?: string): PortShape["kind"] {
+	if (type === "string") return "string";
+	return type === "bit" || type === "int" ? "bit" : "logic";
 }
 
 function parsePortDeclaration(
 	decl: string,
 	inherited: PortShape | null,
-): { name: string; shape: PortShape } | null {
+): { name: string; shape: PortShape; isArray: boolean } | null {
 	let rest = decl.trim();
 	if (!rest) return null;
 	// Drop a default value (`= expr`).
@@ -141,11 +146,10 @@ function parsePortDeclaration(
 	}
 	rest = rest.replace(/^(?:wire|tri|uwire|var)\b\s*/, "");
 	const typeMatch = rest.match(
-		/^(logic|reg|bit|integer|int|time)\b\s*(?:signed|unsigned)?\s*/,
+		/^(logic|reg|bit|integer|int|time|string)\b\s*(?:signed|unsigned)?\s*/,
 	);
 	if (typeMatch) {
-		shape.kind =
-			typeMatch[1] === "bit" || typeMatch[1] === "int" ? "bit" : "logic";
+		shape.kind = svPortKind(typeMatch[1]);
 		rest = rest.slice(typeMatch[0].length);
 	} else {
 		rest = rest.replace(/^(?:signed|unsigned)\b\s*/, "");
@@ -157,15 +161,20 @@ function parsePortDeclaration(
 	}
 	const nameMatch = rest.match(/^([A-Za-z_][\w]*)/);
 	if (!nameMatch) return null;
-	return { name: nameMatch[1], shape };
+	return {
+		name: nameMatch[1],
+		shape,
+		isArray: /^\s*\[/.test(rest.slice(nameMatch[0].length)),
+	};
 }
 
-function toPortInfo(shape: PortShape): VirtualPortInfo {
+function toPortInfo(shape: PortShape, isArray: boolean): VirtualPortInfo {
 	const is4state = shape.kind === "logic";
 	return {
 		direction: shape.direction === "ref" ? "inout" : shape.direction,
 		kind: shape.kind,
 		width: shape.width,
+		...(isArray ? { isArray } : {}),
 		is4state,
 	};
 }
@@ -204,25 +213,28 @@ export function extractSvPortsFromSource(
 		const parsed = parsePortDeclaration(decl, inherited);
 		if (!parsed) continue;
 		inherited = parsed.shape;
-		ports[parsed.name] = toPortInfo(parsed.shape);
+		ports[parsed.name] = toPortInfo(parsed.shape, parsed.isArray);
 	}
 
 	// Non-ANSI body declarations (`input logic [7:0] a;`), and any ANSI port
 	// the header only named, fill in or refine the header entries.
 	const body = clean.slice(group.end + 1);
 	const declRe =
-		/\b(input|output|inout)\s+(?:(?:wire|tri|var)\s+)?(logic|reg|bit|integer|int|time)?\s*(?:signed|unsigned)?\s*(\[[^\]]*\])?\s*([^;]+);/g;
+		/\b(input|output|inout)\s+(?:(?:wire|tri|var)\s+)?(logic|reg|bit|integer|int|time|string)?\s*(?:signed|unsigned)?\s*(\[[^\]]*\])?\s*([^;]+);/g;
 	let match: RegExpExecArray | null;
 	while ((match = declRe.exec(body)) !== null) {
 		for (const nameDecl of splitTopLevel(match[4])) {
 			const name = nameDecl.match(/^([A-Za-z_][\w]*)/)?.[1];
 			if (!name) continue;
-			const kind = match[2] === "bit" || match[2] === "int" ? "bit" : "logic";
-			ports[name] = toPortInfo({
-				direction: match[1] as SvDirection,
-				kind,
-				width: packedWidth(match[3]),
-			});
+			const kind = svPortKind(match[2]);
+			ports[name] = toPortInfo(
+				{
+					direction: match[1] as SvDirection,
+					kind,
+					width: packedWidth(match[3]),
+				},
+				/^\s*\[/.test(nameDecl.slice(name.length)),
+			);
 		}
 	}
 	return ports;

@@ -128,6 +128,36 @@ test("every bundled example runs successfully", async ({ page }) => {
 	browserErrors.assertEmpty();
 });
 
+test("a SystemVerilog testbench reads strings and does bigint arithmetic", async ({ page }) => {
+	const errors = await openPlayground(page);
+	await page.evaluate(() => {
+		const api = window.__CELOX_PLAYGROUND_TEST_API__!;
+		api.loadExample("sv_adder");
+		api.setFileContent("src/Adder.sv", `
+			module Adder(input string words[2], output string copy, output int size);
+				assign copy = words[1];
+				assign size = copy.len();
+			endmodule
+		`);
+		api.setFileContent("test/sv_adder.test.ts", `
+import { it, expect } from "vitest";
+import { Simulator, Simulation } from "@celox-sim/celox";
+import { Adder } from "../src/Adder.sv";
+			it("uses each port's declared type", () => {
+				for (const sim of [Simulator.create(Adder), Simulation.create(Adder)]) {
+					try {
+						sim.dut.words.set(1, "hello");
+						expect(sim.dut.copy.toUpperCase()).toBe("HELLO");
+						expect(sim.dut.size + 1n).toBe(6n);
+					} finally { sim.dispose(); }
+				}
+			});
+		`);
+	});
+	await runAndExpectPass(page, 1);
+	errors.assertEmpty();
+});
+
 test("a hierarchical design compiles and runs in the browser", async ({ page }) => {
 	const browserErrors = await openPlayground(page);
 	await page.evaluate((source) => {

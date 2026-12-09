@@ -19,3 +19,10 @@ export class NativeSimulatorHandle {
 	eventPhaseWasmBytes(name: string, phase: "evalOnly" | "apply"): Uint8Array;
 	dispose(): void;
 }
+
+export class WasmRuntimeHeap {
+	encodeString(text: string): number;
+	decodeString(handle: number): string;
+	heapCall(code: bigint, a: bigint, b: bigint, c: bigint): bigint;
+	dispose(): void;
+}

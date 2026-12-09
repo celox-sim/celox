@@ -20,7 +20,7 @@ export interface GenTsModule {
 /** Port metadata from the generator. */
 export interface GenTsPortInfo {
 	readonly direction: "input" | "output" | "inout";
-	readonly type: "clock" | "reset" | "logic" | "bit";
+	readonly type: "clock" | "reset" | "logic" | "bit" | "string";
 	readonly width: number;
 	readonly is4state: boolean;
 }

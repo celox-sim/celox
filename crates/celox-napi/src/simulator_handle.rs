@@ -460,6 +460,32 @@ impl NativeSimulatorHandle {
         Self::build_and_cache(sim, opts.waveform_arg(), Some(cache_key))
     }
 
+    #[napi]
+    pub fn decode_string(&self, handle: u32) -> Result<String> {
+        let backend = self
+            .backend
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("Simulator has been disposed"))?;
+        let heap = match backend {
+            HandleBackend::Default(b) => b.heap(),
+            HandleBackend::Tiered(b) => b.heap(),
+        };
+        Ok(js_string(heap.string(handle)))
+    }
+
+    #[napi]
+    pub fn encode_string(&mut self, text: String) -> Result<u32> {
+        let backend = self
+            .backend
+            .as_mut()
+            .ok_or_else(|| Error::from_reason("Simulator has been disposed"))?;
+        let heap = match backend {
+            HandleBackend::Default(b) => b.heap_mut(),
+            HandleBackend::Tiered(b) => b.heap_mut(),
+        };
+        Ok(heap.intern(&sv_string_bytes(&text)?))
+    }
+
     /// Returns the signal layout as a JSON string.
     #[napi(getter)]
     pub fn layout_json(&self) -> String {

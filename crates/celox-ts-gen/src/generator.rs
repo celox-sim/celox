@@ -443,6 +443,7 @@ enum TypeInfo {
     Reset,
     Logic,
     Bit,
+    String,
     Other,
 }
 
@@ -475,15 +476,19 @@ fn is_4state_type(kind: &TypeKind) -> bool {
     )
 }
 
-fn ts_type_for_width(_width: usize) -> &'static str {
-    "bigint"
+fn ts_value_type(port: &PortInfo) -> &'static str {
+    if port.type_info == TypeInfo::String {
+        "string"
+    } else {
+        "bigint"
+    }
 }
 
 fn ts_setter_type(port: &PortInfo) -> &'static str {
     if port.is_4state {
         "FourStateSignalValue"
     } else {
-        ts_type_for_width(port.width)
+        ts_value_type(port)
     }
 }
 
@@ -504,6 +509,7 @@ fn type_info_str(info: TypeInfo) -> &'static str {
         TypeInfo::Reset => "reset",
         TypeInfo::Logic => "logic",
         TypeInfo::Bit => "bit",
+        TypeInfo::String => "string",
         TypeInfo::Other => "other",
     }
 }
@@ -524,6 +530,30 @@ fn property_key(name: &str) -> String {
     } else {
         serde_json::to_string(name).expect("string serialization cannot fail")
     }
+}
+
+/// Render the ports reported by the SystemVerilog frontend in declaration order.
+pub fn sv_module_dts<'a>(
+    module_name: &str,
+    ports: impl Iterator<Item = (&'a str, &'a JsonPortInfo)>,
+) -> String {
+    let ports: Vec<_> = ports
+        .map(|(name, port)| PortInfo {
+            name: name.to_owned(),
+            direction: port.direction,
+            type_info: match port.r#type {
+                "string" => TypeInfo::String,
+                "bit" => TypeInfo::Bit,
+                _ => TypeInfo::Logic,
+            },
+            width: port.width,
+            is_4state: port.is4state,
+            is_output: port.direction == "output",
+            is_hierarchical: false,
+            array_dims: port.array_dims.clone(),
+        })
+        .collect();
+    generate_dts(module_name, &ports, &[])
 }
 
 fn generate_dts(module_name: &str, ports: &[PortInfo], instances: &[InstanceInfo]) -> String {
@@ -583,7 +613,7 @@ fn write_dts_port_members(out: &mut String, ports: &[PortInfo], indent: &str) {
     // Emit scalar ports
     for port in scalar {
         let key = property_key(&port.name);
-        let ts_type = ts_type_for_width(port.width);
+        let ts_type = ts_value_type(port);
         if port.array_dims.is_some() {
             let readonly = if port.is_output { "readonly " } else { "" };
             let set_method = if port.is_output {
@@ -623,7 +653,7 @@ fn write_dts_port_members(out: &mut String, ports: &[PortInfo], indent: &str) {
         ));
         for member in members {
             let member_name = property_key(&member.name[member.name.find('.').unwrap() + 1..]);
-            let ts_type = ts_type_for_width(member.width);
+            let ts_type = ts_value_type(member);
             if member.array_dims.is_some() {
                 let readonly = if member.is_output { "readonly " } else { "" };
                 let set_method = if member.is_output {
@@ -827,7 +857,7 @@ fn generate_md(module_name: &str, ports: &[PortInfo]) -> String {
         if port.type_info == TypeInfo::Clock {
             continue;
         }
-        let ts_type = ts_type_for_width(port.width);
+        let ts_type = ts_value_type(port);
         let readonly_note = if port.is_output {
             format!("`{}` (readonly)", ts_type)
         } else {

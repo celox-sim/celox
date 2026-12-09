@@ -945,6 +945,17 @@ impl<B: SimBackend> Simulation<B> {
         self.simulator.backend.get_four_state(signal)
     }
 
+    /// Resolve a string handle from shared simulation memory without advancing time.
+    pub fn string_bytes(&self, handle: u32) -> &[u8] {
+        self.simulator.backend.heap().string(handle)
+    }
+
+    /// Intern bytes for a host writing a string slot in shared memory.
+    /// Store the handle before the next simulation step can collect unused strings.
+    pub fn intern_string(&mut self, bytes: &[u8]) -> u32 {
+        self.simulator.backend.heap_mut().intern(bytes)
+    }
+
     /// Read the bytes of a string slot without settling or advancing time.
     pub fn peek_string(&self, signal: SignalRef) -> Vec<u8> {
         let backend = &self.simulator.backend;

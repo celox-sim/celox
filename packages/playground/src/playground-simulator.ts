@@ -10,11 +10,17 @@
  */
 
 import {
+	buildPortsFromLayout,
+	createDut,
+	parseNapiLayout,
+} from "@celox-sim/celox";
+import {
 	cachedEdgeKernels,
 	type KernelRun,
 	WasmEdgeRunner,
 } from "@celox-sim/celox/wasm-edges";
 import type { CompiledSimulator } from "./celox-compiler-protocol.js";
+import type { WasmRuntimeHeap } from "./celox-wasm-loader.js";
 import {
 	initializeFourStateMemory,
 	type PlaygroundEventHandle,
@@ -68,7 +74,10 @@ class PlaygroundInstance {
 	dirty = false;
 	private readonly comb: KernelRun;
 
-	constructor(compiled: CompiledSimulator) {
+	constructor(
+		compiled: CompiledSimulator,
+		private readonly heap?: WasmRuntimeHeap,
+	) {
 		this.layout = compiled.layout;
 		this.events = compiled.events;
 		this.eventNames = Object.keys(compiled.events);
@@ -84,9 +93,8 @@ class PlaygroundInstance {
 					env: {
 						memory,
 						celox_extern_4294967295: evaluateWasmFloat,
-						// The heap helper, whose memory files the Playground cannot
-						// provide.
-						celox_extern_4294967294: unsupportedHeapCall,
+						celox_extern_4294967294:
+							heap?.heapCall.bind(heap) ?? unsupportedHeapCall,
 					},
 				}),
 			);
@@ -172,19 +180,47 @@ class PlaygroundInstance {
 	}
 
 	/** A DUT whose output reads settle combinational logic first. */
-	dut(): Record<string, bigint> {
-		return new Proxy({} as Record<string, bigint>, {
-			get: (_, prop: string) => {
+	dut<Ports>(): Ports {
+		const { signals, forDut } = parseNapiLayout(JSON.stringify(this.layout));
+		const aggregatePorts = Object.fromEntries(
+			Object.entries(signals).filter(
+				([, sig]) => sig.typeKind === "string" || sig.arrayDims?.length,
+			),
+		);
+		const heap = this.heap;
+		const ports = createDut<Record<string, unknown>>(
+			this.view.buffer,
+			forDut,
+			buildPortsFromLayout(aggregatePorts, this.events),
+			{
+				evalComb: () => this.evalComb(),
+				encodeString: heap?.encodeString.bind(heap),
+				decodeString: heap?.decodeString.bind(heap),
+			},
+			this,
+		);
+		return new Proxy(ports, {
+			get: (target, prop: string) => {
+				if (Object.hasOwn(target, prop)) return target[prop];
 				const sig = this.layout[prop];
 				if (!sig) return undefined;
 				if (sig.direction !== "input") this.flushDirty();
 				return this.read(sig);
 			},
-			set: (_, prop: string, value: PlaygroundSignalValue) => {
+			set: (target, prop: string, value: PlaygroundSignalValue) => {
+				if (Object.hasOwn(target, prop))
+					return Reflect.set(target, prop, value);
 				this.write(prop, value);
 				return true;
 			},
-		});
+		}) as Ports;
+	}
+
+	disposed = false;
+
+	dispose(): void {
+		this.disposed = true;
+		this.heap?.dispose();
 	}
 
 	fourStateOf(portName: string): PlaygroundFourStateValue {
@@ -210,11 +246,12 @@ class PlaygroundInstance {
  * A simulator with untimed ticks and explicit edges, as `Simulator` of
  * `@celox-sim/celox`.
  */
-export function createPlaygroundSimulator(
+export function createPlaygroundSimulator<Ports = Record<string, bigint>>(
 	compiled: CompiledSimulator,
 	sink?: PlaygroundDumpSink,
+	heap?: WasmRuntimeHeap,
 ) {
-	const design = new PlaygroundInstance(compiled);
+	const design = new PlaygroundInstance(compiled, heap);
 	const defaultEventId =
 		design.eventNames.length > 0
 			? (design.events[design.eventNames[0] as string] as number)
@@ -241,7 +278,7 @@ export function createPlaygroundSimulator(
 	};
 
 	const sim = {
-		dut: design.dut(),
+		dut: design.dut<Ports>(),
 		warnings: [] as readonly string[],
 		tick(eventOrCount?: PlaygroundEvent, count?: number) {
 			runPlaygroundTicks(tickRuntime, eventOrCount, count);
@@ -292,7 +329,7 @@ export function createPlaygroundSimulator(
 		dump(timestamp: number) {
 			design.dump(timestamp, sink);
 		},
-		dispose() {},
+		dispose: () => design.dispose(),
 	};
 	return sim;
 }
@@ -301,11 +338,12 @@ export function createPlaygroundSimulator(
  * A timed simulation, as `Simulation` of `@celox-sim/celox`: scheduled
  * signal changes at one time are coincident edges.
  */
-export function createPlaygroundSimulation(
+export function createPlaygroundSimulation<Ports = Record<string, bigint>>(
 	compiled: CompiledSimulator,
 	sink?: PlaygroundDumpSink,
+	heap?: WasmRuntimeHeap,
 ) {
-	const design = new PlaygroundInstance(compiled);
+	const design = new PlaygroundInstance(compiled, heap);
 	const { layout } = design;
 
 	type QueueEntry = {
@@ -357,9 +395,9 @@ export function createPlaygroundSimulation(
 		return currentTime;
 	}
 
-	const dut = design.dut();
+	const dut = design.dut<Record<string, unknown>>();
 	const sim = {
-		dut,
+		dut: dut as Ports,
 		warnings: [] as readonly string[],
 
 		addClock(name: string, opts: { period: number; initialDelay?: number }) {
@@ -495,7 +533,7 @@ export function createPlaygroundSimulation(
 			design.dump(timestamp, sink);
 		},
 
-		dispose() {},
+		dispose: () => design.dispose(),
 	};
 	return sim;
 }
