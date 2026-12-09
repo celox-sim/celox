@@ -695,7 +695,12 @@ pub(super) fn bind(
                 ),
             )
         }
-        Array::Fixed { left, right, .. } => {
+        Array::Fixed {
+            left,
+            right,
+            element,
+            ..
+        } => {
             let ExprKind::Name(name) = &native
                 .expression(expression_binding::ungroup(call.base, native))
                 .kind
@@ -709,12 +714,18 @@ pub(super) fn bind(
                 vec![ConstExpr::Ident(index.clone())],
                 dims,
             )?;
+            let value = statements::expr_from_lvalue(tree, &session.types, &lvalue, dims);
+            let value = if matches!(element.kind(), TypeKind::String) {
+                expression_binding::string_call(StringOp::FromHandle, vec![value])
+            } else {
+                value
+            };
             (
                 LocatorSource::Fixed {
                     left: *left,
                     right: *right,
                 },
-                statements::expr_from_lvalue(tree, &session.types, &lvalue, dims),
+                value,
             )
         }
     };
