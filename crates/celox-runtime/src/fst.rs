@@ -44,6 +44,7 @@ struct HeaderSignal {
 
 #[derive(Clone, Copy)]
 enum Source {
+    String { offset: usize, previous: usize },
     Memory { offset: usize, is_4state: bool },
     External { index: usize },
 }
@@ -115,6 +116,7 @@ pub struct FstWriter<W: Write + Seek = File> {
     external_descs: Vec<VcdExternalSignalDesc>,
     external_count: usize,
     memory_required: usize,
+    previous_strings: Vec<Vec<u8>>,
     last_timestamp: Option<u64>,
     initial_values_written: bool,
     suspended: bool,
@@ -174,8 +176,13 @@ impl<W: Write + Seek> FstWriter<W> {
         let mut groups: fxhash::FxHashMap<usize, Vec<usize>> = Default::default();
         let mut previous = Vec::new();
         let mut memory_required = 0usize;
+        let mut previous_strings = Vec::new();
         for (index, desc) in descs.iter().enumerate() {
-            let size = desc.width.div_ceil(8);
+            let size = if desc.width == 0 {
+                celox_heap::HANDLE_BYTES
+            } else {
+                desc.width.div_ceil(8)
+            };
             let end = size
                 .checked_mul(if desc.is_4state { 2 } else { 1 })
                 .and_then(|size| desc.offset.checked_add(size))
@@ -191,9 +198,18 @@ impl<W: Write + Seek> FstWriter<W> {
                 width: desc.width,
             });
             signals.push(SignalState {
-                source: Source::Memory {
-                    offset: desc.offset,
-                    is_4state: desc.is_4state,
+                source: if desc.width == 0 {
+                    let previous = previous_strings.len();
+                    previous_strings.push(Vec::new());
+                    Source::String {
+                        offset: desc.offset,
+                        previous,
+                    }
+                } else {
+                    Source::Memory {
+                        offset: desc.offset,
+                        is_4state: desc.is_4state,
+                    }
                 },
                 width: desc.width,
                 previous_offset: previous.len(),
@@ -217,6 +233,7 @@ impl<W: Write + Seek> FstWriter<W> {
             external_descs: Vec::new(),
             external_count: 0,
             memory_required,
+            previous_strings,
             last_timestamp: None,
             initial_values_written: false,
             suspended: false,
@@ -309,13 +326,12 @@ impl<W: Write + Seek> FstWriter<W> {
                         format!("FST signal width {} exceeds the format limit", signal.width),
                     )
                 })?;
+                let (var_type, geometry) = match self.signals[signal_index].source {
+                    Source::String { .. } => (VarType::GenString, GeomEntry::Variable),
+                    _ => (VarType::VcdWire, GeomEntry::Fixed(width)),
+                };
                 let id = header
-                    .add_variable(
-                        VarType::VcdWire,
-                        VarDir::Implicit,
-                        signal.name.clone(),
-                        GeomEntry::Fixed(width),
-                    )
+                    .add_variable(var_type, VarDir::Implicit, signal.name.clone(), geometry)
                     .map_err(fst_error)?;
                 self.ids[signal_index] = Some(id);
             }
@@ -438,18 +454,41 @@ impl<W: Write + Seek> FstWriter<W> {
         Ok(())
     }
 
+    fn emit_text(&mut self, index: usize, bytes: &[u8]) -> io::Result<()> {
+        let id = self.ids[index].expect("header started");
+        let timestamp = self.last_timestamp.expect("timestamp begun");
+        self.body
+            .as_mut()
+            .expect("header started")
+            .emit_change(timestamp, id, SignalValue::Bytes(Cow::Borrowed(bytes)))
+            .map_err(fst_error)?;
+        self.stats.changes += 1;
+        self.stats.value_bytes += bytes.len() as u64;
+        Ok(())
+    }
+
     fn emit_signal(
         &mut self,
         index: usize,
         memory: &[u8],
         external: &[(BigUint, BigUint)],
         force: bool,
+        heap: Option<&celox_heap::Heap>,
     ) -> io::Result<()> {
         self.stats.comparisons += 1;
         let state = self.signals[index];
         let size = state.width.div_ceil(8);
         let external_bytes;
         let (value, mask, track_mask): (&[u8], &[u8], bool) = match state.source {
+            Source::String { offset, previous } => {
+                let value = crate::vcd::waveform_string(heap, memory, offset)?;
+                if force || self.previous_strings[previous] != value {
+                    self.emit_text(index, value)?;
+                    self.previous_strings[previous].clear();
+                    self.previous_strings[previous].extend_from_slice(value);
+                }
+                return Ok(());
+            }
             Source::Memory { offset, is_4state } => (
                 &memory[offset..offset + size],
                 if is_4state {
@@ -520,6 +559,7 @@ impl<W: Write + Seek> FstWriter<W> {
         external: &[(BigUint, BigUint)],
         selected: Option<Vec<usize>>,
         force: bool,
+        heap: Option<&celox_heap::Heap>,
     ) -> io::Result<()> {
         match selected {
             Some(selected) => {
@@ -527,7 +567,7 @@ impl<W: Write + Seek> FstWriter<W> {
                     if self.limit_reached() {
                         break;
                     }
-                    self.emit_signal(index, memory, external, force)?;
+                    self.emit_signal(index, memory, external, force, heap)?;
                 }
             }
             None => {
@@ -535,7 +575,7 @@ impl<W: Write + Seek> FstWriter<W> {
                     if self.limit_reached() {
                         break;
                     }
-                    self.emit_signal(index, memory, external, force)?;
+                    self.emit_signal(index, memory, external, force, heap)?;
                 }
             }
         }
@@ -544,6 +584,7 @@ impl<W: Write + Seek> FstWriter<W> {
 
     fn memory_end(&self, state: SignalState) -> usize {
         match state.source {
+            Source::String { offset, .. } => offset + celox_heap::HANDLE_BYTES,
             Source::Memory { offset, is_4state } => {
                 offset + state.width.div_ceil(8) * if is_4state { 2 } else { 1 }
             }
@@ -561,6 +602,17 @@ impl<W: Write + Seek> FstWriter<W> {
         timestamp: u64,
         memory: &[u8],
         external: &[(BigUint, BigUint)],
+    ) -> io::Result<()> {
+        self.checkpoint_with_heap(command, timestamp, memory, external, None)
+    }
+
+    pub(crate) fn checkpoint_with_heap(
+        &mut self,
+        command: &str,
+        timestamp: u64,
+        memory: &[u8],
+        external: &[(BigUint, BigUint)],
+        heap: Option<&celox_heap::Heap>,
     ) -> io::Result<()> {
         if !matches!(command, "dumpoff" | "dumpon" | "dumpall") {
             return Err(io::Error::new(
@@ -583,6 +635,10 @@ impl<W: Write + Seek> FstWriter<W> {
                 if self.limit_reached() {
                     break;
                 }
+                if matches!(self.signals[index].source, Source::String { .. }) {
+                    self.emit_text(index, &[])?;
+                    continue;
+                }
                 let width = self.headers[index].width.max(1);
                 let id = self.ids[index].expect("header started by begin_timestamp");
                 self.scratch.clear();
@@ -600,7 +656,7 @@ impl<W: Write + Seek> FstWriter<W> {
                 .emit_dump_active(timestamp, false)
                 .map_err(fst_error)?;
         } else {
-            self.emit_all(memory, external, None, true)?;
+            self.emit_all(memory, external, None, true, heap)?;
             self.initial_values_written = true;
             if command == "dumpon" {
                 self.body
@@ -652,8 +708,13 @@ impl<W: Write + Seek> FstWriter<W> {
         // SAFETY: the backend owns the image and cannot run during this dump.
         let memory = unsafe { std::slice::from_raw_parts(ptr, size) };
         let tracked = tracked && !self.rescan_pending;
-        let result =
-            self.dump_with_activity(timestamp, memory, external, tracked.then_some(&activity));
+        let result = self.dump_activity(
+            timestamp,
+            memory,
+            external,
+            tracked.then_some(&activity),
+            Some(backend.heap()),
+        );
         if result.is_ok() {
             activity.clear();
             self.rescan_pending = false;
@@ -671,6 +732,17 @@ impl<W: Write + Seek> FstWriter<W> {
         memory: &[u8],
         external: &[(BigUint, BigUint)],
         activity: Option<&[usize]>,
+    ) -> io::Result<()> {
+        self.dump_activity(timestamp, memory, external, activity, None)
+    }
+
+    pub(crate) fn dump_activity(
+        &mut self,
+        timestamp: u64,
+        memory: &[u8],
+        external: &[(BigUint, BigUint)],
+        activity: Option<&[usize]>,
+        heap: Option<&celox_heap::Heap>,
     ) -> io::Result<()> {
         self.validate_external_count(external.len())?;
         if self.suspended || self.limit_reached() {
@@ -704,7 +776,7 @@ impl<W: Write + Seek> FstWriter<W> {
             panic!("FST memory does not cover all signals");
         }
         let selected = sparse.map(|_| std::mem::take(&mut self.selected));
-        self.emit_all(memory, external, selected, first_dump)?;
+        self.emit_all(memory, external, selected, first_dump, heap)?;
         self.initial_values_written = true;
         Ok(())
     }
