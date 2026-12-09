@@ -809,8 +809,8 @@ chapter-21/21.3--fwrite.sv	2state	pass
 chapter-21/21.3--fwrite.sv	4state	pass
 chapter-21/21.3--sscanf.sv	2state	pass
 chapter-21/21.3--sscanf.sv	4state	pass
-chapter-21/21.3--ungetc.sv	2state	fail
-chapter-21/21.3--ungetc.sv	4state	fail
+chapter-21/21.3--ungetc.sv	2state	pass
+chapter-21/21.3--ungetc.sv	4state	pass
 chapter-21/21.4--readmemb.sv	2state	pass
 chapter-21/21.4--readmemb.sv	4state	pass
 chapter-21/21.4--readmemh.sv	2state	pass
@@ -1399,8 +1399,8 @@ chapter-7/arrays/unpacked/slice.sv	2state	pass
 chapter-7/arrays/unpacked/slice.sv	4state	pass
 chapter-7/arrays/unpacked/subroutines.sv	2state	pass
 chapter-7/arrays/unpacked/subroutines.sv	4state	pass
-chapter-7/arrays/unpacked/unpacked_multidim_array.sv	2state	fail
-chapter-7/arrays/unpacked/unpacked_multidim_array.sv	4state	fail
+chapter-7/arrays/unpacked/unpacked_multidim_array.sv	2state	pass
+chapter-7/arrays/unpacked/unpacked_multidim_array.sv	4state	pass
 chapter-7/arrays/unpacked/variable-slice.sv	2state	pass
 chapter-7/arrays/unpacked/variable-slice.sv	4state	pass
 chapter-7/memories/basic.sv	2state	pass
@@ -1457,8 +1457,8 @@ chapter-7/structures/unpacked/default-value.sv	2state	pass
 chapter-7/structures/unpacked/default-value.sv	4state	pass
 chapter-7/unions/packed/basic.sv	2state	pass
 chapter-7/unions/packed/basic.sv	4state	pass
-chapter-7/unions/tagged/basic.sv	2state	fail
-chapter-7/unions/tagged/basic.sv	4state	fail
+chapter-7/unions/tagged/basic.sv	2state	pass
+chapter-7/unions/tagged/basic.sv	4state	pass
 chapter-7/unions/tagged/packed.sv	2state	pass
 chapter-7/unions/tagged/packed.sv	4state	pass
 chapter-7/unions/unpacked/basic.sv	2state	pass
@@ -1617,8 +1617,8 @@ chapter-9/9.4.2--event_control_posedge.sv	2state	pass
 chapter-9/9.4.2--event_control_posedge.sv	4state	pass
 chapter-9/9.4.2--event_control_sim.sv	2state	pass
 chapter-9/9.4.2--event_control_sim.sv	4state	pass
-chapter-9/9.4.2--event_control_sim_minimal.sv	2state	fail
-chapter-9/9.4.2--event_control_sim_minimal.sv	4state	fail
+chapter-9/9.4.2--event_control_sim_minimal.sv	2state	pass
+chapter-9/9.4.2--event_control_sim_minimal.sv	4state	pass
 chapter-9/9.4.2.1--event_comma_op.sv	2state	pass
 chapter-9/9.4.2.1--event_comma_op.sv	4state	pass
 chapter-9/9.4.2.1--event_or_op.sv	2state	pass
