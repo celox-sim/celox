@@ -58,10 +58,9 @@ impl ProcModule<'_> {
                 callee: sv::ir::Callee::Subroutine(name),
                 ..
             } => self.subroutines.get(name).is_some_and(|subroutine| {
-                subroutine
-                    .return_type
-                    .as_ref()
-                    .is_some_and(|ty| ty.kind() == sv::ir::TypeKind::String)
+                subroutine.return_type.as_ref().is_some_and(|ty| {
+                    ty.kind() == sv::ir::TypeKind::String && ty.unpacked_ranges().is_empty()
+                })
             }),
             sv::ir::Expr::Mux {
                 then_expr,

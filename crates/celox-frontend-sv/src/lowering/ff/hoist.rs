@@ -708,28 +708,18 @@ impl Ff<'_, '_> {
                         "void function `{name}` used as a value"
                     )));
                 };
-                let (width, signed, is_4state) = self.m.type_shape(&r#type)?;
                 let result = self.call(name, &args, arg_order)?;
-                let (temp, temp_name) = self.m.temp("call", width, signed, is_4state);
-                self.m.variables.get_mut(&temp).unwrap().float = match r#type.kind() {
-                    sv::ir::TypeKind::Real => Some(celox_sir::FloatPrecision::F64),
-                    sv::ir::TypeKind::Shortreal => Some(celox_sir::FloatPrecision::F32),
-                    _ => None,
-                };
-                self.m.variables.get_mut(&temp).unwrap().value_kind = match r#type.kind() {
-                    sv::ir::TypeKind::String => celox_design::ValueKind::StrRef,
-                    sv::ir::TypeKind::Object | sv::ir::TypeKind::Process => {
-                        celox_design::ValueKind::ObjRef
-                    }
-                    _ => celox_design::ValueKind::Bits,
-                };
+                let (temp, temp_name) = self.m.function_result_temp(&r#type)?;
+                self.record_element_width(temp);
+                let (width, signed) = (self.m.var(temp).width, self.m.var(temp).signed);
                 let Some(result) = result else {
                     return Err(unsupported(format!(
                         "void function `{name}` used as a value"
                     )));
                 };
                 let value = self.eval(&Expr::Ident(result), Some((width, signed)))?;
-                self.store(temp, SIROffset::Static(0), width, value);
+                let offset = sv_memory_offset(self.m.var(temp), 0, width);
+                self.store(temp, offset, width, value);
                 Expr::Ident(temp_name)
             }
             Expr::Binary { left, op, right }

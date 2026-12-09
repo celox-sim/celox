@@ -200,6 +200,7 @@ pub(super) fn lvalue_from_indices(
 pub(super) fn invalid_unpacked_read(
     tree: &AnalysisContext<'_>,
     table: &semantic_types::TyTable,
+    source: &Expr,
     lhs: &LValue,
     dimensions: &PackedDimensions,
 ) -> Option<Expr> {
@@ -238,7 +239,18 @@ pub(super) fn invalid_unpacked_read(
     } else {
         "x"
     };
-    Some(Expr::Literal(format!("{width}'{signing}b{digit}")))
+    let default = Expr::Literal(format!("{width}'{signing}b{digit}"));
+    // The selection has a known value, but its receiver is still evaluated.
+    // Truncating the concatenation retains that evaluation exactly once.
+    Some(if inlining::effectful(source) {
+        Expr::Resize {
+            expr: Box::new(Expr::Concat(vec![source.clone(), default])),
+            width,
+            signed: *signed,
+        }
+    } else {
+        default
+    })
 }
 
 /// Shared syntax-independent assignment range flattening and array metadata.

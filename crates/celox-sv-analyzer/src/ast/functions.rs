@@ -258,7 +258,9 @@ fn native_signature(
         return_real: ty
             .as_ref()
             .is_some_and(|ty| matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal)),
-        return_string: ty.as_ref().is_some_and(|ty| ty.kind() == TypeKind::String),
+        return_string: ty
+            .as_ref()
+            .is_some_and(|ty| ty.kind() == TypeKind::String && ty.unpacked_ranges().is_empty()),
         return_handle: ty.as_ref().is_some_and(|ty| ty.kind() == TypeKind::Object),
         return_chandle: ty
             .as_ref()

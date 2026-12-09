@@ -29,6 +29,22 @@ impl ProcModule<'_> {
         (id, name)
     }
 
+    /// Capture a function result with its declared element type and array
+    /// dimensions so every string handle remains visible to the collector.
+    pub fn function_result_temp(
+        &mut self,
+        ty: &sv::ir::Type,
+    ) -> Result<(SourceVarId, String), sv::AnalyzerError> {
+        let shape = signal_type_from_sv(ty, self.constants, self.parameter_types)?;
+        let (id, name) = self.temp("call", shape.width, shape.signed, shape.is_4state);
+        let variable = self.variables.get_mut(&id).expect("a new temporary");
+        variable.float = shape.float;
+        variable.value_kind = shape.value_kind;
+        variable.array_dims = shape.array_dims;
+        variable.unpacked_ranges = shape.unpacked_ranges;
+        Ok((id, name))
+    }
+
     /// A fresh hidden variable of the given shape that is the module's,
     /// shared by every activation of the process that makes it, such as a
     /// count other processes watch.
