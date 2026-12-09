@@ -1666,6 +1666,18 @@ fn lay_out_shared_class(
                 if property.qualifiers.randc {
                     return Err(unsupported("randc fixed-size array class property"));
                 }
+                // Class property iteration still uses int subscripts.
+                for range in ty.unpacked_ranges.iter() {
+                    for bound in [range.left(), range.right()] {
+                        if eval_ast_const_expr(&tree.functions, bound, env)
+                            .is_some_and(|value| i32::try_from(value).is_err())
+                        {
+                            return Err(unsupported(
+                                "fixed-size array class property with a bound outside int",
+                            ));
+                        }
+                    }
+                }
                 // Its element type keeps its meaning outside the class too.
                 match stored {
                     Some(storage) => Some(storage.clone()),

@@ -330,6 +330,18 @@ fn parse(
     let Some(array) = array(*base, native, tree, session, dims)? else {
         return Ok(None);
     };
+    if predicate.is_none()
+        && !method.finds()
+        && array
+            .element()
+            .container()
+            .is_some_and(|c| c.fixed.is_some())
+    {
+        return Err(AnalyzerError::IllegalOperand {
+            operator: name.spelling.clone(),
+            operand: "unpacked array",
+        });
+    }
     if method.returns_index() && array.wildcard_index() {
         return Err(unsupported(
             "array locator returning a wildcard associative index (IEEE 1800-2023 7.8.1)",
@@ -423,11 +435,6 @@ fn array(
     if prefix.len() >= shape.unpacked.len() {
         return Ok(None);
     }
-    if shape.unpacked.len() != prefix.len() + 1 {
-        return Err(unsupported(
-            "array locator method on a multidimensional unpacked array",
-        ));
-    }
     if shape.is_unpacked_union() {
         return Err(unsupported(
             "array locator method on unpacked union elements",
@@ -439,7 +446,23 @@ fn array(
     };
     let left = bound(&shape.unpacked[prefix.len()].left)?;
     let right = bound(&shape.unpacked[prefix.len()].right)?;
-    let element = if shape.real {
+    let depth = prefix.len() + 1;
+    let element = if depth < shape.unpacked.len() {
+        let mut row = type_names::declared_type(shape)
+            .cloned()
+            .ok_or_else(|| unsupported("fixed array locator element type"))?;
+        row.unpacked_ranges_mut().drain(..depth);
+        semantic_types::bind_declared(
+            &mut session.types,
+            &tree.functions,
+            &mut row,
+            &dims.const_env,
+        );
+        let mut storage =
+            (*containers::fixed_storage(&row, &session.types, tree, dims, "locator row")?).clone();
+        storage.binding = row.binding.clone();
+        containers::of(storage)
+    } else if shape.real {
         type_binding::builtin_type(if shape.shortreal { "shortreal" } else { "real" }, None)
             .expect("builtin floating-point type")
     } else if shape.string {
@@ -584,6 +607,14 @@ pub(super) fn bind(
                     predicate, native, tree, session, &scope, None,
                 )?
             };
+            if expression_types::type_of(tree, session, predicate, native, &scope).is_ok_and(|ty| {
+                matches!(session.types.data(ty), semantic_types::TyData::Array { .. })
+            }) {
+                return Err(AnalyzerError::IllegalOperand {
+                    operator: "array locator with".into(),
+                    operand: "unpacked array",
+                });
+            }
             let key = if call.method.finds() {
                 None
             } else if expression_binding::string_value(&value, &scope) {
@@ -700,8 +731,15 @@ pub(super) fn bind(
             )
         }
         Array::Fixed { left, right, .. } => {
-            let (array, initializers) =
-                fixed_element(call.base, &position, &site, tree, session, dims)?;
+            let (array, initializers) = fixed_element(
+                call.base,
+                &position,
+                &site,
+                element.container().map(AsRef::as_ref),
+                tree,
+                session,
+                dims,
+            )?;
             captures = initializers;
             (
                 LocatorSource::Fixed {
@@ -759,6 +797,7 @@ pub(super) fn fixed_element(
     base: ExprId,
     index: &str,
     site: &str,
+    row: Option<&ContainerType>,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dims: &PackedDimensions,
@@ -786,6 +825,19 @@ pub(super) fn fixed_element(
         captures.extend([Expr::Ident(local), value]);
     }
     indices.push(ConstExpr::Ident(index.to_string()));
+    if let Some(row) = row {
+        let ranges = &dims.get(&name).expect("fixed variable").unpacked[indices.len()..];
+        let value = containers::fixed_variable_row(
+            &name,
+            ranges,
+            &mut indices,
+            row,
+            tree,
+            &session.types,
+            dims,
+        )?;
+        return Ok((value, captures));
+    }
     let string = dims
         .get(&name)
         .is_some_and(|s| s.string && s.unpacked.len() == indices.len());

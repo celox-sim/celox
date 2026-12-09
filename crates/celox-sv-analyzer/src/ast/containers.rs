@@ -437,13 +437,6 @@ fn fixed_bounds(
         &context.const_env,
     )?;
     let fixed = (bound(range.left())?, bound(range.right())?);
-    // An index of the property is an `int`, as is a foreach index over it
-    // and one a locator method returns (IEEE 1800-2023 12.7.3, 7.12.1).
-    if i32::try_from(fixed.0).is_err() || i32::try_from(fixed.1).is_err() {
-        return Err(unsupported(format!(
-            "fixed-size array {what} with a bound outside int"
-        )));
-    }
     if fixed
         .0
         .abs_diff(fixed.1)
@@ -1575,7 +1568,7 @@ pub(super) fn fixed_variable_row(
         let value = if let Some(inner) = target.element.container() {
             fixed_variable_row(name, rest, indices, inner, tree, table, dims)?
         } else {
-            if !rest.is_empty() || target.element_is_unpacked_struct(table) {
+            if !rest.is_empty() {
                 return Err(shape());
             }
             let lvalue =
@@ -1967,13 +1960,8 @@ pub(super) fn fixed_position(target: &ContainerType, index: Expr) -> Converted<E
     let Some((left, right)) = target.fixed else {
         return Ok(index);
     };
-    // fixed_storage validates both declared bounds as int values.
-    let bound = |n| i32::try_from(n).map_err(|_| unsupported("fixed array bound outside int"));
     Ok(call(
-        ContainerOp::Position {
-            left: bound(left)?,
-            right: bound(right)?,
-        },
+        ContainerOp::Position { left, right },
         target.layout.clone(),
         vec![index],
     ))
