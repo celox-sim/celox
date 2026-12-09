@@ -466,3 +466,23 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1))
+
+(case fixed_string_array_locators
+  (source "string_array_locators.sv" #"
+module Top(output bit [2:0] ok);
+    string names[3] = '{"pear", "fig", "date"};
+    string values[$];
+    int indices[$];
+    initial begin
+        values = names.find with (item == "pear");
+        ok[0] = values.size() == 1 && values[0] == "pear";
+        indices = names.find_index with (item.len() == 3);
+        ok[1] = indices.size() == 1 && indices[0] == 1;
+        values = names.max();
+        ok[2] = values.size() == 1 && values[0] == "pear";
+    end
+endmodule
+"#)
+  (top Top)
+  (run_until 0)
+  (assert_eq ok 7))
