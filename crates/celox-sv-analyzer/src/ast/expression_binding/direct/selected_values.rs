@@ -276,6 +276,13 @@ pub(super) fn selected_value(
         base = *expression;
     }
     suffix.reverse();
+    if !suffix.is_empty()
+        && let Some(ty) = strings::array_result(base, native, tree, session, dimensions)
+    {
+        let steps = value_selects::steps(root, base, native).ok_or_else(disagreement)?;
+        let value = bind_value(base, native, tree, session, dimensions, None)?;
+        return value_selects::read(value, &ty, &steps, native, tree, session, dimensions);
+    }
     // Index the literal using the dimensions of the parameter in its
     // declaring specialization (IEEE 1800-2023 7.4.5 and 23.6).
     if !suffix.is_empty()

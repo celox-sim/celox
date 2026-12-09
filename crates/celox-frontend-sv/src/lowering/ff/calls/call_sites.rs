@@ -425,6 +425,7 @@ impl Ff<'_, '_> {
                 ..variable
             },
         );
+        self.record_element_width(copy);
         (copy, name)
     }
 

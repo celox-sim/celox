@@ -18,13 +18,6 @@ pub(super) struct Assertions {
 }
 
 impl Ff<'_, '_> {
-    fn record_sample_width(&mut self, id: SourceVarId) {
-        if let Some(width) = unpacked_element_width(self.m.var(id)) {
-            self.element_widths.insert(stable(id), width);
-            self.element_widths.insert(working(id), width);
-        }
-    }
-
     /// The operand of `$sampled` (IEEE 1800-2023 16.9.3) with each static
     /// variable read through its sampled copy. Automatic variables and the
     /// lowering's own temporaries keep their current value (16.5.1). A
@@ -55,7 +48,7 @@ impl Ff<'_, '_> {
                 return Err(unsupported("$sampled of a string or class handle"));
             }
             let copy = self.m.sampled_copy(id);
-            self.record_sample_width(self.m.id(&copy).expect("a sampled copy"));
+            self.record_element_width(self.m.id(&copy).expect("a sampled copy"));
             renames.insert(name, copy);
         }
         Ok(rename_idents_with_sampling(&operand, &renames, true))
@@ -202,7 +195,7 @@ impl Ff<'_, '_> {
                     // history is state the process commits at each tick.
                     self.record_target(&sv::ir::LValue::Ident(register.clone()), false);
                     let copy = self.m.id(&register).expect("a new history register");
-                    self.record_sample_width(copy);
+                    self.record_element_width(copy);
                     let width = self.m.var(copy).width;
                     self.writes
                         .targets

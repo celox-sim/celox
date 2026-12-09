@@ -285,7 +285,9 @@ pub(in crate::ast) fn expr_from_selection(
     packed_dimensions: &PackedDimensions,
 ) -> Expr {
     let functions = &tree.functions;
-    if let Some(value) = selects::invalid_unpacked_read(tree, table, lhs, packed_dimensions) {
+    if let Some(value) =
+        selects::invalid_unpacked_read(tree, table, &variable, lhs, packed_dimensions)
+    {
         return value;
     }
     // An unpacked slice is an array, even when it contains one real element
