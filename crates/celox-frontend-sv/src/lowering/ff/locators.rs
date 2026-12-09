@@ -8,8 +8,12 @@ use sv::ir::{
 };
 
 fn container(op: ContainerOp, layout: ContainerLayout, args: Vec<Expr>) -> Expr {
+    object(ObjectOp::Container { op, layout }, args)
+}
+
+fn object(op: ObjectOp, args: Vec<Expr>) -> Expr {
     Expr::Call {
-        callee: Callee::Object(Box::new(ObjectOp::Container { op, layout })),
+        callee: Callee::Object(Box::new(op)),
         args: args.into_iter().map(Some).collect(),
         arg_order: Vec::new(),
     }
@@ -239,6 +243,7 @@ impl Ff<'_, '_> {
             Some(with),
             Some(Expr::Ident(item)),
             Some(Expr::Ident(index)),
+            Some(Expr::Ident(position)),
             captures @ ..,
         ] = args
         else {
@@ -263,7 +268,7 @@ impl Ff<'_, '_> {
         // What a match contributes to the result.
         let found = if method.returns_index() { index } else { item };
         let push = |value: &str| {
-            let value = match &locator.index_record {
+            let value = match &locator.box_result {
                 Some(record) => Expr::Call {
                     callee: Callee::Object(Box::new(ObjectOp::Box(record.clone()))),
                     args: vec![Some(ident(value))],
@@ -345,19 +350,23 @@ impl Ff<'_, '_> {
                         then_body: vec![push(&chosen)],
                         else_body: Vec::new(),
                     });
-                } else if let (LocatorKey::Integral { width, signed }, true) =
-                    (key, self.m.four_state)
+                } else if let LocatorKey::Integral { width, signed } = key
+                    && (self.m.four_state || locator.seen_record.is_some())
                 {
-                    // An associative index with X or Z bits is invalid
-                    // (7.8.4), so four-state values are kept in a queue and
-                    // compared with case equality: each is kept once.
+                    // Case equality distinguishes X/Z bits. Wide keys are stored as
+                    // immutable records in the queue and compared at their full width.
+                    let boxed = locator.seen_record.is_some();
                     let seen_layout = ContainerLayout {
                         real: false,
                         kind: ContainerKind::Queue { capacity: 0 },
-                        width,
-                        signed,
-                        two_state: false,
-                        handle: None,
+                        width: if boxed {
+                            celox_design::HANDLE_WIDTH as u32
+                        } else {
+                            width
+                        },
+                        signed: !boxed && signed,
+                        two_state: boxed,
+                        handle: boxed.then_some(sv::ir::HandleProperty::Object),
                         enum_values: None,
                         key_enum_values: None,
                         fixed_elements: None,
@@ -374,6 +383,16 @@ impl Ff<'_, '_> {
                         )),
                     ));
                     body.push(local(&repeated, Some(literal("1'b0"))));
+                    let mut previous = container(
+                        ContainerOp::Get,
+                        seen_layout.clone(),
+                        vec![ident(&seen), ident(&position)],
+                    );
+                    let mut to_store = ident(&value);
+                    if let Some(record) = &locator.seen_record {
+                        previous = object(ObjectOp::Load(record.fields[0]), vec![previous]);
+                        to_store = object(ObjectOp::Box(record.clone()), vec![to_store]);
+                    }
                     body.push(Stmt::Loop {
                         kind: LoopKind::For,
                         init: vec![local(&position, Some(literal("0")))],
@@ -387,15 +406,7 @@ impl Ff<'_, '_> {
                             binary(ident(&position), BinaryOp::Add, literal("1")),
                         )],
                         body: vec![Stmt::If {
-                            condition: binary(
-                                container(
-                                    ContainerOp::Get,
-                                    seen_layout.clone(),
-                                    vec![ident(&seen), ident(&position)],
-                                ),
-                                BinaryOp::EqCase,
-                                ident(&value),
-                            ),
+                            condition: binary(previous, BinaryOp::EqCase, ident(&value)),
                             then_body: vec![assign(&repeated, literal("1'b1")), Stmt::Break],
                             else_body: Vec::new(),
                         }],
@@ -409,7 +420,7 @@ impl Ff<'_, '_> {
                             Stmt::Eval(container(
                                 ContainerOp::PushBack,
                                 seen_layout,
-                                vec![ident(&seen), ident(&value)],
+                                vec![ident(&seen), to_store],
                             )),
                             push(found),
                         ],
@@ -495,8 +506,11 @@ impl Ff<'_, '_> {
             }
         }
         let (element, init, condition, step, last) =
-            self.traversal(locator.source, array, index, method.last(), &mut stmts);
+            self.traversal(locator.source, array, position, method.last(), &mut stmts);
         body.insert(0, local(item, Some(element)));
+        if index != position {
+            body.insert(0, local(index, Some(ident(position))));
+        }
         body.extend(last);
         stmts.push(Stmt::Loop {
             kind: LoopKind::For,
