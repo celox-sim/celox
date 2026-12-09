@@ -21,10 +21,34 @@ pub struct VcdSignalDesc {
     pub name: String,
     /// Byte offset in JIT memory (stable region).
     pub offset: usize,
-    /// Bit width.
+    /// Packed bit width, or zero for a variable-length string in the backend heap.
     pub width: usize,
     /// Whether this signal has a 4-state mask region immediately after the value.
     pub is_4state: bool,
+}
+
+/// Read the SystemVerilog string held in a backend memory slot.
+pub(crate) fn waveform_string<'a>(
+    heap: Option<&'a celox_heap::Heap>,
+    memory: &[u8],
+    offset: usize,
+) -> std::io::Result<&'a [u8]> {
+    let heap = heap.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "string waveform signals require the backend heap",
+        )
+    })?;
+    let bytes = memory
+        .get(offset..)
+        .and_then(|tail| tail.first_chunk::<{ celox_heap::HANDLE_BYTES }>())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "string waveform slot outside memory",
+            )
+        })?;
+    Ok(heap.string(u32::from_le_bytes(*bytes)))
 }
 
 /// Describes a signal whose value is supplied by an external runtime rather
@@ -37,6 +61,7 @@ pub struct VcdExternalSignalDesc {
 }
 
 struct VcdHeaderSignal {
+    string: bool,
     scope: String,
     name: String,
     width: usize,
@@ -195,6 +220,7 @@ impl<W: Write> VcdWriter<W> {
                 let group = desc.offset / TRACE_GROUP_BYTES;
                 groups.entry(group).or_default().push(index);
                 VcdHeaderSignal {
+                    string: desc.width == 0,
                     scope: desc.scope.clone(),
                     name: desc.name.clone(),
                     width: desc.width,
@@ -293,6 +319,17 @@ impl<W: Write> VcdWriter<W> {
         memory: &[u8],
         external: &[(BigUint, BigUint)],
     ) -> std::io::Result<()> {
+        self.checkpoint_with_heap(command, timestamp, memory, external, None)
+    }
+
+    pub(crate) fn checkpoint_with_heap(
+        &mut self,
+        command: &str,
+        timestamp: u64,
+        memory: &[u8],
+        external: &[(BigUint, BigUint)],
+        heap: Option<&celox_heap::Heap>,
+    ) -> std::io::Result<()> {
         if !matches!(command, "dumpoff" | "dumpon" | "dumpall") {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -315,6 +352,10 @@ impl<W: Write> VcdWriter<W> {
                 if self.output.limit_reached() {
                     break;
                 }
+                if self.headers[index].string {
+                    self.output.string_record(&[], self.plan.suffix(index))?;
+                    continue;
+                }
                 let width = self.headers[index].width;
                 let size = width.div_ceil(8);
                 self.output.encoded.reserve(width + 16);
@@ -329,7 +370,7 @@ impl<W: Write> VcdWriter<W> {
             self.suspended = true;
         } else {
             self.plan
-                .dump::<true, W>(memory, external, None, &mut self.output)?;
+                .dump::<true, W>(memory, external, heap, None, &mut self.output)?;
             self.initial_values_written = true;
             if command == "dumpon" {
                 self.suspended = false;
@@ -395,8 +436,13 @@ impl<W: Write> VcdWriter<W> {
         // SAFETY: the backend owns the image and cannot run during this dump.
         let memory = unsafe { std::slice::from_raw_parts(ptr, size) };
         let tracked = tracked && !self.rescan_pending;
-        let result =
-            self.dump_with_activity(timestamp, memory, external, tracked.then_some(&activity));
+        let result = self.dump_activity(
+            timestamp,
+            memory,
+            external,
+            tracked.then_some(&activity),
+            Some(backend.heap()),
+        );
         if result.is_ok() {
             activity.clear();
             self.rescan_pending = false;
@@ -443,6 +489,7 @@ impl<W: Write> VcdWriter<W> {
             let index = self.external_count;
             self.external_count += 1;
             self.headers.push(VcdHeaderSignal {
+                string: false,
                 scope: desc.scope.clone(),
                 name: desc.name.clone(),
                 width: desc.width,
@@ -487,8 +534,14 @@ impl<W: Write> VcdWriter<W> {
                 *self.plan.suffix(signal_index) = VcdRecordSuffix::new(signal.width, &id);
                 next_id += 1;
                 records.push_back(
-                    format!("$var wire {} {} {} $end\n", signal.width, id, signal.name)
-                        .into_bytes(),
+                    format!(
+                        "$var {} {} {} {} $end\n",
+                        if signal.string { "string" } else { "wire" },
+                        signal.width,
+                        id,
+                        signal.name
+                    )
+                    .into_bytes(),
                 );
             }
             records.push_back(b"$upscope $end\n".to_vec());
@@ -596,6 +649,17 @@ impl<W: Write> VcdWriter<W> {
         external: &[(BigUint, BigUint)],
         activity: Option<&[usize]>,
     ) -> std::io::Result<()> {
+        self.dump_activity(timestamp, memory, external, activity, None)
+    }
+
+    pub(crate) fn dump_activity(
+        &mut self,
+        timestamp: u64,
+        memory: &[u8],
+        external: &[(BigUint, BigUint)],
+        activity: Option<&[usize]>,
+        heap: Option<&celox_heap::Heap>,
+    ) -> std::io::Result<()> {
         self.validate_external_count(external.len())?;
         if self.suspended || self.limit_reached() {
             return Ok(());
@@ -625,12 +689,13 @@ impl<W: Write> VcdWriter<W> {
         }
         if first_dump {
             self.plan
-                .dump::<true, W>(memory, external, None, &mut self.output)?;
+                .dump::<true, W>(memory, external, heap, None, &mut self.output)?;
             self.initial_values_written = true;
         } else {
             self.plan.dump::<false, W>(
                 memory,
                 external,
+                heap,
                 sparse.map(|_| self.selected.as_slice()),
                 &mut self.output,
             )?;
@@ -653,6 +718,26 @@ impl<W: Write> VcdOutput<W> {
                 .extend_from_slice(b"$comment VCD dump limit reached $end\n");
             self.limit_comment_written = true;
         }
+    }
+
+    /// GTKWave string records use C escapes. Octal encodes each byte
+    /// independently, including whitespace and bytes above ASCII.
+    fn string_record(&mut self, value: &[u8], suffix: &VcdRecordSuffix) -> std::io::Result<()> {
+        self.encoded.push(b's');
+        for &byte in value {
+            match byte {
+                b'\\' => self.encoded.extend_from_slice(br"\\"),
+                b'!'..=b'~' => self.encoded.push(byte),
+                _ => self.encoded.extend_from_slice(&[
+                    b'\\',
+                    b'0' + (byte >> 6),
+                    b'0' + ((byte >> 3) & 7),
+                    b'0' + (byte & 7),
+                ]),
+            }
+        }
+        self.encoded.reserve(suffix.capacity());
+        self.finish_record(0, suffix)
     }
 
     // Keep suffix publication with the value encoder so SIMD constants and

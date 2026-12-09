@@ -149,6 +149,21 @@ impl<B: SimBackend> Simulator<B> {
         }
     }
 
+    pub(crate) fn waveform_width(
+        &self,
+        address: &crate::AbsoluteAddr,
+        width: usize,
+    ) -> Option<usize> {
+        let Some(metadata) = self.program.design.state_objects.get(address) else {
+            return Some(width);
+        };
+        match metadata.value_kind {
+            celox_design::ValueKind::Bits => Some(width),
+            celox_design::ValueKind::StrRef if metadata.array_dims.is_empty() => Some(0),
+            _ => None,
+        }
+    }
+
     /// Build VCD signal descriptors for all instances.
     ///
     /// The returned descriptors are self-contained (no IR references) and can
@@ -167,16 +182,6 @@ impl<B: SimBackend> Simulator<B> {
                 .iter()
                 .filter_map(|address| self.program.design.variable(address))
                 .filter(|variable| instance.resolves_path_to(&variable.path, variable.address))
-                // A handle slot holds a heap reference, not a value to
-                // show; strings have no VCD representation yet.
-                .filter(|variable| {
-                    !self
-                        .program
-                        .design
-                        .state_objects
-                        .get(&variable.address)
-                        .is_some_and(|metadata| metadata.value_kind.is_handle())
-                })
                 .collect();
             sorted_vars.sort_by(|a, b| a.path.cmp(&b.path));
 
@@ -184,11 +189,14 @@ impl<B: SimBackend> Simulator<B> {
                 let name = variable.path.join(".");
                 let signal = self.backend.resolve_signal(&variable.address);
 
+                let Some(width) = self.waveform_width(&variable.address, signal.width) else {
+                    continue;
+                };
                 descs.push(crate::VcdSignalDesc {
                     scope: scope.clone(),
                     name,
                     offset: signal.offset,
-                    width: signal.width,
+                    width,
                     is_4state: four_state_mode && signal.is_4state,
                 });
             }
