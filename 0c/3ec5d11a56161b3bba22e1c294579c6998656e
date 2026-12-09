@@ -1,0 +1,6 @@
+Revision history for #5391:
+
+rev 2 (content) 2026-12-09 00:03 UTC — Record the two newly passing real-array elaboration expectations from the official sv-tests run.
+rev 1 (initial) 2026-12-09 00:03 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5391,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"2d5b4bf2cf9e9da689e6855dadc4182a594a7c4b","timestamp_iso":"2026-12-09T00:03:52Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"2d5b4bf2cf9e9da689e6855dadc4182a594a7c4b","new_sha":"dec2865d336a80411fcd6f4a3783ca7c010e5a5a","timestamp_iso":"2026-12-09T00:03:52Z","reason":"Record the two newly passing real-array elaboration expectations from the official sv-tests run.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/2d5b4bf2cf9e9da689e6855dadc4182a594a7c4b...dec2865d336a80411fcd6f4a3783ca7c010e5a5a"}]} -->
