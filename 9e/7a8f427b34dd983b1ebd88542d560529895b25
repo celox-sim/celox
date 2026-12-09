@@ -1,1 +1,6 @@
-Resolve the English and Japanese string-array documentation conflicts against current master while retaining merged subroutine support.
+Revision history for #5396:
+
+rev 2 (content) 2026-12-09 02:06 UTC — Resolve the English and Japanese string-array documentation conflicts against current master while retaining merged subroutine support.
+rev 1 (initial) 2026-12-09 02:06 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5396,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"5c3b11889c329de5bdb20907a402fe98db16883f","timestamp_iso":"2026-12-09T02:06:41Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"5c3b11889c329de5bdb20907a402fe98db16883f","new_sha":"9e7a8f427b34dd983b1ebd88542d560529895b25","timestamp_iso":"2026-12-09T02:06:41Z","reason":"Resolve the English and Japanese string-array documentation conflicts against current master while retaining merged subroutine support.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/5c3b11889c329de5bdb20907a402fe98db16883f...9e7a8f427b34dd983b1ebd88542d560529895b25"}]} -->
