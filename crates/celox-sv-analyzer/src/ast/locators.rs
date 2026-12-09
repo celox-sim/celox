@@ -409,9 +409,6 @@ fn array(
             "array locator method on unpacked union elements",
         ));
     }
-    if shape.real {
-        return Err(unsupported("array locator method on real elements"));
-    }
     let bound = |expr: &ConstExpr| {
         eval_ast_const_expr(&tree.functions, expr, &dims.const_env)
             // The index local is an `int` (7.12.4).
@@ -421,7 +418,10 @@ fn array(
     };
     let left = bound(&shape.unpacked[0].left)?;
     let right = bound(&shape.unpacked[0].right)?;
-    let element = if shape.string {
+    let element = if shape.real {
+        type_binding::builtin_type(if shape.shortreal { "shortreal" } else { "real" }, None)
+            .expect("builtin floating-point type")
+    } else if shape.string {
         type_binding::builtin_type("string", None).expect("string is a builtin type")
     } else if let Some(class) = expression_binding::objects::shape_class(shape, tree, session, dims)
     {
@@ -460,8 +460,9 @@ fn array(
     let layout = ContainerLayout {
         kind: ContainerKind::Queue { capacity: 0 },
         width: width as u32,
+        real: shape.real,
         signed: shape.signed,
-        two_state: shape.is_2state || handle.is_some(),
+        two_state: shape.real || shape.is_2state || handle.is_some(),
         enum_values: None,
         key_enum_values: None,
         fixed_elements: None,
@@ -595,10 +596,9 @@ pub(super) fn bind(
                 None
             } else if expression_binding::string_value(&value, &scope) {
                 Some(LocatorKey::String)
+            } else if expression_binding::real_value(&value, &scope) {
+                Some(LocatorKey::Real)
             } else {
-                if expression_binding::real_value(&value, &scope) {
-                    return Err(unsupported("array locator method on real values"));
-                }
                 let r#type = dimensions::bound_bits_type(tree, &value, &scope)
                     .filter(|r#type| (1..=64).contains(&r#type.width))
                     .ok_or_else(|| {
@@ -625,6 +625,9 @@ pub(super) fn bind(
         None => {
             let key = match &call.array {
                 _ if element.kind() == TypeKind::String => LocatorKey::String,
+                _ if matches!(element.kind(), TypeKind::Real | TypeKind::Shortreal) => {
+                    LocatorKey::Real
+                }
                 _ if element.is_chandle()
                     && matches!(call.method, LocatorMethod::Min | LocatorMethod::Max) =>
                 {
@@ -654,6 +657,11 @@ pub(super) fn bind(
             };
             (Expr::Ident(iterator.clone()), Some(key))
         }
+    };
+    let predicate = if key == Some(LocatorKey::Real) {
+        unpacked_structs::real_bits(false, predicate)
+    } else {
+        predicate
     };
     if matches!(call.method, LocatorMethod::Min | LocatorMethod::Max) && key.is_none() {
         return Err(AnalyzerError::Parse("invalid array locator call".into()));

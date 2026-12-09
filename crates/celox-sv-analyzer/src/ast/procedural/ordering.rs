@@ -246,6 +246,7 @@ impl BodyBuilder<'_, '_, '_> {
         };
         let (item_type, held_type) = match &target.record {
             Some(_) => (handle_type(), handle_type()),
+            None if layout.real => (element.clone(), vector_type(layout.width as usize, false)),
             None => (element.clone(), element.clone()),
         };
         let record = target.record.is_some().then(|| target.clone());
@@ -394,7 +395,10 @@ impl BodyBuilder<'_, '_, '_> {
             Some(record) => classes::object_call(ObjectOp::Box(record.clone()), vec![key]),
             None => key,
         };
-        let mut compute_key = vec![assign(&item, get(&index))];
+        let mut compute_key = vec![assign(
+            &item,
+            layout.decode_element(get(&index), containers::scalar_call),
+        )];
         if source_index != index {
             let (left, right) = target.fixed.expect("a fixed array index");
             compute_key.push(assign(

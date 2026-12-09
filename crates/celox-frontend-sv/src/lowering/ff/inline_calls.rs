@@ -766,7 +766,7 @@ pub(super) fn place_actual(actual: &sv::ir::Expr) -> bool {
     if let Expr::Select { expr, .. } = place {
         place = expr;
     }
-    match place {
+    match element_place(place) {
         Expr::Call {
             callee: Callee::Object(op),
             args,

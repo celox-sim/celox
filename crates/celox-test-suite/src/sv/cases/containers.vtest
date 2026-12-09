@@ -3333,3 +3333,82 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq extended 1) (assert_eq combined 1)
   (assert_eq shrunk 1) (assert_eq copied 1))
+
+(case real_dynamic_array_elements
+  (source "real_arrays.sv" #"
+module Top(output bit defaults, copied, resized, ordered, equal_zero, unequal_nan, precision_ok, nested);
+    typedef real values_t[];
+    values_t a, b, matrix[];
+    shortreal s[];
+    initial begin
+        a = new[3];
+        defaults = a[0] == 0.0 && a[-1] == 0.0;
+        a[0] = -3;
+        a[0] += 0.75;
+        a[1] = 1.5;
+        a[2] = -0.125;
+        b = a;
+        a = new[5001](a);
+        a[5000] = 0.0625;
+        resized = a.size() == 5001 && a[0] == -2.25 && a[5000] == 0.0625;
+        a[0] = 4;
+        copied = b.size() == 3 && b[0] == -2.25;
+        b.sort();
+        ordered = b[0] == -2.25 && b[1] == -0.125 && b[2] == 1.5;
+        matrix = new[1];
+        matrix[0] = b;
+        matrix[0][0] = 3.5;
+        nested = matrix[0][0] == 3.5 && b[0] == -2.25;
+        a = '{0.0};
+        b = '{$bitstoreal(64'h8000000000000000)};
+        equal_zero = a == b;
+        a[0] = $bitstoreal(64'h7ff8000000000000);
+        b = a;
+        unequal_nan = a != b;
+        s = '{16777217, -0.25};
+        s[1] *= 2;
+        precision_ok = s[0] == 16777216.0 && s[1] == -0.5;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq defaults 1) (assert_eq copied 1) (assert_eq resized 1) (assert_eq ordered 1)
+  (assert_eq equal_zero 1) (assert_eq unequal_nan 1) (assert_eq precision_ok 1) (assert_eq nested 1))
+
+(case real_sequence_methods
+  (source "methods.sv" #"
+module Top(output bit copied, queues, mapped, located, extrema, deduped, sorted, printed, updated);
+    real a[], q[$], m[string], fixed_values[2], result[2];
+    task automatic add_half(inout real sample);
+        sample += 0.5;
+    endtask
+    initial begin
+        fixed_values[0] = -1.25;
+        fixed_values[1] = 2.5;
+        a = fixed_values;
+        result = a;
+        copied = a[0] == -1.25 && result[1] == 2.5;
+        q = a;
+        q.push_front(-0.5);
+        queues = q.pop_front() == -0.5 && q[1] == 2.5;
+        m["test"] = -1.25;
+        mapped = m["test"] == -1.25 && m["missing"] == 0.0;
+        q = a.find with (item > 2.0);
+        located = q.size() == 1 && q[0] == 2.5;
+        q = a.min();
+        extrema = q.size() == 1 && q[0] == -1.25;
+        a.sort with (-item);
+        sorted = a[0] == 2.5 && a[1] == -1.25;
+        printed = $sformatf("%p", a) == $sformatf("'{%p, %p}", 2.5, -1.25);
+        a = '{0.0, $bitstoreal(64'h8000000000000000), -1.0, -1.0};
+        q = a.unique();
+        deduped = q.size() == 2;
+        add_half(a[2]);
+        a[2]++;
+        updated = a[2] == 0.5;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq copied 1) (assert_eq queues 1) (assert_eq mapped 1) (assert_eq located 1)
+  (assert_eq extrema 1) (assert_eq deduped 1) (assert_eq sorted 1) (assert_eq printed 1) (assert_eq updated 1))
