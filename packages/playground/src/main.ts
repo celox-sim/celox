@@ -1424,13 +1424,15 @@ function updateDutTypes(
 	ports: Record<string, VirtualPortInfo>,
 	moduleName = getTopModuleName() ?? "Top",
 	sourceFile?: string,
+	generatedDts?: string,
 ) {
 	if (currentExtraLib) currentExtraLib.dispose();
 
 	// Only generate HDL module declarations — @celox-sim/celox types are
 	// registered once at startup from the real .d.ts files. Testbenches may
 	// import the module from a `.veryl` or a `.sv` file, so declare both.
-	const virtualModuleDts = buildVirtualModuleDts(moduleName, ports);
+	const virtualModuleDts =
+		generatedDts || buildVirtualModuleDts(moduleName, ports);
 	const extensions = ["veryl", "sv", "svh"];
 	const declarations = extensions
 		.map(
@@ -1559,6 +1561,7 @@ function onHdlChange() {
 						virtualPortsFromJson(module.ports),
 						module.moduleName,
 						module.sourceFile,
+						isSvPath(module.sourceFile ?? "") ? module.dtsContent : undefined,
 					);
 				}
 				// Show structured diagnostics as Monaco markers, routed to the
@@ -1715,6 +1718,12 @@ async function run() {
 			celoxCompiler.compile(sources, topName, { fourState: false }),
 			celoxCompiler.compile(sources, topName, { fourState: true }),
 		]);
+		const stringPorts = Object.values(twoStateCompiled.layout).some(
+			(signal) => signal.type_kind === "string",
+		);
+		const Heap = stringPorts
+			? (await import("./celox-wasm-loader.js")).WasmRuntimeHeap
+			: undefined;
 		const t1 = performance.now();
 		appendConsole(
 			`[compile] ${(t1 - t0).toFixed(0)}ms — ${Object.keys(twoStateCompiled.layout).length} signals, ${Object.keys(twoStateCompiled.events).length} events`,
@@ -1744,13 +1753,21 @@ async function run() {
 
 		const Simulator = {
 			create(_module: any, options?: PlaygroundSimulatorOptions) {
-				return createPlaygroundSimulator(compiledFor(options), recordDump);
+				return createPlaygroundSimulator(
+					compiledFor(options),
+					recordDump,
+					Heap ? new Heap() : undefined,
+				);
 			},
 		};
 
 		const Simulation = {
 			create(_module: any, options?: PlaygroundSimulatorOptions) {
-				return createPlaygroundSimulation(compiledFor(options), recordDump);
+				return createPlaygroundSimulation(
+					compiledFor(options),
+					recordDump,
+					Heap ? new Heap() : undefined,
+				);
 			},
 		};
 

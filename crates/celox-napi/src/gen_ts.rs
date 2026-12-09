@@ -342,8 +342,29 @@ fn gen_ts_from_sv_sources(sources: &[NapiSourceFile]) -> Result<String> {
             for port in module.ports() {
                 let (r#type, is4state) = match port.r#type().kind() {
                     TypeKind::Bit => ("bit", false),
+                    TypeKind::String => ("string", false),
                     _ => ("logic", true),
                 };
+                let ranges = port.r#type().unpacked_ranges();
+                let array_dims = ranges
+                    .iter()
+                    .map(|range| {
+                        let (left, right) = range.resolved_bounds()?;
+                        usize::try_from(left.abs_diff(right)).ok()?.checked_add(1)
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| {
+                        Error::from_reason(format!(
+                            "Cannot determine array dimensions of {name}.{}",
+                            port.name()
+                        ))
+                    })?;
+                let element_width = array_dims
+                    .iter()
+                    .fold(port.r#type().resolved_width().unwrap_or(1), |width, dim| {
+                        width / dim
+                    })
+                    .max(1);
                 ports.insert(
                     port.name().to_string(),
                     JsonPortInfo {
@@ -353,9 +374,9 @@ fn gen_ts_from_sv_sources(sources: &[NapiSourceFile]) -> Result<String> {
                             _ => "inout",
                         },
                         r#type,
-                        width: port.r#type().resolved_width().unwrap_or(1),
+                        width: element_width,
                         is4state,
-                        array_dims: None,
+                        array_dims: (!array_dims.is_empty()).then_some(array_dims),
                         interface: None,
                     },
                 );
@@ -364,7 +385,13 @@ fn gen_ts_from_sv_sources(sources: &[NapiSourceFile]) -> Result<String> {
             all_modules.push(JsonModuleEntry {
                 module_name: module.name().to_string(),
                 source_file: source_file.clone(),
-                dts_content: String::new(),
+                dts_content: celox_ts_gen::sv_module_dts(
+                    module.name(),
+                    module
+                        .ports()
+                        .iter()
+                        .map(|port| (port.name(), &ports[port.name()])),
+                ),
                 md_content: String::new(),
                 ports,
                 events: Vec::new(),

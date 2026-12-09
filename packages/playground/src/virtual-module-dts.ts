@@ -1,11 +1,12 @@
 export type VirtualPortDirection = "input" | "output" | "inout";
-export type VirtualPortKind = "logic" | "bit" | "clock" | "reset";
+export type VirtualPortKind = "logic" | "bit" | "clock" | "reset" | "string";
 
 export interface VirtualPortInfo {
 	direction: VirtualPortDirection;
 	kind: VirtualPortKind;
 	width: number;
 	is4state: boolean;
+	isArray?: boolean;
 }
 
 function isFourStatePortKind(kind: VirtualPortKind): boolean {
@@ -13,6 +14,7 @@ function isFourStatePortKind(kind: VirtualPortKind): boolean {
 }
 
 function setterTypeForPort(port: VirtualPortInfo): string {
+	if (port.kind === "string") return "string";
 	return port.is4state ? "FourStateSignalValue" : "bigint";
 }
 
@@ -34,11 +36,19 @@ export function buildVirtualModuleDts(
 	const portEntries = Object.entries(ports)
 		.filter(([, port]) => port.kind !== "clock")
 		.map(([name, port]) => {
+			const valueType = port.kind === "string" ? "string" : "bigint";
+			if (port.isArray) {
+				const setter =
+					port.direction === "output"
+						? ""
+						: ` set(i: number, value: ${setterTypeForPort(port)}): void;`;
+				return `  readonly ${name}: { at(i: number): ${valueType};${setter} readonly length: number };`;
+			}
 			if (port.direction === "output") {
-				return `  readonly ${name}: bigint;`;
+				return `  readonly ${name}: ${valueType};`;
 			}
 			return [
-				`  get ${name}(): bigint;`,
+				`  get ${name}(): ${valueType};`,
 				`  set ${name}(value: ${setterTypeForPort(port)});`,
 			].join("\n");
 		})
@@ -62,6 +72,7 @@ export interface JsonPortInfoLike {
 	width: number;
 	is4state?: boolean;
 	is_4state?: boolean;
+	arrayDims?: number[];
 }
 
 /** Convert compiler-reported ports to the virtual-module port shape. */
@@ -72,7 +83,10 @@ export function virtualPortsFromJson(
 	for (const [name, port] of Object.entries(ports)) {
 		const kindName = port.kind ?? port.type ?? "logic";
 		const kind: VirtualPortKind =
-			kindName === "clock" || kindName === "reset" || kindName === "bit"
+			kindName === "clock" ||
+			kindName === "reset" ||
+			kindName === "bit" ||
+			kindName === "string"
 				? kindName
 				: "logic";
 		result[name] = {
@@ -82,7 +96,8 @@ export function virtualPortsFromJson(
 					: "input",
 			kind,
 			width: port.width || 1,
-			is4state: port.is4state ?? port.is_4state ?? kind !== "bit",
+			is4state: port.is4state ?? port.is_4state ?? isFourStatePortKind(kind),
+			...(port.arrayDims?.length ? { isArray: true } : {}),
 		};
 	}
 	return result;

@@ -56,6 +56,18 @@ endmodule`);
 		expect(ports.y).toMatchObject({ direction: "output", width: 8 });
 	});
 
+	test("infers string and numeric scalar and array types before compiler analysis", () => {
+		for (const source of [
+			"module M(input string words[2], text, output logic [7:0] count); endmodule",
+			"module M(words, text, count); input string words[2], text; output logic [7:0] count; endmodule",
+		]) {
+			const dts = buildVirtualModuleDts("M", extractSvPortsFromSource(source));
+			expect(dts).toContain("words: { at(i: number): string; set(i: number, value: string)");
+			expect(dts).toContain("get text(): string;");
+			expect(dts).toContain("readonly count: bigint;");
+		}
+	});
+
 	test("extracts module names", () => {
 		expect(extractModuleNames(SV_ADDER)).toEqual(["Adder"]);
 		expect(extractModuleNames("module A; endmodule module B; endmodule")).toEqual(["A", "B"]);

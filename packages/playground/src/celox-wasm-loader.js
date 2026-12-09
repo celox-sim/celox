@@ -35,7 +35,8 @@ const {
   napiModule: __napiModule,
 } = await __emnapiInstantiateNapiModule(__wasmUrl, {
   context: __emnapiContext,
-  asyncWorkPoolSize: typeof SharedArrayBuffer !== 'undefined' ? 4 : 0,
+  // Only the compiler worker uses asynchronous jobs. The UI heap is synchronous.
+  asyncWorkPoolSize: typeof WorkerGlobalScope !== 'undefined' && typeof SharedArrayBuffer !== 'undefined' ? 4 : 0,
   wasi: __wasi,
   onCreateWorker() {
     const worker = new Worker(new URL('./wasi-worker-browser.mjs', import.meta.url).href, {
@@ -67,3 +68,4 @@ export const NativeSimulatorHandle = __napiModule.exports.NativeSimulatorHandle
 export const clearJitCache = __napiModule.exports.clearJitCache
 export const genTs = __napiModule.exports.genTs
 export const genTsFromSource = __napiModule.exports.genTsFromSource
+export const WasmRuntimeHeap = __napiModule.exports.WasmRuntimeHeap
