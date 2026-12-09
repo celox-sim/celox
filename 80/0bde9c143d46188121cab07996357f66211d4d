@@ -1,0 +1,1 @@
+Resolve reduction shape queries from their semantic type without allocating traversal locals during elaboration.
