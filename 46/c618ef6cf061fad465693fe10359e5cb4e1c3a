@@ -1,0 +1,1 @@
+Remove the fixed-array, integral-result and procedural-context restrictions on reductions. Preserve large declared subscripts and evaluate ordering row selectors once.
