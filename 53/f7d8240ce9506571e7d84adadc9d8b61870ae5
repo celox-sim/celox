@@ -1,0 +1,1 @@
+Keep calls observable when the selected string array result index is out of range, as requested in review.
