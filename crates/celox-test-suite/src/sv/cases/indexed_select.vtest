@@ -2299,3 +2299,17 @@
   (four_state) (top Top) (run_until 0)
   (assert_eq q 0x12) (assert_eq known 0x34)
   (assert_eq written 0xff34))
+
+(case wide_dynamic_load_spans_unaligned_words
+  (source "unaligned.sv" #"
+module Top(input int index, output bit ok);
+  typedef bit [192:0] word_t;
+  word_t a[3], expected;
+  initial begin
+    a[0]='0; a[1]='1; a[2]='1;
+    #1 expected = a[index];
+    ok = expected === {193{1'b1}};
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (set index 1) (run_until 1) (assert_eq ok 1))
