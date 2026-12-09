@@ -1,0 +1,1 @@
+Retain each declared packed dimension and its bounds in reduction queries after the full shared suite exposed a flattened result type.
