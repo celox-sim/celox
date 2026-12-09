@@ -1,1 +1,6 @@
-Keep the new reduction restrictions in the two-column tables merged in PR 5406.
+Revision history for #5409:
+
+rev 2 (content) 2026-12-09 03:27 UTC — Keep the new reduction restrictions in the two-column tables merged in PR 5406.
+rev 1 (initial) 2026-12-09 03:27 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5409,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"2328570f82ac50a7c5a8cfee65962ae000374fd1","timestamp_iso":"2026-12-09T03:27:12Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"2328570f82ac50a7c5a8cfee65962ae000374fd1","new_sha":"9b94574094f9b8b3d081761036f8c4c5eabe0672","timestamp_iso":"2026-12-09T03:27:12Z","reason":"Keep the new reduction restrictions in the two-column tables merged in PR 5406.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/2328570f82ac50a7c5a8cfee65962ae000374fd1...9b94574094f9b8b3d081761036f8c4c5eabe0672"}]} -->
