@@ -1,1 +1,6 @@
-Qualify interface binding and associative key restrictions in both languages per review.
+Revision history for #5406:
+
+rev 2 (content) 2026-12-09 03:13 UTC — Qualify interface binding and associative key restrictions in both languages per review.
+rev 1 (initial) 2026-12-09 03:13 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5406,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"4afcb45a28a73fc7e0e86ac0476569126ee19ac3","timestamp_iso":"2026-12-09T03:13:56Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"4afcb45a28a73fc7e0e86ac0476569126ee19ac3","new_sha":"f527579d0f9351214b0ba0137f1febb7015da854","timestamp_iso":"2026-12-09T03:13:56Z","reason":"Qualify interface binding and associative key restrictions in both languages per review.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/4afcb45a28a73fc7e0e86ac0476569126ee19ac3...f527579d0f9351214b0ba0137f1febb7015da854"}]} -->
