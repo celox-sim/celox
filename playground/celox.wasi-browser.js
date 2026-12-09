@@ -1448,6 +1448,7 @@ try {
 }
 export default __napiModule.exports
 export const NativeSimulatorHandle = __napiModule.exports.NativeSimulatorHandle
+export const WasmRuntimeHeap = __napiModule.exports.WasmRuntimeHeap
 export const clearJitCache = __napiModule.exports.clearJitCache
 export const genTs = __napiModule.exports.genTs
 export const genTsFromSource = __napiModule.exports.genTsFromSource
