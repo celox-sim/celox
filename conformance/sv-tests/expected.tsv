@@ -2743,8 +2743,6 @@ generated/uvm-examples/apb_protocol_monitor.sv	2state	fail
 generated/uvm-examples/apb_protocol_monitor.sv	4state	fail
 generated/uvm-examples/biquad_example.sv	2state	fail
 generated/uvm-examples/biquad_example.sv	4state	fail
-generated/uvm-examples/uart_example.sv	2state	fail
-generated/uvm-examples/uart_example.sv	4state	fail
 generated/uvm-examples/uvm_ac_config_db.sv	2state	pass
 generated/uvm-examples/uvm_ac_config_db.sv	4state	pass
 generated/uvm-examples/uvm_alu_config_analysis.sv	2state	fail
@@ -2761,12 +2759,6 @@ generated/uvm-examples/uvm_generation_seq_randomization.sv	2state	pass
 generated/uvm-examples/uvm_generation_seq_randomization.sv	4state	pass
 generated/uvm-examples/uvm_id_register.sv	2state	pass
 generated/uvm-examples/uvm_id_register.sv	4state	pass
-generated/uvm-examples/uvm_interrupts_parallel_processing.sv	2state	pass
-generated/uvm-examples/uvm_interrupts_parallel_processing.sv	4state	pass
-generated/uvm-examples/uvm_interrupts_prioritized.sv	2state	pass
-generated/uvm-examples/uvm_interrupts_prioritized.sv	4state	pass
-generated/uvm-examples/uvm_interrupts_simple.sv	2state	pass
-generated/uvm-examples/uvm_interrupts_simple.sv	4state	pass
 generated/uvm-examples/uvm_many_to_one.sv	2state	pass
 generated/uvm-examples/uvm_many_to_one.sv	4state	pass
 generated/uvm-examples/uvm_messaging_example.sv	2state	pass
