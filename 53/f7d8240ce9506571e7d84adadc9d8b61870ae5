@@ -1,1 +1,6 @@
-Keep calls observable when the selected string array result index is out of range, as requested in review.
+Revision history for #5392:
+
+rev 2 (content) 2026-12-09 00:47 UTC — Keep calls observable when the selected string array result index is out of range, as requested in review.
+rev 1 (initial) 2026-12-09 00:47 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5392,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"89b235d53e7f14b46005db36495c9b6950c2c4aa","timestamp_iso":"2026-12-09T00:47:17Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"89b235d53e7f14b46005db36495c9b6950c2c4aa","new_sha":"53f7d8240ce9506571e7d84adadc9d8b61870ae5","timestamp_iso":"2026-12-09T00:47:17Z","reason":"Keep calls observable when the selected string array result index is out of range, as requested in review.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/89b235d53e7f14b46005db36495c9b6950c2c4aa...53f7d8240ce9506571e7d84adadc9d8b61870ae5"}]} -->
