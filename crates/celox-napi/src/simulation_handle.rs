@@ -246,6 +246,24 @@ impl NativeSimulationHandle {
         })
     }
 
+    #[napi]
+    pub fn decode_string(&self, handle: u32) -> Result<String> {
+        let sim = self
+            .sim
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("Simulation has been disposed"))?;
+        Ok(js_string(sim.string_bytes(handle)))
+    }
+
+    #[napi]
+    pub fn encode_string(&mut self, text: String) -> Result<u32> {
+        let sim = self
+            .sim
+            .as_mut()
+            .ok_or_else(|| Error::from_reason("Simulation has been disposed"))?;
+        Ok(sim.intern_string(&sv_string_bytes(&text)?))
+    }
+
     /// Returns the signal layout as a JSON string.
     #[napi(getter)]
     pub fn layout_json(&self) -> String {

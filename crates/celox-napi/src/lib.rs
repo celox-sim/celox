@@ -77,6 +77,21 @@ pub fn clear_jit_cache() {
 #[napi]
 pub fn clear_jit_cache() {}
 
+// SV characters are bytes. Preserve arbitrary byte values across JS UTF-16 strings.
+fn js_string(bytes: &[u8]) -> String {
+    bytes.iter().copied().map(char::from).collect()
+}
+
+fn sv_string_bytes(text: &str) -> Result<Vec<u8>> {
+    text.chars()
+        .map(|c| {
+            u8::try_from(u32::from(c)).map_err(|_| {
+                Error::from_reason("SystemVerilog string characters must fit in a byte")
+            })
+        })
+        .collect()
+}
+
 fn napi_bigint(value: u64) -> BigInt {
     BigInt {
         sign_bit: false,

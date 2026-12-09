@@ -1,4 +1,6 @@
 import { withOwnedHandle } from "./handle-ownership.js";
+import type { StringHeapAccess } from "./types.js";
+import { bindStringHeap } from "./types.js";
 /**
  * NAPI helper utilities for the @celox-sim/celox TypeScript runtime.
  *
@@ -39,7 +41,7 @@ import { createWasmSimulatorBridge, isWasmHandle } from "./wasm-bridge.js";
 
 export type RawNapiSimulatorHandle = FrontendSimulatorHandle;
 
-export interface RawNapiSimulationHandle {
+export interface RawNapiSimulationHandle extends StringHeapAccess {
 	readonly layoutJson: string;
 	readonly eventsJson: string;
 	readonly hierarchyJson: string;
@@ -318,6 +320,10 @@ export interface RawNapiAddon {
 		): RawNapiSimulationHandle;
 	};
 	genTs(projectPath: string, components?: NapiInjectedManifest[]): string;
+	genTsFromSource(
+		sources: NapiSourceFile[],
+		components?: NapiInjectedManifest[],
+	): string;
 	clearJitCache(): void;
 	runTest(
 		sources: NapiSourceFile[],
@@ -596,7 +602,7 @@ interface RawSignalLayout {
 /**
  * Parse the NAPI layout JSON into SignalLayout records.
  * Returns both the full layout (with type_kind for port detection) and
- * the DUT-compatible layout (without type_kind).
+ * the storage layout used by the DUT accessors.
  */
 export function parseNapiLayout(json: string): {
 	signals: Record<
@@ -645,7 +651,7 @@ export function parseNapiLayout(json: string): {
 			entry.associatedClock = r.associated_clock;
 		}
 		signals[name] = entry;
-		forDut[name] = sl;
+		forDut[name] = r.type_kind === "string" ? entry : sl;
 	}
 
 	return { signals, forDut };
@@ -682,7 +688,10 @@ export function recoverWasmFourStateLayout(layout: {
 	const signals = Object.fromEntries(
 		Object.entries(layout.signals).map(([name, sig]) => {
 			const inferred =
-				sig.is4state || (sig.typeKind !== "bit" && sig.typeKind !== "other");
+				sig.is4state ||
+				(sig.typeKind !== "bit" &&
+					sig.typeKind !== "other" &&
+					sig.typeKind !== "string");
 			return [name, { ...sig, is4state: inferred }];
 		}),
 	) as typeof layout.signals;
@@ -717,13 +726,13 @@ export function buildPortsFromLayout(
 
 	for (const [name, sig] of Object.entries(signals)) {
 		const typeKind = sig.typeKind;
-		let portType: "clock" | "reset" | "logic" | "bit";
+		let portType: PortInfo["type"];
 		if (typeKind === "clock") {
 			portType = "clock";
 		} else if (typeKind.startsWith("reset")) {
 			portType = "reset";
-		} else if (typeKind === "bit") {
-			portType = "bit";
+		} else if (typeKind === "bit" || typeKind === "string") {
+			portType = typeKind;
 		} else {
 			portType = "logic";
 		}
@@ -852,7 +861,7 @@ function convertHierarchyNode(
 			entry.arrayDims = r.array_dims;
 		}
 		signals[name] = entry;
-		forDut[name] = sl;
+		forDut[name] = r.type_kind === "string" ? entry : sl;
 	}
 
 	const ports = buildPortsFromLayout(signals, events);
@@ -904,6 +913,7 @@ export function wrapDirectSimulatorHandle(
 	raw: NativeFrontendSimulatorHandle,
 ): NativeSimulatorHandle {
 	return {
+		...bindStringHeap(raw),
 		tick(eventId: number): void {
 			raw.tick(eventId);
 		},
@@ -955,6 +965,7 @@ export function wrapDirectSimulationHandle(
 	raw: RawNapiSimulationHandle,
 ): NativeSimulationHandle {
 	return {
+		...bindStringHeap(raw),
 		addClock(eventId: number, period: number, initialDelay: number): void {
 			raw.addClock(eventId, period, initialDelay);
 		},
@@ -1027,27 +1038,6 @@ export function wrapDirectSimulationHandle(
 }
 
 // ---------------------------------------------------------------------------
-// Legacy layout parser (used by bridge helpers)
-// ---------------------------------------------------------------------------
-
-function parseLegacyLayout(json: string): Record<string, SignalLayout> {
-	const raw: Record<string, RawSignalLayout> = JSON.parse(json);
-	const result: Record<string, SignalLayout> = {};
-	for (const [name, r] of Object.entries(raw)) {
-		result[name] = {
-			offset: r.offset,
-			width: r.width,
-			byteSize: r.byte_size > 0 ? r.byte_size : Math.ceil(r.width / 8),
-			is4state: r.is_4state,
-			direction: r.direction as SignalLayout["direction"],
-			arrayElementStride: r.array_element_stride,
-			arrayPlaneSize: r.array_plane_size,
-		};
-	}
-	return result;
-}
-
-// ---------------------------------------------------------------------------
 // Simulator bridge (used by Simulator.create())
 // ---------------------------------------------------------------------------
 
@@ -1076,7 +1066,7 @@ export function createSimulatorBridge(addon: RawNapiAddon): NativeCreateFn {
 			? handleCtor.newTiered!(napiSources, moduleName, napiOpts)
 			: new handleCtor(napiSources, moduleName, napiOpts);
 		return withOwnedHandle(raw, () => {
-			const layout = parseLegacyLayout(raw.layoutJson);
+			const { signals, forDut: layout } = parseNapiLayout(raw.layoutJson);
 			const events: Record<string, number> = JSON.parse(raw.eventsJson);
 			const hierarchy = parseHierarchyLayout(raw.hierarchyJson, events);
 
@@ -1084,6 +1074,10 @@ export function createSimulatorBridge(addon: RawNapiAddon): NativeCreateFn {
 			let buf: ArrayBuffer | SharedArrayBuffer;
 			let handle: NativeSimulatorHandle;
 			if (isWasmHandle(raw)) {
+				// WASI supplies a flat layout instead of a hierarchy.
+				if (!hierarchy.moduleName) {
+					Object.assign(hierarchy.ports, buildPortsFromLayout(signals, events));
+				}
 				const bridge = createWasmSimulatorBridge(raw);
 				buf = bridge.sharedMemory.buffer;
 				handle = bridge.handle;
@@ -1131,7 +1125,7 @@ export function createSimulationBridge(
 		);
 
 		return withOwnedHandle(raw, () => {
-			const layout = parseLegacyLayout(raw.layoutJson);
+			const { forDut: layout } = parseNapiLayout(raw.layoutJson);
 			const events: Record<string, number> = JSON.parse(raw.eventsJson);
 			const hierarchy = parseHierarchyLayout(raw.hierarchyJson, events);
 
