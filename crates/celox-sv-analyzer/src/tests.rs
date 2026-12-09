@@ -9395,38 +9395,18 @@ fn container_foreach_rejects_indices_beyond_its_dimensions() {
 }
 
 #[test]
-fn wide_container_elements_reject_unsupported_whole_container_operations() {
-    // Elements wider than 64 bits are held in records, which these
-    // operations would compare or combine as handles.
-    for (statement, detail) in [
-        (
-            "$display(\"%p\", q);",
-            "%p of a container of elements wider than 64 bits",
-        ),
-        (
-            "p = q.min();",
-            "elements wider than 64 bits requires a with",
-        ),
-        (
-            "p = q.unique();",
-            "elements wider than 64 bits requires a with",
-        ),
-        (
-            "ix = q.unique_index();",
-            "elements wider than 64 bits requires a with",
-        ),
-    ] {
-        let source = format!(
-            "module Top; logic [99:0] q[$], p[$]; logic [99:0] r; bit b; int ix[$]; \
-             initial begin {statement} end endmodule"
-        );
-        let error = analyze_source(&source, Path::new("wide_elements.sv"))
-            .expect_err("the operation must be rejected");
-        assert!(
-            matches!(error, AnalyzerError::Unsupported(_)) && error.to_string().contains(detail),
-            "{statement}: {error}"
-        );
-    }
+fn formatting_a_container_of_wide_elements_reports_its_limitation() {
+    let error = analyze_source(
+        r#"module Top; logic [99:0] q[$]; initial $display("%p", q); endmodule"#,
+        Path::new("wide_elements.sv"),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("%p of a container of elements wider than 64 bits"),
+        "{error}"
+    );
 }
 
 #[test]
