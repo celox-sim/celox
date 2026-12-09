@@ -1,0 +1,1 @@
+Rebase the stack onto the merged restrictions-only reference so the dependent array-method change can merge cleanly.
