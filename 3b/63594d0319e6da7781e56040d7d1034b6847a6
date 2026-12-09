@@ -1,7 +1,1 @@
-Revision history for #5404:
-
-rev 3 (content) 2026-12-09 03:11 UTC — Generate exact TypeScript port and array element types, and reconcile the locator documentation with merged PR 5396.
-rev 2 (content) 2026-12-09 02:59 UTC — Keep only outstanding string limitations in the partial-support reference, as requested.
-rev 1 (initial) 2026-12-09 02:59 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":5404,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"74fef7051828c368bd433d81fdd2860690865d9b","timestamp_iso":"2026-12-09T02:59:00Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"74fef7051828c368bd433d81fdd2860690865d9b","new_sha":"dc5065182d5dcb158766961a124cbb552473255d","timestamp_iso":"2026-12-09T02:59:00Z","reason":"Keep only outstanding string limitations in the partial-support reference, as requested.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/74fef7051828c368bd433d81fdd2860690865d9b...dc5065182d5dcb158766961a124cbb552473255d"},{"number":3,"change_type":"content","old_sha":"dc5065182d5dcb158766961a124cbb552473255d","new_sha":"3b63594d0319e6da7781e56040d7d1034b6847a6","timestamp_iso":"2026-12-09T03:11:55Z","reason":"Generate exact TypeScript port and array element types, and reconcile the locator documentation with merged PR 5396.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/dc5065182d5dcb158766961a124cbb552473255d...3b63594d0319e6da7781e56040d7d1034b6847a6"}]} -->
+Connect both playground simulators to a per-instance WebAssembly heap and exercise typed string and integer ports in Chromium.
