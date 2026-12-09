@@ -171,9 +171,6 @@ pub(in crate::ast) fn pattern(
         if container.element_enumeration(&session.types).enumeration {
             return Err(unsupported("%p of a container of enum values"));
         }
-        if matches!(element.kind, TypeKind::Real | TypeKind::Shortreal) {
-            return Err(unsupported("%p of a container of real values"));
-        }
         if !element.members.is_empty()
             || container.element_is_unpacked_struct(&session.types)
             || element.container().is_some()
@@ -332,6 +329,8 @@ pub(in crate::ast) fn aggregate_text(
         let enumeration = container.element_enumeration(&session.types);
         let element = if let Some(aggregate) = container.element_struct(&session.types) {
             Element::Structure(aggregate.clone())
+        } else if container.layout.real {
+            Element::Real
         } else if let Some(domain) = &enumeration.domain
             && element.unpacked_ranges.is_empty()
             && element.container().is_none()
@@ -470,6 +469,7 @@ fn packed_members(
 enum Element {
     Structure(Arc<unpacked_structs::UnpackedStruct>),
     Enum(Arc<EnumDomain>),
+    Real,
     /// An integral value, of an associative array with enum keys.
     Integral,
 }
@@ -552,7 +552,7 @@ fn container_text(
     let item_value = Expr::Ident(item);
     let leaves = match element {
         Element::Structure(aggregate) => aggregate.leaves(),
-        Element::Enum(_) | Element::Integral => Vec::new(),
+        Element::Enum(_) | Element::Integral | Element::Real => Vec::new(),
     };
     let leaf_values = leaves
         .iter()
@@ -613,8 +613,14 @@ fn container_text(
                     .args
                     .push(enums::pattern_text(domain, item_value.clone()));
             }
-            Element::Integral => {
-                text_so_far.template.extend_from_slice(b"%0d");
+            Element::Integral | Element::Real => {
+                text_so_far
+                    .template
+                    .extend_from_slice(if matches!(element, Element::Real) {
+                        b"%#g"
+                    } else {
+                        b"%0d"
+                    });
                 text_so_far.args.push(item_value.clone());
             }
         }

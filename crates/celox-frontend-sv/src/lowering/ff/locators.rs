@@ -15,6 +15,14 @@ fn container(op: ContainerOp, layout: ContainerLayout, args: Vec<Expr>) -> Expr 
     }
 }
 
+pub(super) fn system(function: sv::ir::SystemFunction, value: Expr) -> Expr {
+    Expr::Call {
+        callee: Callee::System(function),
+        args: vec![Some(value)],
+        arg_order: Vec::new(),
+    }
+}
+
 fn ident(name: &str) -> Expr {
     Expr::Ident(name.to_string())
 }
@@ -248,7 +256,7 @@ impl Ff<'_, '_> {
                     args: vec![Some(ident(value))],
                     arg_order: Vec::new(),
                 },
-                None => ident(value),
+                None => locator.result.encode_element(ident(value), system),
             };
             Stmt::Eval(container(
                 ContainerOp::PushBack,
@@ -295,6 +303,12 @@ impl Ff<'_, '_> {
                             op,
                             literal("0"),
                         ),
+                        LocatorKey::Real => {
+                            let real = |name: &str| {
+                                system(sv::ir::SystemFunction::Bitstoreal, ident(name))
+                            };
+                            binary(real(&value), op, real(&best))
+                        }
                         LocatorKey::Integral { .. } => binary(ident(&value), op, ident(&best)),
                     };
                     body.push(Stmt::If {
@@ -325,6 +339,7 @@ impl Ff<'_, '_> {
                     // (7.8.4), so four-state values are kept in a queue and
                     // compared with case equality: each is kept once.
                     let seen_layout = ContainerLayout {
+                        real: false,
                         kind: ContainerKind::Queue { capacity: 0 },
                         width,
                         signed,
@@ -392,9 +407,11 @@ impl Ff<'_, '_> {
                     // array, so each is kept once.
                     let (key_width, signed, string) = match key {
                         LocatorKey::Integral { width, signed } => (width, signed, false),
+                        LocatorKey::Real => (64, false, false),
                         LocatorKey::String => (celox_design::HANDLE_WIDTH as u32, false, true),
                     };
                     let seen_layout = ContainerLayout {
+                        real: false,
                         kind: ContainerKind::Associative {
                             key_width: Some(key_width),
                             signed,
@@ -418,20 +435,44 @@ impl Ff<'_, '_> {
                             Vec::new(),
                         )),
                     ));
-                    body.push(Stmt::If {
-                        condition: Expr::Unary {
-                            op: UnaryOp::LogicNot,
-                            expr: Box::new(container(
-                                ContainerOp::Exists,
-                                seen_layout.clone(),
-                                vec![ident(&seen), ident(&value)],
+                    // The two zeros share one key; every NaN compares unequal,
+                    // even to another occurrence of the same encoding.
+                    let mut index = ident(&value);
+                    if key == LocatorKey::Real {
+                        index = Expr::Mux {
+                            condition: Box::new(binary(
+                                index.clone(),
+                                BinaryOp::Eq,
+                                literal("64'h8000000000000000"),
                             )),
-                        },
+                            then_expr: Box::new(literal("64'd0")),
+                            else_expr: Box::new(index),
+                        };
+                    }
+                    let mut fresh = Expr::Unary {
+                        op: UnaryOp::LogicNot,
+                        expr: Box::new(container(
+                            ContainerOp::Exists,
+                            seen_layout.clone(),
+                            vec![ident(&seen), index.clone()],
+                        )),
+                    };
+                    if key == LocatorKey::Real {
+                        let magnitude = binary(
+                            ident(&value),
+                            BinaryOp::BitAnd,
+                            literal("64'h7fffffffffffffff"),
+                        );
+                        let nan = binary(magnitude, BinaryOp::Gt, literal("64'h7ff0000000000000"));
+                        fresh = binary(nan, BinaryOp::LogicOr, fresh);
+                    }
+                    body.push(Stmt::If {
+                        condition: fresh,
                         then_body: vec![
                             Stmt::Eval(container(
                                 ContainerOp::Set,
                                 seen_layout,
-                                vec![ident(&seen), ident(&value), literal("1'b1")],
+                                vec![ident(&seen), index, literal("1'b1")],
                             )),
                             push(found),
                         ],
@@ -499,6 +540,7 @@ impl Ff<'_, '_> {
                     layout.clone(),
                     vec![ident(&source), ident(index)],
                 );
+                let element = layout.decode_element(element, system);
                 if matches!(layout.kind, ContainerKind::Associative { .. }) {
                     let (_, status) = self.m.temp("locator_status", 32, true, false);
                     let traverse =
@@ -626,6 +668,7 @@ impl Ff<'_, '_> {
     /// `unique`.
     fn locator_key(&mut self, key: LocatorKey) -> Result<String, sv::AnalyzerError> {
         Ok(match key {
+            LocatorKey::Real => self.m.temp("locator_key", 64, false, false).1,
             LocatorKey::Integral { width, signed } => {
                 self.m
                     .temp("locator_key", width as usize, signed, self.m.four_state)

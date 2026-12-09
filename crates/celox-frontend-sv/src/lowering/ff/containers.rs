@@ -18,20 +18,22 @@ impl Ff<'_, '_> {
             } => (2, 0, signed, string || encoded_key, object),
         };
         let wide = if encoded_key { heap::WIDE_KEY } else { 0 };
-        wide | heap::parameter(
-            layout.width,
-            layout.two_state || !self.m.four_state,
-            match layout.handle {
-                None => 0,
-                Some(HandleProperty::String) => 1,
-                Some(HandleProperty::Object) => 2,
-            },
-            kind,
-            capacity,
-            signed_key,
-            string_key,
-            object_key,
-        )
+        let real = if layout.real { heap::REAL_ELEMENTS } else { 0 };
+        real | wide
+            | heap::parameter(
+                layout.width,
+                layout.two_state || !self.m.four_state,
+                match layout.handle {
+                    None => 0,
+                    Some(HandleProperty::String) => 1,
+                    Some(HandleProperty::Object) => 2,
+                },
+                kind,
+                capacity,
+                signed_key,
+                string_key,
+                object_key,
+            )
     }
 
     /// Clamp arbitrary integral bounds before the signed 64-bit heap ABI.

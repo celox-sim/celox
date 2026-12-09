@@ -3,6 +3,31 @@
 
 use super::*;
 
+/// A real element is read through a precision-specific decode around its
+/// heap access. Preserve the underlying location for output and inout arguments.
+pub(super) fn element_place(expr: &sv::ir::Expr) -> &sv::ir::Expr {
+    use sv::ir::{Callee, ContainerOp, Expr, ObjectOp, SystemFunction};
+    if let Expr::Call {
+        callee: Callee::System(SystemFunction::Bitstoreal | SystemFunction::Bitstoshortreal),
+        args,
+        ..
+    } = expr
+        && let [
+            Some(
+                get @ Expr::Call {
+                    callee: Callee::Object(op),
+                    ..
+                },
+            ),
+        ] = args.as_slice()
+        && matches!(op.as_ref(), ObjectOp::Container { op: ContainerOp::Get, layout } if layout.real)
+    {
+        get
+    } else {
+        expr
+    }
+}
+
 impl Ff<'_, '_> {
     pub(super) fn check_tagged_guards(
         &mut self,
@@ -126,7 +151,7 @@ impl Ff<'_, '_> {
         guards: &[sv::ir::Expr],
     ) -> Result<Option<(SystemActual, sv::ir::Expr)>, sv::AnalyzerError> {
         use sv::ir::{Callee, ContainerOp, Expr, LValue, ObjectOp};
-        let (place, select) = match expr {
+        let (place, select) = match element_place(expr) {
             Expr::Select {
                 expr: place,
                 msb,
@@ -181,6 +206,14 @@ impl Ff<'_, '_> {
             args: args.iter().cloned().map(Some).collect(),
             arg_order: Vec::new(),
         };
+        let layout = match &store {
+            ObjectOp::Container { layout, .. } => Some(layout),
+            _ => None,
+        };
+        let load = match layout {
+            Some(layout) => layout.decode_element(load, super::locators::system),
+            None => load,
+        };
         // The local is written after the request, from its result.
         let (id, local) = self.m.temp("actual_value", width, false, four_state);
         let float = self.m.expr_float_precision(&load);
@@ -223,13 +256,14 @@ impl Ff<'_, '_> {
             },
             LValue::Ident(_) => load.clone(),
         };
+        let value = Expr::Ident(local.clone());
+        let value = match layout {
+            Some(layout) => layout.encode_element(value, super::locators::system),
+            None => value,
+        };
         let store = Expr::Call {
             callee: Callee::Object(Box::new(store)),
-            args: args
-                .into_iter()
-                .chain([Expr::Ident(local.clone())])
-                .map(Some)
-                .collect(),
+            args: args.into_iter().chain([value]).map(Some).collect(),
             arg_order: Vec::new(),
         };
         // The place's checks read the value at the place it captured, which

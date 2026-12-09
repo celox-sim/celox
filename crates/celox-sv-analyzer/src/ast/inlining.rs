@@ -154,7 +154,13 @@ pub(super) fn expr_signedness_with_return_types(
 /// lookup.
 pub(super) fn reads_only(callee: &Callee) -> bool {
     match callee {
-        Callee::String(_)
+        Callee::System(
+            SystemFunction::Bitstoreal
+            | SystemFunction::Bitstoshortreal
+            | SystemFunction::Realtobits
+            | SystemFunction::Shortrealtobits,
+        )
+        | Callee::String(_)
         | Callee::Lookup { .. }
         | Callee::Stream(_)
         | Callee::ChandleConditional { .. } => true,

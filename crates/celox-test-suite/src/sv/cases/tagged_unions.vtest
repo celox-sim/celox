@@ -485,3 +485,25 @@ endmodule
 "#)
   (top Top) (run_until 1)
   (assert_eq fraction 1) (assert_eq after_copy 1) (assert_eq wide 1) (assert_eq empty 1) (assert_eq nested 1))
+
+(case real_array_payload
+  (source "real_array_payload.sv" #"
+module Top(output bit matched, copied);
+    typedef real samples_t[];
+    typedef union tagged { void Empty; samples_t Samples; } packet_t;
+    packet_t p, saved;
+    samples_t a;
+    initial begin
+        a = '{-1.25, 0.5};
+        p = tagged Samples a;
+        saved = p;
+        p.Samples[1] += 0.25;
+        if (p matches tagged Samples .v)
+            matched = v[0] == -1.25 && v[1] == 0.75;
+        p = tagged Empty;
+        #1;
+        copied = saved.Samples[1] == 0.5 && a[1] == 0.5;
+    end
+endmodule
+"#)
+  (top Top) (run_until 1) (assert_eq matched 1) (assert_eq copied 1))
