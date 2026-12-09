@@ -1,1 +1,6 @@
-Preserve full-width and four-state character subscripts before queueing and add immediate and delayed regressions for review r4852588685.
+Revision history for #5418:
+
+rev 2 (content) 2026-12-09 06:46 UTC — Preserve full-width and four-state character subscripts before queueing and add immediate and delayed regressions for review r4852588685.
+rev 1 (initial) 2026-12-09 06:46 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5418,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"77a12dbebf71d2f7f52fbbaf0a4835643fb670f5","timestamp_iso":"2026-12-09T06:46:59Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"77a12dbebf71d2f7f52fbbaf0a4835643fb670f5","new_sha":"3e9d584109d2bee3fa6d2ee88d7b1acca1b24122","timestamp_iso":"2026-12-09T06:46:59Z","reason":"Preserve full-width and four-state character subscripts before queueing and add immediate and delayed regressions for review r4852588685.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/77a12dbebf71d2f7f52fbbaf0a4835643fb670f5...3e9d584109d2bee3fa6d2ee88d7b1acca1b24122"}]} -->
