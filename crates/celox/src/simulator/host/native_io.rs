@@ -699,6 +699,7 @@ impl Scope<'_> {
             lsb,
             width,
             value: (value, mask),
+            string_index: None,
             drive: false,
             at_event: Default::default(),
         })
@@ -770,6 +771,7 @@ impl Scope<'_> {
             lsb: site.lsb,
             width: site.width,
             value: self.value(site.value)?,
+            string_index: None,
             drive: false,
             at_event: Default::default(),
         });
@@ -801,6 +803,7 @@ impl Scope<'_> {
                             lsb: site.lsb,
                             width: site.width,
                             value: self.value(site.value)?,
+                            string_index: None,
                             drive: false,
                             at_event: Default::default(),
                         };
@@ -1527,6 +1530,7 @@ mod tests {
                     .map(|(&value, pending)| celox_design::NbaSite {
                         delay: 0,
                         delay_slot: None,
+                        string_index: None,
                         process: 0,
                         target,
                         lsb: 0,
@@ -1570,6 +1574,7 @@ mod tests {
             lsb,
             width,
             value: value(bits, mask),
+            string_index: None,
             drive: false,
             at_event: Default::default(),
         };

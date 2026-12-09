@@ -416,6 +416,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                     .map(|site| NbaSiteRefs {
                         delay: site.delay,
                         delay_slot: site.delay_slot.as_ref().map(resolve),
+                        string_index: site.string_index.as_ref().map(resolve),
                         target: resolve(&site.target),
                         lsb: site.lsb,
                         width: site.width,

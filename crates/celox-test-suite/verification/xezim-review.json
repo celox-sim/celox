@@ -1690,6 +1690,10 @@
     "sv_unpacked_union_combinational_values": {
       "title": "Unpacked union values assigned and read in always_comb give stale or unknown results",
       "standard": "IEEE 1800-2023 7.3, 9.2.2.2.2, 10.4, 11.4.5"
+    },
+    "sv_string_character_nba": {
+      "title": "Nonblocking writes to selected string characters produce incorrect bytes",
+      "standard": "IEEE 1800-2023 4.6, 6.16.2, 10.4.2"
     }
   },
   "cases": [
@@ -7887,6 +7891,46 @@
       "classification": "xezim_bug",
       "bug": "sv_unpacked_union_combinational_values",
       "note": "v.a is set to 8'h00 before the logical self-comparison v == v. It returns X in always_comb. In a standalone initial block the same comparison returns 1."
+    },
+    {
+      "suite": "sv",
+      "name": "string::character_nba_edge",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_string_character_nba",
+      "note": "The two task calls should replace positions 0 and 1 after the whole-string write, yielding ABw."
+    },
+    {
+      "suite": "sv",
+      "name": "string::character_nba_fixed_array",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_string_character_nba",
+      "note": "The selected bytes of words[3][0] and words[2][1] must be updated independently using the indices and bytes sampled at issue."
+    },
+    {
+      "suite": "sv",
+      "name": "string::character_nba_order",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_string_character_nba",
+      "note": "The whole-string and character writes in this procedure must publish in issue order. The before_nba assertion passes and after_nba fails."
+    },
+    {
+      "suite": "sv",
+      "name": "string::character_nba_timing",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_string_character_nba",
+      "note": "The delayed update captures row 0, position 0 and byte A. At time 4 the selected element should read Avw."
+    },
+    {
+      "suite": "sv",
+      "name": "string::character_nba_unknown_array_index",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_string_character_nba",
+      "note": "Updates to unknown array positions and to an empty string have no effect. The valid write to words[1][0] must yield Qef."
     }
   ]
 }

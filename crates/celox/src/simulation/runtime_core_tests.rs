@@ -1257,6 +1257,7 @@ fn state_files_reject_queued_assignments_outside_their_target() {
             width: u64::MAX,
             value: vec![1],
             mask: Vec::new(),
+            string_index: None,
             drive: false,
         });
     assert!(matches!(
@@ -2773,6 +2774,7 @@ endprogram"#;
         lsb: 0,
         width: 32,
         value: (value.into(), 0u8.into()),
+        string_index: None,
         drive: false,
         at_event: Default::default(),
     };

@@ -564,6 +564,7 @@ impl Ff<'_, '_> {
                     stage.site.map(|(value, pending)| NbaSite {
                         delay: stage.delay,
                         delay_slot: None,
+                        string_index: None,
                         process: 0,
                         target: stage.id,
                         lsb: 0,

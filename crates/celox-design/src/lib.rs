@@ -1760,6 +1760,8 @@ pub struct NbaSite<A> {
     pub delay: u64,
     /// The 64-bit delay captured at issue time when the delay is variable.
     pub delay_slot: Option<A>,
+    /// Character subscript sampled at issue time for a byte update to a string handle.
+    pub string_index: Option<A>,
     /// Index of the process in [`RuntimeSchema::processes`].
     pub process: usize,
     /// The assigned object and the static part of the assigned bit range.
@@ -1805,6 +1807,7 @@ impl<A: Copy> NbaSite<A> {
         NbaSite {
             delay: self.delay,
             delay_slot: self.delay_slot.map(&mut map),
+            string_index: self.string_index.map(&mut map),
             process: self.process,
             target: map(self.target),
             lsb: self.lsb,

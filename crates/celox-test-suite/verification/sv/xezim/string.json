@@ -455,6 +455,61 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::character_nba_edge at 951:53: assert_eq same: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::character_nba_edge",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::character_nba_fixed_array at 934:27: assert_eq same: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::character_nba_fixed_array",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::character_nba_order at 900:52: assert_eq after_nba: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::character_nba_order",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::character_nba_timing at 1010:25: assert_eq delayed: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::character_nba_timing",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "string::character_nba_unknown_array_index at 972:40: assert_eq same: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "string::character_nba_unknown_array_index",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

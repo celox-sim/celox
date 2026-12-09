@@ -69,7 +69,11 @@ impl Ff<'_, '_> {
         // A single scalar target converts the RHS to its type before the
         // scheduler captures its payload (IEEE 1800-2023 10.4.2).
         let (value_id, value_name) = self.m.temp("nba", total, false, four_state);
-        if scalar && let ([part], [target]) = (parts, targets.as_slice()) {
+        let character = rhs.string_character_write();
+        if character.is_none()
+            && scalar
+            && let ([part], [target]) = (parts, targets.as_slice())
+        {
             let variable = self.m.var(target.id);
             let precision = floating::target_precision(variable, part, total);
             let string = variable.value_kind == celox_design::ValueKind::StrRef
@@ -85,7 +89,19 @@ impl Ff<'_, '_> {
                 temp.value_kind = celox_design::ValueKind::StrRef;
             }
         }
-        self.assign(&sv::ir::LValue::Ident(value_name.clone()), rhs)?;
+        let string_index = if let Some((index, byte)) = character {
+            let slot = self.string_index_slot(index)?;
+            let (_, byte_name) = self.m.temp("nba_string_byte", 8, false, false);
+            self.assign(&sv::ir::LValue::Ident(byte_name.clone()), byte)?;
+            self.assign(
+                &sv::ir::LValue::Ident(value_name.clone()),
+                &sv::ir::Expr::Ident(byte_name),
+            )?;
+            Some(slot)
+        } else {
+            self.assign(&sv::ir::LValue::Ident(value_name.clone()), rhs)?;
+            None
+        };
         // The parts, most significant first, take consecutive bits of the
         // value.
         let mut high = total;
@@ -157,7 +173,7 @@ impl Ff<'_, '_> {
                     id,
                     lsb,
                     width,
-                    staged,
+                    (staged, string_index),
                     position,
                 )?;
                 continue;
@@ -180,6 +196,7 @@ impl Ff<'_, '_> {
             let site = NbaSite {
                 delay,
                 delay_slot,
+                string_index,
                 process: self.sites.process,
                 target: id,
                 lsb,
@@ -224,6 +241,29 @@ impl Ff<'_, '_> {
             self.sites.nba.push(site);
         }
         Ok(())
+    }
+
+    /// Keep the self-determined index and its unknown bits until the runtime
+    /// checks that it addresses a byte. Sign-extend narrow signed indices so
+    /// negative values cannot alias positive positions in the string.
+    fn string_index_slot(
+        &mut self,
+        index: &sv::ir::Expr,
+    ) -> Result<SourceVarId, sv::AnalyzerError> {
+        let index = self.hoist(index)?;
+        let signed = self.expr_signed(&index);
+        let mut arena = SLTNodeArena::new();
+        let node = self.expr_slt(&index, None, &mut arena)?;
+        let width = celox_slt::get_width(node, &arena).max(u64::BITS as usize);
+        let node = coerce_node_width(&mut arena, node, Some(width), signed).map_err(slt_error)?;
+        let value = self.lower_slt(&arena, node)?;
+        let four_state = matches!(
+            self.b.register(&value),
+            celox_sir::RegisterType::Logic { .. }
+        );
+        let (slot, _) = self.m.temp("nba_string_index", width, signed, four_state);
+        self.store(slot, SIROffset::Static(0), width, value);
+        Ok(slot)
     }
 
     /// The variable a part of a nonblocking assignment in a process writes

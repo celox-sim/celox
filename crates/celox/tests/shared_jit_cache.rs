@@ -669,7 +669,7 @@ fn native_program_image_rejects_older_event_timing_schemas() {
         .to_container_bytes()
         .unwrap();
     let start = encoded.len() - NATIVE_IMAGE_TRAILER_SIZE + NATIVE_IMAGE_VERSION_OFFSET;
-    for version in [77u16, 78] {
+    for version in [77u16, 78, 79] {
         encoded[start..start + 2].copy_from_slice(&version.to_le_bytes());
         assert!(matches!(
             celox::NativeProgramImage::discover_appended(&encoded),

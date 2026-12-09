@@ -235,6 +235,7 @@ pub struct TermRefs {
 pub struct NbaSiteRefs {
     pub delay: u64,
     pub delay_slot: Option<SignalRef>,
+    pub string_index: Option<SignalRef>,
     pub target: SignalRef,
     pub lsb: usize,
     pub width: usize,
@@ -764,6 +765,7 @@ mod tests {
             lsb: 2,
             width: 3,
             value: v(0b101, 0b010),
+            string_index: None,
             drive: false,
             at_event: Default::default(),
         };

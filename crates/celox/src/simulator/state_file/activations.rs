@@ -222,14 +222,21 @@ impl<B: SimBackend> Simulator<B> {
         let nonzero = |value: &[u8], mask: &[u8]| value.iter().chain(mask).any(|b| *b != 0);
         for update in record.queued_nbas() {
             let heap = heap_objects.get(update.target.as_str());
-            if heap.is_none() && !update.string_ids {
+            if heap.is_none() && !update.string_ids && update.string_index.is_none() {
                 continue;
             }
             let aligned = update.lsb.is_multiple_of(celox_design::HANDLE_WIDTH as u64)
                 && update
                     .width
                     .is_multiple_of(celox_design::HANDLE_WIDTH as u64);
-            let valid = if update.string_ids {
+            let valid = if update.string_index.is_some() {
+                heap.is_some_and(|object| object.strings)
+                    && !update.string_ids
+                    && !update.drive
+                    && update.width == celox_design::HANDLE_WIDTH as u64
+                    && update.value.iter().skip(1).all(|byte| *byte == 0)
+                    && update.mask.iter().all(|byte| *byte == 0)
+            } else if update.string_ids {
                 heap.is_some_and(|object| object.strings)
                     && update.value.len() as u64 == update.width / 8
                     && update.mask.iter().all(|&byte| byte == 0)
@@ -940,7 +947,7 @@ impl<B: SimBackend> Simulator<B> {
                     .map(|(_, update)| update),
             )
         {
-            if string_offsets.contains(&update.target.offset) {
+            if update.string_index.is_none() && string_offsets.contains(&update.target.offset) {
                 bind(&mut update.value);
             }
         }

@@ -641,6 +641,36 @@ pub(super) fn insert_or_merge_ff_unit(
     }
 }
 
+fn character_target(stmt: &sv::ir::Stmt) -> Option<&str> {
+    let sv::ir::Stmt::Assign {
+        lhs,
+        rhs,
+        nonblocking: true,
+    } = stmt
+    else {
+        return None;
+    };
+    rhs.string_character_write().map(|_| lhs.name())
+}
+
+/// Strings receiving character NBAs from a subroutine. An edge procedure
+/// writing one, including through a call, needs ordered publication.
+pub(super) fn subroutine_character_targets(module: &sv::ir::Module) -> HashSet<String> {
+    let mut targets = HashSet::default();
+    if !module.ff_processes().is_empty() {
+        for subroutine in module.subroutines() {
+            for stmt in &subroutine.body {
+                stmt.walk(&mut |stmt| {
+                    if let Some(name) = character_target(stmt) {
+                        targets.insert(name.to_owned());
+                    }
+                });
+            }
+        }
+    }
+    targets
+}
+
 /// An edge-sensitive procedure uses the flip-flop path only in the shape of
 /// one: a clock and asynchronous resets, each a one-bit variable. Any other
 /// edge-sensitive procedure runs as a process waiting on the same events, and
@@ -649,6 +679,7 @@ pub(super) fn insert_or_merge_ff_unit(
 pub(super) fn runs_as_process(
     module: &sv::ir::Module,
     process: &sv::ir::FfProcess,
+    character_targets: &HashSet<String>,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> bool {
@@ -692,7 +723,16 @@ pub(super) fn runs_as_process(
         procedural::written_names_with_calls(module, process.body(), &mut written);
         external.any(|name| written.contains(name))
     };
-    ineligible_delayed_nonblocking(module, process)
+    let writes_character_target = || {
+        if character_targets.is_empty() {
+            return false;
+        }
+        let mut written = HashSet::default();
+        procedural::written_names_with_calls(module, process.body(), &mut written);
+        !written.is_disjoint(character_targets)
+    };
+    needs_queued_nonblocking(module, process)
+        || writes_character_target()
         || clock_event_from_ff_process(process).is_none()
         || process
             .events()
@@ -910,17 +950,22 @@ pub(super) fn edge_processes_sharing_variables(
     sharing
 }
 
-/// Whether a flip-flop's delayed nonblocking assignments cannot take the
+/// Character updates apply to the string present in the NBA region. A flip-flop's
+/// delayed nonblocking assignments also use the queue if they cannot take the
 /// fused staging path: an event control or nonconstant delay, a partial or
 /// array target, a target one run of the body may assign more than once,
 /// or a target another process or assignment also writes. Those keep the
 /// process-kernel path, whose queued updates preserve the exact timing and
 /// order (IEEE 1800-2023 9.4.5, 10.4.2).
-fn ineligible_delayed_nonblocking(module: &sv::ir::Module, process: &sv::ir::FfProcess) -> bool {
+fn needs_queued_nonblocking(module: &sv::ir::Module, process: &sv::ir::FfProcess) -> bool {
     let mut targets: Vec<String> = Vec::new();
     let mut ineligible = false;
     for stmt in process.body() {
         stmt.walk(&mut |stmt| {
+            if character_target(stmt).is_some() {
+                ineligible = true;
+                return;
+            }
             let sv::ir::Stmt::DelayedNonblocking {
                 control,
                 assignment,

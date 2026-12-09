@@ -237,6 +237,64 @@ endmodule"#;
 }
 
 #[test]
+fn pending_string_character_updates_resume_in_queue_order() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output bit same);
+ string words[2] = '{"abc", "def"};
+ initial begin
+   words[0][2] <= #2 "Z";
+   #3; same = words[0] == "abZ" && words[1] == "XvY";
+ end
+endmodule"#;
+    let build = || Simulation::from_sv_sources(vec![(source, Path::new("chars.sv"))], "Top");
+    let mut source_sim = build().build_interpreter().unwrap();
+    source_sim.run_until(1).unwrap();
+    let mut file = source_sim.save_state().unwrap();
+    file.strings.push(b"uvw".to_vec());
+    let id = file.strings.len() as u32;
+    let queue = &mut file.schedule.as_mut().unwrap().processes.nba_queue;
+    queue.push(celox_runtime::NbaRecord {
+        target: "words".into(),
+        lsb: 32,
+        width: 32,
+        value: id.to_le_bytes().to_vec(),
+        mask: vec![0],
+        string_ids: true,
+        string_index: None,
+        drive: false,
+    });
+    for (index, byte) in [(0, b'X'), (2, b'Y')] {
+        queue.push(celox_runtime::NbaRecord {
+            target: "words".into(),
+            string_ids: false,
+            lsb: 32,
+            width: 32,
+            value: vec![byte],
+            mask: vec![0],
+            string_index: Some(index),
+            drive: false,
+        });
+    }
+    let mut restored = build().build_native().unwrap();
+    let file = bytes(&file);
+    restored.load_state(&file).unwrap();
+    let captured = bytes(&restored.save_state().unwrap());
+    assert_eq!(
+        captured.schedule.unwrap().processes.nba_queue,
+        file.schedule.as_ref().unwrap().processes.nba_queue
+    );
+    let snapshot = restored.checkpoint().unwrap().to_bytes().unwrap();
+    let mut rebound = build().build_native().unwrap();
+    // SAFETY: snapshot is the complete, unmodified checkpoint of this design and build.
+    let checkpoint = unsafe { rebound.checkpoint_from_bytes(&snapshot) }.unwrap();
+    rebound.restore(&checkpoint).unwrap();
+    for mut sim in [restored, rebound] {
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(sim.signal("same")), 1u8.into());
+    }
+}
+
+#[test]
 fn heap_queue_payloads_are_rejected_before_mutation() {
     let source = r#"`timescale 1ns/1ns
 module Top(output int q);
@@ -265,6 +323,7 @@ endmodule"#;
             width: 32,
             value: vec![1],
             mask: vec![0],
+            string_index: None,
             drive: false,
         };
         match region {
