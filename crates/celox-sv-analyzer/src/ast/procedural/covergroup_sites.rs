@@ -726,6 +726,17 @@ pub(in crate::ast) fn check_site_actuals(
     }
     for site in sites {
         for (actual, formal) in site.actuals.iter().zip(&site.formals) {
+            if let Expr::Call {
+                callee: Callee::Object(op),
+                ..
+            } = actual
+                && matches!(&**op, system_functions::ObjectOp::Container { op: system_functions::ContainerOp::Get, layout }
+                    if matches!(layout.kind, system_functions::ContainerKind::Queue { .. }))
+            {
+                return Err(unsupported(
+                    "covergroup ref argument bound to a queue element (IEEE 1800-2023 7.10.3, 19.3)",
+                ));
+            }
             if !fixed(actual) {
                 return Err(unsupported(
                     "covergroup ref argument bound to a class property or to an element at an index that is not constant (IEEE 1800-2023 13.5.2, 19.3)",

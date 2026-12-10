@@ -39,7 +39,7 @@ impl ProcModule<'_> {
             } => {
                 matches!(**op, sv::ir::ObjectOp::Load(field)
                 if field.handle == Some(sv::ir::HandleProperty::String))
-                    || matches!(**op, sv::ir::ObjectOp::Container { op: sv::ir::ContainerOp::Get | sv::ir::ContainerOp::PopFront | sv::ir::ContainerOp::PopBack, ref layout } if layout.handle == Some(sv::ir::HandleProperty::String))
+                    || matches!(**op, sv::ir::ObjectOp::Container { op: sv::ir::ContainerOp::Get | sv::ir::ContainerOp::RefValue | sv::ir::ContainerOp::PopFront | sv::ir::ContainerOp::PopBack, ref layout } if layout.handle == Some(sv::ir::HandleProperty::String))
                     || matches!(
                         **op,
                         sv::ir::ObjectOp::Pattern(_) | sv::ir::ObjectOp::GetRandstate
@@ -113,18 +113,6 @@ impl ProcModule<'_> {
                 self.expr_float_precision(then_expr),
                 self.expr_float_precision(else_expr),
             ),
-            // A `real` or `shortreal` class property (6.12).
-            Expr::Call {
-                callee: sv::ir::Callee::Object(op),
-                ..
-            } => match &**op {
-                sv::ir::ObjectOp::Load(field) if field.real => {
-                    Some(if field.width == 32 { P::F32 } else { P::F64 })
-                }
-                // A coverage of a covergroup (19.8, 19.9).
-                sv::ir::ObjectOp::Coverage(op) if op.is_real() => Some(P::F64),
-                _ => None,
-            },
             _ => floating::precision(expr, self.variables, self.name_to_id),
         }
     }

@@ -451,6 +451,14 @@ fn fixed_bounds(
 }
 
 impl ContainerType {
+    /// Whether the value includes a queue, through any enclosing arrays.
+    pub(super) fn contains_queue(&self) -> bool {
+        std::iter::successors(Some(self), |level| {
+            level.element.container().map(AsRef::as_ref)
+        })
+        .any(|level| matches!(level.layout.kind, ContainerKind::Queue { .. }))
+    }
+
     /// The semantic type of the container's elements: the element's own
     /// binding, else the element of the container's semantic type.
     fn element_id(&self, table: &semantic_types::TyTable) -> Option<semantic_types::TyId> {
@@ -1393,6 +1401,11 @@ pub(super) fn fixed_assignment(
                     ));
                 }
                 let value = expression_binding::array_value(root, native, tree, session, dims)?;
+                let value = if target.contains_queue() {
+                    classes::object_call(ObjectOp::ContainerValue, vec![value])
+                } else {
+                    value
+                };
                 return Ok(inner_levels(value, target));
             }
             None => {

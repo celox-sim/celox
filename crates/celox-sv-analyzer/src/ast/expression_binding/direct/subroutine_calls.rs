@@ -599,10 +599,13 @@ fn enter_subroutine_call(
                 .subroutine_directions
                 .get(&name)
                 .and_then(|directions| directions.get(position))
-                .is_some_and(|direction| direction.is_written())
+                .is_some_and(|direction| {
+                    matches!(direction, ParamDirection::Output | ParamDirection::Inout)
+                })
             {
                 check_tagged_copyout(*id, Some(shape), tree, session, dimensions)?;
-                // The formal is copied out to the actual.
+                // Only value-result formals copy out. Reference actuals
+                // already passed the type-equivalence check above.
                 check_copy_out(&name, shape, *id, native, tree, session, dimensions)?;
             }
         }

@@ -208,6 +208,10 @@ impl Ff<'_, '_> {
                 )
             }
             ObjectOp::ArrayDimension => unreachable!("handled by array_dimension"),
+            ObjectOp::ContainerValue => {
+                let handle = self.handle(&args[0])?;
+                self.heap_call(celox_heap::containers::REF_VALUE, &[handle])
+            }
             ObjectOp::Container { .. } => unreachable!("handled by container_call"),
             ObjectOp::Locator(_) | ObjectOp::ProjectedReduction { .. } => {
                 unreachable!("handled by array method lowering")
@@ -488,9 +492,11 @@ impl Ff<'_, '_> {
                 return Err(unsupported("scan destination outside a scan"));
             }
             ObjectOp::Coverage(_) => unreachable!("handled by coverage_call"),
-            ObjectOp::New { .. } | ObjectOp::Copy | ObjectOp::Box(_) | ObjectOp::Visit => {
-                Some(celox_design::ValueKind::ObjRef)
-            }
+            ObjectOp::New { .. }
+            | ObjectOp::Copy
+            | ObjectOp::Box(_)
+            | ObjectOp::Visit
+            | ObjectOp::ContainerValue => Some(celox_design::ValueKind::ObjRef),
             ObjectOp::Unbox(_) => unreachable!("lowered to its own temporary"),
             ObjectOp::Load(field) => field.handle.map(|handle| match handle {
                 HandleProperty::String => celox_design::ValueKind::StrRef,

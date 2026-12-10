@@ -84,6 +84,7 @@ impl ProcModule<'_> {
             event_assignments,
             // Filled before any lowering.
             fixed_memories: _,
+            queue_events: _,
             warnings,
             calls,
             // Facts of subroutines, the same whatever was lowered.

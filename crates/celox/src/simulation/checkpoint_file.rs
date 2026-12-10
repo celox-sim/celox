@@ -29,7 +29,8 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // Version 18 also keeps pending controlled named-event triggers in scheduler state.
 // Version 19 records event observers, mixed waits, and writes preceding queued triggers.
 // Version 20 keeps the sampled subscript of queued string character writes.
-const VERSION: u32 = 20;
+// Version 21 keeps the identities of queue elements with live references.
+const VERSION: u32 = 21;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {

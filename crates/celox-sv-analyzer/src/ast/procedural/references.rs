@@ -951,6 +951,13 @@ mod tests {
     }
 
     #[test]
+    fn queue_rows_bind_by_reference() {
+        for rows in ["queue_t rows[2];", "int rows[2][$];"] {
+            analyze_source(&format!("module Top; typedef int queue_t[$]; {rows} task automatic append(ref queue_t q); q.push_back(1); endtask initial append(rows[0]); endmodule"), Path::new("row.sv")).unwrap();
+        }
+    }
+
+    #[test]
     fn queues_of_different_bounds_are_not_bound_by_reference() {
         let result = analyze_source(
             "module Top; int q[$:1]; function automatic void f(ref int x[$]); \

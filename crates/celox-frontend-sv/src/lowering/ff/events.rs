@@ -87,6 +87,34 @@ impl Ff<'_, '_> {
         Ok(named)
     }
 
+    pub(super) fn event_value_kind(expr: &sv::ir::Expr) -> celox_design::ValueKind {
+        if matches!(expr, sv::ir::Expr::Call { callee: sv::ir::Callee::Object(op), .. } if matches!(**op, sv::ir::ObjectOp::ContainerValue))
+        {
+            celox_design::ValueKind::ObjRef
+        } else {
+            celox_design::ValueKind::default()
+        }
+    }
+
+    fn queue_event(&self, id: SourceVarId) -> Option<sv::ir::EventItem> {
+        let declaration = self
+            .m
+            .activation_copies
+            .iter()
+            .rev()
+            .find_map(|(_, original, copy)| (*copy == id).then_some(*original))
+            .unwrap_or(id);
+        if !self.m.queue_events.contains(&declaration) {
+            return None;
+        }
+        let name = self.m.var(id).path[0].clone();
+        Some(sv::ir::EventItem {
+            expr: sv::ir::Expr::Ident(name).container_value(),
+            edge: sv::ir::EventEdge::Any,
+            iff: None,
+        })
+    }
+
     /// `@*` (IEEE 1800-2023 9.4.2.2): wait for a change of a variable that
     /// `reads` read. The module variables are those a combinational
     /// `always @*` is sensitive to, from the same analysis, so folded
@@ -101,8 +129,35 @@ impl Ff<'_, '_> {
         // The expressions of timing controls are not part of the event list.
         let reads = without_timing_controls(reads);
         let reads = reads.as_slice();
+        let mut cells = Vec::new();
+        let mut handles = HashSet::default();
+        let sources = self
+            .m
+            .implicit_reads_observing(reads, always_comb, &mut |expr| {
+                if let sv::ir::Expr::Call {
+                    callee: sv::ir::Callee::Object(op),
+                    args,
+                    ..
+                } = expr
+                    && let sv::ir::ObjectOp::Load(field) = op.as_ref()
+                    && field.key == sv::ir::ChangeKey::Property(super::waits::QUEUE_CELL_CHANGES)
+                    && let [Some(sv::ir::Expr::Ident(handle))] = args.as_slice()
+                    && handles.insert(handle.clone())
+                {
+                    let expr = if field.handle == Some(sv::ir::HandleProperty::Object) {
+                        expr.clone().container_value()
+                    } else {
+                        expr.clone()
+                    };
+                    cells.push(sv::ir::EventItem {
+                        edge: sv::ir::EventEdge::Any,
+                        expr,
+                        iff: None,
+                    });
+                }
+            });
+        let has_cells = !cells.is_empty();
         if always_comb {
-            let sources = self.m.implicit_reads(reads, true);
             let mut writes = Vec::new();
             super::super::comb::static_writes(
                 self.m,
@@ -123,13 +178,14 @@ impl Ff<'_, '_> {
                 .collect();
             sources.sort_by_key(|atom| (atom.id.0, atom.access.lsb, atom.access.msb));
             let mut terms = Vec::new();
-            let mut gates = Vec::new();
-            let mut samples = Vec::new();
-            let mut selected = Vec::new();
+            let mut selected = cells;
             for source in sources {
+                if let Some(item) = self.queue_event(source.id) {
+                    selected.push(item);
+                    continue;
+                }
                 if source.access.lsb == 0 && source.access.msb + 1 == self.m.var(source.id).width {
                     terms.push((source.id, CounterKind::Changes));
-                    gates.push(None);
                     continue;
                 }
                 let name = self
@@ -154,19 +210,22 @@ impl Ff<'_, '_> {
                     iff: None,
                 });
             }
-            self.event_terms(&selected, &mut terms, &mut gates, &mut samples)?;
-            return self.suspend_on(terms, gates, samples);
+            return self.implicit_events(terms, selected, has_cells);
         }
-        let mut ids: Vec<SourceVarId> = self
-            .m
-            .implicit_reads(reads, false)
-            .into_iter()
-            .map(|atom| atom.id)
-            .collect();
+        let mut ids: Vec<SourceVarId> = sources.into_iter().map(|atom| atom.id).collect();
         ids.sort_unstable();
         ids.dedup();
-        let mut terms: Vec<_> = ids
+        let mut queues = cells;
+        let terms: Vec<_> = ids
             .into_iter()
+            .filter(|id| {
+                if let Some(event) = self.queue_event(*id) {
+                    queues.push(event);
+                    false
+                } else {
+                    true
+                }
+            })
             .map(|id| (id, CounterKind::Changes))
             .collect();
         let mut names = HashSet::default();
@@ -179,20 +238,47 @@ impl Ff<'_, '_> {
         }
         let mut locals: Vec<String> = names
             .into_iter()
-            .filter(|name| self.m.id(name).is_some_and(|id| self.m.is_hidden(id)))
+            .filter(|name| {
+                !handles.contains(name) && self.m.id(name).is_some_and(|id| self.m.is_hidden(id))
+            })
             .collect();
         locals.sort_unstable();
         let locals: Vec<_> = locals
             .into_iter()
-            .map(|name| sv::ir::EventItem {
-                edge: sv::ir::EventEdge::Any,
-                expr: sv::ir::Expr::Ident(name),
-                iff: None,
+            .map(|name| {
+                self.m
+                    .id(&name)
+                    .and_then(|id| self.queue_event(id))
+                    .unwrap_or(sv::ir::EventItem {
+                        edge: sv::ir::EventEdge::Any,
+                        expr: sv::ir::Expr::Ident(name),
+                        iff: None,
+                    })
             })
             .collect();
+        queues.extend(locals);
+        self.implicit_events(terms, queues, has_cells)
+    }
+
+    fn implicit_events(
+        &mut self,
+        mut terms: Vec<(SourceVarId, CounterKind)>,
+        mut selected: Vec<sv::ir::EventItem>,
+        has_cells: bool,
+    ) -> Result<(), sv::AnalyzerError> {
+        if has_cells {
+            for &(id, _) in &terms {
+                selected.push(sv::ir::EventItem {
+                    edge: sv::ir::EventEdge::Any,
+                    expr: sv::ir::Expr::Ident(self.m.var(id).path[0].clone()),
+                    iff: None,
+                });
+            }
+            return self.wait_event(&selected);
+        }
         let mut gates = vec![None; terms.len()];
         let mut samples = Vec::new();
-        self.event_terms(&locals, &mut terms, &mut gates, &mut samples)?;
+        self.event_terms(&selected, &mut terms, &mut gates, &mut samples)?;
         self.suspend_on(terms, gates, samples)
     }
 
@@ -461,7 +547,7 @@ impl Ff<'_, '_> {
                 sampled_from: None,
                 history_of: None,
                 activation_scratch: false,
-                value_kind: Default::default(),
+                value_kind: Self::event_value_kind(expr),
             },
         );
         let mut renames = HashMap::default();
@@ -536,7 +622,9 @@ impl Ff<'_, '_> {
             ));
         }
         let (result, name) = self.m.temp("event_probe", width, signed, float.is_none());
-        self.m.variables.get_mut(&result).unwrap().float = float;
+        let variable = self.m.variables.get_mut(&result).unwrap();
+        variable.float = float;
+        variable.value_kind = Self::event_value_kind(expr);
         // Isolate expression code so every clobbered scratch slot can be
         // audited, including function formals declared before this kernel.
         let saved_builder = std::mem::take(&mut self.b);
@@ -551,6 +639,27 @@ impl Ff<'_, '_> {
         let expression_builder = std::mem::replace(&mut self.b, saved_builder);
         lowered?;
         let mut unit = seal_builder(expression_builder);
+        // An observed queue projects out element-reference metadata. Only
+        // this heap read may run while sampling a waiter's private frame.
+        let projection_codes: HashSet<_> = unit
+            .blocks
+            .values()
+            .flat_map(|b| &b.instructions)
+            .filter_map(|instruction| match instruction {
+                SIRInstruction::Imm(reg, value)
+                    if value.mask.bits() == 0
+                        && value.payload.bits() <= 64
+                        && value
+                            .payload
+                            .iter_u64_digits()
+                            .next()
+                            .is_some_and(|v| v & 0xff == celox_heap::containers::REF_VALUE) =>
+                {
+                    Some(*reg)
+                }
+                _ => None,
+            })
+            .collect();
         let mut scratch = Vec::new();
         for instruction in unit.blocks.values().flat_map(|block| &block.instructions) {
             match instruction {
@@ -563,6 +672,13 @@ impl Ff<'_, '_> {
                     }
                     scratch.push(address.var_id);
                 }
+                SIRInstruction::ExternCall {
+                    func: celox_sir::extern_abi::HEAP_HELPER_ID,
+                    args,
+                    ..
+                } if args
+                    .first()
+                    .is_some_and(|code| projection_codes.contains(code)) => {}
                 SIRInstruction::Commit(..)
                 | SIRInstruction::RuntimeEvent { .. }
                 | SIRInstruction::CombCaptureEvent { .. }
@@ -811,7 +927,8 @@ pub(super) fn impure_call_reading(
                         sv::ir::ObjectOp::Container {
                             op: sv::ir::ContainerOp::Get | sv::ir::ContainerOp::Position { .. },
                             ..
-                        } | sv::ir::ObjectOp::Unbox(_)
+                        } | sv::ir::ObjectOp::ContainerValue
+                            | sv::ir::ObjectOp::Unbox(_)
                             | sv::ir::ObjectOp::RecordArrayBits(_)
                     ) || matches!(*op, sv::ir::ObjectOp::Load(field) if field.nullable)
                         || reads(&op) =>

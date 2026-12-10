@@ -1479,6 +1479,8 @@ pub enum ContainerOp {
         right: i128,
     },
     Shuffle,
+    /// Exchange consecutive sequence elements during a projected ordering operation.
+    SwapNext,
     Reverse,
     Sort,
     Rsort,
@@ -1548,6 +1550,10 @@ pub enum ContainerOp {
         depth: u32,
         element_bits: Option<u32>,
     },
+    /// A queue element captured by reference, held in the second operand's cell.
+    RefValue,
+    /// Store through a captured queue reference, including after detachment.
+    RefStore,
     Size,
     Get,
     Set,
@@ -1585,6 +1591,7 @@ impl ContainerOp {
         matches!(
             self,
             Self::Shuffle
+                | Self::SwapNext
                 | Self::Reverse
                 | Self::Sort
                 | Self::Rsort
@@ -1603,7 +1610,8 @@ impl ContainerOp {
             Self::WideReduction { field, .. } => (field.width as usize, field.signed),
             Self::Position { .. } => (64, true),
             Self::Equal | Self::CaseEqual => (1, false),
-            Self::Get
+            Self::RefValue
+            | Self::Get
             | Self::PopFront
             | Self::PopBack
             | Self::ReduceSum
@@ -1644,6 +1652,10 @@ pub enum ScanByteArray {
 /// frontend needs no class table.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ObjectOp {
+    /// The container value without queue reference attachments, for value copies
+    /// and event controls (IEEE 1800-2023 7.10.3, 9.4.2).
+    ContainerValue,
+
     /// Sample both operands before comparing their active union payloads.
     TaggedEquality {
         width: usize,
@@ -2137,6 +2149,7 @@ impl ObjectOp {
     /// The width and signedness of the result.
     pub fn result_type(&self) -> (usize, bool) {
         match self {
+            Self::ContainerValue => (32, false),
             Self::ArrayDimension => (32, true),
             Self::Container { op, layout } => op.result_type(layout),
             Self::ProjectedReduction { width, signed, .. } => (*width, *signed),
@@ -2192,6 +2205,7 @@ impl fmt::Display for ObjectOp {
         f.write_str(match self {
             Self::TaggedEquality { .. } => "tagged union comparison",
             Self::ArrayDimension => "array dimension query",
+            Self::ContainerValue => "container value",
             Self::Container { .. } => "container operation",
             Self::Locator(_) => "array locator method",
             Self::ProjectedReduction { .. } => "array reduction with expression",

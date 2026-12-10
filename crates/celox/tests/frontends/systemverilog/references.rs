@@ -1,3 +1,5 @@
+use std::path::Path;
+
 /// A ref actual of an enumerated type is equivalent only to a formal of the
 /// same enumerated type (IEEE 1800-2023 6.22.2): not to its base type, nor
 /// to another enumeration of the same base and values.
@@ -85,4 +87,451 @@ fn ref_actuals_selected_from_arrays_of_a_structure_are_of_its_type() {
         error.contains("the actual's type is not equivalent to the formal's"),
         "ref s_t from other[0]: {error}"
     );
+}
+
+#[test]
+fn queue_element_refs_survive_moves_and_detach_on_whole_queue_assignment() {
+    let source = r#"module Top(output bit done);
+        logic [7:0] q[$], copy[$];
+        task automatic write_value(ref logic [7:0] value);
+            value = 8'haz;
+        endtask
+        task automatic fill(output logic [7:0] value); value = 8'h0a; endtask
+        task automatic edit(ref logic [7:0] a, ref logic [7:0] b);
+            q.push_front(21);
+            q.delete(1);
+            q.reverse();
+            write_value(a);
+            if (b !== 8'haz || q[1] !== 8'haz) $fatal(1, "forwarded ref");
+            fill(a);
+            if (b !== 10 || q[1] !== 10) $fatal(1, "forwarded output");
+            copy = q;
+            copy[1] = 24;
+            if (a !== 10) $fatal(1, "queue copy changed reference");
+            q[1] = 9;
+            if (b !== 9) $fatal(1, "direct write not seen");
+            q = q;
+            a = 18;
+            if (b !== 18 || q[1] !== 9 || copy[1] !== 24) $fatal(1, "detached reference");
+        endtask
+        initial begin
+            q = '{3, 1, 5};
+            edit(q[1], q[1]);
+            done = 1;
+        end
+    endmodule"#;
+    let mut sim = celox::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("queue-element-refs.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build()
+    .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("done")), num_bigint::BigUint::from(1u8));
+}
+
+#[test]
+fn queue_value_result_formals_own_their_elements_on_entry_and_return() {
+    let source = r#"module Top(output bit done);
+        int q[$];
+        task automatic change(inout int values[$], ref int captured);
+            values[0] = 9;
+            if (captured != 4) $fatal(1, "inout wrote caller before return");
+        endtask
+        task automatic noop(inout int values[$]); endtask
+        task automatic check_change(ref int captured);
+            change(q, captured);
+            if (captured != 4 || q[0] != 9) $fatal;
+            captured = 8;
+            if (q[0] != 9) $fatal;
+        endtask
+        task automatic check_noop(ref int captured);
+            noop(q);
+            q[0] = 2;
+            if (captured != 9) $fatal(1, "copy-out preserved element reference");
+        endtask
+        initial begin
+            q = '{4};
+            fork begin check_change(q[0]); check_noop(q[0]); end join
+            done = 1;
+        end
+    endmodule"#;
+    let mut sim = celox::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("queue-inout.sv"))],
+        "Top",
+    )
+    .build()
+    .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+}
+
+#[test]
+fn queue_ref_system_output_updates_an_attached_or_detached_element() {
+    let source = r#"module Top(output bit done);
+        int q[$];
+        task automatic parse(ref int x);
+            if ($sscanf("17", "%d", x) != 1 || q[0] != 17) $fatal;
+            q.delete();
+            if ($sscanf("25", "%d", x) != 1 || x != 25 || q.size() != 0) $fatal;
+        endtask
+        initial begin q = '{4}; parse(q[0]); done = 1; end
+    endmodule"#;
+    let mut sim = celox::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("queue-ref-scan.sv"))],
+        "Top",
+    )
+    .build()
+    .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+}
+
+#[test]
+fn forked_activation_can_wait_on_its_automatic_queue() {
+    let source = r#"`timescale 1ps/1ps
+        module Top(output bit done);
+        task automatic watch();
+            int q[$];
+            fork
+                begin @(q); done = q[0] == 7; end
+                begin #2; q.push_back(7); end
+            join
+        endtask
+        initial watch();
+    endmodule"#;
+    let mut sim = celox::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("auto-queue-event.sv"))],
+        "Top",
+    )
+    .build()
+    .unwrap();
+    sim.run_until(4).unwrap();
+    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+}
+
+#[test]
+fn capturing_a_queue_element_does_not_trigger_a_change_event() {
+    for sensitivity in ["@(q);", "@* begin automatic int first = q[0]; end"] {
+        let source = format!(
+            r#"`timescale 1ps/1ps
+            module Top(output int observed);
+            int q[$], garbage[$];
+            task automatic read(ref int x); #1; if (x != 4) $fatal; endtask
+            initial begin
+                q = '{{4,4,4}}; #2; read(q[0]);
+                q[1] = 8; #1;
+                for (int i=0; i<2048; i++) garbage.push_back(i);
+                #1; read(q[2]); #1; q[0] = 5;
+            end
+            initial begin #1; forever begin {sensitivity} observed++; end end
+        endmodule"#
+        );
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(&source, std::path::Path::new("queue-event.sv"))],
+            "Top",
+        )
+        .build()
+        .unwrap();
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("observed")), 0u8.into(), "{sensitivity}");
+        sim.run_until(6).unwrap();
+        assert_eq!(sim.get(sim.signal("observed")), 1u8.into(), "{sensitivity}");
+        sim.run_until(8).unwrap();
+        assert_eq!(sim.get(sim.signal("observed")), 2u8.into(), "{sensitivity}");
+    }
+}
+
+#[test]
+fn implicit_wait_on_an_automatic_queue_ignores_reference_capture() {
+    let source = r#"`timescale 1ps/1ps
+        module Top(output int observed);
+            task automatic read(ref int x); if (x != 4) $fatal; endtask
+            task automatic watch();
+                int q[$]; q.push_back(4);
+                fork
+                    begin @* if (q[0] == 5) observed++; else $fatal; end
+                    begin #1; read(q[0]); #1; q[0] = 5; end
+                join
+            endtask
+            initial watch();
+        endmodule"#;
+    let formal = source
+        .replace(
+            "watch();\n                int q[$];",
+            "watch(input int q[$]);",
+        )
+        .replace(
+            "initial watch();",
+            "initial begin int empty[$]; watch(empty); end",
+        );
+    for source in [source, &formal] {
+        let mut sim =
+            celox::Simulation::from_sv_sources(vec![(source, Path::new("local-queue.sv"))], "Top")
+                .build()
+                .unwrap();
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(sim.signal("observed")), 1u8.into());
+    }
+}
+
+#[test]
+fn implicit_wait_on_a_queue_ref_observes_its_contents() {
+    let source = r#"`timescale 1ps/1ps
+        module Top(output int observed);
+        typedef int inner[$];
+        inner outer[$];
+        task automatic watch(ref inner x); @* observed = x.size(); endtask
+        task automatic capture(ref int x); if (x != 4) $fatal; endtask
+        task automatic update(ref inner x); capture(x[0]); #2; x.push_back(7); endtask
+        initial begin inner row; row.push_back(4); outer.push_back(row); #1; watch(outer[0]); end
+        initial begin #2; update(outer[0]); end
+        endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("queue-ref-event.sv"))], "Top")
+            .build()
+            .unwrap();
+    sim.run_until(3).unwrap();
+    assert_eq!(sim.get(sim.signal("observed")), 0u8.into());
+    sim.run_until(5).unwrap();
+    assert_eq!(sim.get(sim.signal("observed")), 2u8.into());
+}
+
+#[test]
+fn string_queue_reference_copies_the_referenced_text() {
+    let source = r#"module Top(output bit done);
+        string q[$];
+        task automatic copy(ref string x);
+            string saved;
+            saved = x;
+            if (saved != "first") $fatal;
+            q.delete();
+            x = "second";
+            saved = x;
+            if (saved != "second" || q.size() != 0) $fatal;
+        endtask
+        initial begin q.push_back("first"); copy(q[0]); done = 1; end
+        endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("queue-ref-string.sv"))], "Top")
+            .build()
+            .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+}
+
+#[test]
+fn real_queue_reference_keeps_the_elements_precision() {
+    let source = r#"module Top(output bit done);
+        real q[$];
+        task automatic change(ref real x);
+            x = x + 0.125;
+            if (q[0] != 2.625) $fatal;
+        endtask
+        initial begin q.push_back(2.5); change(q[0]); done = 1; end
+    endmodule"#;
+    let mut sim = celox::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("real-ref.sv"))],
+        "Top",
+    )
+    .build()
+    .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+}
+
+#[test]
+fn mutating_a_container_through_a_queue_element_ref_updates_its_cell() {
+    let source = r#"module Top(output bit done);
+        typedef int inner[$];
+        inner outer[$];
+        task automatic set_value(ref int y, input int v); y = v; endtask
+        task automatic edit(ref inner x);
+            inner stored;
+            set_value(x[0], 19);
+            stored = outer[0];
+            if (stored[0] != 19) $fatal;
+            x.push_back(7);
+            stored = outer[0];
+            if (stored.size() != 2 || stored[1] != 7) $fatal;
+            outer.delete();
+            set_value(x[0], 24);
+            if (x[0] != 24) $fatal;
+            x.pop_front();
+            if (x.size() != 1 || x[0] != 7 || outer.size() != 0) $fatal;
+        endtask
+        initial begin inner first; first = '{1}; outer.push_back(first); edit(outer[0]); done=1; end
+    endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("nested-ref.sv"))], "Top")
+            .build()
+            .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+}
+
+#[test]
+fn nested_queue_value_copy_keeps_captured_elements_independent() {
+    let source = r#"module Top(output bit done);
+        typedef int inner[$];
+        inner outer[$], copied[$];
+        task automatic update(ref int element);
+            copied = outer;
+            copied[0][0] = 9;
+            if (element != 4 || outer[0][0] != 4) $fatal;
+            element = 7;
+            if (outer[0][0] != 7 || copied[0][0] != 9) $fatal;
+        endtask
+        task automatic edit(ref inner x); update(x[0]); endtask
+        initial begin inner row; row.push_back(4); outer.push_back(row); edit(outer[0]); done=1; end
+    endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("nested-copy.sv"))], "Top")
+            .build()
+            .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+}
+
+#[test]
+fn a_fixed_array_row_binds_to_a_whole_queue_ref() {
+    let source = r#"module Top(output int observed);
+        typedef int queue_t[$];
+        queue_t rows[2], replacement[2];
+        int i = 1;
+        task automatic set_element(ref int x); x = 7; endtask
+        task automatic append(ref queue_t q);
+            i = 0;
+            rows = replacement;
+            if (q[0] != 3) $fatal;
+            q = '{5};
+            set_element(q[0]);
+        endtask
+        initial begin
+            replacement[1].push_back(3);
+            fork append(rows[i]); join
+            observed = rows[1][0] + rows[0].size();
+        end
+    endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("queue-row-ref.sv"))], "Top")
+            .build()
+            .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("observed")), 7u8.into());
+}
+
+#[test]
+fn fixed_array_of_queues_exposes_only_its_values_on_copy_and_change() {
+    let source = r#"`timescale 1ps/1ps
+        module Top(output int wakes, output bit done);
+        typedef int queue_t[$];
+        queue_t rows[2], copied[2];
+        task automatic modify(inout queue_t a[2], ref int live);
+            a[0][0] = 9;
+            if (live != 4 || rows[0][0] != 4) $fatal;
+        endtask
+        task automatic check(ref int live);
+            #1;
+            if (wakes != 0) $fatal;
+            copied = rows;
+            copied[0][0] = 8;
+            if (live != 4 || rows[0][0] != 4) $fatal;
+            modify(rows, live);
+            if (rows[0][0] != 9 || live != 4) $fatal;
+            live = 5;
+            if (rows[0][0] != 9) $fatal;
+            done = 1;
+        endtask
+        task automatic capture(ref queue_t row); check(row[0]); endtask
+        initial begin rows[0].push_back(4); #2; capture(rows[0]); end
+        initial begin #1; forever begin @(rows); wakes++; end end
+        endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("queue-row-values.sv"))], "Top")
+            .build()
+            .unwrap();
+    sim.run_until(5).unwrap();
+    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+    assert_eq!(sim.get(sim.signal("wakes")), 1u8.into());
+}
+
+#[test]
+fn whole_fixed_array_event_observes_each_queue() {
+    let source = r#"`timescale 1ps/1ps
+        module Top(output int wakes);
+            int rows[2][$];
+            initial begin #2; rows[0].push_back(1); #2; rows[1].push_back(2); end
+            initial begin #1; repeat (2) begin @(rows); wakes++; end end
+        endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("queue-rows.sv"))], "Top")
+            .build()
+            .unwrap();
+    sim.run_until(5).unwrap();
+    assert_eq!(sim.get(sim.signal("wakes")), 2u8.into());
+}
+
+#[test]
+fn omitted_ref_actual_wakes_on_a_queue_write() {
+    let source = r#"`timescale 1ps/1ps
+        module Top(output bit done);
+            int q[$];
+            task automatic watch(ref int x = q[0]); @(x); done = x == 7; endtask
+            initial begin q.push_back(4); #1; watch(); end
+            initial begin #2; q[0] = 7; end
+        endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("default-ref.sv"))], "Top")
+            .build()
+            .unwrap();
+    sim.run_until(4).unwrap();
+    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+}
+
+#[test]
+fn queue_element_ref_follows_a_projected_sort() {
+    let source = r#"module Top(output bit done);
+        int q[$];
+        task automatic edit(ref int x);
+            q.sort with (item % 10);
+            if (x != 31 || q[0] != 31 || q[1] != 21) $fatal;
+            x = 41;
+            q.rsort with (item % 10);
+            x = 51;
+            if (q[2] != 51 || q[3] != 21) $fatal;
+        endtask
+        initial begin q = '{14,31,21,12}; edit(q[1]); done=1; end
+    endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("sorted-ref.sv"))], "Top")
+            .build()
+            .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+}
+
+#[test]
+fn waiting_on_a_queue_element_ref_observes_direct_and_detached_writes() {
+    let source = r#"`timescale 1ps/1ps
+    module Top(output int observed);
+        int q[$];
+        task automatic watch(ref int x);
+            @(x); if (x != 5) $fatal; observed++;
+            @* if (x == 6) observed++; else $fatal;
+            @(x + 1); if (x != 7) $fatal; observed++;
+        endtask
+        task automatic change(ref int x);
+            #2; q[0] = 5; #1; q.delete(); #1; x = 6; #1; x = 7;
+        endtask
+        initial begin q.push_back(4); #1; change(q[0]); end
+        initial begin #2; watch(q[0]); end
+    endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("watched-ref.sv"))], "Top")
+            .build()
+            .unwrap();
+    sim.run_until(7).unwrap();
+    assert_eq!(sim.get(sim.signal("observed")), 3u8.into());
 }

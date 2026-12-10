@@ -73,6 +73,10 @@ pub(super) fn precision(
             ..
         } => match &**op {
             sv::ir::ObjectOp::Load(field) => field_precision(field),
+            sv::ir::ObjectOp::Container {
+                op: sv::ir::ContainerOp::RefValue,
+                layout,
+            } if layout.real => Some(if layout.width == 32 { FP::F32 } else { FP::F64 }),
             // A coverage of a covergroup (19.8, 19.9).
             sv::ir::ObjectOp::Coverage(op) if op.is_real() => Some(FP::F64),
             _ => None,

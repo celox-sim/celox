@@ -4205,7 +4205,7 @@ fn reference_formals_outside_declarations_are_rejected() {
             "{items}: {text}"
         );
     }
-    // What the analysis does not pass by reference anywhere.
+    // Actuals that a covergroup declaration cannot currently retain for sampling.
     for (before, items, construct) in [
         (
             "module child; int sig; endmodule",
@@ -4214,8 +4214,13 @@ fn reference_formals_outside_declarations_are_rejected() {
         ),
         (
             "",
-            "int q[$]; cg c = new(q[0]);",
+            "int q[]; cg c = new(q[0]);",
             "covergroup ref argument bound to an element of a dynamic array",
+        ),
+        (
+            "",
+            "int q[$]; cg c = new(q[0]);",
+            "covergroup ref argument bound to a queue element",
         ),
         // A sample reads the actual as the declaration bound it: a
         // property through the handle, an element at the index, of the
