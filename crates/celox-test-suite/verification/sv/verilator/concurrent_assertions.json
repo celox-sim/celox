@@ -13,6 +13,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "Verilator rejects the nonconsecutive range [=2:3] in a single-clock sequence. IEEE 1800-2023 16.9.2 permits this range. xezim 0.11.7 passes the clocked comparisons for all three repetition forms.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "id": "sv_verilator_nonconsecutive_range_repetition",
+        "category": "simulator_unsupported",
+        "phase": "compile",
+        "observed_version": "Verilator 5.054",
+        "reason": "Verilator rejects the nonconsecutive range [=2:3] in a single-clock sequence. IEEE 1800-2023 16.9.2 permits this range. xezim 0.11.7 passes the clocked comparisons for all three repetition forms.",
+        "upstream": [],
+        "evidence": [
+          "src/sv/cases/concurrent_assertions.vtest"
+        ]
+      },
+      "name": "concurrent_assertions::boolean_repetition_endpoints",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator 5.052 runs a concurrent assertion action before its clocked NBA update (action_value=0 instead of 1), and fails an assertion whose disable iff becomes true in NBA (failed=1 instead of 0). IEEE 1800-2023 16.5/16.5.1/16.12/16.14.1 require the unsampled disable condition after NBA and actions in Reactive. Standalone Top and Wrapped reproduce both results; installed xezim agrees with the strict expectations for these cases. The sampled-history case similarly skips a newly enabled evaluation after NBA (passed=1 instead of 2); pinned xezim 0.11.4 gives passed=2, failed=1.",
       "expectation": "Simulation",
       "known_issue": {

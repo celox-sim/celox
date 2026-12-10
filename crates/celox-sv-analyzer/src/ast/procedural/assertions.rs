@@ -592,6 +592,9 @@ fn expand_paths(
         ))
     };
     Ok(match expr {
+        SequenceExpr::Repeat { .. } => {
+            return Err(unsupported("repetition in this sequence expression"));
+        }
         SequenceExpr::Boolean(boolean) => vec![vec![SequenceStep {
             delay: 0,
             expression: boolean.expression,

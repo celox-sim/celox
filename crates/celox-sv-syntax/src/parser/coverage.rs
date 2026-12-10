@@ -189,7 +189,11 @@ impl Parser<'_> {
 
     /// An expression of the covergroup grammar that ends where `operand`
     /// says (A.2.11).
-    fn coverage_expression(&mut self, operand: CoverageOperand, minimum: u8) -> Result<ExprId> {
+    pub(super) fn coverage_expression(
+        &mut self,
+        operand: CoverageOperand,
+        minimum: u8,
+    ) -> Result<ExprId> {
         let outer = std::mem::replace(&mut self.coverage_operand, operand);
         let value = self.expression(minimum);
         self.coverage_operand = outer;
@@ -436,6 +440,32 @@ impl Parser<'_> {
         }
     }
 
+    /// Repetition bounds shared by sequences (16.9.2) and transitions (19.5.2).
+    pub(super) fn repetition_range(&mut self) -> Result<TransitionRepeat> {
+        let repeat = self.at;
+        self.at += 1;
+        let kind = match self.peek() {
+            "*" => TransitionRepeatKind::Consecutive,
+            "->" => TransitionRepeatKind::Goto,
+            "=" => TransitionRepeatKind::NonConsecutive,
+            _ => return Err(self.error("expected `*`, `->` or `=`")),
+        };
+        self.at += 1;
+        let low = self.expression(0)?;
+        let high = if self.eat(":") {
+            Some(self.expression(0)?)
+        } else {
+            None
+        };
+        self.expect("]")?;
+        Ok(TransitionRepeat {
+            kind,
+            low,
+            high,
+            tokens: self.range(repeat),
+        })
+    }
+
     /// A `( trans_set )` (19.5.2): range lists joined by `=>`, each with an
     /// optional repetition that applies to the whole list.
     fn transition_set(&mut self) -> Result<TransitionSet> {
@@ -446,35 +476,17 @@ impl Parser<'_> {
             let step = self.at;
             let ranges = self.coverage_ranges(CoverageOperand::Transition)?;
             let repeat = if self.peek() == "[" {
-                let repeat = self.at;
-                self.at += 1;
-                let kind = match self.peek() {
-                    "*" => TransitionRepeatKind::Consecutive,
-                    "->" => TransitionRepeatKind::Goto,
-                    "=" => TransitionRepeatKind::NonConsecutive,
-                    _ => return Err(self.error("expected `*`, `->` or `=`")),
-                };
-                self.at += 1;
-                let low = self.expression(0)?;
-                let high = if self.eat(":") {
-                    Some(self.expression(0)?)
-                } else {
-                    None
-                };
+                let repeat = self.repetition_range()?;
                 // A `repeat_range` is of covergroup expressions alone
                 // (Syntax 19-3), unlike the ranges of 16.9.2.
-                if self.unbounded(low) || high.is_some_and(|high| self.unbounded(high)) {
+                if self.unbounded(repeat.low)
+                    || repeat.high.is_some_and(|high| self.unbounded(high))
+                {
                     return Err(self.error(
                         "`$` is no repetition count of a transition (IEEE 1800-2023 19.5.2)",
                     ));
                 }
-                self.expect("]")?;
-                Some(TransitionRepeat {
-                    kind,
-                    low,
-                    high,
-                    tokens: self.range(repeat),
-                })
+                Some(repeat)
             } else {
                 None
             };

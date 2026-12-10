@@ -93,7 +93,8 @@ impl Parser<'_> {
         // separate tokens.
         if word == "[" {
             return match self.nth(offset + 1) {
-                "*" | "=" | "->" => true,
+                "*" => self.nth(offset + 2) == "]",
+                "=" | "->" => false,
                 "+" => self.nth(offset + 2) == "]",
                 _ => false,
             };
@@ -436,6 +437,19 @@ impl Parser<'_> {
     }
 
     fn sequence_operand(&mut self) -> Result<SequenceExpr> {
+        let operand = self.sequence_primary()?;
+        if self.peek() == "[" && matches!(self.nth(1), "*" | "=" | "->") {
+            let range = self.repetition_range()?;
+            Ok(SequenceExpr::Repeat {
+                sequence: Box::new(operand),
+                range,
+            })
+        } else {
+            Ok(operand)
+        }
+    }
+
+    fn sequence_primary(&mut self) -> Result<SequenceExpr> {
         // The tree of a longer one would nest as deep.
         self.sequence_operands += 1;
         if self.sequence_operands > MAX_SEQUENCE_OPERANDS {
@@ -479,7 +493,10 @@ impl Parser<'_> {
             self.expect(")")?;
             (expression, items)
         } else {
-            (self.expression(0)?, Vec::new())
+            (
+                self.coverage_expression(CoverageOperand::Transition, 0)?,
+                Vec::new(),
+            )
         };
         Ok(SequenceExpr::Boolean(SequenceBoolean {
             expression,
@@ -533,6 +550,9 @@ impl Parser<'_> {
         loop {
             match self.nth(offset) {
                 "" => return false,
+                "[" if depth > 0 && matches!(self.nth(offset + 1), "*" | "=" | "->") => {
+                    return true;
+                }
                 "(" | "[" | "{" => depth += 1,
                 ")" | "]" | "}" => {
                     depth -= 1;
@@ -883,6 +903,10 @@ impl Parser<'_> {
     ) -> Result<bool> {
         let (boolean, condition_leading) = match tree {
             SequenceExpr::Boolean(boolean) => (boolean.clone(), leading),
+            SequenceExpr::Repeat { sequence, .. } => {
+                return self
+                    .substitute_sequence_instances(sequence, leading, names, resolved, clock);
+            }
             SequenceExpr::Concat { left, right, .. } => {
                 let mut changed = false;
                 if let Some(left) = left {
@@ -1250,7 +1274,9 @@ impl Parser<'_> {
                 let left = self.same_clocks(left, clock, clocks);
                 self.same_clocks(right, clock, clocks) || left
             }
-            SequenceExpr::Throughout { sequence, .. } => self.same_clocks(sequence, clock, clocks),
+            SequenceExpr::Throughout { sequence, .. } | SequenceExpr::Repeat { sequence, .. } => {
+                self.same_clocks(sequence, clock, clocks)
+            }
             SequenceExpr::Clocked {
                 clock: inner,
                 sequence,

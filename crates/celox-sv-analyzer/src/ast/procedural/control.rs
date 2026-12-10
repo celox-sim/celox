@@ -1021,6 +1021,20 @@ impl BodyBuilder<'_, '_, '_> {
                                     });
                                     (Expr::Literal("1'b1".into()), &None, Some(None))
                                 } else if let Some(sequence) = sequence
+                                    && let Some(decisions) =
+                                        self.repetition_monitor(*sequence, *disable)?
+                                {
+                                    stages = Some(assertions::SequenceMonitor {
+                                        stages: Vec::new(),
+                                        ticks: None,
+                                        updates: Vec::new(),
+                                        start: Vec::new(),
+                                        disabled: None,
+                                        multiclock: Some(decisions),
+                                        unresolved: None,
+                                    });
+                                    (Expr::Literal("1'b1".into()), &None, Some(None))
+                                } else if let Some(sequence) = sequence
                                     && multiclock::clocked(
                                         &self
                                             .syntax()
