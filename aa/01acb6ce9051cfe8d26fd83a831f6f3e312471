@@ -1,0 +1,1 @@
+Only allocate a queue cell wakeup counter for task calls that bind a queue element, preserving direct covergroup state layout.
