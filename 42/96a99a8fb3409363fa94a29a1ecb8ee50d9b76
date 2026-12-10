@@ -1,1 +1,6 @@
-Preserve sampled expression width and signedness after the review showed a four-bit sum widening at its comparison.
+Revision history for #5439:
+
+rev 2 (content) 2026-12-10 07:37 UTC — Preserve sampled expression width and signedness after the review showed a four-bit sum widening at its comparison.
+rev 1 (initial) 2026-12-10 07:37 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5439,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"67a6da79a41cf30369d87a96bdad0a5cf78c68ba","timestamp_iso":"2026-12-10T07:37:39Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"67a6da79a41cf30369d87a96bdad0a5cf78c68ba","new_sha":"4296a99a8fb3409363fa94a29a1ecb8ee50d9b76","timestamp_iso":"2026-12-10T07:37:39Z","reason":"Preserve sampled expression width and signedness after the review showed a four-bit sum widening at its comparison.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/67a6da79a41cf30369d87a96bdad0a5cf78c68ba...4296a99a8fb3409363fa94a29a1ecb8ee50d9b76"}]} -->
