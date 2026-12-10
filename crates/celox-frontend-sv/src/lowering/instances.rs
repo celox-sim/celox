@@ -140,6 +140,7 @@ pub(super) fn lower_instances(
                         actual: connection.actual().to_string(),
                         actual_expr: connection.actual_expr().cloned(),
                         bound_pattern: connection.bound_pattern().cloned(),
+                        union_actual: connection.unpacked_union_actual(),
                         array_operand: connection.array_assignment_operand().cloned(),
                     })
                     .collect(),
@@ -314,6 +315,7 @@ pub(super) fn const_expr_from_i128(value: i128) -> sv::ir::ConstExpr {
 /// most significant slice.
 pub(super) fn array_element_connections(
     connections: &[LoweredSvPortConnection],
+    design: Option<&sv::Design>,
     child: &LoweredSvModule,
     position: usize,
     count: usize,
@@ -434,6 +436,9 @@ pub(super) fn array_element_connections(
                 actual: connection.actual.clone(),
                 actual_expr: Some(slice),
                 bound_pattern: None,
+                union_actual: connection.union_actual.map(|actual| {
+                    design.and_then(|d| d.union_port_array_element(actual)).unwrap_or(actual)
+                }),
                 array_operand: variable.and_then(array_assignment_value).map(|_| {
                     sv::ir::ArrayAssignmentOperand {
                         value: sv::ir::ArrayAssignmentValue::Packed(port_width as u128),
@@ -471,10 +476,11 @@ pub(super) fn array_assignment_value(
 }
 
 /// Tagged unions cannot acquire an arbitrary tag through an integral port connection.
-pub(super) fn check_tagged_port_connections(
+pub(super) fn check_union_port_connections(
     parent: &sv::ir::Module,
     child: &sv::ir::Module,
     connections: &[LoweredSvPortConnection],
+    design: &sv::Design,
 ) -> Result<(), ParserError> {
     let type_of = |name: &str| {
         parent
@@ -530,6 +536,24 @@ pub(super) fn check_tagged_port_connections(
             }
         }
         let target = port.r#type();
+        let actual_union = connection
+            .union_actual
+            .or_else(|| actual.and_then(|ty| ty.unpacked_union_port_type()));
+        let compatible = match (actual_union, target.unpacked_union_port_type()) {
+            (Some(a), Some(b)) => design.equivalent_union_ports(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !compatible {
+            return Err(ParserError::illegal_context(
+                "systemverilog unpacked union port",
+                format!(
+                    "port `{}` requires a connection of the same unpacked union type",
+                    connection.formal
+                ),
+                None,
+            ));
+        }
         if target.tagged_identity().is_none() && !writes_tagged {
             continue;
         }
@@ -612,6 +636,7 @@ pub(super) fn expand_structure_connections<'a>(
                     actual: connection.actual.clone(),
                     actual_expr: Some(value),
                     bound_pattern: None,
+                    union_actual: None,
                     array_operand: None,
                 });
             }
@@ -659,6 +684,7 @@ pub(super) fn expand_structure_connections<'a>(
                 actual: actual.clone(),
                 actual_expr: Some(sv::ir::Expr::Ident(actual)),
                 bound_pattern: None,
+                union_actual: None,
                 array_operand: None,
             });
         }

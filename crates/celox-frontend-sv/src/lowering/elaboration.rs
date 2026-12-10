@@ -87,6 +87,7 @@ pub(crate) fn elaborate_instances(
                 }
                 array_element_connections(
                     &authored_connections,
+                    Some(design),
                     child,
                     position,
                     count,
@@ -110,7 +111,7 @@ pub(crate) fn elaborate_instances(
         // Patterns are bound in the context of a single formal and are
         // shared by the instances of an array.
         bind_port_patterns(&mut connections, child, design)?;
-        check_tagged_port_connections(&lowered.source, &child.source, &connections)?;
+        check_union_port_connections(&lowered.source, &child.source, &connections, design)?;
         ensure_parent_output_signals(
             module,
             &mut parent_variables,
@@ -916,7 +917,7 @@ fn ensure_parent_output_signals(
             signed: false,
             is_4state: true,
             is_unpacked_struct: false,
-            union_has_zero_default: false,
+            union_default: None,
             packed_ranges: Vec::new(),
             array_dims: Vec::new(),
             unpacked_ranges: Vec::new(),

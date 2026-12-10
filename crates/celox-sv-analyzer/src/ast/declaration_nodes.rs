@@ -603,6 +603,7 @@ impl PortConnection {
             actual_expr,
             bound_pattern: None,
             array_operand: None,
+            union_actual: None,
         }
     }
 

@@ -100,7 +100,12 @@ pub(in crate::ast) fn selection(
         .collect::<Converted<Vec<_>>>()?;
     let (guards, real_kind) = if parts.len() > 1 {
         packed_structs::member_guards(&parts, value, &scope)?
-            .map(|(guards, ty)| (guards, suffix.is_empty().then(|| ty.kind())))
+            .map(|(guards, ty)| {
+                (
+                    guards,
+                    (suffix.len() == ty.unpacked_ranges().len()).then(|| ty.kind()),
+                )
+            })
             .unwrap_or_default()
     } else {
         (Vec::new(), None)

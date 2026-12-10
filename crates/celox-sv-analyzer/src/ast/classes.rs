@@ -1690,8 +1690,8 @@ fn lay_out_shared_class(
                     )?),
                 }
             };
-            if ty.is_unpacked_union() {
-                return Err(unsupported("class property of unpacked union type"));
+            if ty.is_unpacked_union() && ty.plain_union_identity().is_none() {
+                return Err(unsupported("class property of tagged unpacked union type"));
             }
             if ty.container().is_some() && property.declaration.constant {
                 return Err(unsupported("const dynamic container class property"));

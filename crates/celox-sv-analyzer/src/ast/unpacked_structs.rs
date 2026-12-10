@@ -542,6 +542,11 @@ pub(in crate::ast) fn array_storage(
             "array of unpacked structures with non-integral, mixed-state or defaulted members",
         ));
     }
+    Ok(flat_structure_storage(ty))
+}
+
+/// Describe each field as a selection of the same flat structure value.
+pub(in crate::ast) fn flat_structure_storage(ty: Type) -> Type {
     enum Job {
         Enter(Type),
         Finish(Type),
@@ -594,7 +599,7 @@ pub(in crate::ast) fn array_storage(
             }
         }
     }
-    Ok(values.pop().expect("one array storage type"))
+    values.pop().expect("one structure storage type")
 }
 
 /// Convert a numeric pattern element to the IEEE encoding of its declared

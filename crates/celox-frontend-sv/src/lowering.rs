@@ -238,8 +238,8 @@ struct SvVariable {
     is_4state: bool,
     /// Flat structure storage is selected only through analyzer-checked member windows.
     is_unpacked_struct: bool,
-    /// An unpacked union whose first member initializes its storage to zero (7.3).
-    union_has_zero_default: bool,
+    /// Initial value of an unpacked union or fixed array of unions (7.3).
+    union_default: Option<std::sync::Arc<sv::typecheck::IntegralLiteral>>,
     packed_ranges: Vec<(i128, i128)>,
     array_dims: Vec<usize>,
     unpacked_ranges: Vec<(i128, i128)>,
@@ -288,8 +288,23 @@ pub(crate) struct ForceSlot {
 }
 
 impl SvVariable {
-    fn defaults_to_x(&self) -> bool {
-        self.is_4state && !self.union_has_zero_default
+    fn default_bits(&self, four_state: bool) -> (BigUint, BigUint) {
+        if let Some(initial) = &self.union_default {
+            return if four_state {
+                (initial.value.clone(), initial.mask.clone())
+            } else {
+                (
+                    &initial.value ^ (&initial.value & &initial.mask),
+                    BigUint::default(),
+                )
+            };
+        }
+        if four_state && self.is_4state {
+            let mask = (BigUint::from(1u8) << self.width) - 1u8;
+            (mask.clone(), mask)
+        } else {
+            (BigUint::default(), BigUint::default())
+        }
     }
 
     fn to_symbolic_variable(&self) -> SymbolicVariable {
@@ -420,6 +435,7 @@ pub(crate) struct LoweredSvPortConnection {
     pub actual: String,
     pub actual_expr: Option<sv::ir::Expr>,
     pub bound_pattern: Option<sv::ast::BoundPattern>,
+    pub union_actual: Option<sv::ir::UnionPortType>,
     pub array_operand: Option<sv::ir::ArrayAssignmentOperand>,
 }
 

@@ -58,6 +58,14 @@ fn unpacked_union_whole_value_uses_are_rejected() {
             "unpacked union",
         ),
         ("u_t u; int x; initial x = u;", "not of its type"),
+        (
+            "class Box; u_t value; endclass Box b; w_t w; initial begin b = new; b.value = w; end",
+            "unpacked union",
+        ),
+        (
+            "typedef union { int n = 1; int a[2] = 4; } invalid_t; invalid_t v;",
+            "initializer of union member",
+        ),
         ("u_t u; w_t w; initial u = w;", "not of its type"),
         (
             "u_t u; int x; initial x = u + 1;",
@@ -100,10 +108,6 @@ fn unpacked_union_whole_value_uses_are_rejected() {
             "conditional operands of different types",
         ),
         ("u_t [3:0] x;", "packed array of an unpacked union"),
-        (
-            "typedef union { real a; bit [31:0] b; } r_t; r_t r;",
-            "unpacked struct, union",
-        ),
         (
             "typedef union { string s; bit [7:0] b; } s_t; s_t x;",
             "unpacked struct, union",
@@ -223,10 +227,6 @@ fn unpacked_union_whole_value_uses_are_rejected() {
             "typedef struct { u_t m; int k; } s_t; s_t s;",
             "unpacked struct, union",
         ),
-        (
-            "typedef union { u_t inner; bit b; } n_t; n_t n;",
-            "unpacked struct, union",
-        ),
         ("u_t arr[2]; initial arr[0] = 8'd5;", "not of its type"),
         ("u_t arr[2]; assign arr[0] = 8'd5;", "not of its type"),
         ("u_t arr[2]; w_t w; initial arr[0] = w;", "not of its type"),
@@ -237,10 +237,6 @@ fn unpacked_union_whole_value_uses_are_rejected() {
         (
             "function void f(u_t x); endfunction w_t w; initial f(w);",
             "not of its type",
-        ),
-        (
-            "class C; u_t p; endclass",
-            "class property of unpacked union type",
         ),
         (
             "class C; function u_t get(); u_t t; return t; endfunction endclass",
@@ -283,19 +279,15 @@ fn single_member_union_is_written_as_a_union_member() {
     }
 }
 
-/// A connection is not checked against the union type of the port it
-/// binds, so a port of one is rejected where it is declared, and a whole
-/// union where it is connected.
+/// A port preserves the nominal identity of its union type.
 #[test]
-fn unpacked_union_ports_are_rejected() {
-    for (connection, want) in [
-        ("8'd5", "unpacked union port"),
-        ("u", "used as a value of another type"),
-    ] {
+fn unpacked_union_ports_reject_incompatible_values() {
+    for connection in ["8'd5", "wrong", "array_value"] {
+        let want = "systemverilog unpacked union port";
         let source = format!(
             "package p; typedef union {{ bit [7:0] v1; bit [3:0] v2; }} u_t; endpackage \
              module Sub(input p::u_t x); endmodule \
-             module Top; p::u_t u; Sub s(.x({connection})); endmodule"
+             module Top; union {{ bit [7:0] a; bit [3:0] b; }} wrong; p::u_t array_value[2]; Sub s(.x({connection})); endmodule"
         );
         let Err(error) = Simulator::from_sv_sources(vec![(&source, Path::new("union.sv"))], "Top")
             .build_cranelift()
@@ -475,4 +467,122 @@ fn array_of_unions_function_result_preserves_elements() {
         .unwrap();
     sim.run_until(0).unwrap();
     assert_eq!(sim.get(sim.signal("y")), 0xbcu8.into());
+}
+
+#[test]
+fn instance_array_distributes_the_declared_union_element_type() {
+    let source = r#"
+package p;
+    typedef union { real r; logic [128:0] wide; } U;
+    typedef union { real r; logic [128:0] wide; } V;
+endpackage
+module Child(input var p::U u, output logic [128:0] bits_);
+    assign bits_ = u.wide;
+endmodule
+module Top(output wire [128:0] a, b, src_a, src_b);
+    p::U u[2];
+    logic [128:0] bits_[2];
+    Child children[2](.u(u), .bits_(bits_));
+    initial begin
+        u[0].wide = 129'h1_00000000_00000000_00000000_000000ab;
+        u[1].wide = 42;
+    end
+    assign a = bits_[0]; assign b = bits_[1];
+    assign src_a = u[0].wide; assign src_b = u[1].wide;
+endmodule
+"#;
+    let build = |source: &str| {
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("instance_array.sv"))], "Top")
+            .build_cranelift()
+    };
+    for ports in [".u(u), .bits_(bits_)", ".u, .bits_", ".*", "u, bits_"] {
+        let source = source.replace(".u(u), .bits_(bits_)", ports);
+        let mut sim = build(&source).unwrap();
+        sim.run_until(1).unwrap();
+        let expected = (BigUint::from(1u8) << 128usize) | BigUint::from(0xabu8);
+        for (name, want) in [
+            ("src_a", expected.clone()),
+            ("src_b", 42u32.into()),
+            ("a", expected),
+            ("b", 42u32.into()),
+        ] {
+            assert_eq!(sim.get(sim.signal(name)), want, "{name}");
+        }
+        let invalid = source.replace("p::U u[2]", "p::V u[2]");
+        let Err(error) = build(&invalid) else {
+            panic!("unrelated union types must be rejected");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("systemverilog unpacked union port"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn query_of_union_result_checks_actuals_without_running_the_function() {
+    let source = r#"
+module Top(output int width_, calls);
+    typedef union { bit [130:0] wide; int other; } U;
+    function automatic U make(input int n);
+        U u;
+        calls++;
+        u.other = n;
+        return u;
+    endfunction
+    initial width_ = $bits(make(9));
+endmodule
+"#;
+    let build = |source: &str| {
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("query.sv"))], "Top").build()
+    };
+    let mut sim = build(source).unwrap();
+    sim.run_until(0).unwrap();
+    assert_eq!(sim.get(sim.signal("width_")), 131u32.into());
+    assert_eq!(sim.get(sim.signal("calls")), 0u32.into());
+    let Err(error) = build(&source.replace("make(9)", "make(undeclared_name)")) else {
+        panic!("a query must check the unevaluated argument");
+    };
+    assert!(error.to_string().contains("undeclared_name"), "{error}");
+}
+
+#[test]
+fn union_port_reads_a_static_class_property() {
+    let source = r#"
+package p;
+    typedef union { bit [7:0] a; int b; } U;
+    class Box; static U value; endclass
+endpackage
+module Child(input var p::U u, output int y);
+    always_comb y = u.b;
+endmodule
+module Top(output int y);
+    import p::*;
+    U tmp;
+    initial begin tmp.b = 31; Box::value = tmp; end
+    Child c(.u(Box::value), .y);
+endmodule
+"#;
+    let build = |source: &str| {
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("static_property.sv"))], "Top")
+            .build()
+    };
+    let mut sim = build(source).unwrap();
+    sim.run_until(0).unwrap();
+    assert_eq!(sim.get(sim.signal("y")), 31u32.into());
+
+    // References to members of dynamic variables are procedural (6.21).
+    let dynamic = source
+        .replace("static U value", "U value")
+        .replace("U tmp;", "Box box_ = new; U tmp;")
+        .replace("Box::value", "box_.value");
+    let Err(error) = build(&dynamic) else {
+        panic!("a module port cannot reference an instance property");
+    };
+    assert!(
+        error.to_string().contains("non-static class property"),
+        "{error}"
+    );
 }

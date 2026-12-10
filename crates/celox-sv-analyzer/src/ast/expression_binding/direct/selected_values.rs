@@ -506,7 +506,10 @@ pub(super) fn selected_value(
         return Ok(value);
     };
     let value = packed_structs::checked_value(guards, value, tree, dimensions)?;
-    Ok(unpacked_structs::real_from_bits(Some(ty.kind()), value))
+    Ok(unpacked_structs::real_from_bits(
+        ty.unpacked_ranges().is_empty().then(|| ty.kind()),
+        value,
+    ))
 }
 
 fn parameter_suffix(
