@@ -171,7 +171,10 @@ impl Parser<'_> {
             let consequent = if next {
                 SequenceExpr::Concat {
                     left: None,
-                    delay: CycleDelay { min: 1, max: 1 },
+                    delay: CycleDelay {
+                        min: 1u8.into(),
+                        max: 1u8.into(),
+                    },
                     right: Box::new(consequent),
                 }
             } else {
@@ -511,7 +514,7 @@ impl Parser<'_> {
         if !self.eat("[") {
             let ticks = self.cycle_delay()?;
             return Ok(CycleDelay {
-                min: ticks,
+                min: ticks.clone(),
                 max: ticks,
             });
         }
@@ -532,11 +535,11 @@ impl Parser<'_> {
     }
 
     /// The number of ticks of `##n`, a decimal number.
-    fn cycle_delay(&mut self) -> Result<u32> {
+    fn cycle_delay(&mut self) -> Result<num_bigint::BigUint> {
         let value = self
             .peek()
             .replace('_', "")
-            .parse::<u32>()
+            .parse::<num_bigint::BigUint>()
             .map_err(|_| self.unsupported("cycle delay other than a decimal number"))?;
         self.at += 1;
         Ok(value)

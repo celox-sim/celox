@@ -1,6 +1,7 @@
 //! Native statement-identity driven control, declarations and value lowering.
 use super::*;
 use celox_sv_syntax::{LoopSyntax, StatementId, StatementKind};
+use num_bigint::BigUint;
 
 /// A fork creates child processes, which disabling their enclosing
 /// block must also end (9.6.2). `wait fork` and `disable fork` only
@@ -201,7 +202,7 @@ struct ExpectAttempt {
     clock: Stmt,
     /// The steps by offset: whether each matches at its tick, sampled, and
     /// whether it is an antecedent step, whose miss succeeds vacuously.
-    steps: Vec<(u32, Expr, bool)>,
+    steps: Vec<(BigUint, Expr, bool)>,
 }
 
 impl BodyBuilder<'_, '_, '_> {
@@ -1079,7 +1080,7 @@ impl BodyBuilder<'_, '_, '_> {
                                         // until it ends.
                                         if let Some((_, length)) = &monitor.ticks {
                                             monitor.disabled =
-                                                Some(self.disable_history(disable, *length));
+                                                Some(self.disable_history(disable, length));
                                         }
                                     }
                                     stages = Some(monitor);
@@ -1507,7 +1508,7 @@ impl BodyBuilder<'_, '_, '_> {
                         // Older attempts first; steps at one offset in their
                         // order, a `##0` sequence's calls before its action.
                         let mut ordered = monitor.stages;
-                        ordered.sort_by_key(|stage| std::cmp::Reverse(stage.offset));
+                        ordered.sort_by(|left, right| right.offset.cmp(&left.offset));
                         for stage in ordered {
                             // Match-item calls and the pass action share one
                             // Reactive region.
@@ -1541,7 +1542,7 @@ impl BodyBuilder<'_, '_, '_> {
                             // A disabled attempt neither passes nor fails.
                             decisions.push(match &monitor.disabled {
                                 Some(history) => Stmt::If {
-                                    condition: history.of_age(stage.offset),
+                                    condition: history.of_age(&stage.offset),
                                     then_body: Vec::new(),
                                     else_body: vec![decision],
                                 },
@@ -1550,7 +1551,7 @@ impl BodyBuilder<'_, '_, '_> {
                         }
                         match (&concurrent, &monitor.disabled, &monitor.ticks) {
                             (Some(Some(disable)), Some(history), Some((_, length))) => {
-                                output.extend(history.tick(disable, *length));
+                                output.extend(history.tick(disable, length));
                                 output.extend(decisions);
                             }
                             (Some(Some(disable)), _, _) => output.push(Stmt::If {
@@ -1569,7 +1570,7 @@ impl BodyBuilder<'_, '_, '_> {
                                 condition: Expr::Binary {
                                     left: Box::new(count.clone()),
                                     op: BinaryOp::Lt,
-                                    right: Box::new(Expr::Literal(length.to_string())),
+                                    right: Box::new(assertions::tick_literal(&length)),
                                 },
                                 then_body: vec![Stmt::Assign {
                                     lhs: LValue::Ident(ticks),
@@ -2561,46 +2562,45 @@ impl BodyBuilder<'_, '_, '_> {
         }
         // The ways the sequence matches; one is decided step by step, with
         // its local variables and match items.
-        let mut consequent = assertions::sequence_paths(&sequence.consequent)?;
-        let antecedent = match &sequence.antecedent {
-            None => Vec::new(),
-            Some(antecedent) => {
-                let mut paths = assertions::sequence_paths(antecedent)?;
-                if paths.len() > 1 {
-                    return Err(unsupported(
-                        "implication whose antecedent sequence has more than one way to match",
-                    ));
-                }
-                paths.pop().expect("a sequence has a way to match")
-            }
+        let antecedent = sequence
+            .antecedent
+            .as_ref()
+            .map(|expr| {
+                assertions::single_path(
+                    expr,
+                    "implication whose antecedent sequence has more than one way to match",
+                )
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let mut consequent = if sequence.locals.is_empty() {
+            assertions::sequence_paths(&sequence.consequent)?
+        } else {
+            vec![assertions::single_path(
+                &sequence.consequent,
+                "local variable of a sequence with more than one way to match",
+            )?]
         };
         if consequent.len() > 1 {
-            if !sequence.locals.is_empty() {
-                return Err(unsupported(
-                    "local variable of a sequence with more than one way to match",
-                ));
-            }
             let monitor = self.sequence_alternatives(consequent, antecedent);
             self.pop_scope();
             return monitor;
         }
         let consequent = consequent.pop().expect("a sequence has a way to match");
         let mut steps = Vec::new();
-        let mut offset = 0u32;
+        let mut offset = BigUint::ZERO;
         let mut order = 0usize;
         let parts = [(true, antecedent), (false, consequent)];
         for (antecedent, part) in parts {
             for step in part {
-                offset = offset
-                    .checked_add(step.delay)
-                    .ok_or_else(|| unsupported("sequence longer than 2^32 ticks"))?;
+                offset += step.delay;
                 let point = assertions::SequencePoint {
-                    at: offset,
+                    at: offset.clone(),
                     before: order,
                 };
                 let condition = self.native_scalar_value(step.expression)?;
                 self.concurrent_operand(&condition)?;
-                let condition = self.sequence_value(&condition, point, &locals, &mut registers)?;
+                let condition = self.sequence_value(&condition, &point, &locals, &mut registers)?;
                 let mut calls = Vec::new();
                 for item in &step.items {
                     match item {
@@ -2671,11 +2671,11 @@ impl BodyBuilder<'_, '_, '_> {
                             // The value is that of the tick of its step, over
                             // its sampled values (16.10).
                             let here = assertions::SequencePoint {
-                                at: offset,
+                                at: offset.clone(),
                                 before: order,
                             };
                             let value =
-                                self.sequence_value(&value, here, &locals, &mut registers)?;
+                                self.sequence_value(&value, &here, &locals, &mut registers)?;
                             registers.push(assertions::SequenceRegister {
                                 now: assertions::sampled(value.clone()),
                                 ty: local_types[&unique].clone(),
@@ -2685,7 +2685,7 @@ impl BodyBuilder<'_, '_, '_> {
                             locals.get_mut(&unique).expect("a local variable").push(
                                 assertions::SequenceAssignment {
                                     order,
-                                    offset,
+                                    offset: offset.clone(),
                                     value,
                                     register,
                                 },
@@ -2697,7 +2697,7 @@ impl BodyBuilder<'_, '_, '_> {
                             // value, and one reading a local variable the
                             // value its assignment sampled (16.11).
                             let here = assertions::SequencePoint {
-                                at: offset,
+                                at: offset.clone(),
                                 before: order,
                             };
                             for mut statement in self.subroutine_call_statement(*call, true)? {
@@ -2713,7 +2713,7 @@ impl BodyBuilder<'_, '_, '_> {
                                 }
                                 self.sample_call_arguments(
                                     &mut statement,
-                                    here,
+                                    &here,
                                     &locals,
                                     &mut registers,
                                 )?;
@@ -2726,10 +2726,10 @@ impl BodyBuilder<'_, '_, '_> {
             }
         }
         let length = offset;
-        let ticks = (length > 0).then(|| {
+        let ticks = (length != BigUint::ZERO).then(|| {
             self.declare(
                 "ticks@sequence",
-                classes::unsigned_type(length.ilog2() as usize + 1),
+                classes::unsigned_type(length.bits() as usize),
             )
         });
         // Each step's match at this tick, kept for the later steps of the
@@ -2774,15 +2774,15 @@ impl BodyBuilder<'_, '_, '_> {
             // The attempt that started `point.at` ticks ago exists.
             let mut alive = ticks
                 .as_ref()
-                .filter(|_| point.at > 0)
+                .filter(|_| point.at != BigUint::ZERO)
                 .map(|ticks| Expr::Binary {
                     left: Box::new(Expr::Ident(ticks.clone())),
                     op: BinaryOp::Ge,
-                    right: Box::new(Expr::Literal(point.at.to_string())),
+                    right: Box::new(assertions::tick_literal(&point.at)),
                 });
             for (earlier, (matched, register)) in steps[..index].iter().zip(&matches) {
-                let ago = point.at - earlier.1.at;
-                let matched = if ago == 0 {
+                let ago = &point.at - &earlier.1.at;
+                let matched = if ago == BigUint::ZERO {
                     matched.clone()
                 } else {
                     Expr::Ident(self.sequence_register(&mut registers, *register, ago))
@@ -2797,10 +2797,10 @@ impl BodyBuilder<'_, '_, '_> {
                 });
             }
             if let Some(started) = started {
-                let on = if point.at == 0 {
+                let on = if point.at == BigUint::ZERO {
                     registers[started].now.clone()
                 } else {
-                    Expr::Ident(self.sequence_register(&mut registers, started, point.at))
+                    Expr::Ident(self.sequence_register(&mut registers, started, point.at.clone()))
                 };
                 alive = Some(match alive {
                     None => on,
@@ -2817,7 +2817,7 @@ impl BodyBuilder<'_, '_, '_> {
                 antecedent: *antecedent,
                 last: index + 1 == count,
                 calls: calls.clone(),
-                offset: point.at,
+                offset: point.at.clone(),
             });
         }
         let updates = self.register_updates(registers)?;
@@ -2841,10 +2841,10 @@ impl BodyBuilder<'_, '_, '_> {
     pub(super) fn disable_history(
         &mut self,
         disable: &Expr,
-        length: u32,
+        length: &BigUint,
     ) -> assertions::DisableHistory {
-        let max_count = u64::from(length) + 1;
-        let mut ty = vector_type(max_count.ilog2() as usize + 1, false);
+        let max_count = length + 1u8;
+        let mut ty = vector_type(max_count.bits() as usize, false);
         ty.kind = TypeKind::Bit;
         let enabled_ticks = self.declare("enabled_ticks@sequence", ty);
         let seen = self.declare("seen@sequence", Type::new(TypeKind::Bit));
@@ -2884,7 +2884,7 @@ impl BodyBuilder<'_, '_, '_> {
     fn sample_call_arguments(
         &mut self,
         statement: &mut Stmt,
-        here: assertions::SequencePoint,
+        here: &assertions::SequencePoint,
         locals: &assertions::SequenceLocals,
         registers: &mut [assertions::SequenceRegister],
     ) -> Converted<()> {
@@ -3068,9 +3068,9 @@ impl BodyBuilder<'_, '_, '_> {
     pub(super) fn expect_steps(
         &mut self,
         property: &celox_sv_syntax::PropertySpec,
-    ) -> Converted<Vec<(u32, Expr, bool)>> {
+    ) -> Converted<Vec<(BigUint, Expr, bool)>> {
         let mut steps = Vec::new();
-        let mut step = |this: &mut Self, offset: u32, id, antecedent| -> Converted<()> {
+        let mut step = |this: &mut Self, offset: BigUint, id, antecedent| -> Converted<()> {
             let value = this.native_scalar_value(id)?;
             this.concurrent_operand(&value)?;
             steps.push((
@@ -3083,7 +3083,7 @@ impl BodyBuilder<'_, '_, '_> {
         match property.sequence {
             None => {
                 if let Some(antecedent) = property.antecedent {
-                    step(self, 0, antecedent, true)?;
+                    step(self, BigUint::ZERO, antecedent, true)?;
                 }
                 match property.equivalent {
                     // `p iff q` holds when both are true or both false
@@ -3094,7 +3094,7 @@ impl BodyBuilder<'_, '_, '_> {
                         let right = self.native_scalar_value(equivalent)?;
                         self.concurrent_operand(&right)?;
                         steps.push((
-                            0,
+                            BigUint::ZERO,
                             Expr::Binary {
                                 left: Box::new(procedural_truth_condition(assertions::sampled(
                                     left,
@@ -3107,7 +3107,7 @@ impl BodyBuilder<'_, '_, '_> {
                             false,
                         ));
                     }
-                    None => step(self, 0, property.condition, false)?,
+                    None => step(self, BigUint::ZERO, property.condition, false)?,
                 }
             }
             Some(id) => {
@@ -3119,27 +3119,22 @@ impl BodyBuilder<'_, '_, '_> {
                 }
                 // One way to match, decided step by step.
                 let single = |expr: &celox_sv_syntax::SequenceExpr| {
-                    let mut paths = assertions::sequence_paths(expr)?;
-                    if paths.len() > 1 {
-                        return Err(unsupported(
-                            "sequence with more than one way to match in an expect statement",
-                        ));
-                    }
-                    Ok(paths.pop().expect("a sequence has a way to match"))
+                    assertions::single_path(
+                        expr,
+                        "sequence with more than one way to match in an expect statement",
+                    )
                 };
                 let antecedent = sequence.antecedent.as_ref().map(single).transpose()?;
                 let consequent = single(&sequence.consequent)?;
-                let mut offset = 0u32;
+                let mut offset = BigUint::ZERO;
                 let parts = [(true, antecedent.unwrap_or_default()), (false, consequent)];
                 for (antecedent, part) in parts {
                     for native in part {
                         if !native.items.is_empty() {
                             return Err(unsupported("match item in an expect statement"));
                         }
-                        offset = offset.checked_add(native.delay).ok_or_else(|| {
-                            unsupported("sequence delay overflows its representation")
-                        })?;
-                        step(self, offset, native.expression, antecedent)?;
+                        offset += native.delay;
+                        step(self, offset.clone(), native.expression, antecedent)?;
                     }
                 }
             }
@@ -3198,16 +3193,17 @@ impl BodyBuilder<'_, '_, '_> {
         let mut output = vec![assign(&alive, "1"), assign(&passed, "1")];
         let mut steps = attempt.steps.into_iter().peekable();
         let mut previous = None;
-        while let Some(&(tick, ..)) = steps.peek() {
+        while let Some((tick, ..)) = steps.peek() {
+            let tick = tick.clone();
             // Await the intervening edges with one runtime loop. Evaluate each
             // group of Boolean steps in Observed on its own edge.
-            let gap = previous.map_or(u64::from(tick) + 1, |last: u32| u64::from(tick - last));
-            previous = Some(tick);
-            let wait = if gap == 1 {
+            let gap = previous.map_or_else(|| &tick + 1u8, |last: BigUint| &tick - last);
+            previous = Some(tick.clone());
+            let wait = if gap == BigUint::ONE {
                 attempt.clock.clone()
             } else {
                 Stmt::Loop {
-                    kind: LoopKind::Repeat(Expr::Literal(format!("{}'d{gap}", gap.ilog2() + 1))),
+                    kind: LoopKind::Repeat(assertions::tick_literal(&gap)),
                     init: vec![],
                     condition: None,
                     step: vec![],

@@ -1,6 +1,6 @@
 //! Positive Boolean repetition (IEEE 1800-2023 16.9.2).
 use super::*;
-use celox_sv_syntax::{CycleDelay, ExprId, SequenceExpr, SequenceId, TransitionRepeatKind};
+use celox_sv_syntax::{ExprId, SequenceExpr, SequenceId, TransitionRepeatKind};
 use num_bigint::BigUint;
 use system_functions::ContainerOp;
 
@@ -38,9 +38,9 @@ fn adjacent(expr: &SequenceExpr) -> Option<(&SequenceExpr, &SequenceExpr)> {
     match expr {
         SequenceExpr::Concat {
             left: Some(left),
-            delay: CycleDelay { min: 1, max: 1 },
+            delay,
             right,
-        } => Some((left, right)),
+        } if delay.min == BigUint::ONE && delay.max == BigUint::ONE => Some((left, right)),
         _ => None,
     }
 }
@@ -74,7 +74,7 @@ impl BodyBuilder<'_, '_, '_> {
         );
         if let Expr::Literal(text) = folded
             && let Some(n) = typecheck::parse_integral_literal(&text)
-            && n.mask == BigUint::default()
+            && n.mask == BigUint::ZERO
             && !(n.signed && n.value.bit((n.width - 1) as u64))
         {
             return Ok(n.value);
@@ -119,7 +119,7 @@ impl BodyBuilder<'_, '_, '_> {
         }
         let range = range.clone();
         let low = self.repeat_bound(range.low)?;
-        if low == BigUint::default() {
+        if low == BigUint::ZERO {
             return Err(unsupported("empty sequence repetition"));
         }
         let unbounded = range.high.is_some_and(|id|
@@ -249,7 +249,7 @@ impl BodyBuilder<'_, '_, '_> {
             let disable = procedural_truth_condition(self.native_scalar_value(id)?);
             self.concurrent_operand(&disable)?;
             assertions::concurrent_disable(&disable)?;
-            let seen = self.disable_history(&disable, 1).seen;
+            let seen = self.disable_history(&disable, &BigUint::ONE).seen;
             observed.push(when(
                 binary(ident(&seen), BinaryOp::LogicOr, disable.clone()),
                 vec![assign(&active, call(ContainerOp::Literal, Vec::new()))],

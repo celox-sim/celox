@@ -1,6 +1,7 @@
 //! Single-tick properties on the global clock (IEEE 1800-2023 16.9.4).
 use super::*;
 use celox_sv_syntax::{ExprId, ExprKind, TokenKind};
+use num_bigint::BigUint;
 
 /// At the tick following an attempt, a forward transition is the corresponding
 /// backwards-looking transition. Both endpoints have their Preponed values.
@@ -176,7 +177,7 @@ impl BodyBuilder<'_, '_, '_> {
                 antecedent: false,
                 last: true,
                 calls: Vec::new(),
-                offset: 1,
+                offset: BigUint::ONE,
             }],
             start: vec![
                 assign(active, Expr::Ident(pending.clone())),

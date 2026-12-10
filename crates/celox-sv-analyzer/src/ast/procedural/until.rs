@@ -14,6 +14,7 @@
 //! neutral satisfaction on the finite trace), in a final procedure; a weak
 //! one still pending neither passes nor fails.
 use super::*;
+use num_bigint::BigUint;
 
 /// An until property's decisions at each tick of its clock (see
 /// [`multiclock::Multiclock`]), and the attempts of a strong form still
@@ -64,7 +65,7 @@ impl BodyBuilder<'_, '_, '_> {
             Some(disable) => {
                 self.concurrent_operand(disable)?;
                 assertions::concurrent_disable(disable)?;
-                Some(self.disable_history(disable, 1).seen)
+                Some(self.disable_history(disable, &BigUint::ONE).seen)
             }
             None => None,
         };

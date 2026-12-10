@@ -2,6 +2,7 @@ use super::*;
 use celox_sv_syntax::{
     AssertionDeclarationKind, EventControl, TimingControlId, TimingControlKind, TimingEdge,
 };
+use num_bigint::BigUint;
 
 impl BodyBuilder<'_, '_, '_> {
     /// A sequence instance is monitored even before a process begins waiting
@@ -39,10 +40,14 @@ impl BodyBuilder<'_, '_, '_> {
                 this.expect_steps(&spec)?,
             ))
         })?;
-        let end = steps.last().expect("a sequence has at least one step").0;
+        let end = steps
+            .last()
+            .expect("a sequence has at least one step")
+            .0
+            .clone();
         // A leading delay also requires that an attempt existed at its start.
-        if steps[0].0 != 0 {
-            steps.insert(0, (0, Expr::Literal("1'b1".into()), false));
+        if steps[0].0 != BigUint::ZERO {
+            steps.insert(0, (BigUint::ZERO, Expr::Literal("1'b1".into()), false));
         }
         let mut registers = Vec::new();
         let mut conditions = Vec::new();
@@ -59,7 +64,7 @@ impl BodyBuilder<'_, '_, '_> {
                 conditions.push(Expr::Ident(self.sequence_register(
                     &mut registers,
                     idx,
-                    end - offset,
+                    &end - offset,
                 )));
             }
         }

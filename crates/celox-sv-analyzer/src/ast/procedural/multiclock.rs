@@ -14,6 +14,7 @@
 //! that slot.
 use super::*;
 use celox_sv_syntax::{SequenceExpr, TimingControlId};
+use num_bigint::BigUint;
 
 /// The decisions of a multiclocked sequence at an activation of its process.
 pub(super) struct Multiclock {
@@ -79,7 +80,7 @@ struct Segment {
     clock: TimingControlId,
     expr: SequenceExpr,
     /// The delay from the end of the subsequence before it, `##0` or `##1`.
-    delay: u32,
+    same_tick: bool,
 }
 
 /// Whether `expr` has a clocking event of a subsequence (16.13).
@@ -129,19 +130,19 @@ fn segments(expr: &SequenceExpr, clock: TimingControlId) -> Converted<Vec<Segmen
                 Some(last) if last.clock == first.clock => {
                     let joined = SequenceExpr::Concat {
                         left: Some(Box::new(last.expr.clone())),
-                        delay: *delay,
+                        delay: delay.clone(),
                         right: Box::new(first.expr),
                     };
                     last.expr = joined;
                 }
                 Some(_) => {
-                    if delay.min != delay.max || delay.min > 1 {
+                    if delay.min != delay.max || delay.min > BigUint::ONE {
                         return Err(unsupported(
                             "multiclocked sequence with a cycle delay other than ##0 or ##1 at a clock change (IEEE 1800-2023 16.13.1)",
                         ));
                     }
                     found.push(Segment {
-                        delay: delay.min,
+                        same_tick: delay.min == BigUint::ZERO,
                         ..first
                     });
                 }
@@ -149,7 +150,7 @@ fn segments(expr: &SequenceExpr, clock: TimingControlId) -> Converted<Vec<Segmen
                 None if first.clock == clock => found.push(Segment {
                     expr: SequenceExpr::Concat {
                         left: None,
-                        delay: *delay,
+                        delay: delay.clone(),
                         right: Box::new(first.expr),
                     },
                     ..first
@@ -168,7 +169,7 @@ fn segments(expr: &SequenceExpr, clock: TimingControlId) -> Converted<Vec<Segmen
         expr => Ok(vec![Segment {
             clock,
             expr: expr.clone(),
-            delay: 0,
+            same_tick: true,
         }]),
     }
 }
@@ -274,23 +275,18 @@ impl BodyBuilder<'_, '_, '_> {
         // Each subsequence a linear sequence of steps at their offsets.
         let mut linear = Vec::new();
         for segment in &segments {
-            let mut paths = assertions::sequence_paths(&segment.expr)?;
-            if paths.len() > 1 {
-                return Err(unsupported(
-                    "multiclocked sequence whose subsequence has more than one way to match",
-                ));
-            }
-            let path = paths.pop().expect("a sequence has a way to match");
-            let mut at = 0u32;
+            let path = assertions::single_path(
+                &segment.expr,
+                "multiclocked sequence whose subsequence has more than one way to match",
+            )?;
+            let mut at = BigUint::ZERO;
             let mut steps = Vec::new();
             for step in path {
                 if !step.items.is_empty() {
                     return Err(unsupported("match item in a multiclocked sequence"));
                 }
-                at = at.checked_add(step.delay).ok_or_else(|| {
-                    unsupported("multiclocked subsequence delay overflows its representation")
-                })?;
-                steps.push((at, step.expression));
+                at += step.delay;
+                steps.push((at.clone(), step.expression));
             }
             linear.push(steps);
         }
@@ -385,9 +381,12 @@ impl BodyBuilder<'_, '_, '_> {
             else_body: Vec::new(),
         };
         for (index, (segment, steps)) in segments.iter().zip(&linear).enumerate() {
-            let length = steps.last().map_or(0, |(at, _)| *at);
-            let ages = std::iter::once(0)
-                .chain(steps.iter().map(|(at, _)| *at))
+            let length = steps
+                .last()
+                .map(|(at, _)| at)
+                .expect("a segment has a step");
+            let ages = std::iter::once(Default::default())
+                .chain(steps.iter().map(|(at, _)| at.clone()))
                 .collect::<std::collections::BTreeSet<_>>();
             let counts = ages
                 .into_iter()
@@ -411,7 +410,7 @@ impl BodyBuilder<'_, '_, '_> {
             };
             let mut histories = Vec::new();
             let mut previous = None;
-            for (&age, name) in &counts {
+            for (age, name) in &counts {
                 if let Some((at, source)) = previous {
                     let i = histories.len();
                     histories.push(assertions::SequenceRegister {
@@ -424,16 +423,16 @@ impl BodyBuilder<'_, '_, '_> {
                 }
                 previous = Some((age, name.clone()));
             }
-            tick.push(assign(&counts[&0], start));
+            tick.push(assign(&counts[&Default::default()], start));
             if index > 0 {
                 tick.push(assign(&ready[index], int(0)));
             }
             // Each age with steps, the oldest attempts first: a miss fails
             // them, a match of the last step ends the subsequence.
-            for (&age, name) in counts.iter().rev() {
+            for (age, name) in counts.iter().rev() {
                 let conditions = steps
                     .iter()
-                    .filter(|(at, _)| *at == age)
+                    .filter(|(at, _)| at == age)
                     .map(|(_, expression)| {
                         let condition = self.native_scalar_value(*expression)?;
                         self.concurrent_operand(&condition)?;
@@ -456,7 +455,7 @@ impl BodyBuilder<'_, '_, '_> {
                         &passes,
                         add(Expr::Ident(passes.clone()), count.clone()),
                     )]
-                } else if segments[index + 1].delay == 0 {
+                } else if segments[index + 1].same_tick {
                     vec![assign(
                         &ready[index + 1],
                         add(Expr::Ident(ready[index + 1].clone()), count.clone()),

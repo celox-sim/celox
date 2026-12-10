@@ -1,6 +1,7 @@
 //! Unbound declaration syntax. Names, types, dimensions and defaults retain
 //! syntax and source origins; they have not acquired elaboration-time values.
 
+use num_bigint::BigUint;
 use std::ops::Range;
 
 use crate::Origin;
@@ -1601,10 +1602,10 @@ pub struct SequenceBoolean {
 }
 
 /// A cycle delay `##n` or `##[min:max]` (16.7), in ticks.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CycleDelay {
-    pub min: u32,
-    pub max: u32,
+    pub min: BigUint,
+    pub max: BigUint,
 }
 
 /// A Boolean expression `delay` ticks after the previous step (after the
@@ -1613,7 +1614,7 @@ pub struct CycleDelay {
 /// sequence matches, a fixed number of ticks after its start.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SequenceStep {
-    pub delay: u32,
+    pub delay: BigUint,
     pub expression: ExprId,
     pub items: Vec<SequenceMatchItem>,
     pub tokens: TokenRange,

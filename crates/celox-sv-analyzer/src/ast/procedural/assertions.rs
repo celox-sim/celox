@@ -1,6 +1,13 @@
 //! Native immediate predicates feed the shared procedural truth conversion.
 use super::*;
 use celox_sv_syntax::AssertionHeader;
+use num_bigint::BigUint;
+
+/// Keep the bound nonnegative in both unsigned timestamp expressions and
+/// signed contexts such as queue indices and repeat counts.
+pub(super) fn tick_literal(value: &BigUint) -> Expr {
+    Expr::Literal(format!("{}'sh{value:x}", value.bits() + 1))
+}
 
 impl BodyBuilder<'_, '_, '_> {
     pub(super) fn native_assertion_condition(
@@ -93,7 +100,7 @@ pub(super) struct SequenceStage {
     /// The subroutine calls of its match items (16.11).
     pub calls: Vec<Stmt>,
     /// The step's offset in ticks from the start of its attempt.
-    pub offset: u32,
+    pub offset: BigUint,
 }
 
 /// A sequence over cycles as its monitor decides it at each tick.
@@ -102,7 +109,7 @@ pub(super) struct SequenceMonitor {
     /// The monitor's count of the ticks it has seen, saturating at the
     /// sequence's length: an attempt `k` ticks old exists only once `k`
     /// ticks have passed.
-    pub ticks: Option<(String, u32)>,
+    pub ticks: Option<(String, BigUint)>,
     /// The statements that end each tick: they keep the values that later
     /// ticks read.
     pub updates: Vec<Stmt>,
@@ -140,17 +147,17 @@ pub(super) struct DisableHistory {
 
 impl DisableHistory {
     /// Whether the attempt `age` ticks old was disabled.
-    pub fn of_age(&self, age: u32) -> Expr {
+    pub fn of_age(&self, age: &BigUint) -> Expr {
         Expr::Binary {
             left: Box::new(Expr::Ident(self.enabled_ticks.clone())),
             op: BinaryOp::Le,
-            right: Box::new(Expr::Literal(age.to_string())),
+            right: Box::new(tick_literal(age)),
         }
     }
 
     /// An intervening disable cancels older attempts. If the condition is
     /// already false on this edge, the attempt starting now can still match.
-    pub fn tick(&self, disable: &Expr, length: u32) -> Vec<Stmt> {
+    pub fn tick(&self, disable: &Expr, length: &BigUint) -> Vec<Stmt> {
         let set = |rhs| Stmt::Assign {
             lhs: LValue::Ident(self.enabled_ticks.clone()),
             rhs,
@@ -168,7 +175,7 @@ impl DisableHistory {
                         condition: Expr::Binary {
                             left: Box::new(count()),
                             op: BinaryOp::Le,
-                            right: Box::new(Expr::Literal(length.to_string())),
+                            right: Box::new(tick_literal(length)),
                         },
                         then_body: vec![set(Expr::Binary {
                             left: Box::new(count()),
@@ -196,7 +203,7 @@ pub(super) struct SequenceRegister {
     pub now: Expr,
     pub ty: Type,
     /// The values of the previous ticks, the latest first.
-    pub chain: std::collections::BTreeMap<u32, String>,
+    pub chain: std::collections::BTreeMap<BigUint, String>,
 }
 
 /// An assignment to a local variable (16.10): how many assignments of the
@@ -204,7 +211,7 @@ pub(super) struct SequenceRegister {
 /// reads it makes replaced but not yet sampled, and its register.
 pub(super) struct SequenceAssignment {
     pub order: usize,
-    pub offset: u32,
+    pub offset: BigUint,
     pub value: Expr,
     pub register: usize,
 }
@@ -216,9 +223,9 @@ pub(super) type SequenceLocals = HashMap<String, Vec<SequenceAssignment>>;
 /// A point of an attempt: the offset of a step and how many local variable
 /// assignments of the sequence precede it, so a match item sees the
 /// assignments listed before it in its own step (16.10, 16.11).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct SequencePoint {
-    pub at: u32,
+    pub at: BigUint,
     pub before: usize,
 }
 
@@ -323,7 +330,7 @@ impl BodyBuilder<'_, '_, '_> {
     pub(super) fn sequence_value(
         &mut self,
         expr: &Expr,
-        point: SequencePoint,
+        point: &SequencePoint,
         locals: &SequenceLocals,
         registers: &mut [SequenceRegister],
     ) -> Converted<Expr> {
@@ -382,8 +389,8 @@ impl BodyBuilder<'_, '_, '_> {
         let mut values = HashMap::default();
         let mut renames = HashMap::default();
         for (name, assignment) in reads {
-            let ago = point.at - assignment.offset;
-            if ago == 0 {
+            let ago = &point.at - &assignment.offset;
+            if ago == BigUint::ZERO {
                 values.insert(name, assignment.value.clone());
             } else {
                 let register = self.sequence_register(registers, assignment.register, ago);
@@ -409,12 +416,12 @@ impl BodyBuilder<'_, '_, '_> {
         &mut self,
         registers: &mut [SequenceRegister],
         index: usize,
-        ago: u32,
+        ago: BigUint,
     ) -> String {
         let register = &mut registers[index];
         register
             .chain
-            .entry(ago)
+            .entry(ago.clone())
             .or_insert_with(|| {
                 self.declare(&format!("past{index}@{ago}@sequence"), register.ty.clone())
             })
@@ -436,44 +443,66 @@ impl BodyBuilder<'_, '_, '_> {
         let mut computed = Vec::new();
         let mut moves = Vec::new();
         for register in registers {
-            let Some((&maximum, _)) = register.chain.last_key_value() else {
+            let Some((maximum, _)) = register.chain.last_key_value() else {
                 continue;
             };
             let now = self.declare("now@sequence", register.ty.clone());
             computed.push(assign(now.clone(), register.now));
-            if maximum == 1 {
-                moves.push(assign(register.chain[&1].clone(), Expr::Ident(now)));
+            if *maximum == BigUint::ONE {
+                moves.push(assign(
+                    register.chain[&BigUint::ONE].clone(),
+                    Expr::Ident(now),
+                ));
                 continue;
             }
             let ty = containers::queue_of(register.ty, &self.tree, self.session, &self.dims)?;
             let storage = ty.container().expect("a queue").clone();
             let history = self.declare("history@sequence", ty);
+            let filled = self.declare(
+                "filled@sequence",
+                classes::unsigned_type(maximum.bits() as usize),
+            );
+            let fill_count = || Expr::Ident(filled.clone());
             let call = |op, mut args: Vec<Expr>| {
                 args.insert(0, Expr::Ident(history.clone()));
                 containers::call(op, storage.layout.clone(), args)
             };
             moves.push(Stmt::If {
                 condition: Expr::Binary {
-                    left: Box::new(call(ContainerOp::Size, vec![])),
+                    left: Box::new(fill_count()),
                     op: BinaryOp::Ge,
-                    right: Box::new(Expr::Literal(maximum.to_string())),
+                    right: Box::new(tick_literal(maximum)),
                 },
                 then_body: vec![Stmt::Eval(call(ContainerOp::PopBack, vec![]))],
-                else_body: vec![],
+                else_body: vec![assign(
+                    filled.clone(),
+                    Expr::Binary {
+                        left: Box::new(fill_count()),
+                        op: BinaryOp::Add,
+                        right: Box::new(Expr::Literal("1'b1".into())),
+                    },
+                )],
             });
             moves.push(Stmt::Eval(call(
                 ContainerOp::PushFront,
                 vec![containers::stored_element(&storage, Expr::Ident(now))],
             )));
             for (delay, name) in register.chain {
-                let value = call(
-                    ContainerOp::Get,
-                    vec![Expr::Literal((delay - 1).to_string())],
-                );
-                moves.push(assign(
-                    name,
-                    containers::element_read(&storage, &self.session.types, value),
-                ));
+                let value = call(ContainerOp::Get, vec![tick_literal(&(&delay - 1u8))]);
+                // An index may have more bits than a host address. Read the
+                // tap only after that many samples actually exist.
+                moves.push(Stmt::If {
+                    condition: Expr::Binary {
+                        left: Box::new(fill_count()),
+                        op: BinaryOp::Ge,
+                        right: Box::new(tick_literal(&delay)),
+                    },
+                    then_body: vec![assign(
+                        name,
+                        containers::element_read(&storage, &self.session.types, value),
+                    )],
+                    else_body: vec![],
+                });
             }
         }
         computed.extend(moves);
@@ -552,6 +581,37 @@ pub(super) fn attribute_reports(
 /// The most Boolean operands of a sequence the analyzer expands.
 const MAX_SEQUENCE_OPERANDS: usize = 1024;
 
+/// A single-path consumer can reject an explicit choice before expanding
+/// its range. Intersection can discard choices with different lengths.
+fn has_alternatives(expr: &celox_sv_syntax::SequenceExpr) -> bool {
+    use celox_sv_syntax::SequenceExpr;
+    match expr {
+        SequenceExpr::Or(..) => true,
+        SequenceExpr::Concat { left, delay, right } => {
+            delay.min != delay.max
+                || left.as_deref().is_some_and(has_alternatives)
+                || has_alternatives(right)
+        }
+        SequenceExpr::And(a, b) => has_alternatives(a) || has_alternatives(b),
+        SequenceExpr::Throughout { sequence, .. } => has_alternatives(sequence),
+        _ => false,
+    }
+}
+
+pub(super) fn single_path(
+    expr: &celox_sv_syntax::SequenceExpr,
+    diagnostic: &str,
+) -> Converted<Vec<celox_sv_syntax::SequenceStep>> {
+    if has_alternatives(expr) {
+        return Err(unsupported(diagnostic));
+    }
+    let mut paths = sequence_paths(expr)?;
+    if paths.len() != 1 {
+        return Err(unsupported(diagnostic));
+    }
+    Ok(paths.pop().expect("a single path"))
+}
+
 /// The ways sequence `expr` matches (IEEE 1800-2023 16.7, 16.9.5 to
 /// 16.9.7), each a linear sequence of steps a fixed number of ticks apart:
 /// a delay range is one way per delay, `or` the ways of either operand,
@@ -579,7 +639,7 @@ fn expand_paths(
             return Err(unsupported("repetition in this sequence expression"));
         }
         SequenceExpr::Boolean(boolean) => vec![vec![SequenceStep {
-            delay: 0,
+            delay: BigUint::ZERO,
             expression: boolean.expression,
             items: boolean.items.clone(),
             tokens: boolean.tokens,
@@ -645,16 +705,17 @@ fn expand_paths(
                 }
                 let length = path_length(path);
                 // Each tick takes a step; a monitor decides no longer way.
-                let ticks = (0..=length)
-                    .map(|_| SequenceStep {
-                        delay: 1,
-                        expression: condition.expression,
-                        items: Vec::new(),
-                        tokens: condition.tokens,
-                    })
-                    .collect::<Vec<_>>();
+                let ticks =
+                    std::iter::successors(Some(BigUint::ZERO), |n| (n < &length).then(|| n + 1u8))
+                        .map(|_| SequenceStep {
+                            delay: BigUint::ONE,
+                            expression: condition.expression,
+                            items: Vec::new(),
+                            tokens: condition.tokens,
+                        })
+                        .collect::<Vec<_>>();
                 let mut ticks = ticks;
-                ticks[0].delay = 0;
+                ticks[0].delay = BigUint::ZERO;
                 *path = merged_path(path, &ticks);
             }
             paths
@@ -667,14 +728,13 @@ fn expand_paths(
             let rights = expand_paths(right)?;
             let mut paths = Vec::new();
             for left in &lefts {
-                for ticks in delay.min..=delay.max {
+                for ticks in std::iter::successors(Some(delay.min.clone()), |n| {
+                    (n < &delay.max).then(|| n + 1u8)
+                }) {
                     for right in &rights {
                         let mut path = left.clone();
                         let mut right = right.clone();
-                        right[0].delay = right[0]
-                            .delay
-                            .checked_add(ticks)
-                            .ok_or_else(|| unsupported("cycle delay longer than 2^32 - 1 ticks"))?;
+                        right[0].delay += &ticks;
                         path.extend(right);
                         paths.push(path);
                     }
@@ -686,8 +746,8 @@ fn expand_paths(
 }
 
 /// The ticks way `path` spans after its start.
-fn path_length(path: &[celox_sv_syntax::SequenceStep]) -> u64 {
-    path.iter().map(|step| u64::from(step.delay)).sum()
+fn path_length(path: &[celox_sv_syntax::SequenceStep]) -> BigUint {
+    path.iter().map(|step| &step.delay).sum()
 }
 
 /// Ways `left` and `right` started at one tick as one way: the steps of
@@ -697,24 +757,23 @@ fn merged_path(
     right: &[celox_sv_syntax::SequenceStep],
 ) -> Vec<celox_sv_syntax::SequenceStep> {
     let absolute = |path: &[celox_sv_syntax::SequenceStep]| {
-        let mut at = 0u64;
+        let mut at = BigUint::ZERO;
         path.iter()
             .map(|step| {
-                at += u64::from(step.delay);
-                (at, step.clone())
+                at += &step.delay;
+                (at.clone(), step.clone())
             })
             .collect::<Vec<_>>()
     };
     let mut steps = absolute(left);
     steps.extend(absolute(right));
     // A stable sort keeps the left operand's steps of a tick first.
-    steps.sort_by_key(|(at, _)| *at);
-    let mut previous = 0u64;
+    steps.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let mut previous = BigUint::ZERO;
     steps
         .into_iter()
         .map(|(at, mut step)| {
-            // Too long a way is rejected by its length later.
-            step.delay = u32::try_from(at - previous).unwrap_or(u32::MAX);
+            step.delay = &at - &previous;
             previous = at;
             step
         })
@@ -788,8 +847,8 @@ impl BodyBuilder<'_, '_, '_> {
         }
         // The antecedent and each way as the offsets of their Boolean
         // expressions from the start.
-        let offsets_of = |path: &[celox_sv_syntax::SequenceStep], start: u32| {
-            let mut at = start;
+        let offsets_of = |path: &[celox_sv_syntax::SequenceStep], start: &BigUint| {
+            let mut at = start.clone();
             let mut steps = Vec::new();
             for step in path {
                 if !step.items.is_empty() {
@@ -797,35 +856,36 @@ impl BodyBuilder<'_, '_, '_> {
                         "match item in a sequence with more than one way to match",
                     ));
                 }
-                at = at
-                    .checked_add(step.delay)
-                    .ok_or_else(|| unsupported("sequence longer than 2^32 ticks"))?;
-                steps.push((at, step.expression));
+                at += &step.delay;
+                steps.push((at.clone(), step.expression));
             }
             Ok(steps)
         };
-        let antecedent = offsets_of(&antecedent, 0)?;
+        let antecedent = offsets_of(&antecedent, &BigUint::ZERO)?;
         // The tick the consequent starts at.
-        let first = antecedent.last().map_or(0, |(at, _)| *at);
-        let mut offsets: Vec<Vec<(u32, celox_sv_syntax::ExprId)>> = Vec::new();
+        let first = antecedent
+            .last()
+            .map(|(at, _)| at.clone())
+            .unwrap_or_default();
+        let mut offsets: Vec<Vec<(BigUint, celox_sv_syntax::ExprId)>> = Vec::new();
         for path in &paths {
-            offsets.push(offsets_of(path, first)?);
+            offsets.push(offsets_of(path, &first)?);
         }
-        let ends: Vec<u32> = offsets
+        let ends: Vec<BigUint> = offsets
             .iter()
-            .map(|steps| steps.last().map_or(first, |(at, _)| *at))
+            .map(|steps| steps.last().map_or(&first, |(at, _)| at).clone())
             .collect();
-        let length = ends.iter().copied().max().unwrap_or(first);
+        let length = ends.iter().max().unwrap_or(&first).clone();
         // The antecedent's expressions are kept as those of a way are, after
         // the ways.
         let antecedent = (!antecedent.is_empty()).then(|| {
             offsets.push(antecedent);
             offsets.len() - 1
         });
-        let ticks = (length > 0).then(|| {
+        let ticks = (length != BigUint::ZERO).then(|| {
             self.declare(
                 "ticks@sequence",
-                classes::unsigned_type(length.ilog2() as usize + 1),
+                classes::unsigned_type(length.bits() as usize),
             )
         });
         // Each Boolean expression's match at this tick, kept for the later
@@ -849,40 +909,44 @@ impl BodyBuilder<'_, '_, '_> {
         }
         // Whether way `path` of the attempt `age` ticks old has matched each
         // of its expressions that `keep` keeps, by position and tick.
-        let mut matched =
-            |this: &mut Self, path: usize, age: u32, keep: &dyn Fn(usize, u32) -> bool| {
-                let terms = offsets[path]
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, (at, _))| keep(*index, *at))
-                    .map(|(_, (at, expression))| {
-                        let register = register_of[expression];
-                        let ago = age - at;
-                        if ago == 0 {
-                            registers[register].now.clone()
-                        } else {
-                            Expr::Ident(this.sequence_register(&mut registers, register, ago))
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                all(terms)
-            };
-        let upto = |tick: u32| move |_: usize, at: u32| at <= tick;
-        let exists_at = |ticks: &Option<String>, age: u32| {
+        let mut matched = |this: &mut Self,
+                           path: usize,
+                           age: &BigUint,
+                           keep: &dyn Fn(usize, &BigUint) -> bool| {
+            let terms = offsets[path]
+                .iter()
+                .enumerate()
+                .filter(|(index, (at, _))| keep(*index, at))
+                .map(|(_, (at, expression))| {
+                    let register = register_of[expression];
+                    let ago = age - at;
+                    if ago == BigUint::ZERO {
+                        registers[register].now.clone()
+                    } else {
+                        Expr::Ident(this.sequence_register(&mut registers, register, ago))
+                    }
+                })
+                .collect::<Vec<_>>();
+            all(terms)
+        };
+        fn upto(tick: &BigUint) -> impl Fn(usize, &BigUint) -> bool {
+            move |_, at| at <= tick
+        }
+        let exists_at = |ticks: &Option<String>, age: &BigUint| {
             ticks
                 .as_ref()
-                .filter(|_| age > 0)
+                .filter(|_| *age != BigUint::ZERO)
                 .map(|ticks| Expr::Binary {
                     left: Box::new(Expr::Ident(ticks.clone())),
                     op: BinaryOp::Ge,
-                    right: Box::new(Expr::Literal(age.to_string())),
+                    right: Box::new(tick_literal(age)),
                 })
         };
         let mut stages = Vec::new();
         // Each step of the antecedent that an attempt reaches: a miss makes
         // it succeed vacuously.
         if let Some(index) = antecedent {
-            for (position, &(at, _)) in offsets[index].clone().iter().enumerate() {
+            for (position, (at, _)) in offsets[index].clone().iter().enumerate() {
                 let before = matched(self, index, at, &|step, _| step < position);
                 let now = matched(self, index, at, &|step, _| step == position);
                 stages.push(SequenceStage {
@@ -891,7 +955,7 @@ impl BodyBuilder<'_, '_, '_> {
                     antecedent: true,
                     last: false,
                     calls: Vec::new(),
-                    offset: at,
+                    offset: at.clone(),
                 });
             }
         }
@@ -899,26 +963,26 @@ impl BodyBuilder<'_, '_, '_> {
         let ages = offsets
             .iter()
             .flatten()
-            .map(|(at, _)| *at)
-            .filter(|at| *at >= first)
+            .map(|(at, _)| at)
+            .filter(|at| **at >= first)
             .collect::<std::collections::BTreeSet<_>>();
         for age in ages {
             // A way that ends earlier matched before this tick.
             let mut earlier = Vec::new();
-            for (path, &end) in ends.iter().enumerate() {
+            for (path, end) in ends.iter().enumerate() {
                 if end < age {
                     earlier.push(matched(self, path, age, &upto(end)));
                 }
             }
             let passed_before = any(earlier);
             // Every way ended or failed by the previous tick.
-            let failed_before = if age == first {
+            let failed_before = if *age == first {
                 Expr::Literal("1'b0".into())
             } else {
                 let mut dead = Vec::new();
-                for (path, &end) in ends.iter().enumerate() {
+                for (path, end) in ends.iter().enumerate() {
                     if end >= age {
-                        dead.push(not(matched(self, path, age, &upto(age - 1))));
+                        dead.push(not(matched(self, path, age, &upto(&(age - 1u8)))));
                     }
                 }
                 all(dead)
@@ -928,7 +992,7 @@ impl BodyBuilder<'_, '_, '_> {
             if let Some(index) = antecedent {
                 exists.push(matched(self, index, age, &|_, _| true));
             }
-            if age > 0
+            if *age != BigUint::ZERO
                 && let Some(ticks) = &ticks
             {
                 exists.insert(
@@ -936,14 +1000,14 @@ impl BodyBuilder<'_, '_, '_> {
                     Expr::Binary {
                         left: Box::new(Expr::Ident(ticks.clone())),
                         op: BinaryOp::Ge,
-                        right: Box::new(Expr::Literal(age.to_string())),
+                        right: Box::new(tick_literal(age)),
                     },
                 );
             }
             let undecided = all(exists);
             let mut ending = Vec::new();
             let mut alive = Vec::new();
-            for (path, &end) in ends.iter().enumerate() {
+            for (path, end) in ends.iter().enumerate() {
                 if end == age {
                     ending.push(matched(self, path, age, &upto(age)));
                 } else if end > age {
@@ -957,7 +1021,7 @@ impl BodyBuilder<'_, '_, '_> {
                 antecedent: false,
                 last: true,
                 calls: Vec::new(),
-                offset: age,
+                offset: age.clone(),
             });
             stages.push(SequenceStage {
                 alive: Some(all([undecided, not(pass), not(any(alive))])),
@@ -965,7 +1029,7 @@ impl BodyBuilder<'_, '_, '_> {
                 antecedent: false,
                 last: true,
                 calls: Vec::new(),
-                offset: age,
+                offset: age.clone(),
             });
         }
         let updates = self.register_updates(registers)?;
@@ -1130,6 +1194,10 @@ mod tests {
             }
         }
         for (body, expected) in [
+            (
+                "initial expect (@(posedge clk) b ##[1:1461501637330902918203684832716283019655932542976] b);",
+                "sequence with more than one way to match in an expect statement",
+            ),
             (
                 "initial expect (b);",
                 "expect statement without a clocking event",

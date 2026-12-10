@@ -3,6 +3,7 @@
 //! one assertion attempt only existence at a given endpoint matters (16.12).
 use super::*;
 use celox_sv_syntax::{CycleDelay, ExprId, SequenceExpr, SequenceId};
+use num_bigint::BigUint;
 use system_functions::ContainerOp;
 
 fn assign(name: &str, rhs: Expr) -> Stmt {
@@ -39,8 +40,8 @@ fn advance(name: &str) -> Stmt {
 /// Flatten concatenations without expanding the individual delay choices.
 fn windows(
     expr: &SequenceExpr,
-    initial: (u64, u64),
-    out: &mut Vec<((u64, u64), ExprId)>,
+    initial: (BigUint, BigUint),
+    out: &mut Vec<((BigUint, BigUint), ExprId)>,
 ) -> Option<()> {
     match expr {
         SequenceExpr::Concat {
@@ -50,18 +51,11 @@ fn windows(
         } => {
             let base = if let Some(left) = left {
                 windows(left, initial, out)?;
-                (0, 0)
+                Default::default()
             } else {
                 initial
             };
-            windows(
-                right,
-                (
-                    base.0.checked_add(u64::from(*min))?,
-                    base.1.checked_add(u64::from(*max))?,
-                ),
-                out,
-            )
+            windows(right, (base.0 + min, base.1 + max), out)
         }
         _ => {
             out.push((initial, expr.boolean()?));
@@ -86,10 +80,10 @@ impl BodyBuilder<'_, '_, '_> {
         };
         let mut stages = Vec::new();
         if !sequence.locals.is_empty()
-            || windows(consequent, (0, 0), &mut stages).is_none()
-            || !stages
-                .iter()
-                .any(|((low, high), _)| low != high || throughout.is_some() && *high > 0)
+            || windows(consequent, Default::default(), &mut stages).is_none()
+            || !stages.iter().any(|((low, high), _)| {
+                low != high || throughout.is_some() && *high != BigUint::ZERO
+            })
         {
             return Ok(None);
         }
@@ -108,15 +102,20 @@ impl BodyBuilder<'_, '_, '_> {
             .into_iter()
             .map(|(range, id)| Ok((range, sample(id)?)))
             .collect::<Converted<Vec<_>>>()?;
-        let maximum = stages.iter().map(|((_, high), _)| *high).max().unwrap_or(0);
-        let mut stamp_ty = vector_type(maximum.ilog2() as usize + 1, false);
+        let stamp_width = stages
+            .iter()
+            .map(|((_, high), _)| high.bits())
+            .max()
+            .unwrap_or(0);
+        let mut stamp_ty = vector_type(stamp_width as usize, false);
         stamp_ty.kind = TypeKind::Bit;
         let clock = self.declare("tick@window", stamp_ty.clone());
         let age = self.declare("age@window", stamp_ty.clone());
         let timers_ty = containers::queue_of(stamp_ty, &self.tree, self.session, &self.dims)?;
         let rows_ty =
             containers::queue_of(timers_ty.clone(), &self.tree, self.session, &self.dims)?;
-        let timers_layout = timers_ty.container().expect("timestamps").layout.clone();
+        let storage = timers_ty.container().expect("timestamps").clone();
+        let timers_layout = storage.layout.clone();
         let rows_layout = rows_ty.container().expect("attempts").layout.clone();
         let timers = |op, args| containers::call(op, timers_layout.clone(), args);
         let rows = |op, args| containers::call(op, rows_layout.clone(), args);
@@ -150,7 +149,7 @@ impl BodyBuilder<'_, '_, '_> {
         let mut commit = Vec::new();
         let mut reset = Vec::new();
         for ((low, high), condition) in stages {
-            if high == 0 {
+            if high == BigUint::ZERO {
                 step.push(assign(
                     &last,
                     bin(var(&last), BinaryOp::LogicAnd, condition),
@@ -179,7 +178,7 @@ impl BodyBuilder<'_, '_, '_> {
                 var(&last),
                 vec![Stmt::Eval(timers(
                     ContainerOp::PushBack,
-                    vec![var(&q), var(&clock)],
+                    vec![var(&q), containers::stored_element(&storage, var(&clock))],
                 ))],
                 vec![],
             ));
@@ -193,19 +192,23 @@ impl BodyBuilder<'_, '_, '_> {
                         bin(
                             var(&clock),
                             BinaryOp::Sub,
-                            timers(ContainerOp::Get, vec![var(&q), number(0)]),
+                            containers::element_read(
+                                &storage,
+                                &self.session.types,
+                                timers(ContainerOp::Get, vec![var(&q), number(0)]),
+                            ),
                         ),
                     ),
                     assign(
                         &last,
                         bin(
-                            bin(var(&age), BinaryOp::Ge, number(low)),
+                            bin(var(&age), BinaryOp::Ge, assertions::tick_literal(&low)),
                             BinaryOp::LogicAnd,
                             condition,
                         ),
                     ),
                     when(
-                        bin(var(&age), BinaryOp::Eq, number(high)),
+                        bin(var(&age), BinaryOp::Eq, assertions::tick_literal(&high)),
                         vec![Stmt::Eval(timers(ContainerOp::PopFront, vec![var(&q)]))],
                         vec![],
                     ),
@@ -267,7 +270,7 @@ impl BodyBuilder<'_, '_, '_> {
             let disable = procedural_truth_condition(self.native_scalar_value(disable)?);
             self.concurrent_operand(&disable)?;
             assertions::concurrent_disable(&disable)?;
-            let seen = self.disable_history(&disable, 1).seen;
+            let seen = self.disable_history(&disable, &BigUint::ONE).seen;
             observed.push(when(
                 bin(var(&seen), BinaryOp::LogicOr, disable.clone()),
                 reset,

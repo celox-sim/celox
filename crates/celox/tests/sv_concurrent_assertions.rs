@@ -709,10 +709,6 @@ fn sequences_with_several_ways_to_match_name_what_they_do_not_support() {
             "multiclocked sequence: instance `s` has its own clocking event",
         ),
         // The tick `|=>` adds may not overflow the first delay.
-        (
-            "@(posedge clk) a |=> ##4294967295 b",
-            "cycle delay longer than 2^32 - 1 ticks",
-        ),
     ] {
         let source = format!(
             "module Top; bit clk, a, b; function automatic void note(); endfunction
@@ -1348,18 +1344,30 @@ endmodule"#;
 #[test]
 fn long_pending_delays_allocate_history_as_clocks_arrive() {
     let source = r#"`timescale 1ns/1ns
-module Top(output int passed);
+module Top(output int passed, ranged);
  bit clk, rst;
- assert property (@(posedge clk) disable iff (rst) 1 ##4294967295 1) passed++; else;
- initial expect (@(posedge clk) 1 ##4294967295 1) passed++; else;
+ // 2^160, including a range with an immediately reachable endpoint.
+ assert property (@(posedge clk) disable iff (rst) 1 ##1461501637330902918203684832716283019655932542976 1) passed++; else;
+ assert property (@(posedge clk) 1 |=> ##4294967295 1) passed++; else;
+ initial expect (@(posedge clk) 1 ##1461501637330902918203684832716283019655932542976 1) passed++; else;
+ sequence far_endpoint; @(posedge clk) 1 ##1461501637330902918203684832716283019655932542977 1; endsequence
+ initial begin @(far_endpoint); passed++; end
+ assert property (@(posedge clk) 1 ##[1:1461501637330902918203684832716283019655932542976] 1) ranged++; else;
  initial repeat(5) begin #1 clk=1; #1 clk=0; end
 endmodule"#;
-    let mut sim =
-        celox::Simulation::from_sv_sources(vec![(source, Path::new("pending.sv"))], "Top")
-            .build()
-            .unwrap();
-    sim.run_until(10).unwrap();
-    assert_eq!(sim.get(sim.signal("passed")), 0u32.into());
+    fn verify<B: celox::SimBackend>(mut sim: celox::Simulation<B>) {
+        sim.run_until(10).unwrap();
+        assert_eq!(sim.get(sim.signal("passed")), 0u32.into());
+        assert_eq!(sim.get(sim.signal("ranged")), 4u32.into());
+    }
+    for four_state in [false, true] {
+        let build = || {
+            celox::Simulation::from_sv_sources(vec![(source, Path::new("pending.sv"))], "Top")
+                .four_state(four_state)
+        };
+        verify(build().build_interpreter().unwrap());
+        verify(build().build_native().unwrap());
+    }
 }
 
 #[test]

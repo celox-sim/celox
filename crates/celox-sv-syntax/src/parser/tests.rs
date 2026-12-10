@@ -4301,14 +4301,14 @@ fn sequences_over_cycles_keep_steps_and_local_variables() {
         let id = property.sequence.unwrap_or_else(|| panic!("{source}"));
         let sequence = syntax.sequence(id).clone();
         // The steps of a linear sequence, each with its delay.
-        fn linear(expr: &SequenceExpr) -> Vec<(u32, SequenceBoolean)> {
+        fn linear(expr: &SequenceExpr) -> Vec<(num_bigint::BigUint, SequenceBoolean)> {
             match expr {
-                SequenceExpr::Boolean(boolean) => vec![(0, boolean.clone())],
+                SequenceExpr::Boolean(boolean) => vec![(0u8.into(), boolean.clone())],
                 SequenceExpr::Concat { left, delay, right } => {
                     assert_eq!(delay.min, delay.max, "a fixed delay");
                     let mut steps = left.as_deref().map(linear).unwrap_or_default();
                     let mut right = linear(right);
-                    right[0].0 += delay.min;
+                    right[0].0 += &delay.min;
                     steps.extend(right);
                     steps
                 }
