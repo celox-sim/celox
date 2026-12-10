@@ -46,7 +46,7 @@ pub(crate) fn elaborate_instances(
     warnings: &mut Vec<crate::warning::PendingWarning>,
     calls: Option<&mut recursion::CallGraph>,
     design: &mut sv::Design,
-) -> Result<(), ParserError> {
+) -> Result<hierarchical_net_drivers::DriverOrigins, ParserError> {
     let mut signal_names = lowered.signal_names.clone();
     let mut parent_variables = lowered.variables.clone();
     let mut implicit_output_signals = HashSet::default();
@@ -261,6 +261,7 @@ pub(crate) fn elaborate_instances(
         seeds
     });
     let gated_waits = design_waits.gated;
+    let mut origins = hierarchical_net_drivers::DriverOrigins::default();
     let (comb_blocks, arena, created, comb_observers, comb_sites, comb_alternatives) =
         lower_comb_processes(
             std::mem::take(&mut module.arena),
@@ -281,6 +282,7 @@ pub(crate) fn elaborate_instances(
             gated_waits,
             same_instance_aliased,
             same_instance_alias_partitions,
+            &mut origins.assignments,
             calls,
         )
         .map_err(|error| match error {
@@ -344,6 +346,7 @@ pub(crate) fn elaborate_instances(
             four_state,
             &interconnect_ids,
             &mut clock_inputs,
+            &mut origins.zero_extensions,
         )?;
     }
     let port_paths = port_start..module.comb_blocks.len();
@@ -678,7 +681,7 @@ pub(crate) fn elaborate_instances(
             lowered.repeated_ff_writes.iter().copied(),
         );
     }
-    Ok(())
+    Ok(origins)
 }
 
 /// Join the drivers that several instances drive on one interconnect
@@ -1146,6 +1149,7 @@ fn lower_port_connections(
     four_state: bool,
     interconnect_ids: &HashSet<SourceVarId>,
     clock_inputs: &mut std::collections::BTreeMap<(NodeId, bool), Vec<usize>>,
+    zero_extensions: &mut Vec<(usize, usize)>,
 ) -> Result<(), ParserError> {
     let mut connected_formals = HashSet::default();
     for connection in connections {
@@ -1323,6 +1327,18 @@ fn lower_port_connections(
                         child_var.is_4state && !collapse_unknown_literal,
                     )?;
                 }
+                if let Some(sv::ir::Expr::Ident(name)) =
+                    connection.and_then(|c| c.actual_expr.as_ref())
+                    && let Some(id) = parent_signal_names.get(name)
+                    && sources.len() == 1
+                    && let Some(actual) = parent_variables.get(id)
+                    && !actual.signed
+                    && actual.float.is_none()
+                    && child_var.float.is_none()
+                    && actual.width < width
+                {
+                    zero_extensions.push((paths.len(), actual.width));
+                }
                 if width == 1
                     && celox_design::edges::polarity(child_var.domain_kind).is_some()
                     && !sources.is_empty()
@@ -1479,6 +1495,14 @@ fn lower_port_connections(
                             expr,
                             parent_var.is_4state && !is_2state,
                         )?;
+                    }
+                    if !child_var.signed
+                        && child_var.float.is_none()
+                        && target_float.is_none()
+                        && child_lsb + part_width > width
+                        && sources.len() == 1
+                    {
+                        zero_extensions.push((paths.len(), width.saturating_sub(child_lsb)));
                     }
                     paths.push(LogicPath {
                         transparent_copy: true,

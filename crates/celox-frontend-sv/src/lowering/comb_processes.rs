@@ -21,6 +21,7 @@ pub(super) fn lower_comb_processes(
     gated_waits: bool,
     same_instance_aliased: &HashSet<String>,
     same_instance_alias_partitions: &[Vec<Vec<String>>],
+    assignment_origins: &mut HashMap<usize, usize>,
     calls: Option<&mut recursion::CallGraph>,
 ) -> Result<
     (
@@ -52,6 +53,12 @@ pub(super) fn lower_comb_processes(
     pm.externs.functions = std::mem::take(extern_functions);
     let random_seeds = process_random_seeds(module);
     let redundant = redundant_net_drivers(module);
+    let hierarchical_nets: HashSet<_> = module
+        .signals()
+        .iter()
+        .filter(|signal| signal.is_net() && signal.hierarchical().is_some())
+        .filter_map(|signal| pm.id(signal.name()))
+        .collect();
     let watchable =
         watch_seeds.map(|seeds| watchable_variables(&pm, module, port_assignments, seeds));
     // In two-state mode an `always @*` runs once at time zero like an
@@ -250,7 +257,12 @@ pub(super) fn lower_comb_processes(
                         ))
                     }
                     Some(_) => return Err(driver_error(process)),
-                    None => comb_blocks.push(path),
+                    None => {
+                        if target.is_some_and(|id| hierarchical_nets.contains(&id)) {
+                            assignment_origins.insert(comb_blocks.len(), index);
+                        }
+                        comb_blocks.push(path);
+                    }
                 }
             }
             continue;
@@ -298,7 +310,20 @@ pub(super) fn lower_comb_processes(
                 }
                 continue;
             }
-            Ok(paths) => comb_blocks.extend(paths),
+            Ok(paths) => {
+                if !hierarchical_nets.is_empty() {
+                    for (offset, path) in paths.iter().enumerate() {
+                        if path
+                            .target
+                            .var()
+                            .is_some_and(|a| hierarchical_nets.contains(&a.id))
+                        {
+                            assignment_origins.insert(comb_blocks.len() + offset, index);
+                        }
+                    }
+                }
+                comb_blocks.extend(paths);
+            }
             // A continuous assignment is evaluated again when its own
             // target changes (IEEE 1800-2023 10.3.2), which a guarded unit,
             // scheduled after what it reads other than what it writes, does

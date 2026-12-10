@@ -233,40 +233,13 @@ pub(super) fn validate_specialized_instance_net_drivers(
             }
         }
 
-        // A hierarchical name denotes another instance's object, which its
-        // own instance checks with the writes that reach it through the
-        // name (`validate_foreign_drivers`). A net is not driven through
-        // one, nor is a variable by the output of a child instance.
-        let mut written = None;
+        // Continuous net drivers are joined at the instance that owns the
+        // net. Procedural writes and output-port aliases are checked here.
         for signal in module.source.signals() {
             let Some(name) = signal.hierarchical() else {
                 continue;
             };
-            let driven = if signal.is_net() {
-                written
-                    .get_or_insert_with(|| {
-                        let source = &module.source;
-                        let mut written = HashSet::default();
-                        for body in source
-                            .comb_processes()
-                            .iter()
-                            .map(sv::ir::CombProcess::body)
-                            .chain(source.ff_processes().iter().map(sv::ir::FfProcess::body))
-                            .chain(
-                                source
-                                    .initial_processes()
-                                    .iter()
-                                    .map(|process| process.body()),
-                            )
-                        {
-                            procedural::written_names_with_calls(source, body, &mut written);
-                        }
-                        written
-                    })
-                    .contains(signal.name())
-            } else {
-                false
-            };
+            let driven = signal.is_net() && procedural_writes.contains(signal.name());
             if driven || !child_output_driver_ranges(module, &children, signal.name()).is_empty() {
                 return Err(sv::AnalyzerError::Unsupported(format!(
                     "{} through hierarchical name `{name}`",
@@ -730,12 +703,15 @@ pub(super) fn validate_foreign_drivers(
         if !writes.overlapping {
             continue;
         }
-        // Drivers of nets through hierarchical names are rejected with the
-        // instance's net drivers.
+        // Nets resolve continuous drivers at instance elaboration.
         if module
             .signals()
             .iter()
             .any(|signal| signal.name() == name && signal.is_net())
+            || module
+                .ports()
+                .iter()
+                .any(|port| port.name() == name && port.is_net())
         {
             continue;
         }

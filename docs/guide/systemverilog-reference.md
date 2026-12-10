@@ -57,7 +57,7 @@ Configurations use only the `work` library. Library maps, nested configurations,
 
 | Aspect | Not supported |
 | --- | --- |
-| **Variables, nets, and continuous assignments** | Continuous assignments driving a net through a hierarchical name, or driving a variable that its own module also drives continuously or from `always_comb`; hierarchical references in port connections; named blocks; structure members of another scope other than packed structs or arrays of packed structs; `real` or class-typed signals; names starting inside a generate block relative to it |
+| **Variables, nets, and continuous assignments** | Hierarchical net drives involving force, external top-level inputs, bidirectional connections, mixed local strengths, or competing X/Z drivers in two-state mode; hierarchical continuous assignments to a variable that its own module also drives continuously or from `always_comb`; hierarchical references in port connections; named blocks; structure members of another scope other than packed structs or arrays of packed structs; `real` or class-typed signals; names starting inside a generate block relative to it |
 | **Subroutine calls (23.8)** | Subroutines whose formals, result, or named variables are `real`, `shortreal`, class, or `event` typed; two modules calling each other's subroutines. A call must resolve to the same specialization in every instance of the calling module. |
 | **Parameters (23.6)** | Parameters other than integral, `real`, `shortreal`, or `realtime`. Hierarchical parameters in elaboration-time constant expressions (A.8.4). |
 | **Static subroutine variables (`f.v`, 23.6)** | Access through an instance, package, or named block; static variables of unpacked structure type |

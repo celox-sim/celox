@@ -1272,6 +1272,7 @@ fn schedule_sources_collecting(
         let last_attempt = candidates.is_empty();
         let design_waits = DesignWaits::of(&lowered_modules);
         let mut home = None;
+        let mut assignment_origins = HashMap::default();
         for (key, &module_id) in &module_ids {
             // The elaborated modules take the lowered modules' symbolic
             // modules and calls instead of copies.
@@ -1329,7 +1330,7 @@ fn schedule_sources_collecting(
             {
                 recursion::append(&lowered.source, graph, path);
             }
-            elaborated?;
+            assignment_origins.insert(module_id, elaborated?);
             // Port expressions and processes share the module's call graph.
             if let Some(functions) = calls.as_ref().and_then(|graph| graph.out_of_line.as_ref()) {
                 let kept = out_of_line::attach_functions(&mut sim_module, functions);
@@ -1357,6 +1358,14 @@ fn schedule_sources_collecting(
             modules.insert(module_id, sim_module);
         }
 
+        hierarchical_net_drivers::resolve(
+            root_id,
+            &mut modules,
+            &lowered_modules,
+            &assignment_origins,
+            four_state,
+            warnings,
+        )?;
         checkpoint!("elaborate_instances");
         for (key, id) in &module_ids {
             restore_interface_member_paths(modules.get_mut(id).unwrap(), &analyzed[&key.name]);

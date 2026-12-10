@@ -98,6 +98,233 @@ fn continuous_assignments_drive_variables_of_other_instances() {
 }
 
 #[test]
+fn continuous_net_drivers_resolve_across_instance_boundaries() {
+    let source = r#"`timescale 1ns/1ns
+        module Pins(input wire [1:0] clk); endmodule
+        module Probe(input wire [1:0] extra); assign pins.clk = extra; endmodule
+        module Pair(input wire [1:0] clk, extra);
+            Pins pins(clk);
+            Probe probe(extra);
+        endmodule
+        module Top;
+            logic [1:0] clk, extra;
+            Pair p(clk, extra), other(extra, 2'bzz);
+            initial begin
+                clk = 2'b10; extra = 2'bzz;
+                #1 $display("%b %b", p.pins.clk, other.pins.clk);
+                extra = 2'b11;
+                #1 $display("%b %b", p.pins.clk, other.pins.clk);
+                clk = 2'bzz;
+                #1 $display("%b %b", p.pins.clk, other.pins.clk);
+            end
+        endmodule"#;
+    let mut sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("net.sv"))], "Top")
+        .four_state(true)
+        .build_cranelift()
+        .unwrap();
+    assert!(sim.warnings().iter().any(|warning| matches!(
+        warning, celox::CompilationWarning::SystemVerilog(celox::SvFrontendWarning {
+            kind: celox::SvFrontendWarningKind::DrivenInputPort {port}, ..
+        }) if port == "Pins.clk"
+    )));
+    sim.run_until(1_000_000).unwrap();
+    let lines: Vec<_> = sim
+        .drain_runtime_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            celox::RuntimeEvent::Display { message } => Some(String::from_utf8(message).unwrap()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines, ["10 zz", "1x 11", "11 11"]);
+}
+
+#[test]
+fn hierarchical_wire_drivers_keep_strength_across_input_connections() {
+    let source = r#"`timescale 1ns/1ns
+        module Leaf(input wire p); endmodule
+        module Relay(input wire w); Leaf leaf(w); endmodule
+        module Top; wire weak_net; assign (weak0, weak1) weak_net = 1'b0;
+            Relay r(weak_net); assign r.leaf.p = 1'b1;
+            initial #1 $display("%b", r.leaf.p);
+        endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("weak-input.sv"))], "Top")
+            .four_state(true)
+            .build_cranelift()
+            .unwrap();
+    sim.run_until(1_000_000).unwrap();
+    assert!(
+        sim.drain_runtime_events()
+            .iter()
+            .any(|e| matches!(e, celox::RuntimeEvent::Display {message} if message == b"1"))
+    );
+}
+
+#[test]
+fn hierarchical_wire_drivers_keep_strength_across_output_connections() {
+    let source = r#"`timescale 1ns/1ns
+        module Weak(output wire y); assign (weak0, weak1) y = 0; endmodule
+        module Relay(output wire y); Weak w(y); endmodule
+        module Box; wire w; Relay r(w); endmodule
+        module Top;
+            Box b();
+            assign b.w = 1'b1;
+            initial #1 $display("%b", b.w);
+        endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("strength.sv"))], "Top")
+            .four_state(true)
+            .build_cranelift()
+            .unwrap();
+    sim.run_until(1_000_000).unwrap();
+    assert!(
+        sim.drain_runtime_events()
+            .iter()
+            .any(|e| matches!(e,celox::RuntimeEvent::Display{message} if message==b"1"))
+    );
+}
+
+#[test]
+fn hierarchical_assignments_in_one_scope_keep_their_own_strengths() {
+    let source = r#"`timescale 1ns/1ns
+        module Leaf; wire w; endmodule
+        module Top;
+            Leaf l();
+            assign (weak0, weak1) l.w = 1'b0;
+            assign l.w = 1'b1;
+            initial #1 $display("%b", l.w);
+        endmodule"#;
+    assert_eq!(displayed(source), ["1"]);
+}
+
+#[test]
+fn floating_and_partially_driven_child_outputs_in_two_state_resolution() {
+    let source = r#"`timescale 1ns/1ns
+        module Float(output wire y); endmodule
+        module Box; wire w; Float f(w); endmodule
+        module Top; Box b(); assign b.w = 1'b1;
+            initial #1 $display("%b", b.w);
+        endmodule"#;
+    assert_eq!(displayed(source), ["1"]);
+    let wider = source
+        .replace("wire w; Float f(w)", "wire [1:0] w; Float f(w)")
+        .replace("assign b.w = 1'b1", "assign b.w = 2'b11");
+    assert_eq!(displayed(&wider), ["01"]);
+    let concat = wider.replace("Float f(w)", "Float f({w[0], w[1]})");
+    assert_eq!(displayed(&concat), ["10"]);
+    let error = build_error(
+        "module Half(output wire [1:0] y); assign y[0] = 1'b1; endmodule
+         module Box; wire [1:0] w; Half h(w); endmodule
+         module Top; Box b(); assign b.w[1] = 1'b1; endmodule",
+    );
+    assert!(
+        error.contains("two-state resolution of an X/Z driver"),
+        "{error}"
+    );
+}
+
+#[test]
+fn competing_drivers_of_a_forwarded_hierarchically_driven_output() {
+    let source = "module Leaf(output wire y); assign (weak0, weak1) y = 1'b0; endmodule
+        module Box; wire w; Leaf l(w); endmodule
+        module Top; Box b(); assign b.l.y = 1'b1; assign b.w = 1'b0; endmodule";
+    // A strong-only forwarded net retains its effective strength in both scopes.
+    let strong = source
+        .replace("assign (weak0, weak1) y = 1'b0;", "")
+        .replace(
+            "assign b.w = 1'b0;",
+            "assign b.w = 1'b1; initial #1 $display(\"%b\", b.w);",
+        );
+    assert_eq!(displayed(&strong), ["1"]);
+    let error = Simulator::from_sv_sources(vec![(source, Path::new("forwarded.sv"))], "Top")
+        .four_state(true)
+        .build_cranelift()
+        .expect_err("the effective output strength varies");
+    assert!(
+        error.to_string().contains("net type or strengths for `w`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn disjoint_hierarchical_driver_ranges_keep_their_own_strength_and_state() {
+    let source = r#"`timescale 1ns/1ns
+        module Pins; wire [1:0] w; assign w[0] = 1'b1; endmodule
+        module Top;
+            Pins pins();
+            assign pins.w[0] = 1'b1;
+            assign pins.w[1] = 1'bz;
+            initial #1 $display("%b", pins.w[0]);
+        endmodule"#;
+    assert_eq!(displayed(source), ["1"]);
+}
+
+#[test]
+fn disjoint_foreign_drive_preserves_locally_resolved_high_impedance_strengths() {
+    let source = r#"`timescale 1ns/1ns
+        module Leaf; wire [1:0] w;
+            assign (highz0, strong1) w[0] = 1'b0;
+            assign w[0] = 1'b0;
+        endmodule
+        module Top; Leaf l(); assign l.w[1] = 1'b1;
+            initial #1 $display("%b", l.w);
+        endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("disjoint.sv"))], "Top")
+            .four_state(true)
+            .build_cranelift()
+            .unwrap();
+    sim.run_until(1_000_000).unwrap();
+    assert!(
+        sim.drain_runtime_events()
+            .iter()
+            .any(|e| matches!(e, celox::RuntimeEvent::Display {message} if message == b"10"))
+    );
+}
+
+#[test]
+fn omitted_input_connections_allow_hierarchical_drives() {
+    let source = r#"`timescale 1ns/1ns
+        module Leaf(input wire [1:0] p); endmodule
+        module Def(input wire p = 1'b0); endmodule
+        module Top;
+            Leaf open(), named(.p());
+            Def known();
+            assign open.p = 2'b11;
+            assign named.p[1] = 1'b1;
+            assign known.p = 1'b1;
+            initial #1 $display("%b %b %b", open.p, named.p, known.p);
+        endmodule"#;
+    assert_eq!(displayed(source), ["11 10 0"]);
+    let error = build_error(
+        "module Leaf(input wire p = 1'bz); endmodule
+         module Top; Leaf l(); assign l.p = 1'b1; endmodule",
+    );
+    assert!(
+        error.contains("two-state resolution of an X/Z driver"),
+        "{error}"
+    );
+}
+
+#[test]
+fn hierarchical_net_resolution_reports_unrepresentable_connections() {
+    let error = build_error(
+        "module Leaf; wire w = 1'b1; endmodule
+        module Top; Leaf l(); assign l.w = 1'bz; endmodule",
+    );
+    assert!(
+        error.contains("two-state resolution of an X/Z driver"),
+        "{error}"
+    );
+    let error = build_error(
+        "module Leaf(inout wire p); endmodule
+        module Top; wire w = 1'b0; Leaf l(w); assign l.p = 1'b1; endmodule",
+    );
+    assert!(error.contains("bidirectional connection"), "{error}");
+}
+
+#[test]
 fn rejects_unsupported_hierarchical_drivers_by_name() {
     let child = "module Child; logic [7:0] v; wire [7:0] n = 8'd3; endmodule";
     let error = build_error(&format!(
