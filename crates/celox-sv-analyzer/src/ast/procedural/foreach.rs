@@ -138,11 +138,22 @@ impl BodyBuilder<'_, '_, '_> {
             );
             return Ok(vec![ForeachLoop::String { array, index }]);
         }
-        let dimensions = fixed
-            .as_ref()
-            .map(dimensions_from_type)
-            .or_else(|| self.dims.get(&array).cloned())
-            .ok_or_else(|| unsupported(format!("foreach over `{array}`")))?;
+        let dimensions = if let Some(ty) = &fixed {
+            dimensions_from_type(ty)
+        } else if let Some((property, _)) = expression_binding::object_property(
+            &self.tree,
+            self.session,
+            header.array,
+            native,
+            &self.dims,
+        )? {
+            dimensions_from_type(&property.r#type)
+        } else {
+            self.dims
+                .get(&array)
+                .cloned()
+                .ok_or_else(|| unsupported(format!("foreach over `{array}`")))?
+        };
         self.foreach_bound_indices(&dimensions, &variables)
     }
 
