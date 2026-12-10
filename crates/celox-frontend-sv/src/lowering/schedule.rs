@@ -1401,6 +1401,20 @@ fn schedule_sources_collecting(
                 .map(|(&module_id, lowered)| (module_id, lowered)),
             &package_states,
         )?;
+        let dump_ports = modules.values().any(|m| {
+            m.host_request_sites.iter().any(|s| {
+                s.kind == celox_design::HostRequestKind::Vcd
+                    && s.operation == sv::ir::VcdTask::Ports as u32
+            })
+        });
+        let ports: HashMap<_, _> = if dump_ports {
+            lowered_modules
+                .iter()
+                .map(|(&id, module)| (id, evcd_ports(module)))
+                .collect()
+        } else {
+            HashMap::default()
+        };
         let symbolic = SymbolicRtl {
             modules,
             module_names,
@@ -1428,7 +1442,41 @@ fn schedule_sources_collecting(
             );
         checkpoint!("schedule_symbolic_rtl");
         let error = match scheduled {
-            Ok(scheduled) => return Ok(scheduled),
+            Ok(mut scheduled) => {
+                let lookup = &scheduled.scheduled.frontend_lookup;
+                if dump_ports {
+                    for (&instance_id, module_id) in &lookup.instance_module {
+                        if let Some(ports) = ports.get(module_id) {
+                            let mut resolved = Vec::with_capacity(ports.len());
+                            for port in ports {
+                                let address = lookup
+                                    .state_address(&celox_frontend_core::SourceAddr {
+                                        instance_id,
+                                        var_id: port.address,
+                                    })
+                                    .ok_or_else(|| {
+                                        sv::AnalyzerError::Unsupported(
+                                            "missing EVCD port address".into(),
+                                        )
+                                    })?;
+                                resolved.push(celox_design::EvcdPort {
+                                    address,
+                                    name: port.name.clone(),
+                                    range: port.range,
+                                    output: port.output,
+                                    strengths: port.strengths,
+                                });
+                            }
+                            scheduled
+                                .scheduled
+                                .design
+                                .evcd_ports
+                                .insert(instance_id, resolved);
+                        }
+                    }
+                }
+                return Ok(scheduled);
+            }
             Err(error) => error,
         };
         if !candidates.demote(&loop_members, &mut demoted) {
@@ -1436,6 +1484,56 @@ fn schedule_sources_collecting(
         }
         module_ids.clone_from(&initial_module_ids);
     }
+}
+
+/// Preserve the declared index range and the drive strengths used for EVCD.
+fn evcd_ports(module: &LoweredSvModule) -> Vec<celox_design::EvcdPort<SourceVarId>> {
+    let drivers =
+        drivers::ModuleDrivers::new(&module.source, &module.constants, &module.parameter_types);
+    module
+        .port_order
+        .iter()
+        .map(|&address| {
+            let variable = &module.variables[&address];
+            let name = variable.path.join(".");
+            let port = module.source.ports().iter().find(|p| p.name() == name);
+            let output = variable.kind == VariableKind::Output;
+            let strengths = port.and_then(|port| {
+                if !variable.array_dims.is_empty()
+                    || variable.value_kind != celox_design::ValueKind::Bits
+                    || variable.float.is_some()
+                    || variable.packed_ranges.len() > 1
+                {
+                    return None;
+                }
+                let strength = match variable.kind {
+                    VariableKind::Input | VariableKind::Output if !port.is_net() => {
+                        sv::ir::DriveStrength::STRONG
+                    }
+                    VariableKind::Output => match drivers.continuous(&name).as_slice() {
+                        [(process, None)] => module.source.comb_processes()[*process]
+                            .drive_strength()
+                            .unwrap_or(sv::ir::DriveStrength::STRONG),
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                Some((strength.zero, strength.one))
+            });
+            let range = variable
+                .packed_ranges
+                .first()
+                .copied()
+                .or_else(|| (variable.width > 1).then(|| (variable.width as i128 - 1, 0)));
+            celox_design::EvcdPort {
+                address,
+                name,
+                range,
+                output,
+                strengths,
+            }
+        })
+        .collect()
 }
 
 /// The `always @*` and equivalent explicit-list processes not yet demoted,

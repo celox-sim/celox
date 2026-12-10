@@ -242,6 +242,7 @@ pub(super) fn project_design(
     let scheduled = ScheduledRtl {
         sir,
         design: ElaboratedDesign {
+            evcd_ports: HashMap::default(),
             time_precision,
             instance_time_scales,
             state_objects,
@@ -553,6 +554,7 @@ fn event_watches(
     project: impl Fn(AbsoluteAddr) -> StateAddr + Copy,
 ) -> Vec<EventWatch<StateAddr>> {
     let event_kinds = ElaboratedDesign {
+        evcd_ports: HashMap::default(),
         time_precision,
         instance_time_scales: HashMap::default(),
         state_objects: state_objects.clone(),

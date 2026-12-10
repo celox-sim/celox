@@ -1060,3 +1060,161 @@ fn dumps_string_values_and_resumes_at_current_contents() {
         }
     }
 }
+
+#[test]
+fn dumpports_records_port_order_ranges_changes_and_checkpoints() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ports.evcd");
+    let source = format!(
+        r#"module Top(output var logic [0:1] data, output var bit flag);
+        timeunit 1ps; timeprecision 1ps;
+        string filename = "{}";
+        initial begin
+            $dumpports(Top, filename);
+            data = 2'b01; flag = 0;
+            #1 data = 2'b1z;
+            #1 $dumpportsoff(filename); flag = 1;
+            #1 $dumpportson(filename);
+            #1 $dumpportsall; $dumpportsflush(filename);
+        end
+    endmodule"#,
+        path.display()
+    );
+    let mut sim = Simulation::from_sv_sources(vec![(&source, Path::new("ports.sv"))], "Top")
+        .four_state(true)
+        .build_native()
+        .unwrap();
+    sim.run_until(4).unwrap();
+    sim.finish().unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    for expected in [
+        "$var port [0:1] <0 data $end",
+        "$var port 1 <1 flag $end",
+        "$dumpports\npLH 60 06 <0\npL 6 0 <1",
+        "#1\npHT 00 60 <0",
+        "$dumpportsoff\npXX 66 66 <0\npX 6 6 <1",
+        "$dumpportson\npHT 00 60 <0\npH 0 6 <1",
+        "$dumpportsall",
+        "$vcdclose #4 $end",
+    ] {
+        assert!(text.contains(expected), "{expected} in {text}");
+    }
+}
+
+#[test]
+fn dumpports_controls_only_selected_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.evcd");
+    let b = dir.path().join("b.evcd");
+    let source = format!(
+        r#"
+        module Child;
+            timeunit 1ps; timeprecision 1ps;
+        endmodule
+        module Top;
+            timeunit 1ps; timeprecision 1ps;
+            Child a(), b();
+            initial begin
+                $dumpports(a, "{}");
+                $dumpports(b, "{}");
+                #1 $dumpportsoff("{}");
+                #1 $dumpportsall;
+                $dumpportslimit(1, "{}");
+                #1 $dumpportson;
+            end
+        endmodule"#,
+        a.display(),
+        b.display(),
+        a.display(),
+        b.display()
+    );
+    let mut sim = Simulation::from_sv_sources(vec![(&source, Path::new("scopes.sv"))], "Top")
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(3).unwrap();
+    sim.finish().unwrap();
+    let a = std::fs::read_to_string(a).unwrap();
+    let b = std::fs::read_to_string(b).unwrap();
+    for (text, scope) in [(&a, "Top.a"), (&b, "Top.b")] {
+        assert!(
+            text.contains(&format!("$scope module {scope} $end")),
+            "{text}"
+        );
+        assert!(text.contains("#2\n$dumpportsall"), "{text}");
+    }
+    assert!(
+        a.contains("$dumpportsoff") && a.contains("$dumpportson"),
+        "{a}"
+    );
+    assert!(
+        !b.contains("$dumpportsoff") && !b.contains("$dumpportson"),
+        "{b}"
+    );
+    assert!(b.contains("file size limit reached"), "{b}");
+}
+
+#[test]
+fn dumpports_resumes_after_raising_or_removing_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("limit.evcd");
+    let source = format!(
+        r#"module Top(output var bit flag);
+        timeunit 1ps; timeprecision 1ps;
+        string path = "{}";
+        initial begin
+            $dumpports(Top, path);
+            #1 $dumpportslimit(1, path);
+            #1 flag = 1;
+            #1 $dumpportslimit(10000, path);
+            #1 $dumpportslimit(1, path);
+            #1 flag = 0;
+            #1 $dumpportslimit(0, path);
+        end
+    endmodule"#,
+        path.display()
+    );
+    let mut sim = Simulation::from_sv_sources(vec![(&source, Path::new("limit.sv"))], "Top")
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(6).unwrap();
+    sim.finish().unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    assert_eq!(text.matches("file size limit reached").count(), 2, "{text}");
+    assert!(text.contains("#3\npH 0 6 <0"), "{text}");
+    assert!(text.contains("#6\npL 6 0 <0"), "{text}");
+    assert!(!text.contains("#2\n") && !text.contains("#5\n"), "{text}");
+}
+
+#[test]
+fn dumpports_keeps_on_off_state_while_the_file_is_limited() {
+    let dir = tempfile::tempdir().unwrap();
+    for (before, during, resumed) in [
+        (";", "$dumpportsoff(path);", false),
+        ("$dumpportsoff(path);", "$dumpportson(path);", true),
+    ] {
+        let path = dir.path().join(format!("state-{resumed}.evcd"));
+        let source = format!(
+            r#"module Top(output var bit flag);
+            timeunit 1ps; timeprecision 1ps;
+            string path = "{}";
+            initial begin
+                $dumpports(Top, path);
+                #1 {before}
+                #1 $dumpportslimit(1, path);
+                #1 {during}
+                #1 flag = 1;
+                #1 $dumpportslimit(0, path);
+            end
+        endmodule"#,
+            path.display()
+        );
+        let mut sim =
+            Simulation::from_sv_sources(vec![(&source, Path::new("limit-state.sv"))], "Top")
+                .build_interpreter()
+                .unwrap();
+        sim.run_until(5).unwrap();
+        sim.finish().unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        assert_eq!(text.contains("#5\npH 0 6 <0"), resumed, "{text}");
+    }
+}
