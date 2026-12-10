@@ -21,6 +21,8 @@ pub(super) struct PackedDimensions {
     pub(super) array_parameter_values: SharedMap<Expr>,
     pub(super) expression_signedness: ScopedMap<bool>,
     pub(super) constant_indexed_base: bool,
+    /// The assertion operand is sampled on the global clock of this scope (16.9.4).
+    pub(super) sampling_global_clock: bool,
     /// The bodies bound in this context are those of constant functions,
     /// for evaluation in constant expressions (13.4.3).
     pub(super) constant_function_bodies: bool,
@@ -147,6 +149,7 @@ impl PackedDimensions {
             array_parameter_values: SharedMap::default(),
             expression_signedness: ScopedMap::default(),
             constant_indexed_base: false,
+            sampling_global_clock: false,
             constant_function_bodies: false,
             scope_types_complete: false,
             type_query: false,

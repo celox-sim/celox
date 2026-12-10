@@ -278,9 +278,10 @@ fn enter_system_call(
             }
         })
         .collect::<Vec<_>>();
-    let function = system_functions::check_function_call(
+    let function = system_functions::check_sampled_function_call(
         &name,
         (!args.iter().any(|arg| arg.name.is_some())).then_some(presence.as_slice()),
+        dimensions.sampling_global_clock,
     )?;
     if function == SystemFunction::Typename {
         let argument = args[0]

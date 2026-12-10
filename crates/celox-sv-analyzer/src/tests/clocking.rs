@@ -206,3 +206,19 @@ module Top; bit clk; bus i(clk); user u(i); endmodule"
         }
     }
 }
+
+#[test]
+fn global_history_does_not_use_an_unrelated_assertion_clock() {
+    for items in [
+        "assert property (@(posedge clk) $past_gclk(d));",
+        "global clocking @(negedge clk); endclocking assert property (@(posedge clk) $past_gclk(d));",
+    ] {
+        assert_unsupported(items, "$past_gclk");
+    }
+    assert!(matches!(
+        rejected(
+            "global clocking @(posedge clk); endclocking assert property (@(posedge clk) $past_gclk(d, 2));"
+        ),
+        AnalyzerError::InvalidSystemTfCall { .. }
+    ));
+}

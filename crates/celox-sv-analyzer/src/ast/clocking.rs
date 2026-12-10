@@ -24,10 +24,8 @@
 //! the inputs of a delay skew, and triggers `cb`: the sampled values are
 //! all updated together, before the clocking block event (14.13).
 //!
-//! An unnamed default clocking block and an unnamed global clocking
-//! declaration declare nothing that a design can refer to: what they would
-//! define, the cycles of `##` (14.11) and `$global_clock` (14.14), Celox does
-//! not support.
+//! An unnamed clocking block has no clockvars to bind. Its event can still
+//! identify the global clock for sampled-value functions (16.9.4).
 use super::*;
 use celox_sv_syntax::{
     ClockingDeclaration, ClockingDirection, ClockingId, ClockingItem, ClockingKind, ClockingSkew,
@@ -250,6 +248,44 @@ pub(super) fn block(
         name,
         declaration,
         vars,
+    }))
+}
+
+/// Whether an assertion uses the event of its scope's global clock (16.9.4).
+pub(super) fn is_global_event(
+    tree: &AnalysisContext<'_>,
+    event: celox_sv_syntax::TimingControlId,
+    dimensions: &PackedDimensions,
+) -> Converted<bool> {
+    let native = tree.declarations();
+    if native.clockings.is_empty() {
+        return Ok(false);
+    }
+    let unit = tree.root_unit()?;
+    let words = |event| {
+        native.tokens[native.timing_control(event).tokens.range()]
+            .iter()
+            .filter(|token| !token.is_trivia())
+            .map(|token| token.identifier().unwrap_or(&token.text))
+    };
+    // An identically spelled event in a generate scope can refer to a
+    // different variable than the clock in the module declaration.
+    if dimensions
+        .generate_shadowed
+        .as_ref()
+        .is_some_and(|names| words(event).any(|word| names.contains(word)))
+    {
+        return Ok(false);
+    }
+    Ok(unit.items.iter().any(|&item| {
+        let celox_sv_syntax::BodyItemKind::Clocking(id) = native.body_item(item).kind else {
+            return false;
+        };
+        let declaration = native.clocking(id);
+        declaration.kind == ClockingKind::Global
+            && declaration
+                .event
+                .is_some_and(|global| words(global).eq(words(event)))
     }))
 }
 

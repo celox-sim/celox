@@ -198,7 +198,7 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 | --- | --- |
 | **Deferred immediate assertions (`assert #0`, `assert final`, …)** | User subroutines or more than one statement in the action block |
 | **Assertion control tasks (20.11)** | `$assertkill`, `$assertcontrol`, action control tasks (`$assertpasson`, …), and level/scope/assertion arguments; calling `$asserton`/`$assertoff` in a package or `$unit` (assertions in package subroutines/classes are not controlled); calling them from `always_comb`/`always_latch` when any procedure other than `initial` or an edge-controlled one also calls them; combining them with multi-path concurrent sequences (`##[m:n]` or `or`) |
-| **Sampled value functions (16.9.3)** | Explicit clocking event argument; use without a clock to infer; nested calls (`$past($past(a))`); operands reading an unpacked array; `$past`/`$rose`/`$fell`/`$stable`/`$changed` inside multiclocked sequences or with function-call operands in concurrent assertions |
+| **Sampled value functions (16.9.3, 16.9.4)** | Explicit clocking event argument; use without a clock to infer; nested calls (`$past($past(a))`); operands reading an unpacked array; `$past`/`$rose`/`$fell`/`$stable`/`$changed` inside multiclocked sequences or with function-call operands in concurrent assertions; global-clock future functions and global-clock past functions outside concurrent assertions on the same event |
 
 ### Concurrent assertions {#concurrent-assertions}
 

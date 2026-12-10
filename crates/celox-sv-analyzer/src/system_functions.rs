@@ -428,7 +428,7 @@ impl SystemFunction {
     pub fn from_name(name: &str) -> Option<Self> {
         match lookup(name)?.support {
             Support::Function(function) => Some(function),
-            Support::Task(..) | Support::Unsupported => None,
+            Support::Task(..) | Support::GlobalHistory(_) | Support::Unsupported => None,
         }
     }
 
@@ -927,7 +927,7 @@ impl SystemTask {
     pub fn from_name(name: &str) -> Option<Self> {
         match lookup(name)?.support {
             Support::Task(task, _) => Some(task),
-            Support::Function(_) | Support::Unsupported => None,
+            Support::Function(_) | Support::GlobalHistory(_) | Support::Unsupported => None,
         }
     }
 }
@@ -2621,6 +2621,9 @@ pub enum Support {
     /// A function, in expressions and as a statement whose value is
     /// discarded, in any procedural body.
     Function(SystemFunction),
+    /// The one-tick history function used when the enclosing assertion is
+    /// clocked by the global clock (IEEE 1800-2023 16.9.4).
+    GlobalHistory(SystemFunction),
     /// A task, as a statement where [`StatementUse`] allows.
     Task(SystemTask, StatementUse),
 }
@@ -2693,6 +2696,16 @@ const fn function(function: SystemFunction, min_args: usize, max_args: Option<us
         support: Support::Function(function),
         min_args,
         max_args,
+    }
+}
+
+const fn global_history(name: &'static str, function: SystemFunction) -> SystemTf {
+    SystemTf {
+        name,
+        kind: Function,
+        support: Support::GlobalHistory(function),
+        min_args: 1,
+        max_args: Some(1),
     }
 }
 
@@ -2809,11 +2822,11 @@ pub const SYSTEM_TFS: &[SystemTf] = &[
     function(SystemFunction::Stable, 1, Some(1)),
     function(SystemFunction::Changed, 1, Some(1)),
     function(SystemFunction::Past, 1, Some(3)),
-    unsupported("$past_gclk", Function),
-    unsupported("$rose_gclk", Function),
-    unsupported("$fell_gclk", Function),
-    unsupported("$stable_gclk", Function),
-    unsupported("$changed_gclk", Function),
+    global_history("$past_gclk", SystemFunction::Past),
+    global_history("$rose_gclk", SystemFunction::Rose),
+    global_history("$fell_gclk", SystemFunction::Fell),
+    global_history("$stable_gclk", SystemFunction::Stable),
+    global_history("$changed_gclk", SystemFunction::Changed),
     unsupported("$future_gclk", Function),
     unsupported("$rising_gclk", Function),
     unsupported("$falling_gclk", Function),
@@ -3299,6 +3312,15 @@ pub fn check_call(
     args: Option<&[Arg]>,
     site: CallSite,
 ) -> Result<SystemCall, AnalyzerError> {
+    check_clocked_call(name, args, site, false)
+}
+
+fn check_clocked_call(
+    name: &str,
+    args: Option<&[Arg]>,
+    site: CallSite,
+    sampling_global_clock: bool,
+) -> Result<SystemCall, AnalyzerError> {
     let tf = lookup(name).ok_or_else(|| AnalyzerError::UnknownSystemTf {
         name: name.to_string(),
     })?;
@@ -3310,10 +3332,16 @@ pub fn check_call(
                 detail: "a system task has no value".to_string(),
             });
         }
-        (CallSite::Statement(_), Support::Unsupported) => {
+        (CallSite::Expression, Support::GlobalHistory(function)) if sampling_global_clock => {
+            SystemCall::Function(function)
+        }
+        (CallSite::Statement(_), Support::Unsupported | Support::GlobalHistory(_)) => {
             return Err(AnalyzerError::Unsupported(format!("{noun} `{name}`")));
         }
-        (CallSite::Expression, Support::Unsupported | Support::Task(..)) => {
+        (
+            CallSite::Expression,
+            Support::Unsupported | Support::GlobalHistory(_) | Support::Task(..),
+        ) => {
             return Err(AnalyzerError::Unsupported(format!(
                 "{noun} `{name}` in an expression"
             )));
@@ -3362,7 +3390,15 @@ pub fn check_function_call(
     name: &str,
     args: Option<&[Arg]>,
 ) -> Result<SystemFunction, AnalyzerError> {
-    match check_call(name, args, CallSite::Expression)? {
+    check_sampled_function_call(name, args, false)
+}
+
+pub(crate) fn check_sampled_function_call(
+    name: &str,
+    args: Option<&[Arg]>,
+    sampling_global_clock: bool,
+) -> Result<SystemFunction, AnalyzerError> {
+    match check_clocked_call(name, args, CallSite::Expression, sampling_global_clock)? {
         SystemCall::Function(function) => Ok(function),
         SystemCall::Task(_) => unreachable!("a task is rejected in expression position"),
     }
@@ -3422,6 +3458,13 @@ mod tests {
                 Support::Task(task, _) => {
                     assert_eq!(tf.kind, Task, "{}", tf.name);
                     assert_eq!(SystemTask::from_name(tf.name), Some(task));
+                }
+                Support::GlobalHistory(function) => {
+                    assert_eq!(
+                        check_sampled_function_call(tf.name, Some(&[Arg::Given]), true).unwrap(),
+                        function
+                    );
+                    assert!(check_function_call(tf.name, Some(&[Arg::Given])).is_err());
                 }
                 Support::Unsupported => {}
             }
