@@ -46,7 +46,9 @@ pub(super) fn clocked(expr: &SequenceExpr) -> bool {
         SequenceExpr::Or(left, right)
         | SequenceExpr::And(left, right)
         | SequenceExpr::Intersect(left, right) => clocked(left) || clocked(right),
-        SequenceExpr::Throughout { sequence, .. } => clocked(sequence),
+        SequenceExpr::Throughout { sequence, .. } | SequenceExpr::Repeat { sequence, .. } => {
+            clocked(sequence)
+        }
     }
 }
 

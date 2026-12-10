@@ -3007,6 +3007,22 @@
     }
   },
   {
+    "id": "sv_verilator_nonconsecutive_range_repetition",
+    "category": "simulator_unsupported",
+    "phase": "compile",
+    "observed_version": "Verilator 5.054",
+    "reason": "Verilator rejects the nonconsecutive range [=2:3] in a single-clock sequence. IEEE 1800-2023 16.9.2 permits this range. xezim 0.11.7 passes the clocked comparisons for all three repetition forms.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/concurrent_assertions.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "concurrent_assertions::boolean_repetition_endpoints"
+      ]
+    }
+  },
+  {
     "id": "sv_icarus_boolean_concurrent_assertions",
     "category": "simulator_unsupported",
     "phase": "compile",
@@ -3020,6 +3036,7 @@
     ],
     "cases": {
       "icarus": [
+        "concurrent_assertions::boolean_repetition_endpoints",
         "concurrent_assertions::assume_cover_and_generate",
         "concurrent_assertions::disable_iff_after_nba",
         "concurrent_assertions::predicates_before_all_actions",

@@ -1323,3 +1323,35 @@ endmodule";
         "{error}"
     );
 }
+
+#[test]
+fn repetition_attempts_with_boxed_counters_survive_between_ticks() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int passed);
+    localparam logic [159:0] maximum = 160'd1 << 155;
+    bit clk, start_bit, sample_bit, finish_bit;
+    sequence go;
+        @(posedge clk) start_bit ##1 sample_bit[->2:maximum] ##1 finish_bit;
+    endsequence
+    assert property (go) passed++; else;
+    initial begin
+        start_bit = 1;
+        #2 start_bit = 0; sample_bit = 1;
+        #4 sample_bit = 0; finish_bit = 1;
+    end
+    initial repeat(4) begin #1 clk = 1; #1 clk = 0; end
+endmodule"#;
+    for four_state in [false, true] {
+        let mut sim =
+            celox::Simulation::from_sv_sources(vec![(source, Path::new("wide.sv"))], "Top")
+                .four_state(four_state)
+                .build()
+                .unwrap();
+        sim.run_until(8).unwrap();
+        assert_eq!(
+            sim.get(sim.signal("passed")),
+            1u8.into(),
+            "four_state={four_state}"
+        );
+    }
+}
