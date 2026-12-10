@@ -1,0 +1,3 @@
+Publish successful reads to event observers before the caller resumes, and exercise an immediate overwrite on all host backends.
+
+The selected-edge regression also required retaining the operands of computed bit-select waits as observed writes.
