@@ -72,7 +72,7 @@ impl Ff<'_, '_> {
                 self.m.constants,
                 self.m.parameter_types,
             ))
-            .and_then(|(msb, lsb)| constant_select_write(variable, msb, lsb)),
+            .and_then(|(msb, lsb)| self.m.constant_lvalue_write(lvalue, variable, msb, lsb)),
         };
         // An empty constant write is not a dynamic write of the whole
         // variable. Keep it out of publication and latch-coverage targets.

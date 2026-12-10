@@ -377,7 +377,7 @@ pub(in crate::lowering) fn static_writes(
                     this.constants,
                     this.parameter_types,
                 ))
-                .and_then(|(msb, lsb)| constant_select_write(variable, msb, lsb));
+                .and_then(|(msb, lsb)| this.constant_lvalue_write(lvalue, variable, msb, lsb));
         let access = match bounds {
             Some((Some(access), _)) => access,
             // A constant select entirely outside the vector writes
