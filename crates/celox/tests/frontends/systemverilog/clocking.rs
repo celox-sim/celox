@@ -7,6 +7,53 @@ fn simulation(source: &str) -> celox::SimulatorBuilder<'_, celox::Simulation> {
 }
 
 sv_backends! {
+    fn future_and_ordinary_sampled_calls_use_their_own_ticks(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int ones, edges, histories);
+    bit clk, valid;
+    logic [3:0] data;
+    global clocking @(posedge clk); endclocking
+    assert property (@(posedge clk) ($countones(data)==2) && $future_gclk(valid)) ones++; else;
+    assert property (@(posedge clk) $rose(data) && $future_gclk(valid)) edges++; else;
+    assert property (@(posedge clk) ($past(data)==3) && $future_gclk(valid)) histories++; else;
+    task automatic tick(input bit [3:0] d, input bit v);
+        data=d; valid=v; #1 clk=1; #1 clk=0;
+    endtask
+    initial begin tick(0,0); tick(3,0); tick(4,1); tick(0,1); end
+endmodule"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(8).unwrap();
+        for name in ["ones", "edges", "histories"] {
+            assert_eq!(sim.get(sim.signal(name)), BigUint::from(1u8), "{name}");
+        }
+    }
+
+    fn future_sample_arithmetic_preserves_operand_types(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int wrapped, widened, negative);
+    bit clk;
+    logic [3:0] a = 8, b = 8;
+    logic signed [3:0] n = 7, one = 1;
+    logic [7:0] sixteen = 16;
+    global clocking @(posedge clk); endclocking
+    assert property (@(posedge clk) $future_gclk(a+b) != sixteen) wrapped++; else;
+    assert property (@(posedge clk) a+b == $future_gclk(sixteen)) widened++; else;
+    assert property (@(posedge clk) $future_gclk(n+one) == -8) negative++; else;
+    initial repeat (3) begin #1 clk=1; #1 clk=0; end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(6).unwrap();
+        for name in ["wrapped", "widened", "negative"] {
+            let signal = sim.signal(name);
+            assert_eq!(sim.get(signal), BigUint::from(2u8), "{name}");
+        }
+    }
+
     /// 14.10, 14.13: a process waiting for the clocking block event runs
     /// after the NBA region of the clocking event's slot. An input of
     /// `#1step` skew holds the value of the end of the previous slot, one

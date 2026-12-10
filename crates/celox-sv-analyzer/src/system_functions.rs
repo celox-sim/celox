@@ -428,7 +428,10 @@ impl SystemFunction {
     pub fn from_name(name: &str) -> Option<Self> {
         match lookup(name)?.support {
             Support::Function(function) => Some(function),
-            Support::Task(..) | Support::GlobalHistory(_) | Support::Unsupported => None,
+            Support::Task(..)
+            | Support::GlobalHistory(_)
+            | Support::GlobalFuture(_)
+            | Support::Unsupported => None,
         }
     }
 
@@ -927,7 +930,10 @@ impl SystemTask {
     pub fn from_name(name: &str) -> Option<Self> {
         match lookup(name)?.support {
             Support::Task(task, _) => Some(task),
-            Support::Function(_) | Support::GlobalHistory(_) | Support::Unsupported => None,
+            Support::Function(_)
+            | Support::GlobalHistory(_)
+            | Support::GlobalFuture(_)
+            | Support::Unsupported => None,
         }
     }
 }
@@ -2624,6 +2630,8 @@ pub enum Support {
     /// The one-tick history function used when the enclosing assertion is
     /// clocked by the global clock (IEEE 1800-2023 16.9.4).
     GlobalHistory(SystemFunction),
+    /// The sampled function at the tick that resolves a forward-looking property (16.9.4).
+    GlobalFuture(SystemFunction),
     /// A task, as a statement where [`StatementUse`] allows.
     Task(SystemTask, StatementUse),
 }
@@ -2699,11 +2707,11 @@ const fn function(function: SystemFunction, min_args: usize, max_args: Option<us
     }
 }
 
-const fn global_history(name: &'static str, function: SystemFunction) -> SystemTf {
+const fn global_sample(name: &'static str, support: Support) -> SystemTf {
     SystemTf {
         name,
         kind: Function,
-        support: Support::GlobalHistory(function),
+        support,
         min_args: 1,
         max_args: Some(1),
     }
@@ -2822,16 +2830,31 @@ pub const SYSTEM_TFS: &[SystemTf] = &[
     function(SystemFunction::Stable, 1, Some(1)),
     function(SystemFunction::Changed, 1, Some(1)),
     function(SystemFunction::Past, 1, Some(3)),
-    global_history("$past_gclk", SystemFunction::Past),
-    global_history("$rose_gclk", SystemFunction::Rose),
-    global_history("$fell_gclk", SystemFunction::Fell),
-    global_history("$stable_gclk", SystemFunction::Stable),
-    global_history("$changed_gclk", SystemFunction::Changed),
-    unsupported("$future_gclk", Function),
-    unsupported("$rising_gclk", Function),
-    unsupported("$falling_gclk", Function),
-    unsupported("$steady_gclk", Function),
-    unsupported("$changing_gclk", Function),
+    global_sample("$past_gclk", Support::GlobalHistory(SystemFunction::Past)),
+    global_sample("$rose_gclk", Support::GlobalHistory(SystemFunction::Rose)),
+    global_sample("$fell_gclk", Support::GlobalHistory(SystemFunction::Fell)),
+    global_sample(
+        "$stable_gclk",
+        Support::GlobalHistory(SystemFunction::Stable),
+    ),
+    global_sample(
+        "$changed_gclk",
+        Support::GlobalHistory(SystemFunction::Changed),
+    ),
+    global_sample(
+        "$future_gclk",
+        Support::GlobalFuture(SystemFunction::Sampled),
+    ),
+    global_sample("$rising_gclk", Support::GlobalFuture(SystemFunction::Rose)),
+    global_sample("$falling_gclk", Support::GlobalFuture(SystemFunction::Fell)),
+    global_sample(
+        "$steady_gclk",
+        Support::GlobalFuture(SystemFunction::Stable),
+    ),
+    global_sample(
+        "$changing_gclk",
+        Support::GlobalFuture(SystemFunction::Changed),
+    ),
     // 40.3.2 Coverage system functions. Celox collects no code coverage,
     // so binding constant-folds them to their no-coverage results.
     function(SystemFunction::CoverageControl, 4, Some(4)),
@@ -3335,12 +3358,18 @@ fn check_clocked_call(
         (CallSite::Expression, Support::GlobalHistory(function)) if sampling_global_clock => {
             SystemCall::Function(function)
         }
-        (CallSite::Statement(_), Support::Unsupported | Support::GlobalHistory(_)) => {
+        (
+            CallSite::Statement(_),
+            Support::Unsupported | Support::GlobalHistory(_) | Support::GlobalFuture(_),
+        ) => {
             return Err(AnalyzerError::Unsupported(format!("{noun} `{name}`")));
         }
         (
             CallSite::Expression,
-            Support::Unsupported | Support::GlobalHistory(_) | Support::Task(..),
+            Support::Unsupported
+            | Support::GlobalHistory(_)
+            | Support::GlobalFuture(_)
+            | Support::Task(..),
         ) => {
             return Err(AnalyzerError::Unsupported(format!(
                 "{noun} `{name}` in an expression"
@@ -3465,6 +3494,11 @@ mod tests {
                         function
                     );
                     assert!(check_function_call(tf.name, Some(&[Arg::Given])).is_err());
+                }
+                Support::GlobalFuture(_) => {
+                    assert!(
+                        check_sampled_function_call(tf.name, Some(&[Arg::Given]), true).is_err()
+                    );
                 }
                 Support::Unsupported => {}
             }

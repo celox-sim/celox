@@ -392,11 +392,9 @@ Element-reference persistence remains unsupported.
 
 Sampled-value functions in Boolean concurrent assertions (16.9.3) update
 10 rows: both state modes of the generated `20.13--past`, `rose`, `fell`,
-`stable` and `changed` cases change from fail to pass. The focused official
-run checked all 16 `generated/sampled_functions` files in both modes: each
-mode has 6 passes and 10 failures. A later focused run passes 11 of the 16 in each mode: the five global-clock
-past functions pass with the assertion on the global clock, and the five
-global-clock future functions still fail. Shared regressions
+`stable` and `changed` cases change from fail to pass. The 16 generated sampled-function tests now pass in both state modes.
+The five future-value cases run on the global clock; the clocked regression
+checks that the previous attempt's action runs at the following tick. Shared regressions
 cover sampled/history nesting, gated histories, X/Z transitions, history while
 assertions are disabled, and sampling before NBA and Reactive actions.
 
