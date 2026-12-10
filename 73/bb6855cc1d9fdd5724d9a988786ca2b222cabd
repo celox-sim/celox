@@ -1,0 +1,8 @@
+Revision history for #5421:
+
+rev 2 (content) 2026-12-10 02:14 UTC — Address review of two-state union fields and fully out-of-range streaming operands, with regression tests.
+rev 1 (initial) 2026-12-10 02:14 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5421,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"ca667cc80d954bd0856c8cf255108b9e07613173","timestamp_iso":"2026-12-10T02:14:41Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"ca667cc80d954bd0856c8cf255108b9e07613173","new_sha":"f14177e712c493a56468d189015b4ffcdc0fbd57","timestamp_iso":"2026-12-10T02:14:41Z","reason":"Address review of two-state union fields and fully out-of-range streaming operands, with regression tests.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/ca667cc80d954bd0856c8cf255108b9e07613173...f14177e712c493a56468d189015b4ffcdc0fbd57"}]} -->
+
+Capture the address of streaming unpack targets before assigning their fields.
