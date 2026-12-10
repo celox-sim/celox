@@ -178,6 +178,11 @@ scopes. The error names the design elements without a unit or precision, and
 `warn` reports one warning for each, naming it. Syntax errors, unsupported constructs and invalid precision declarations
 remain errors.
 
+`isunbounded_literal` reports an integer literal passed to `$isunbounded`.
+IEEE 1800-2023 §20.6.3 requires a value parameter name. At `warn` (the
+default) or `allow`, an integer literal returns 0. At `error` (the strict
+default), the call is rejected.
+
 `interface_array_query` defaults to `warn` (`error` in strict mode). Set it to `allow` to enable it silently, or keep `warn` to enable
 `$size` on fixed-size interface arrays and index-selected subarrays as a compatibility
 extension. IEEE 1800-2023 §20.7 specifies queries on data arrays; interface

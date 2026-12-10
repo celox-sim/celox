@@ -12,6 +12,50 @@ pub(crate) fn unbounded_parameter_marker(name: &str) -> String {
     format!("__parameter::unbounded::{name}")
 }
 
+/// IEEE 1800-2023 20.6.3 requires a value parameter. A parameter may not
+/// have an environment entry yet during initial constant discovery.
+pub(super) fn isunbounded_operand(
+    tree: &AnalysisContext<'_>,
+    operand: Option<celox_sv_syntax::ExprId>,
+    native: &celox_sv_syntax::Declarations,
+    env: &ConstEnv,
+) -> Converted<Option<bool>> {
+    if let Some(id) = operand {
+        if let Some(name) = expression_binding::native_name(tree, id, native) {
+            return Ok(env
+                .get(&unbounded_parameter_marker(&name))
+                .map(|&value| value == 1));
+        }
+        if isunbounded_literal(id, native) {
+            return Ok(Some(false));
+        }
+    }
+    Err(AnalyzerError::InvalidSystemTfCall {
+        name: "$isunbounded".into(),
+        detail: "argument must name a value parameter".into(),
+    })
+}
+
+/// The recoverable extension to 20.6.3: a bounded integer literal, possibly signed.
+pub(super) fn isunbounded_literal(
+    id: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+) -> bool {
+    use celox_sv_syntax::ExprKind;
+    let mut id = expression_binding::ungroup(id, native);
+    if let ExprKind::Unary {
+        operator,
+        expression,
+        postfix: false,
+    } = &native.expression(id).kind
+        && matches!(operator.as_str(), "+" | "-")
+    {
+        id = expression_binding::ungroup(*expression, native);
+    }
+    matches!(&native.expression(id).kind, ExprKind::Literal(text)
+        if !text.starts_with('"') && typecheck::integral_literal_type_metadata(text).is_some())
+}
+
 /// All constant/type projections of one binding. Include the old and new
 /// packed bounds so scope exit can remove newly introduced dimension keys.
 pub(super) fn binding_keys(name: &str, env: &ConstEnv, packed_count: usize) -> Vec<String> {

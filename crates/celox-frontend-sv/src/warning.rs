@@ -131,6 +131,8 @@ pub enum FrontendWarningKind {
         "force or release of a variable select, variable member, or unpacked array element is a language extension"
     )]
     NonstandardForceTarget,
+    #[error("`$isunbounded` of an integer literal returns 0 as a language extension")]
+    IsunboundedLiteral,
     #[error("`$psprintf` is a vendor alias for the standard system function `$sformatf`")]
     PsprintfAlias,
     /// A call of `$set_coverage_db_name` or `$load_coverage_db` (`task`):
@@ -264,6 +266,9 @@ pub(crate) fn analyzer_warnings(
         celox_sv_analyzer::ir::AnalyzerWarning::NonstandardForceTarget { site } => {
             (FrontendWarningKind::NonstandardForceTarget, site.clone())
         }
+        celox_sv_analyzer::ir::AnalyzerWarning::IsunboundedLiteral { site } => {
+            (FrontendWarningKind::IsunboundedLiteral, site.clone())
+        }
         celox_sv_analyzer::ir::AnalyzerWarning::PsprintfAlias { site } => {
             (FrontendWarningKind::PsprintfAlias, site.clone())
         }
@@ -345,6 +350,7 @@ impl miette::Diagnostic for FrontendWarning {
             FrontendWarningKind::ImplicitStaticInitializer { .. } => "implicit_static_initializer",
             FrontendWarningKind::PackedToUnpackedAssignment => "packed_to_unpacked_assignment",
             FrontendWarningKind::NonstandardForceTarget => "nonstandard_force_target",
+            FrontendWarningKind::IsunboundedLiteral => "isunbounded_literal",
             FrontendWarningKind::PsprintfAlias => "psprintf_alias",
             FrontendWarningKind::ForcedSpecialization { .. } => "forced_specialization",
             FrontendWarningKind::ForcedArray { .. } => "forced_array",
@@ -408,6 +414,9 @@ impl miette::Diagnostic for FrontendWarning {
             }
             FrontendWarningKind::NonstandardForceTarget => {
                 "IEEE 1800-2023 10.6.2 permits whole singular variables, nets, and constant bit- or part-selects of vector nets"
+            }
+            FrontendWarningKind::IsunboundedLiteral => {
+                "pass a value parameter name as required by IEEE 1800-2023 20.6.3"
             }
             FrontendWarningKind::PsprintfAlias => {
                 "use `$sformatf` as defined by IEEE 1800-2023 21.3.3"

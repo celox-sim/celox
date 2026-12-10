@@ -38,6 +38,8 @@ pub enum AnalyzerWarning {
     PackedToUnpackedAssignment { site: Option<SourceSpan> },
     /// A force or release on a variable selection or unpacked array element (10.6.2).
     NonstandardForceTarget { site: Option<SourceSpan> },
+    /// An integer literal used as a bounded operand of `$isunbounded` (20.6.3).
+    IsunboundedLiteral { site: Option<SourceSpan> },
     /// The vendor alias of the standard formatting function (21.3.3).
     PsprintfAlias { site: Option<SourceSpan> },
     /// A call of `$set_coverage_db_name` or `$load_coverage_db` (`task`),
@@ -158,27 +160,58 @@ fn coverage_databases(
     warnings
 }
 
-/// The parser canonicalizes the alias even in expressions that are folded
-/// away, so use the original spelling from the preprocessed tokens.
-fn psprintf_aliases(
+/// Recoverable system-function extensions, including calls folded away and
+/// calls in unused functions. The parser canonicalizes `$psprintf`, so use
+/// its original spelling. Only `$isunbounded` needs its native call operands.
+fn system_function_warnings(
     tree: &SyntaxTree,
     range: celox_sv_syntax::TokenRange,
 ) -> impl Iterator<Item = AnalyzerWarning> + '_ {
-    use celox_sv_syntax::{TokenKind, TokenRange};
-    tree.declarations().tokens[range.start..range.end]
+    use celox_sv_syntax::{ExprKind, TokenKind, TokenRange};
+    let native = tree.declarations();
+    native.tokens[range.range()]
         .iter()
         .enumerate()
-        .filter(|(_, token)| token.kind == TokenKind::SystemIdentifier && token.text == "$psprintf")
-        .map(move |(offset, _)| {
+        .filter_map(move |(offset, token)| {
+            if token.kind != TokenKind::SystemIdentifier {
+                return None;
+            }
             let start = range.start + offset;
-            AnalyzerWarning::PsprintfAlias {
-                site: procedural::source_span(
-                    TokenRange {
-                        start,
-                        end: start + 1,
-                    },
-                    tree,
-                ),
+            let word = TokenRange {
+                start,
+                end: start + 1,
+            };
+            match token.text.as_str() {
+                "$psprintf" => Some(AnalyzerWarning::PsprintfAlias {
+                    site: procedural::source_span(word, tree),
+                }),
+                "$isunbounded" => tree
+                    .spans()
+                    .expressions
+                    .within(&[word])
+                    .into_iter()
+                    .find_map(|id| {
+                        let node = native.expression(id);
+                        let ExprKind::Call {
+                            expression,
+                            arguments,
+                        } = &node.kind
+                        else {
+                            return None;
+                        };
+                        let callee = native.expression(*expression);
+                        let [argument] = arguments.as_slice() else {
+                            return None;
+                        };
+                        (callee.tokens == word
+                            && node.tokens.end <= range.end
+                            && argument.name.is_none()
+                            && parameters::isunbounded_literal(argument.value?, native))
+                        .then(|| AnalyzerWarning::IsunboundedLiteral {
+                            site: procedural::source_span(node.tokens, tree),
+                        })
+                    }),
+                _ => None,
             }
         })
 }
@@ -197,7 +230,7 @@ pub(crate) fn components(tree: &SyntaxTree) -> HashMap<String, Vec<AnalyzerWarni
                 .or_default();
             append(warnings, functions(tree, unit.tokens));
             append(warnings, coverage_databases(tree, unit.tokens));
-            append(warnings, psprintf_aliases(tree, unit.tokens));
+            append(warnings, system_function_warnings(tree, unit.tokens));
         }
     }
     warnings
@@ -212,11 +245,11 @@ pub(crate) fn packages(tree: &SyntaxTree) -> Vec<AnalyzerWarning> {
     {
         append(&mut warnings, functions(tree, unit.tokens));
         append(&mut warnings, coverage_databases(tree, unit.tokens));
-        append(&mut warnings, psprintf_aliases(tree, unit.tokens));
+        append(&mut warnings, system_function_warnings(tree, unit.tokens));
     }
     for item in &native.source_items {
         if matches!(item.kind, celox_sv_syntax::SourceItemKind::Declaration(_)) {
-            append(&mut warnings, psprintf_aliases(tree, item.tokens));
+            append(&mut warnings, system_function_warnings(tree, item.tokens));
         }
     }
     // Compilation-unit functions have no enclosing design unit.
@@ -239,6 +272,6 @@ pub(crate) fn source(tree: &SyntaxTree) -> Vec<AnalyzerWarning> {
     };
     let mut warnings = functions(tree, range);
     append(&mut warnings, coverage_databases(tree, range));
-    append(&mut warnings, psprintf_aliases(tree, range));
+    append(&mut warnings, system_function_warnings(tree, range));
     warnings
 }

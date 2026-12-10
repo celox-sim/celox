@@ -446,24 +446,16 @@ fn bind_in_context(
                         (!arguments.iter().any(|a| a.name.is_some()))
                             .then_some(presence.as_slice()),
                     )?;
-                    let name = arguments
-                        .first()
-                        .and_then(|a| a.value)
-                        .and_then(|id| expression_binding::native_name(tree, id, native))
-                        .ok_or_else(|| AnalyzerError::InvalidSystemTfCall {
-                            name: "$isunbounded".into(),
-                            detail: "argument must name a value parameter".into(),
-                        })?;
-                    let Some(value) = query_dimensions
-                        .const_env
-                        .get(&parameters::unbounded_parameter_marker(&name))
+                    let Some(value) = parameters::isunbounded_operand(
+                        tree,
+                        arguments.first().and_then(|arg| arg.value),
+                        native,
+                        &query_dimensions.const_env,
+                    )?
                     else {
                         return Ok(None);
                     };
-                    values.push(ConstExpr::Literal(format!(
-                        "1'b{}",
-                        usize::from(*value == 1)
-                    )));
+                    values.push(ConstExpr::Literal(format!("1'b{}", usize::from(value))));
                 }
                 ExprKind::Call {
                     expression,
