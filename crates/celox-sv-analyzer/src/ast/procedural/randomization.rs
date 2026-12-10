@@ -1179,6 +1179,9 @@ fn shift_inputs(expr: &mut celox_heap::randomization::Expr, first: usize, by: us
         if let Expr::Input { index, .. }
         | Expr::Member {
             input: Some(index), ..
+        }
+        | Expr::ChainedMember {
+            input: Some(index), ..
         } = expr
             && *index >= first
         {

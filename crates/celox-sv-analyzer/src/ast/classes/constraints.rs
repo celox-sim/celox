@@ -32,7 +32,9 @@ fn reads(expr: &ConstraintExpr, variable: &mut impl FnMut(&ConstraintExpr) -> bo
     expr.any(&mut |expr| {
         matches!(
             expr,
-            ConstraintExpr::Field(_) | ConstraintExpr::Member { .. }
+            ConstraintExpr::Field(_)
+                | ConstraintExpr::Member { .. }
+                | ConstraintExpr::ChainedMember { .. }
         ) && variable(expr)
     })
 }
@@ -44,6 +46,7 @@ fn reads(expr: &ConstraintExpr, variable: &mut impl FnMut(&ConstraintExpr) -> bo
 #[allow(clippy::too_many_arguments)]
 fn randc_member(
     handle: u32,
+    through: &[u32],
     member: u32,
     input: Option<usize>,
     tree: &AnalysisContext<'_>,
@@ -68,26 +71,36 @@ fn randc_member(
             .filter(|property| property.field.offset == handle)
             .find_map(|property| property.r#type.class_in(&session.types)),
     };
-    let Some(class) = class else {
+    let Some(mut class) = class else {
         return Ok(false);
     };
-    let randc = |properties: &[Property]| {
-        properties
+    let mut offsets = through.iter().chain(std::iter::once(&member)).peekable();
+    while let Some(&offset) = offsets.next() {
+        let other;
+        let fields = if session
+            .constraint_owners
+            .last()
+            .is_some_and(|(owner, _)| **owner == *class)
+        {
+            properties
+        } else {
+            other = super::class(tree, session, &class, env, &TypeAliases::default())
+                .map_err(|_| format!("class `{class}`"))?;
+            &other.properties
+        };
+        let field = fields
             .iter()
-            .any(|property| property.field.offset == member && property.randc)
-    };
-    // The class whose constraints are being bound has its properties here
-    // (see `object_member`).
-    if session
-        .constraint_owners
-        .last()
-        .is_some_and(|(owner, _)| **owner == *class)
-    {
-        return Ok(randc(properties));
+            .find(|p| p.field.offset == offset)
+            .ok_or("invalid constraint member offset")?;
+        if offsets.peek().is_none() {
+            return Ok(field.randc);
+        }
+        class = field
+            .r#type
+            .class_in(&session.types)
+            .ok_or("expected constraint object handle")?;
     }
-    let class = super::class(tree, session, &class, env, &TypeAliases::default())
-        .map_err(|_| format!("class `{class}`"))?;
-    Ok(randc(&class.properties))
+    Ok(false)
 }
 
 fn relation(op: &str, left: Typed, right: Typed) -> Typed {
@@ -408,7 +421,6 @@ fn object_member(
     };
     let property = found.ok_or_else(|| format!("constraint variable `{member}`"))?;
     visible(&property, tree, session, env)?;
-    solver_holds(&property, tree, session, env)?;
     Ok(property)
 }
 
@@ -419,6 +431,13 @@ enum PathHandle<'p> {
     /// A static property, a state value, by the input of the program that
     /// holds it (see `classes::StaticInput`).
     Static(usize),
+}
+
+struct HandleMember<'p> {
+    root: PathHandle<'p>,
+    through: Vec<u32>,
+    random_path: bool,
+    property: Property,
 }
 
 /// The handle property and the member of the object it refers to that
@@ -436,26 +455,32 @@ fn handle_member<'p>(
     env: &ConstEnv,
     inputs: &HashMap<String, CallerInput>,
     loops: &[Loop],
-) -> Result<Option<(PathHandle<'p>, Property)>, String> {
+) -> Result<Option<HandleMember<'p>>, String> {
     let native = tree.declarations();
-    let ExprKind::Member {
-        expression,
-        separator,
-        name,
-    } = &native
-        .expression(expression_binding::ungroup(id, native))
-        .kind
-    else {
-        return Ok(None);
-    };
-    if separator != "." {
-        return Ok(None);
-    }
-    let Some((handle, lineage)) = member_name(*expression, native, names, inputs, loops)? else {
-        return Ok(None);
+    let mut id = id;
+    let mut members = Vec::new();
+    let (handle, lineage) = loop {
+        let ExprKind::Member {
+            expression,
+            separator,
+            name,
+        } = &native
+            .expression(expression_binding::ungroup(id, native))
+            .kind
+        else {
+            return Ok(None);
+        };
+        if separator != "." {
+            return Ok(None);
+        }
+        members.push(instances::normalize_identifier(&name.spelling));
+        if let Some(root) = member_name(*expression, native, names, inputs, loops)? {
+            break root;
+        }
+        id = *expression;
     };
     let other = || "a member of a constraint operand other than an object";
-    let (root, class) = match super::member(
+    let (root, mut class) = match super::member(
         &handle,
         lineage,
         properties,
@@ -496,9 +521,26 @@ fn handle_member<'p>(
         }
         _ => return Err(format!("constraint variable `{handle}`")),
     };
-    let member = instances::normalize_identifier(&name.spelling);
-    let property = object_member(&class, &member, tree, session, properties, env)?;
-    Ok(Some((root, property)))
+    let mut through = Vec::new();
+    let mut random_path = matches!(&root, PathHandle::Instance(p) if p.rand_object(&session.types));
+    if let PathHandle::Instance(property) = &root {
+        visible(property, tree, session, env)?;
+    }
+    let (leaf, parents) = members.split_first().expect("at least one member");
+    for name in parents.iter().rev() {
+        let property = object_member(&class, name, tree, session, properties, env)?;
+        class = property.r#type.class_in(&session.types).ok_or_else(other)?;
+        through.push(property.field.offset);
+        random_path &= property.rand_object(&session.types);
+    }
+    let property = object_member(&class, leaf, tree, session, properties, env)?;
+    solver_holds(&property, tree, session, env)?;
+    Ok(Some(HandleMember {
+        root,
+        through,
+        random_path,
+        property,
+    }))
 }
 
 /// The loop over the array whose element `id`, `a[i]`, names, by its
@@ -579,6 +621,7 @@ fn element_member(
         .to_owned();
     let member = instances::normalize_identifier(&name.spelling);
     let property = object_member(&class, &member, tree, session, properties, env)?;
+    solver_holds(&property, tree, session, env)?;
     Ok(Some((level, property)))
 }
 
@@ -882,7 +925,7 @@ fn select_operand_type(
     }
     // A member of the object a handle or a loop element refers to.
     let member = match handle_member(id, tree, session, properties, names, env, inputs, loops) {
-        Ok(Some((_, member))) => Some(member),
+        Ok(Some(member)) => Some(member.property),
         _ => element_member(id, tree, session, properties, names, env, inputs, loops)
             .ok()
             .flatten()
@@ -2260,26 +2303,40 @@ pub(in crate::ast) fn bind_inputs(
                 if handle_member(id, tree, session, properties, names, env, inputs, loops)?
                     .is_some() =>
             {
-                let (root, property) =
-                    handle_member(id, tree, session, properties, names, env, inputs, loops)?
-                        .expect("a handle member");
+                let HandleMember {
+                    root,
+                    through,
+                    property,
+                    ..
+                } = handle_member(id, tree, session, properties, names, env, inputs, loops)?
+                    .expect("a handle member");
                 // The handle is a member the constraint accesses, as the
                 // member of its object is (8.18).
                 let (handle, input) = match root {
-                    PathHandle::Instance(handle) => {
-                        visible(handle, tree, session, env)?;
-                        (handle.field.offset, None)
-                    }
+                    PathHandle::Instance(handle) => (handle.field.offset, None),
                     PathHandle::Static(input) => (0, Some(input)),
                 };
-                Typed {
-                    kind: Kind::Leaf(ConstraintExpr::Member {
+                let member = property.field.offset;
+                let width = property.field.width;
+                let expr = if through.is_empty() {
+                    ConstraintExpr::Member {
                         handle,
-                        member: property.field.offset,
-                        width: property.field.width,
+                        member,
+                        width,
                         input,
-                    }),
-                    width: property.field.width,
+                    }
+                } else {
+                    ConstraintExpr::ChainedMember {
+                        handle,
+                        through,
+                        member,
+                        width,
+                        input,
+                    }
+                };
+                Typed {
+                    kind: Kind::Leaf(expr),
+                    width,
                     signed: property.field.signed,
                 }
             }
@@ -2530,16 +2587,28 @@ pub(in crate::ast) fn bind_inputs(
                         member,
                         input,
                         ..
+                    }
+                    | ConstraintExpr::ChainedMember {
+                        handle,
+                        member,
+                        input,
+                        ..
                     } = leaf
                     {
-                        members.push((*handle, *member, *input));
+                        members.push((
+                            *handle,
+                            leaf.intermediate_handles().to_vec(),
+                            *member,
+                            *input,
+                        ));
                     }
                     false
                 });
                 let mut randc = false;
-                for (handle, member, input) in members {
-                    randc |=
-                        randc_member(handle, member, input, tree, session, properties, names, env)?;
+                for (handle, through, member, input) in members {
+                    randc |= randc_member(
+                        handle, &through, member, input, tree, session, properties, names, env,
+                    )?;
                 }
                 randc |= typed_reads(&value, &mut |leaf| {
                     matches!(leaf, ConstraintExpr::Field(field) if properties
@@ -3025,7 +3094,9 @@ pub(in crate::ast) fn bind_inputs(
                 variable: Box::new(variable),
                 condition: condition.map(&mut bound).transpose()?.map(Box::new),
             }),
-            variable @ ConstraintExpr::Member { .. } if random_member => {
+            variable @ (ConstraintExpr::Member { .. } | ConstraintExpr::ChainedMember { .. })
+                if random_member =>
+            {
                 Ok(ConstraintExpr::DisableSoft {
                     priority: 0,
                     variable: Box::new(variable),
@@ -3083,7 +3154,7 @@ fn random_variable(variable: &ConstraintExpr, properties: &[Property], member: b
             .filter(|property| property.constraint_array())
             .nth(*array)
             .is_some_and(|property| property.rand),
-        ConstraintExpr::Member { .. } => member,
+        ConstraintExpr::Member { .. } | ConstraintExpr::ChainedMember { .. } => member,
         // An argument of a scope randomize call, which [`scope_fields`]
         // makes a field of the solve: a random variable (18.12.1).
         ConstraintExpr::Input { index, .. } => *index >= SCOPE_FIELDS,
@@ -3105,6 +3176,7 @@ fn operand_variables(
         | ConstraintExpr::Static(_)
         | ConstraintExpr::Size(_)
         | ConstraintExpr::Member { .. }
+        | ConstraintExpr::ChainedMember { .. }
         | ConstraintExpr::Input { .. } => {
             variables.push(random_variable(expr, properties, member));
         }
@@ -3166,8 +3238,8 @@ fn random_member(
     Ok(
         match handle_member(id, tree, session, properties, names, env, inputs, &[]) {
             // A static handle is a state value.
-            Ok(Some((PathHandle::Instance(handle), member))) => {
-                handle.rand_object(&session.types) && member.rand && !member.randc
+            Ok(Some(member)) => {
+                member.random_path && member.property.rand && !member.property.randc
             }
             _ => false,
         },
