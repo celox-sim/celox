@@ -305,14 +305,13 @@ pub(super) struct Unit {
     pub scope: Result<Package, AnalyzerError>,
 }
 
-impl Unit {
+impl UnitVisibility {
     /// Whether a native scope position `offset` sees the item `name`
     /// of the unit: one declared before it, or a subroutine (IEEE 1800-2023
     /// 3.12.1).
     pub fn declares_before(&self, name: &str, offset: usize) -> bool {
-        self.visibility.subroutines.contains(name)
+        self.subroutines.contains(name)
             || self
-                .visibility
                 .declared_at
                 .get(name)
                 .is_some_and(|declared| *declared < offset)
@@ -1985,7 +1984,7 @@ pub(super) fn analyze_package_or_specializations(
 }
 
 /// Where the items of the compilation unit `unit` are declared.
-fn unit_visibility(tree: &SyntaxTree) -> Result<UnitVisibility, AnalyzerError> {
+pub(super) fn unit_visibility(tree: &SyntaxTree) -> Result<UnitVisibility, AnalyzerError> {
     use celox_sv_syntax::{BodyItemKind, SourceItemKind};
     let mut visibility = UnitVisibility::default();
     for source in &tree.declarations().source_items {

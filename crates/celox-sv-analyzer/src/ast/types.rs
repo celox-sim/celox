@@ -129,6 +129,9 @@ fn type_aliases_in_scope(
         Some(items) => items.to_vec(),
         None => syntax_tree.body_membership()?,
     };
+    let mut unit_visibility = None;
+    let is_unit = items.is_none()
+        && syntax_tree.scope_handle() == crate::source_tree::ScopeHandle::Compilation;
     let scope_items = members.clone();
     // The forward typedefs, which the scope's typedefs complete once bound.
     let mut forwards = Vec::new();
@@ -160,6 +163,13 @@ fn type_aliases_in_scope(
             }
             BodyItemKind::TypeAlias(id) => {
                 let alias = syntax_tree.declarations().type_alias(*id);
+                if is_unit {
+                    let visibility = match &unit_visibility {
+                        Some(names) => names,
+                        None => unit_visibility.insert(packages::unit_visibility(syntax_tree)?),
+                    };
+                    check_unit_typedef_bounds(syntax_tree, alias, visibility, &imported)?;
+                }
                 let bound = match bind_alias(
                     syntax_tree,
                     session,
@@ -211,6 +221,100 @@ fn type_aliases_in_scope(
         freeze_bounds(ty, &syntax_tree.functions, const_env);
     }
     Ok(aliases.into_inner())
+}
+
+/// Names in a packed dimension must resolve even if the typedef is never
+/// used (IEEE 1800-2023 6.18, 7.4.1). Check the authored bounds before
+/// layout, which can be unavailable precisely because the name is absent.
+fn check_unit_typedef_bounds(
+    tree: &AnalysisContext<'_>,
+    alias: &celox_sv_syntax::TypeAlias,
+    visibility: &packages::UnitVisibility,
+    imported: &scope::ScopeSymbols,
+) -> Converted<()> {
+    use celox_sv_syntax::{DataTypeKind, DimensionKind, ExprKind, TypeAliasTarget};
+    let TypeAliasTarget::DataType(root) = alias.target else {
+        return Ok(());
+    };
+    let native = tree.declarations();
+    let mut pending = vec![root];
+    let mut bounds = Vec::new();
+    let mut member_names = Vec::new();
+    while let Some(id) = pending.pop() {
+        let ty = native.data_type(id);
+        for dimension in &ty.packed_dimensions {
+            if let DimensionKind::Range { left, right } = dimension.kind {
+                bounds.extend([right, left]);
+            }
+        }
+        match &ty.kind {
+            DataTypeKind::Struct { fields, .. } => {
+                for field in fields {
+                    pending.push(field.data_type);
+                    member_names.push((field.name.value(), ty.tokens));
+                    if let DataTypeKind::Enum { items, .. } =
+                        &native.data_type(field.data_type).kind
+                    {
+                        member_names
+                            .extend(items.iter().map(|item| (item.name.value(), ty.tokens)));
+                    }
+                }
+            }
+            DataTypeKind::Enum { base, .. } => pending.extend(base),
+            _ => {}
+        }
+    }
+    while let Some(id) = bounds.pop() {
+        let expr = native.expression(id);
+        match &expr.kind {
+            ExprKind::Name(name) => {
+                // System functions and signing casts introduce no value name.
+                let spelling = name.spelling.as_str();
+                let name = name.value();
+                if !spelling.starts_with('$')
+                    && !matches!(spelling, "signed" | "unsigned")
+                    && !visibility.declares_before(name, expr.tokens.start)
+                    && !imported.aliases.contains_key(name)
+                    && !member_names.iter().any(|(member, owner)| {
+                        *member == name && owner.range().contains(&expr.tokens.start)
+                    })
+                {
+                    return Err(AnalyzerError::UndeclaredIdentifier {
+                        name: name.into(),
+                        context: "a packed bound in a compilation-unit typedef".into(),
+                    });
+                }
+            }
+            // A type operand (e.g. in $bits) has its own binder and can
+            // introduce names, such as enumerators used by later initializers.
+            ExprKind::Type(_) => {}
+            // The ordinary binder resolves a qualified name in its namespace.
+            ExprKind::Member { separator, .. } if separator == "::" => {}
+            // The method arguments name the iterators in the predicate (7.12).
+            // Only the receiver is in the surrounding value scope.
+            ExprKind::ArrayMethodWith { expression, .. } => {
+                let callee = match &native.expression(*expression).kind {
+                    ExprKind::Call { expression, .. } => *expression,
+                    _ => *expression,
+                };
+                bounds.push(callee);
+            }
+            ExprKind::Pattern { target, items } => {
+                bounds.extend(target);
+                for item in items {
+                    bounds.push(item.value);
+                    // An identifier key can name a field of the target (10.9).
+                    bounds.extend(
+                        item.key.filter(|&key| {
+                            !matches!(native.expression(key).kind, ExprKind::Name(_))
+                        }),
+                    );
+                }
+            }
+            _ => bounds.extend(parameters::skipped::children(id, native)),
+        }
+    }
+    Ok(())
 }
 
 /// The types visible in a scope, by name, each with the token after which
@@ -954,6 +1058,38 @@ mod tests {
         crate::analyze_source(source, Path::new("module.sv"))
             .err()
             .map(|error| error.to_string())
+    }
+
+    #[test]
+    fn unused_compilation_unit_typedef_checks_packed_range_names() {
+        for bound in ["ABSENT-1:0", "7:ABSENT+1"] {
+            let source = format!(
+                "typedef struct packed {{ logic [{bound}] data; }} Unused;
+                 module top; localparam ABSENT=8; endmodule"
+            );
+            let error = unit_error(&source).expect("module parameter is invisible at $unit");
+            assert!(
+                error.contains("ABSENT") && error.contains("not declared"),
+                "{error}"
+            );
+        }
+        let later = "typedef logic [LATE-1:0] Unused; localparam int LATE=8; module top; endmodule";
+        assert!(unit_error(later).unwrap().contains("LATE"));
+        let source = "package p; parameter int W=3; endpackage
+            import p::*;
+            typedef logic [W-1:0] word_t;
+            typedef logic [signed'(p::W)-1:0] qualified_t;
+            typedef logic [$bits(enum { A=1, B=A+1 })-1:0] enum_query_t;
+            int values[3];
+            typedef logic [$bits(values.sum(it) with (it))-1:0] reduction_t;
+            localparam int N=4;
+            logic [7:0] data;
+            function automatic int width(); return 2; endfunction
+            typedef struct packed {word_t a; logic [$bits(word_t)+N-1:0] b;
+                                  logic [$bits(data)+width()-1:0] c;} Unused;
+            typedef struct packed { enum {K=3} tag; logic [K-1:0] bits; } Tagged;
+            module top; parameter M=2; typedef logic [M-1:0] local_t; endmodule";
+        assert_eq!(unit_error(source), None);
     }
 
     /// A typedef binds its target eagerly, as a use binds a type (IEEE

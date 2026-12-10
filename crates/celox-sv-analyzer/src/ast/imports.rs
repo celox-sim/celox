@@ -1538,7 +1538,7 @@ fn resolve_scope_imports(
         if package_name == packages::UNIT {
             // `$unit` does not reach items declared later (IEEE 1800-2023
             // 3.12.1).
-            if !unit.is_some_and(|unit| unit.declares_before(name, start)) {
+            if !unit.is_some_and(|unit| unit.visibility.declares_before(name, start)) {
                 return Err(AnalyzerError::UnknownPackageItem {
                     package: package_name.clone(),
                     name: name.clone(),
@@ -1910,7 +1910,7 @@ fn resolve_scope_imports(
         let Some(unit) = unit else {
             return Ok(None);
         };
-        if unit.declares_before(name, start) {
+        if unit.visibility.declares_before(name, start) {
             return Ok(Some(format!("{}::{name}", packages::UNIT)));
         }
         // Several explicit imports of `name` must import one declaration.
@@ -2013,7 +2013,7 @@ fn resolve_scope_imports(
                 continue;
             }
             let target = outer_target(name)?;
-            uses_unit |= unit.declares_before(name, start);
+            uses_unit |= unit.visibility.declares_before(name, start);
             if let Some(target) = target {
                 bindings.push(Binding {
                     name: name.clone(),
@@ -2213,7 +2213,7 @@ fn resolve_scope_imports(
                     .visibility
                     .declared_at
                     .keys()
-                    .filter(|name| unit.declares_before(name, start))
+                    .filter(|name| unit.visibility.declares_before(name, start))
                     .map(|name| packages::unit_item_identity(tree.compilation_path(), name))
                     .collect(),
                 symbols: unit
