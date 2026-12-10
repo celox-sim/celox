@@ -13,6 +13,8 @@ pub(crate) struct SvVcdControl {
     pub active_external_indices: Vec<usize>,
     pub limit: u64,
     pub suspended: bool,
+    #[serde(default)]
+    pub ports: crate::simulation::PortStreams,
 }
 
 /// Why [`Simulator::try_dump`] failed.
@@ -47,6 +49,7 @@ impl<B: SimBackend> Simulator<B> {
             self.eval_comb_checked().map_err(DumpError::Runtime)?;
             self.dirty = false;
         }
+        self.sample_evcd(timestamp).map_err(DumpError::Io)?;
         let component_traces = self.vcd_external_values();
         if let Some(ref mut writer) = self.vcd_writer {
             writer
@@ -56,13 +59,18 @@ impl<B: SimBackend> Simulator<B> {
         Ok(())
     }
 
+    fn last_waveform_time(&self) -> Option<u64> {
+        self.vcd_writer
+            .as_ref()
+            .and_then(|writer| writer.last_timestamp())
+            .max(self.sv_vcd.ports.last_timestamp())
+    }
+
     /// Dump unless `timestamp` precedes what the waveform file already
     /// records, as after `run_until` to an earlier time.
     pub(crate) fn dump_unless_rewound(&mut self, timestamp: u64) {
         let rewound = self
-            .vcd_writer
-            .as_ref()
-            .and_then(|writer| writer.last_timestamp())
+            .last_waveform_time()
             .is_some_and(|last| timestamp < last);
         if !rewound {
             self.dump(timestamp);
@@ -71,9 +79,7 @@ impl<B: SimBackend> Simulator<B> {
 
     pub(crate) fn try_dump_unless_rewound(&mut self, timestamp: u64) -> Result<(), DumpError> {
         let rewound = self
-            .vcd_writer
-            .as_ref()
-            .and_then(|writer| writer.last_timestamp())
+            .last_waveform_time()
             .is_some_and(|last| timestamp < last);
         if rewound {
             Ok(())
@@ -84,11 +90,7 @@ impl<B: SimBackend> Simulator<B> {
 
     /// Reject a return to `time` if the waveform file has already passed it.
     pub(crate) fn check_vcd_rewind(&self, time: u64) -> Result<(), CheckpointError> {
-        match self
-            .vcd_writer
-            .as_ref()
-            .and_then(|writer| writer.last_timestamp())
-        {
+        match self.last_waveform_time() {
             Some(last_dumped) if time < last_dumped => {
                 Err(CheckpointError::VcdRewind { time, last_dumped })
             }
@@ -112,6 +114,10 @@ impl<B: SimBackend> Simulator<B> {
 
     /// Make buffered waveform output visible and report write errors.
     pub fn flush_vcd(&mut self) -> std::io::Result<()> {
+        let files: Vec<_> = self.sv_vcd.ports.descriptors().collect();
+        for fd in files {
+            self.files_mut().flush(Some(fd))?;
+        }
         if let Some(writer) = self.vcd_writer.as_mut() {
             writer.flush()?;
         }

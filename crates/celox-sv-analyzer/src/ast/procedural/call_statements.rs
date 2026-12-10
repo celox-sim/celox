@@ -878,7 +878,28 @@ impl BodyBuilder<'_, '_, '_> {
                 let Some(id) = arg.value else {
                     return Ok(SystemTaskArg::Empty);
                 };
-                if matches!(task, SystemTask::Vcd(system_functions::VcdTask::Vars)) && index > 0 {
+                // The final argument can be a module scope when the filename is omitted.
+                let selection = match task {
+                    SystemTask::Vcd(system_functions::VcdTask::Vars) => index > 0,
+                    SystemTask::Vcd(system_functions::VcdTask::Ports) => {
+                        index + 1 < arguments.len()
+                            || matches!(
+                                declarations.expression(id).kind,
+                                celox_sv_syntax::ExprKind::Name(_)
+                                    | celox_sv_syntax::ExprKind::Member { .. }
+                                    | celox_sv_syntax::ExprKind::Select { .. }
+                            ) && expression_types::type_of(
+                                &self.tree,
+                                self.session,
+                                id,
+                                declarations,
+                                &self.dims,
+                            )
+                            .is_err()
+                    }
+                    _ => false,
+                };
+                if selection {
                     let text = dump_selection_name(
                         id,
                         &self.tree,
@@ -929,7 +950,7 @@ impl BodyBuilder<'_, '_, '_> {
                         SystemTask::Readmem(_)
                         | SystemTask::Writemem(_)
                         | SystemTask::Sreadmem(_)
-                        | SystemTask::Vcd(system_functions::VcdTask::File) => None,
+                        | SystemTask::Vcd(_) => None,
                         _ => text
                             .strip_prefix('"')
                             .and_then(|text| text.strip_suffix('"')),

@@ -748,7 +748,7 @@ pub enum SystemTask {
     AssertContinue,
 }
 
-/// Four-state VCD control system tasks (IEEE 1800-2023 21.7.1).
+/// Four-state and extended VCD control tasks (IEEE 1800-2023 21.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VcdTask {
     File,
@@ -758,6 +758,12 @@ pub enum VcdTask {
     Off,
     All,
     Limit,
+    Ports,
+    PortsOff,
+    PortsOn,
+    PortsAll,
+    PortsLimit,
+    PortsFlush,
 }
 
 /// The severity of `$error`, `$warning` and `$info`.
@@ -920,6 +926,12 @@ impl SystemTask {
             Self::Vcd(VcdTask::On) => "$dumpon",
             Self::Vcd(VcdTask::Off) => "$dumpoff",
             Self::Vcd(VcdTask::All) => "$dumpall",
+            Self::Vcd(VcdTask::Ports) => "$dumpports",
+            Self::Vcd(VcdTask::PortsOff) => "$dumpportsoff",
+            Self::Vcd(VcdTask::PortsOn) => "$dumpportson",
+            Self::Vcd(VcdTask::PortsAll) => "$dumpportsall",
+            Self::Vcd(VcdTask::PortsLimit) => "$dumpportslimit",
+            Self::Vcd(VcdTask::PortsFlush) => "$dumpportsflush",
             Self::Vcd(VcdTask::Limit) => "$dumplimit",
             Self::Assert => "$assert",
             Self::AssertContinue => "$assert_continue",
@@ -3216,12 +3228,42 @@ pub const SYSTEM_TFS: &[SystemTf] = &[
         0,
         Some(0),
     ),
-    unsupported("$dumpports", Task),
-    unsupported("$dumpportsoff", Task),
-    unsupported("$dumpportson", Task),
-    unsupported("$dumpportsall", Task),
-    unsupported("$dumpportslimit", Task),
-    unsupported("$dumpportsflush", Task),
+    task(
+        SystemTask::Vcd(VcdTask::Ports),
+        ProceduralAndInitial,
+        0,
+        None,
+    ),
+    task(
+        SystemTask::Vcd(VcdTask::PortsOff),
+        ProceduralAndInitial,
+        0,
+        Some(1),
+    ),
+    task(
+        SystemTask::Vcd(VcdTask::PortsOn),
+        ProceduralAndInitial,
+        0,
+        Some(1),
+    ),
+    task(
+        SystemTask::Vcd(VcdTask::PortsAll),
+        ProceduralAndInitial,
+        0,
+        Some(1),
+    ),
+    task(
+        SystemTask::Vcd(VcdTask::PortsLimit),
+        ProceduralAndInitial,
+        1,
+        Some(2),
+    ),
+    task(
+        SystemTask::Vcd(VcdTask::PortsFlush),
+        ProceduralAndInitial,
+        0,
+        Some(1),
+    ),
     // 14.14 Global clocking
     unsupported("$global_clock", Function),
     // 16.14.7 Inferred clocking and disable functions
