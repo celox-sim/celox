@@ -1042,10 +1042,21 @@ pub(in crate::ast::expression_binding) fn select_suffix(
             "constant select of `{name}` outside its declared range"
         )));
     }
-    if let Some((msb, lsb, dynamic)) = range {
-        selects::lvalue_from_range(tree, name, indices, msb, lsb, dynamic, context)
-    } else {
-        selects::lvalue_from_indices(tree, name, indices, context)
+    match range {
+        Some((msb, lsb, true)) => Ok(LValue::Select {
+            name,
+            msb,
+            lsb,
+            signed: false,
+            array_slice_width: None,
+            array_slice_reversed: false,
+            window: None,
+            is_2state: false,
+        }),
+        Some((msb, lsb, false)) => {
+            selects::lvalue_from_range(tree, name, indices, msb, lsb, !net && !strict, context)
+        }
+        None => selects::lvalue_from_indices(tree, name, indices, context),
     }
 }
 

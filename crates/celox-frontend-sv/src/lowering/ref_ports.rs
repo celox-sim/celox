@@ -216,8 +216,11 @@ fn record_lvalue_write(
 ) {
     let name = lvalue.name();
     let info = signal_info.get(name);
-    if let Some((msb, lsb)) = net_lvalue_range(lvalue, constants, parameter_types) {
-        let bits = normalize_constant_bits(info, msb, lsb);
+    if let Some((low, high)) = net_lvalue_range(lvalue, constants, parameter_types) {
+        if low > high {
+            return;
+        }
+        let bits = normalize_constant_bits(info, high, low);
         record_normalized_physical(bits, name.to_owned(), driver, kind, result);
         return;
     }

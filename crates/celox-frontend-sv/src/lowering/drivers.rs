@@ -817,6 +817,9 @@ impl ModuleDrivers {
                         return;
                     }
                     let range = net_lvalue_range(lvalue, constants, parameter_types);
+                    if range.is_some_and(|(low, high)| low > high) {
+                        return;
+                    }
                     let element = match lvalue {
                         // A run-time select of a structure member drives
                         // bits of the member only, its window (IEEE
@@ -1040,17 +1043,28 @@ pub(super) fn restricted_driver(module: &sv::ir::Module, driver: usize) -> bool 
         .is_some_and(|site| matches!(site.construct, "always_ff" | "always_comb" | "always_latch"))
 }
 
+/// Inclusive driver range, with low > high when no bit lies inside the element.
 pub(super) fn net_lvalue_range(
     lvalue: &sv::ir::LValue,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Option<(i128, i128)> {
-    let sv::ir::LValue::Select { msb, lsb, .. } = lvalue else {
+    let sv::ir::LValue::Select {
+        msb, lsb, window, ..
+    } = lvalue
+    else {
         return None;
     };
     let msb = sv::typecheck::eval_const_expr_with_types(msb, constants, parameter_types)?;
     let lsb = sv::typecheck::eval_const_expr_with_types(lsb, constants, parameter_types)?;
-    Some((msb.min(lsb), msb.max(lsb)))
+    let (low, high) = (msb.min(lsb), msb.max(lsb));
+    match window {
+        Some(window) => {
+            let (start, end) = constant_window_bounds(window, constants, parameter_types)?;
+            Some((low.max(start), high.min(end)))
+        }
+        None => Some((low, high)),
+    }
 }
 
 /// The bits a select at run-time positions writes in the iterations of

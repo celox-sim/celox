@@ -4,6 +4,28 @@
 use super::*;
 
 impl ProcModule<'_> {
+    /// Intersect a constant write with its packed element or member and the backing variable.
+    pub fn constant_lvalue_write(
+        &self,
+        lvalue: &sv::ir::LValue,
+        variable: &SvVariable,
+        msb: i128,
+        lsb: i128,
+    ) -> Option<(Option<BitAccess>, usize)> {
+        let window = match lvalue {
+            sv::ir::LValue::Select {
+                window: Some(window),
+                ..
+            } => Some(constant_window_bounds(
+                window,
+                self.constants,
+                self.parameter_types,
+            )?),
+            _ => None,
+        };
+        constant_select_write(variable, msb, lsb, window)
+    }
+
     /// The variables `body` may write, directly, through the output and
     /// inout arguments of the calls of statements and expressions, or in the
     /// bodies of its callees. Every name of a written argument counts, and
@@ -137,7 +159,7 @@ impl ProcModule<'_> {
                 continue;
             }
             // A select entirely outside the vector writes nothing.
-            let (access, _) = constant_select_write(variable, msb, lsb)?;
+            let (access, _) = self.constant_lvalue_write(&folded, variable, msb, lsb)?;
             accesses.extend(access);
         }
         Some(accesses)

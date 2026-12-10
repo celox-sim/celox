@@ -207,7 +207,7 @@ pub(super) fn dynamic_packed_write(
         moving.is_some(),
     )?;
     if moving.is_some() {
-        return (position.width <= variable.width).then_some(DynamicPackedWrite {
+        return Some(DynamicPackedWrite {
             select_width: position.width,
             up: position.up,
             down: position.down,
@@ -233,7 +233,7 @@ pub(super) fn dynamic_packed_write(
                     )
                 })
         });
-    (position.width <= variable.width).then_some(DynamicPackedWrite {
+    Some(DynamicPackedWrite {
         select_width: position.width,
         up: position.up,
         down: position.down,
@@ -477,6 +477,22 @@ pub(super) fn sv_memory_offset(
     }
 }
 
+/// The physical extent of a selection's enclosing array element or member.
+pub(super) fn constant_window_bounds(
+    window: &sv::ir::SelectWindow,
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+) -> Option<(i128, i128)> {
+    let base = match &window.at {
+        Some(at) => sv::typecheck::eval_const_expr_with_types(at, constants, parameter_types)?,
+        None => 0,
+    };
+    Some((
+        base.checked_add(window.lsb.into())?,
+        base.checked_add(window.msb.into())?,
+    ))
+}
+
 /// The bits of `variable` that a constant select from declared index `msb`
 /// to `lsb` writes, and the number of low bits of the assigned value that
 /// fall below the variable. A select partly outside the variable writes only
@@ -485,6 +501,7 @@ pub(super) fn constant_select_write(
     variable: &SvVariable,
     msb: i128,
     lsb: i128,
+    window: Option<(i128, i128)>,
 ) -> Option<(Option<BitAccess>, usize)> {
     let (msb, lsb) = (
         packed_index_position(variable, msb)?,
@@ -492,7 +509,8 @@ pub(super) fn constant_select_write(
     );
     let (low, high) = (msb.min(lsb), msb.max(lsb));
     let top = i128::try_from(variable.width).ok()? - 1;
-    let (start, end) = (low.max(0), high.min(top));
+    let (bottom, limit) = window.unwrap_or((0, top));
+    let (start, end) = (low.max(0).max(bottom), high.min(top).min(limit));
     if start > end {
         return Some((None, 0));
     }
@@ -501,7 +519,7 @@ pub(super) fn constant_select_write(
             usize::try_from(start).ok()?,
             usize::try_from(end).ok()?,
         )),
-        usize::try_from(start - low).ok()?,
+        usize::try_from(start.abs_diff(low)).ok()?,
     ))
 }
 
@@ -1265,15 +1283,28 @@ pub(super) fn runtime_select_as_shift(
     };
     // Bring the selection down to bit 0: right by `up`, or left by `down`
     // when it hangs over the bottom.
-    let move_down = |value: sv::ir::Expr| sv::ir::Expr::Select {
-        expr: Box::new(shift(
-            shift(value, sv::ir::BinaryOp::Shl, position.down.clone()),
-            sv::ir::BinaryOp::Shr,
-            position.up.clone(),
-        )),
-        msb: sv::ir::ConstExpr::Literal((position.width - 1).to_string()),
-        lsb: sv::ir::ConstExpr::Literal("0".to_string()),
-        signed: false,
+    let move_down = |value: sv::ir::Expr| {
+        // Bits shifted up from below the vector must fit in the result, even
+        // when the entire vector is narrower than the selected range.
+        let value = if position.width > position.vector_width {
+            sv::ir::Expr::Resize {
+                expr: Box::new(value),
+                width: position.width,
+                signed: false,
+            }
+        } else {
+            value
+        };
+        sv::ir::Expr::Select {
+            expr: Box::new(shift(
+                shift(value, sv::ir::BinaryOp::Shl, position.down.clone()),
+                sv::ir::BinaryOp::Shr,
+                position.up.clone(),
+            )),
+            msb: sv::ir::ConstExpr::Literal((position.width - 1).to_string()),
+            lsb: sv::ir::ConstExpr::Literal("0".to_string()),
+            signed: false,
+        }
     };
     // Within an array element, only the element's bits can be selected.
     let vector = match position.window {

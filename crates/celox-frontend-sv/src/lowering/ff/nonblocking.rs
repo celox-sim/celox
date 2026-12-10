@@ -315,27 +315,25 @@ impl Ff<'_, '_> {
             _ => None,
         };
         if let (Some(msb), Some(lsb)) = (constant(msb), constant(lsb)) {
-            let (Some(msb), Some(lsb)) = (
+            let (access, drop) = self
+                .m
+                .constant_lvalue_write(lvalue, variable, msb, lsb)
+                .ok_or_else(|| unsupported("nonblocking assignment position"))?;
+            let (Some(high), Some(low)) = (
                 packed_index_position(variable, msb),
                 packed_index_position(variable, lsb),
             ) else {
                 return Err(unsupported("nonblocking assignment position"));
             };
-            if msb < lsb {
+            if high < low {
                 return Err(unsupported(
                     "nonblocking assignment to a reversed part select in a process",
                 ));
             }
-            let width = usize::try_from(msb - lsb + 1)
-                .map_err(|_| unsupported("nonblocking assignment position"))?;
-            let top = i128::try_from(var_width).unwrap_or(i128::MAX);
-            let start = lsb.clamp(0, top);
-            let end = (msb + 1).clamp(0, top);
-            let (start, written) = if start < end {
-                (start, end - start)
-            } else {
-                (0, 0)
-            };
+            let width = usize::try_from(high.abs_diff(low))
+                .ok()
+                .and_then(|width| width.checked_add(1))
+                .ok_or_else(|| unsupported("nonblocking assignment position"))?;
             if reversed.is_some_and(|element_width| !width.is_multiple_of(element_width)) {
                 return Err(unsupported("assignment lvalue order"));
             }
@@ -344,13 +342,9 @@ impl Ff<'_, '_> {
                 width,
                 reversed,
                 place: NbaPlace::Static {
-                    lsb: start as usize,
-                    width: written as usize,
-                    drop: if written == 0 {
-                        0
-                    } else {
-                        (start - lsb) as usize
-                    },
+                    lsb: access.map_or(0, |bits| bits.lsb),
+                    width: access.map_or(0, |bits| bits.msb - bits.lsb + 1),
+                    drop,
                 },
             });
         }
