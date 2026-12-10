@@ -41,6 +41,19 @@ class PreparationTests(unittest.TestCase):
         self.patch_git.start()
         self.addCleanup(self.patch_git.stop)
 
+    def test_extended_counts_change_only_during_pin_refresh(self):
+        corpus = self.config / "corpus.json"
+        prepare.extended_count("cores", 20, refresh_counts=True)
+        prepare.extended_count("imported", 3447, refresh_counts=True)
+        original = corpus.read_bytes()
+        prepare.extended_count("cores", 20)
+        with self.assertRaisesRegex(ValueError, "expected 3447"):
+            prepare.extended_count("imported", 3446)
+        with self.assertRaisesRegex(ValueError, "empty"):
+            prepare.extended_count("cores", 0, refresh_counts=True)
+        self.assertEqual(corpus.read_bytes(), original)
+        self.assertEqual(json.loads(original)["main_cases"], 4)
+
     def test_generation_is_complete_and_repeatable(self):
         prepare.prepare(self.root)
         first = {p: (self.root / "tests" / p).read_bytes() for p in prepare.test_paths(self.root / "tests")}
