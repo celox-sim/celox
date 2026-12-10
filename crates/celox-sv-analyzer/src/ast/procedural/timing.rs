@@ -301,6 +301,9 @@ impl BodyBuilder<'_, '_, '_> {
         &mut self,
         id: TimingControlId,
     ) -> Result<Vec<Stmt>, AnalyzerError> {
+        if let Some(wait) = self.sequence_event(id)? {
+            return Ok(vec![wait]);
+        }
         if let Some(stmts) = self.virtual_event_control(id)? {
             return Ok(stmts);
         }

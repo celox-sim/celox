@@ -26,6 +26,17 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "events::named_sequence_endpoints_wake_waiters",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "events::trigger_unblocks_processes_already_waiting",
       "phase": "execute",
       "status": "passed",
