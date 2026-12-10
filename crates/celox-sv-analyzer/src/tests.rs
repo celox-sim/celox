@@ -3860,6 +3860,32 @@ fn rejects_timing_controls_in_always_comb_and_always_ff() {
     }
 }
 
+#[test]
+fn sequence_or_delay_windows_do_not_expand_the_compiled_monitor() {
+    let monitor_size = |upper| {
+        let source = format!(
+            "module Top(input bit clk, a, b, c, d);
+             assert property (@(posedge clk)
+               a ##1 ((b ##[1:{upper}] c) or (c ##[0:{upper}] b)) ##1 d);
+             endmodule"
+        );
+        let ir = analyze_source(&source, Path::new("window.sv")).unwrap();
+        let module = &ir.modules()[0];
+        let mut size = 0;
+        for stmt in module
+            .initial_processes()
+            .iter()
+            .flat_map(|p| p.body())
+            .chain(module.ff_processes().iter().flat_map(|p| p.body()))
+        {
+            stmt.walk(&mut |_| size += 1);
+        }
+        assert!(size > 0);
+        size
+    };
+    assert_eq!(monitor_size(2), monitor_size(256));
+}
+
 /// An `always` that is neither combinational nor edge-triggered RTL is a
 /// process that repeats its statement.
 #[test]

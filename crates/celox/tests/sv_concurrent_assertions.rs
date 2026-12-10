@@ -321,7 +321,8 @@ module Top;
  bit clk;
  int cnt;
  int a_passed, a_failed, b_passed, b_failed, b_early, c_passed, c_failed;
- int d_passed, d_failed, e_passed, e_failed;
+ int d_passed, d_failed, e_passed, e_failed, joined, coincident;
+ int guarded_passes, guarded_failures;
  always @(posedge clk) cnt <= cnt + 1;
  // A range: `cnt % 4 == 2` at the first tick misses, `== 3` at the second.
  assert property (@(posedge clk) cnt % 4 == 1 ##[1:2] cnt % 4 == 3) a_passed++; else a_failed++;
@@ -336,6 +337,18 @@ module Top;
  assert property (@(posedge clk) cnt % 2 == 0 ##[1:3] cnt % 2 == 1) d_passed++; else d_failed++;
  // A leading range: the attempt waits for the first tick that matches.
  assert property (@(posedge clk) ##[0:3] cnt % 4 == 3) e_passed++; else e_failed++;
+ // The right branch reaches the shared tail too early. The left branch
+ // can still supply a later endpoint for the same attempt.
+ assert property (@(posedge clk) cnt == 0 ##1
+   ((1 ##[1:32] cnt == 4) or (1 ##[0:8] cnt == 2)) ##1 cnt == 5) joined++; else;
+ // Both branches match on tick 2; the attempt completes exactly once.
+ assert property (@(posedge clk)
+   (cnt == 0 ##[2:32] cnt == 2) or (cnt == 0 ##[1:8] cnt == 2)) coincident++; else;
+ // The guard becomes true only when the antecedent ends. At tick 0
+ // throughout is false, and vacuous attempts must also pass independently.
+ assert property (@(posedge clk) cnt == 0 ##1 cnt == 1 |->
+   (cnt > 0 throughout ((1 ##[1:3] cnt == 2) or (1 ##[2:4] cnt == 3))))
+   guarded_passes++; else guarded_failures++;
  initial repeat (20) begin #1 clk = 1; #1 clk = 0; end
 endmodule"#;
     let mut sim =
@@ -359,6 +372,10 @@ endmodule"#;
         // ticks, by tick 19.
         ("e_passed", 20),
         ("e_failed", 0),
+        ("joined", 1),
+        ("coincident", 1),
+        ("guarded_passes", 20),
+        ("guarded_failures", 0),
     ] {
         assert_eq!(sim.get(sim.signal(name)), expected.into(), "{name}");
     }
