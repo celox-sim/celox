@@ -1,0 +1,1 @@
+Address review on #5434: preserve enum-local names in query type operands and cover the accepted packed width.
