@@ -300,6 +300,21 @@ impl Ff<'_, '_> {
             let actual = subroutine
                 .actual(position, args, receiver_kept)
                 .map_err(unsupported)?;
+            // A value-result formal and its caller have separate queue elements
+            // (IEEE 1800-2023 7.10.3 and 13.5). Preserve element references
+            // on neither copy, including when the callee leaves the queue alone.
+            let queue_copy = |value: sv::ir::Expr| {
+                if param.r#type.unpacked_ranges().is_empty()
+                    && param
+                        .r#type
+                        .container()
+                        .is_some_and(|ty| ty.contains_queue())
+                {
+                    value.container_value()
+                } else {
+                    value
+                }
+            };
             if param.direction.is_written() {
                 let reference = actual
                     .as_ref()
@@ -326,11 +341,10 @@ impl Ff<'_, '_> {
                 // the corresponding variables in the subroutine call" (IEEE
                 // 1800-2023 13.5). The place is found then, as the
                 // assignment `actual = formal` there would find it.
+                let value = queue_copy(sv::ir::Expr::Ident(formal.clone()));
                 if place_actual(reference) {
-                    place_outputs.push((formal.clone(), reference.clone()));
-                } else if let Some(store) =
-                    forwarded_property(reference, sv::ir::Expr::Ident(formal.clone()))
-                {
+                    place_outputs.push((value, reference.clone()));
+                } else if let Some(store) = forwarded_property(reference, value.clone()) {
                     property_outputs.push(store);
                 } else if let Some(stores) = forwarded_members(reference, &formal) {
                     property_outputs.extend(stores);
@@ -346,7 +360,7 @@ impl Ff<'_, '_> {
                     // The members of an unpacked structure take the formal's
                     // bits, even a single string or handle member.
                     let concat = matches!(reference, sv::ir::Expr::Concat(_));
-                    outputs.push((formal, id, lvalues, guards, concat));
+                    outputs.push((value, lvalues, guards, concat));
                 }
             }
             if param.direction.is_read() {
@@ -356,6 +370,11 @@ impl Ff<'_, '_> {
                         param.source_name
                     ))
                 })?;
+                let actual = if param.direction.is_written() {
+                    queue_copy(actual)
+                } else {
+                    actual
+                };
                 let actual = self.string_conversion(id, actual);
                 let defaulted = matches!(args.get(position), None | Some(None));
                 let actual = if self.m.calls(&actual) {
@@ -542,22 +561,22 @@ impl Ff<'_, '_> {
                 None
             }
         };
-        for (formal, id, lvalues, guards, concat) in outputs {
+        for (value, lvalues, guards, concat) in outputs {
             self.check_tagged_guards(&guards)?;
-            let signed = self.m.var(id).signed;
+            let value = self.hoist(&value)?;
             if let [lvalue] = lvalues.as_slice()
                 && !concat
             {
-                self.assign(lvalue, &sv::ir::Expr::Ident(formal))?;
+                self.assign(lvalue, &value)?;
             } else {
-                let _ = signed;
-                self.assign_concat(&lvalues, &sv::ir::Expr::Ident(formal))?;
+                self.assign_concat(&lvalues, &value)?;
             }
             self.observe_assignment(&lvalues)?;
         }
-        for (formal, actual) in place_outputs {
+        for (value, actual) in place_outputs {
+            let value = self.hoist(&value)?;
             let (captured, _, _) = self.capture_system_actual(&actual)?;
-            self.write_system_actual(&captured, &sv::ir::Expr::Ident(formal))?;
+            self.write_system_actual(&captured, &value)?;
         }
         for store in property_outputs {
             self.exec_block(&[store])?;
@@ -594,7 +613,7 @@ impl Ff<'_, '_> {
             .iter()
             .filter_map(|alias| match &alias.target {
                 references::Target::Property { field, .. } => Some((alias.formal.as_str(), field)),
-                references::Target::Element { .. } => None,
+                references::Target::QueueRow { .. } | references::Target::Element { .. } => None,
             })
             .collect();
         if properties.is_empty() {
@@ -656,12 +675,93 @@ impl Ff<'_, '_> {
         param: &sv::ir::SubroutineParam,
         actual: Option<sv::ir::Expr>,
     ) -> Result<Reference, sv::AnalyzerError> {
+        // Real container reads wrap the element location in a bit conversion.
+        let actual = actual.map(|value| {
+            let place = element_place(&value);
+            if std::ptr::eq(place, &value) {
+                value
+            } else {
+                place.clone()
+            }
+        });
         match actual {
             Some(sv::ir::Expr::Ident(actual)) => self
                 .m
                 .id(&actual)
                 .map(Reference::Variable)
                 .ok_or_else(|| unsupported(format!("reference to `{actual}`"))),
+            Some(sv::ir::Expr::Call {
+                callee: sv::ir::Callee::Object(ref object),
+                args,
+                ..
+            }) if let sv::ir::ObjectOp::Container {
+                op: sv::ir::ContainerOp::Get,
+                layout,
+            } = &**object
+                && matches!(layout.kind, sv::ir::ContainerKind::Dynamic)
+                && param
+                    .r#type
+                    .container()
+                    .and_then(|ty| ty.queue_layout())
+                    .is_some() =>
+            {
+                let [Some(array), Some(index)] = args.as_slice() else {
+                    return Err(unsupported("fixed array row reference"));
+                };
+                let (id, captured_index) = self.request_temp(
+                    "ref_row_index",
+                    64,
+                    true,
+                    false,
+                    celox_design::ValueKind::Bits,
+                )?;
+                let position = self.integer_of_width(index, 64, true)?;
+                self.store(id, SIROffset::Static(0), 64, position);
+                Ok(Reference::Alias(Box::new(references::Alias {
+                    formal: param.name.clone(),
+                    source_name: param.source_name.clone(),
+                    target: references::Target::QueueRow {
+                        array: Box::new(array.clone()),
+                        index: captured_index,
+                        layout: Box::new(layout.clone()),
+                    },
+                })))
+            }
+            Some(sv::ir::Expr::Call {
+                callee: sv::ir::Callee::Object(ref object),
+                args,
+                ..
+            }) if let sv::ir::ObjectOp::Container { op, layout } = &**object
+                && matches!(op, sv::ir::ContainerOp::Get | sv::ir::ContainerOp::RefValue)
+                && matches!(layout.kind, sv::ir::ContainerKind::Queue { .. }) =>
+            {
+                let [Some(queue), Some(index)] = args.as_slice() else {
+                    return Err(unsupported("queue element reference receiver"));
+                };
+                // Forwarded receivers retain their captured element or fixed row
+                // position so updating the queue reaches its owner.
+                if !matches!(queue, sv::ir::Expr::Ident(_))
+                    && !matches!(queue, sv::ir::Expr::Call {callee: sv::ir::Callee::Object(op), ..} if matches!(op.as_ref(), sv::ir::ObjectOp::Container {op: sv::ir::ContainerOp::RefValue | sv::ir::ContainerOp::Get, ..}))
+                {
+                    return Err(unsupported("queue element reference receiver"));
+                }
+                let handle = if *op == sv::ir::ContainerOp::Get {
+                    self.capture_queue_cell(queue, index, layout)?
+                } else if let sv::ir::Expr::Ident(cell) = index {
+                    cell.clone()
+                } else {
+                    return Err(unsupported("forwarded queue element reference"));
+                };
+                Ok(Reference::Alias(Box::new(references::Alias {
+                    formal: param.name.clone(),
+                    source_name: param.source_name.clone(),
+                    target: references::Target::Property {
+                        handle,
+                        field: super::containers::cell_field(layout),
+                        queue: Some((Box::new(queue.clone()), Box::new(layout.clone()))),
+                    },
+                })))
+            }
             Some(sv::ir::Expr::Call {
                 callee: sv::ir::Callee::Object(op),
                 args,
@@ -691,6 +791,7 @@ impl Ff<'_, '_> {
                     target: references::Target::Property {
                         handle: handle_name,
                         field,
+                        queue: None,
                     },
                 })))
             }
@@ -807,6 +908,22 @@ pub(super) fn forwarded_property(
     else {
         return None;
     };
+    if let sv::ir::ObjectOp::Container {
+        op: sv::ir::ContainerOp::RefValue,
+        layout,
+    } = &**op
+    {
+        let mut args = args.clone();
+        args.push(Some(value));
+        return Some(sv::ir::Stmt::Eval(sv::ir::Expr::Call {
+            callee: sv::ir::Callee::Object(Box::new(sv::ir::ObjectOp::Container {
+                op: sv::ir::ContainerOp::RefStore,
+                layout: layout.clone(),
+            })),
+            args,
+            arg_order: Vec::new(),
+        }));
+    }
     let (sv::ir::ObjectOp::Load(field), [Some(sv::ir::Expr::Ident(handle))]) =
         (&**op, args.as_slice())
     else {

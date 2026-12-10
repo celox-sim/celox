@@ -39,6 +39,14 @@ pub(super) enum Target {
     Property {
         handle: String,
         field: sv::ir::ObjectField,
+        queue: Option<(Box<Expr>, Box<sv::ir::ContainerLayout>)>,
+    },
+    /// A queue stored in a fixed array backed by a heap container. Its
+    /// position stays fixed even if the caller replaces the whole array.
+    QueueRow {
+        array: Box<Expr>,
+        index: String,
+        layout: Box<sv::ir::ContainerLayout>,
     },
     /// An element of an unpacked array, its positions fixed at the call.
     /// The element is `width` bits of an array of `total` bits.
@@ -53,11 +61,32 @@ pub(super) enum Target {
 impl Alias {
     fn load(&self) -> Expr {
         match &self.target {
-            Target::Property { handle, field } => Expr::Call {
+            Target::Property {
+                handle,
+                queue: Some((queue, layout)),
+                ..
+            } => Expr::Call {
+                callee: sv::ir::Callee::Object(Box::new(ObjectOp::Container {
+                    op: sv::ir::ContainerOp::RefValue,
+                    layout: (**layout).clone(),
+                })),
+                args: vec![Some((**queue).clone()), Some(Expr::Ident(handle.clone()))],
+                arg_order: Vec::new(),
+            },
+            Target::Property { handle, field, .. } => Expr::Call {
                 callee: sv::ir::Callee::Object(Box::new(ObjectOp::Load(*field))),
                 args: vec![Some(Expr::Ident(handle.clone()))],
                 arg_order: Vec::new(),
             },
+            Target::QueueRow {
+                array,
+                index,
+                layout,
+            } => super::locators::container(
+                sv::ir::ContainerOp::Get,
+                (**layout).clone(),
+                vec![(**array).clone(), Expr::Ident(index.clone())],
+            ),
             Target::Element {
                 element, signed, ..
             } => {
@@ -76,11 +105,27 @@ impl Alias {
 
     fn load_const(&self) -> ConstExpr {
         match &self.target {
-            Target::Property { handle, field } => ConstExpr::Function {
+            Target::Property {
+                handle,
+                queue: Some((queue, layout)),
+                ..
+            } => ConstExpr::Function {
+                callee: sv::ir::Callee::Object(Box::new(ObjectOp::Container {
+                    op: sv::ir::ContainerOp::RefValue,
+                    layout: (**layout).clone(),
+                })),
+                args: vec![
+                    queue.to_const().expect("captured queue location"),
+                    ConstExpr::Ident(handle.clone()),
+                ],
+                site: None,
+            },
+            Target::Property { handle, field, .. } => ConstExpr::Function {
                 callee: sv::ir::Callee::Object(Box::new(ObjectOp::Load(*field))),
                 args: vec![ConstExpr::Ident(handle.clone())],
                 site: None,
             },
+            Target::QueueRow { .. } => self.load().to_const().expect("captured row position"),
             Target::Element {
                 element, signed, ..
             } => {
@@ -100,11 +145,36 @@ impl Alias {
     /// `formal = value`.
     fn store(&self, value: Expr, nonblocking: bool) -> Stmt {
         match &self.target {
-            Target::Property { handle, field } => Stmt::Eval(Expr::Call {
+            Target::Property {
+                handle,
+                queue: Some((queue, layout)),
+                ..
+            } => Stmt::Eval(Expr::Call {
+                callee: sv::ir::Callee::Object(Box::new(ObjectOp::Container {
+                    op: sv::ir::ContainerOp::RefStore,
+                    layout: (**layout).clone(),
+                })),
+                args: vec![
+                    Some((**queue).clone()),
+                    Some(Expr::Ident(handle.clone())),
+                    Some(value),
+                ],
+                arg_order: Vec::new(),
+            }),
+            Target::Property { handle, field, .. } => Stmt::Eval(Expr::Call {
                 callee: sv::ir::Callee::Object(Box::new(ObjectOp::Store(*field))),
                 args: vec![Some(Expr::Ident(handle.clone())), Some(value)],
                 arg_order: Vec::new(),
             }),
+            Target::QueueRow {
+                array,
+                index,
+                layout,
+            } => Stmt::Eval(super::locators::container(
+                sv::ir::ContainerOp::Set,
+                (**layout).clone(),
+                vec![(**array).clone(), Expr::Ident(index.clone()), value],
+            )),
             Target::Element { element, .. } => Stmt::Assign {
                 lhs: (**element).clone(),
                 rhs: value,
@@ -134,6 +204,30 @@ impl Alias {
         let mut body = body;
         for stmt in &mut body {
             stmt.walk_mut(&mut |stmt| match stmt {
+                Stmt::Wait(_) | Stmt::WaitEvent(_) | Stmt::WaitImplicit { .. }
+                    if let Target::Property {
+                        handle,
+                        field,
+                        queue: Some(_),
+                    } = &self.target =>
+                {
+                    // Watches read the cell even after its element is removed.
+                    // The queue operand is needed only for writes and forwarding.
+                    let reader = Alias {
+                        formal: self.formal.clone(),
+                        source_name: self.source_name.clone(),
+                        target: Target::Property {
+                            handle: handle.clone(),
+                            field: *field,
+                            queue: None,
+                        },
+                    };
+                    stmt.visit_mut(
+                        &mut |expr| *expr = reader.expr(expr.clone()),
+                        &mut |_| {},
+                        &mut |_| {},
+                    );
+                }
                 Stmt::Assign {
                     lhs: LValue::Ident(name),
                     rhs,

@@ -1421,8 +1421,8 @@ chapter-7/queues/insert_assign.sv	2state	pass
 chapter-7/queues/insert_assign.sv	4state	pass
 chapter-7/queues/max-size.sv	2state	pass
 chapter-7/queues/max-size.sv	4state	pass
-chapter-7/queues/persistence.sv	2state	fail
-chapter-7/queues/persistence.sv	4state	fail
+chapter-7/queues/persistence.sv	2state	pass
+chapter-7/queues/persistence.sv	4state	pass
 chapter-7/queues/pop_back.sv	2state	pass
 chapter-7/queues/pop_back.sv	4state	pass
 chapter-7/queues/pop_back_assing.sv	2state	pass

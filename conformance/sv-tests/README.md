@@ -394,7 +394,7 @@ run of all 18 queue cases in both modes reports 17 passes and the existing
 `persistence.sv` failure per mode; only these 10 verdicts change. Shared cases
 check runtime clipping, empty queues, `$` bounds, copies, string elements,
 argument side effects, wide signed/unsigned bounds, and unknown bounds and elements.
-Element-reference persistence remains unsupported.
+With queue element references (7.10.3), `persistence.sv` also passes in both modes.
 
 Sampled-value functions in Boolean concurrent assertions (16.9.3) update
 10 rows: both state modes of the generated `20.13--past`, `rose`, `fell`,

@@ -199,6 +199,21 @@ impl Ff<'_, '_> {
                     !layout.two_state && self.m.four_state,
                 )
             }
+            (
+                ObjectOp::Container {
+                    op: ContainerOp::RefValue,
+                    layout,
+                },
+                [Some(queue @ Expr::Ident(_)), Some(cell)],
+            ) if layout.handle.is_none() || select.is_none() => (
+                ObjectOp::Container {
+                    op: ContainerOp::RefStore,
+                    layout: layout.clone(),
+                },
+                vec![queue.clone(), self.capture_handle(cell)?],
+                layout.width as usize,
+                !layout.two_state && self.m.four_state,
+            ),
             _ => return Ok(None),
         };
         let load = Expr::Call {
@@ -206,8 +221,12 @@ impl Ff<'_, '_> {
             args: args.iter().cloned().map(Some).collect(),
             arg_order: Vec::new(),
         };
+        // RefValue and RefStore already use the element's decoded type.
         let layout = match &store {
-            ObjectOp::Container { layout, .. } => Some(layout),
+            ObjectOp::Container {
+                op: ContainerOp::Set,
+                layout,
+            } => Some(layout),
             _ => None,
         };
         let load = match layout {

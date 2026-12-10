@@ -98,6 +98,9 @@ pub struct Heap {
     #[serde(default)]
     events: bool,
     containers: HashMap<Handle, Arc<containers::Container>>,
+    /// Whether value copies may encounter an attached queue element reference.
+    #[serde(default)]
+    has_queue_references: bool,
     /// The containers that a store changed in place since, by handle (see
     /// [`containers::Superseded`]).
     #[serde(default)]
@@ -239,6 +242,7 @@ impl Heap {
             next_object: NULL + 1,
             events: false,
             containers: HashMap::default(),
+            has_queue_references: false,
             superseded: HashMap::default(),
             container_lookup: HashMap::default(),
             container_lookup_built: true,

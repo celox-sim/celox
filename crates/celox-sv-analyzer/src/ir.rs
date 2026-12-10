@@ -2571,6 +2571,15 @@ impl InsideItem {
 }
 
 impl Expr {
+    /// The value of a container handle, discarding captured queue locations.
+    pub fn container_value(self) -> Self {
+        Self::Call {
+            callee: Callee::Object(Box::new(ObjectOp::ContainerValue)),
+            args: vec![Some(self)],
+            arg_order: Vec::new(),
+        }
+    }
+
     /// An unbounded endpoint of an inside range (11.4.13).
     pub fn is_unbounded_endpoint(&self) -> bool {
         matches!(self, Self::Literal(text) if text == "$")
