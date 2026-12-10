@@ -2747,8 +2747,8 @@ generated/uvm-examples/uvm_ac_config_db.sv	2state	pass
 generated/uvm-examples/uvm_ac_config_db.sv	4state	pass
 generated/uvm-examples/uvm_alu_config_analysis.sv	2state	fail
 generated/uvm-examples/uvm_alu_config_analysis.sv	4state	fail
-generated/uvm-examples/uvm_c_stimulus_bl_example.sv	2state	fail
-generated/uvm-examples/uvm_c_stimulus_bl_example.sv	4state	fail
+generated/uvm-examples/uvm_c_stimulus_bl_example.sv	2state	pass
+generated/uvm-examples/uvm_c_stimulus_bl_example.sv	4state	pass
 generated/uvm-examples/uvm_ef_vif_config_db.sv	2state	pass
 generated/uvm-examples/uvm_ef_vif_config_db.sv	4state	pass
 generated/uvm-examples/uvm_generation_seq_persistence.sv	2state	pass

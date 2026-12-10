@@ -188,6 +188,14 @@ sys.exit(code)
         self.assertIn(str(self.root / "third_party/lib"), args)
         self.assertEqual(args[-3:], ["--", str(self.root / "third_party/lib/pkg.sv"), str(self.tests / "extra.sv")])
 
+    def test_c_source_reaches_the_simulator_with_its_own_option(self):
+        c_file = self.tests / "stimulus.c"
+        c_file.write_text("int stimulus(void) { return 0; }")
+        row = self.case(":type: simulation\n:files: tests/stimulus.c tests/fixture.sv\n")
+        log = Path(row["log"]).read_text()
+        args = json.loads(next(line[6:] for line in log.splitlines() if line.startswith("ARGS: ")))
+        self.assertEqual(args[-4:], ["--dpi-source", str(c_file), "--", str(self.tests / "fixture.sv")])
+
     def test_missing_environment_is_not_a_negative_pass(self):
         with self.assertRaisesRegex(ValueError, "infrastructure"):
             self.case(":files: tests/missing.sv\n:should_fail_because: invalid\n")

@@ -1061,11 +1061,18 @@ let mut sim = unsafe {
 C 本体なしで elaboration されたことを示す実行時エラーになります。
 明示的に要求しない限り無効で、シミュレーションや他の構築ではエラーのままです。
 
+POSIX 環境では、C ソースごとに `celox run --dpi-source FILE.c` を指定します。
+Celox は `sv_dpi.h` を生成し、`cc` で各ソースをリンクします。パッケージの task では
+`byte`・`shortint`・`int`・`longint` を input、output、inout で渡せます。
+context task から export 済みのパッケージ task を呼ぶと、シミュレーション時間の経過を待って C に戻れます。
+パッケージの取得と切り替えには `svGetScope`、`svSetScope`、`svGetScopeFromName` を使えます。
+実行中の C task の disable と、そのネイティブスタックのチェックポイント保存は未対応です。
+
 | 観点 | 対応 | 未対応 |
 | --- | --- | --- |
-| **宣言と呼び出し位置** | モジュール・package・`$unit` スコープで宣言した `import "DPI-C"` 関数（`context` import を含む、35.5.3）。`initial`、`always`（`always @*` を含む）、`always_ff`、およびそれらが呼ぶサブルーチンからの呼び出し | task。継続代入および `always_comb` からの呼び出し。`context` import でのスコープ API（`svGetScope`、`svSetScope`、`svGetNameFromScope`、`svGetScopeFromName`、ユーザーデータ）や export 済み SV サブルーチンの呼び出し（対応 C シンボルを提供していないため、それらを使うライブラリは未解決シンボルエラーで読み込み失敗） |
+| **宣言と呼び出し位置** | モジュール・package・`$unit` スコープで宣言した `import "DPI-C"` 関数（`context` import を含む、35.5.3）。`initial`、`always`（`always @*` を含む）、`always_ff`、およびそれらが呼ぶサブルーチンからの呼び出し | 継続代入および `always_comb` からの呼び出し。import した関数からのスコープ API とコールバック |
 | **引数と戻り値型** | 最大16個の `input` / `output` / `inout` 引数。`bit`、`logic`（`svBit` / `svLogic`）、`byte`、`shortint`、`int`、`longint`（符号有無可）、`chandle`、`string`（`const char *`）、`bit`/`logic`/`reg` の packed 配列、`integer`、`time`（`svBitVecVal` / `svLogicVecVal` のワード列）。結果型は packed 配列より前の各型と `void`（35.5.5） | 17個以上の引数。`real`、`shortreal`、名前付きの型（`typedef`・列挙型・構造体）、unpacked 配列および open array |
-| **`export "DPI-C"`（35.7）** | 宣言の受理と検証 | C コードからのエクスポート済み SV 関数呼び出し（上記 `context` import のスコープ API 制約参照） |
+| **`export "DPI-C"`（35.7）** | 宣言の検証。`--dpi-source` でのパッケージ task のコールバック | C コードからの export 済み SV 関数呼び出し |
 
 `output`・`inout` 引数はその C 型へのポインタ（`string` では `const char *` へのポインタ）です。
 関数に渡した string と packed 配列は関数が戻るまで有効で、関数が返す、または `output` に書く string は戻った時点でコピーします。

@@ -1218,11 +1218,19 @@ such an import is a run-time error that names the import and says it was
 elaborated without its C body. It is off unless requested; simulation and
 every other build keep the error.
 
+On POSIX hosts, pass each C source file to `celox run --dpi-source FILE.c`.
+Celox generates `sv_dpi.h` and uses `cc` to link the sources. Package
+tasks can pass `byte`, `shortint`, `int`, and `longint` by input, output,
+or inout. A context task can call an exported package task, wait for
+simulation time, and resume in C. Use `svGetScope`, `svSetScope`, or
+`svGetScopeFromName` to select the package. Disabling a pending C task
+and checkpointing its native stack are unsupported.
+
 | Aspect | Supported | Not supported |
 | --- | --- | --- |
-| **Declaration and call site** | `import "DPI-C"` functions, including `context` imports (35.5.3), declared in a module, package, or `$unit` scope, called from `initial`, `always` (including `always @*`), `always_ff`, and subroutines they call | Tasks; calls from continuous assignments or `always_comb`; using the C scope API (`svGetScope`, `svSetScope`, `svGetNameFromScope`, `svGetScopeFromName`, user data) or calling exported SV subroutines inside `context` imports (libraries using those symbols fail to load with an unresolved-symbol error) |
+| **Declaration and call site** | `import "DPI-C"` functions, including `context` imports (35.5.3), declared in a module, package, or `$unit` scope, called from `initial`, `always` (including `always @*`), `always_ff`, and subroutines they call | Calls from continuous assignments or `always_comb`; scope APIs and callbacks from imported functions |
 | **Arguments and return types** | Up to 16 arguments (`input`, `output`, or `inout`); `bit`, `logic` (`svBit` / `svLogic`), `byte`, `shortint`, `int`, `longint` (signed or unsigned), `chandle`, `string` (`const char *`), packed arrays of `bit`/`logic`/`reg`, `integer`, and `time` (`svBitVecVal` / `svLogicVecVal` words); results of the types before packed arrays, or `void` (35.5.5) | More than 16 arguments; `real`, `shortreal`, named types (`typedef`, enums, structs), and unpacked or open arrays |
-| **`export "DPI-C"` (35.7)** | Declarations accepted and checked | Calling exported SV functions from C (see `context` import scope API restriction above) |
+| **`export "DPI-C"` (35.7)** | Declarations checked; package task callbacks with `--dpi-source` | Calling exported SV functions from C |
 
 An `output` or `inout` argument is a pointer to its C type (a pointer to
 `const char *` for `string`). A string or packed array passed to the
