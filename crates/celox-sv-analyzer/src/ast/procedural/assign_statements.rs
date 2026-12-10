@@ -625,7 +625,10 @@ impl BodyBuilder<'_, '_, '_> {
                 read.as_ref().unwrap_or(&written),
                 &self.dims,
             );
-            let kind = member_context.as_ref().map(|(_, ty)| ty.kind());
+            let kind = member_context
+                .as_ref()
+                .filter(|(_, ty)| ty.unpacked_ranges().is_empty())
+                .map(|(_, ty)| ty.kind());
             statements::assignment_op_value(
                 &self.tree,
                 self.session,
@@ -647,6 +650,7 @@ impl BodyBuilder<'_, '_, '_> {
             rhs = expression_binding::string_operand(rhs, &self.dims);
         }
         if let Some((_, ty)) = &member_context
+            && ty.unpacked_ranges().is_empty()
             && matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal)
         {
             rhs = unpacked_structs::real_bits(ty.kind() == TypeKind::Shortreal, rhs);

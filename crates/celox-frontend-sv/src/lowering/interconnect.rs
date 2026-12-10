@@ -1104,6 +1104,7 @@ pub(super) fn resolve_interconnects(
             let connections = match instance.array_element {
                 Some((position, count)) => match array_element_connections(
                     &authored_connections,
+                    None,
                     child,
                     position,
                     count,

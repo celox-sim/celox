@@ -1347,12 +1347,17 @@ impl ParameterOverride {
     }
 }
 
+/// The type of an unpacked-union port actual in the design's published type table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnionPortType(pub(crate) crate::ast::semantic_types::TyId);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortConnection {
     formal: String,
     actual: String,
     actual_expr: Option<Expr>,
     bound_pattern: Option<crate::ast::BoundPattern>,
+    pub(crate) union_actual: Option<UnionPortType>,
     array_operand: Option<ArrayAssignmentOperand>,
 }
 
@@ -1415,6 +1420,7 @@ impl PortConnection {
             actual_expr,
             bound_pattern,
             array_operand,
+            union_actual: None,
         }
     }
 
@@ -1434,6 +1440,10 @@ impl PortConnection {
 
     pub fn actual_expr(&self) -> Option<&Expr> {
         self.actual_expr.as_ref()
+    }
+
+    pub fn unpacked_union_actual(&self) -> Option<UnionPortType> {
+        self.union_actual
     }
 
     pub fn array_assignment_operand(&self) -> Option<&ArrayAssignmentOperand> {
@@ -1578,10 +1588,24 @@ impl Type {
         self.unpacked_union
     }
 
-    /// Whether the first member of an unpacked union has a two-state type (7.3).
+    /// Semantic type of an untagged unpacked union, including any fixed array dimensions.
+    pub fn unpacked_union_port_type(&self) -> Option<UnionPortType> {
+        self.packed_structure()?.plain_union_identity()?;
+        self.semantic.map(UnionPortType)
+    }
+
+    /// The initial stored value of this union, or a fixed-size array of it (7.3).
+    pub fn union_initial_value(&self, width: usize) -> Option<typecheck::IntegralLiteral> {
+        self.packed_structure()?.union_initial_value(width)
+    }
+
+    /// Whether the first member of an unpacked union defaults to zero (7.3).
     pub fn union_has_zero_default(&self) -> bool {
-        self.packed_structure()
-            .is_some_and(ast::Type::union_has_zero_default)
+        self.resolved_width
+            .and_then(|width| self.union_initial_value(width))
+            .is_some_and(|initial| {
+                initial.value == Default::default() && initial.mask == Default::default()
+            })
     }
 
     /// Nominal identity of a tagged union, retained for port type checking.

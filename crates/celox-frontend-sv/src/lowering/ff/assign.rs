@@ -134,20 +134,20 @@ impl Ff<'_, '_> {
     pub(super) fn default_reg(&mut self, id: SourceVarId) -> RegisterId {
         let var = self.m.var(id);
         let width = var.width;
-        let unknown = var.defaults_to_x() && self.m.four_state;
-        let reg = if unknown {
-            self.b.alloc_logic(width)
-        } else {
-            self.b.alloc_bit(width, false)
-        };
-        let mask = if unknown {
-            (BigUint::from(1u8) << width) - BigUint::from(1u8)
+        let (value, mask) = var.default_bits(self.m.four_state);
+        let value = if var.union_default.is_some() {
+            value
         } else {
             BigUint::zero()
         };
+        let reg = if mask.is_zero() {
+            self.b.alloc_bit(width, false)
+        } else {
+            self.b.alloc_logic(width)
+        };
         self.b.emit(SIRInstruction::Imm(
             reg,
-            SIRValue::new_four_state(BigUint::zero(), mask),
+            SIRValue::new_four_state(value, mask),
         ));
         reg
     }

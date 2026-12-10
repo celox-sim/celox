@@ -165,6 +165,30 @@ impl Design {
         self.published = publication.1;
     }
 
+    /// Element type of a fixed-size union array distributed across module instances.
+    pub fn union_port_array_element(
+        &self,
+        array: crate::ir::UnionPortType,
+    ) -> Option<crate::ir::UnionPortType> {
+        match self.types.data(array.0) {
+            semantic_types::TyData::Array {
+                kind: semantic_types::ArrayKind::Fixed(_),
+                element,
+            } => Some(crate::ir::UnionPortType(*element)),
+            _ => None,
+        }
+    }
+
+    /// Whether the actual and formal of an untagged union port have equivalent
+    /// types, including their member declarations and any array dimensions.
+    pub fn equivalent_union_ports(
+        &self,
+        actual: crate::ir::UnionPortType,
+        formal: crate::ir::UnionPortType,
+    ) -> bool {
+        self.types.equivalent(actual.0, formal.0)
+    }
+
     /// Check whether `actual` and `formal` have equivalent types for binding a
     /// `ref` port (IEEE 1800-2023 6.22.2, 23.3.3.2), and identical queue bounds.
     pub fn check_ref_port_type_equivalent(

@@ -275,7 +275,7 @@ fn lower_module_with_overrides(
             signed: type_info.signed,
             is_4state: type_info.is_4state,
             is_unpacked_struct: type_info.is_unpacked_struct,
-            union_has_zero_default: type_info.union_has_zero_default,
+            union_default: type_info.union_default,
             packed_ranges: type_info.packed_ranges,
             array_dims: type_info.array_dims,
             unpacked_ranges: type_info.unpacked_ranges,
@@ -323,19 +323,19 @@ fn lower_module_with_overrides(
                 },
             });
         } else if port.direction() != sv::ir::PortDirection::Ref
-            && (port.is_net() || type_info.is_4state)
+            && (port.is_net() || type_info.is_4state || variable.union_default.is_some())
         {
             let written_mask = (BigUint::from(1u8) << type_info.width) - BigUint::from(1u8);
-            let value = if port.is_net() {
-                BigUint::default()
+            let (value, mask) = if port.is_net() {
+                (BigUint::default(), written_mask.clone())
             } else {
-                written_mask.clone()
+                variable.default_bits(true)
             };
             initial_memory_values.push(InitialStateValue {
                 address: id,
                 data: InitialStateData::Packed {
                     value,
-                    mask: written_mask.clone(),
+                    mask,
                     written_mask,
                 },
             });
@@ -371,7 +371,7 @@ fn lower_module_with_overrides(
             signed: type_info.signed,
             is_4state: type_info.is_4state,
             is_unpacked_struct: type_info.is_unpacked_struct,
-            union_has_zero_default: type_info.union_has_zero_default,
+            union_default: type_info.union_default,
             packed_ranges: type_info.packed_ranges,
             array_dims: type_info.array_dims,
             unpacked_ranges: type_info.unpacked_ranges,
@@ -388,20 +388,15 @@ fn lower_module_with_overrides(
         name_to_id.insert(signal.name().to_string(), id);
         // The package's object, or the other instance's, has its own
         // default value.
-        if (signal.is_net() || type_info.is_4state)
+        if (signal.is_net() || type_info.is_4state || variable.union_default.is_some())
             && signal.package_variable().is_none()
             && signal.hierarchical().is_none()
         {
             let written_mask = (BigUint::from(1u8) << type_info.width) - BigUint::from(1u8);
-            let mask = if signal.is_net() || variable.defaults_to_x() {
-                written_mask.clone()
+            let (value, mask) = if signal.is_net() {
+                (BigUint::default(), written_mask.clone())
             } else {
-                BigUint::default()
-            };
-            let value = if signal.is_net() {
-                BigUint::default()
-            } else {
-                mask.clone()
+                variable.default_bits(true)
             };
             initial_memory_values.push(InitialStateValue {
                 address: id,
@@ -468,7 +463,7 @@ fn lower_module_with_overrides(
                 signed,
                 is_4state: true,
                 is_unpacked_struct: false,
-                union_has_zero_default: false,
+                union_default: None,
                 packed_ranges: vec![(width as i128 - 1, 0)],
                 array_dims: Vec::new(),
                 unpacked_ranges: Vec::new(),

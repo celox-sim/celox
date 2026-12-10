@@ -97,7 +97,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 ### タグなしの unpacked union {#unpacked-unions}
 
-タグなし unpacked union では、非整数型メンバー、メンバーの明示的な初期値、ストリーミング、クラスプロパティやモジュールポートでの使用に未対応です。
+タグなし unpacked union のストリーミングには未対応です。
 
 ### unpacked 構造体 {#unpacked-structures}
 

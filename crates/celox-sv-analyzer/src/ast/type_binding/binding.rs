@@ -400,9 +400,8 @@ fn bind_in_mode(
                         let mut seen = HashSet::default();
                         for field in fields {
                             if field.random.is_some()
-                                || !field.dimensions.is_empty()
-                                    && (*packed || *soft || (*union && !*tagged))
-                                || field.default.is_some() && (*packed || *soft || *union)
+                                || !field.dimensions.is_empty() && (*packed || *soft)
+                                || field.default.is_some() && (*packed || *soft || *tagged)
                             {
                                 return Ok(None);
                             }
@@ -556,12 +555,45 @@ fn bind_in_mode(
                             ty,
                             &context.const_env,
                         )
-                        .is_some_and(|id| {
-                            matches!(session.types.data(id), semantic_types::TyData::Packed(_))
-                        })
+                        .is_some_and(|id| plain_union_member(&session.types, id))
                     })
                 {
                     return Ok(None);
+                }
+                if union && !packed && !tagged {
+                    // A declarator's initializer must type-check. The default
+                    // of a union variable comes from its first member's type (7.3).
+                    for ((name, ty), initializer) in
+                        names.iter().zip(&values[start..]).zip(&defaults)
+                    {
+                        if let Some(id) = *initializer {
+                            let target = semantic_types::of_declared(
+                                &mut session.types,
+                                &tree.functions,
+                                ty,
+                                &context.const_env,
+                            )
+                            .ok_or_else(|| unsupported("unpacked union member type"))?;
+                            assignments::check_assign(
+                                tree,
+                                session,
+                                id,
+                                native,
+                                context,
+                                target,
+                                || format!("initializer of union member `{name}`"),
+                            )?;
+                            let shape = procedural::dimensions_from_type(ty);
+                            expression_binding::bind_value(
+                                id,
+                                native,
+                                tree,
+                                session,
+                                context,
+                                Some(&shape),
+                            )?;
+                        }
+                    }
                 }
                 if tagged
                     && !packed
@@ -634,7 +666,9 @@ fn bind_in_mode(
                 let Some(fields) = fields
                     .into_iter()
                     .map(|(name, ty, is_void)| {
-                        let ty = if is_void || !tagged {
+                        let ty = if union && !tagged && !packed {
+                            Some(unpacked_structs::flat_structure_storage(ty))
+                        } else if is_void || !tagged {
                             Some(ty)
                         } else {
                             packed_form(tree, session, &ty, &context.const_env)
@@ -693,6 +727,27 @@ fn bind_in_mode(
         }
     }
     Ok(values.pop())
+}
+
+/// An untagged union cannot contain a dynamic type or a chandle (7.3).
+fn plain_union_member(table: &semantic_types::TyTable, ty: semantic_types::TyId) -> bool {
+    use semantic_types::{ArrayKind, TyData};
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        match table.data(ty) {
+            TyData::Packed(_) | TyData::Real | TyData::Shortreal => {}
+            TyData::Array {
+                kind: ArrayKind::Fixed(_),
+                element,
+            } => pending.push(*element),
+            TyData::UnpackedStruct(semantic_types::Decl::Aggregate { members, .. })
+            | TyData::UnpackedUnion(semantic_types::Decl::Aggregate { members, .. }) => {
+                pending.extend(members.iter().map(|(_, ty)| *ty));
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// The packed form of `ty`: an unpacked structure type becomes the packed

@@ -123,8 +123,8 @@ pub(super) fn ports_from_scope(
         if ty.kind() == TypeKind::Event && direction != PortDirection::Ref {
             return Err(unsupported("event port"));
         }
-        if ty.is_unpacked_union() {
-            return Err(unsupported("unpacked union port"));
+        if ty.is_unpacked_union() && ty.plain_union_identity().is_none() {
+            return Err(unsupported("tagged unpacked union port"));
         }
         if ty.is_unpacked_struct_in(&session.types) {
             // A port carries bits, not the heap handle of a container

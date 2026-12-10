@@ -1694,6 +1694,10 @@
     "sv_string_character_nba": {
       "title": "Nonblocking writes to selected string characters produce incorrect bytes",
       "standard": "IEEE 1800-2023 4.6, 6.16.2, 10.4.2"
+    },
+    "sv_unpacked_union_members": {
+      "title": "Values of untagged unpacked union members are lost during initialization or aggregate copies",
+      "standard": "IEEE 1800-2023 7.3, 8.7, 23.3"
     }
   },
   "cases": [
@@ -7931,6 +7935,46 @@
       "classification": "xezim_bug",
       "bug": "sv_string_character_nba",
       "note": "Updates to unknown array positions and to an empty string have no effect. The valid write to words[1][0] must yield Qef."
+    },
+    {
+      "suite": "sv",
+      "name": "unions::unpacked_aggregate_members",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_unpacked_union_members",
+      "note": "The common initial sequence and the fixed real-array element checks both fail with the same statements in a standalone initial block."
+    },
+    {
+      "suite": "sv",
+      "name": "unions::unpacked_class_properties",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_unpacked_union_members",
+      "note": "The initial wide member of the new object fails the zero comparison. The final assertion on the copied wide member and the independently written real also fails in a standalone run."
+    },
+    {
+      "suite": "sv",
+      "name": "unions::unpacked_floating_members",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_unpacked_union_members",
+      "note": "The default real and the real copied between number variables both pass. Checking the shortreal in the nested union and the previously copied real after the second write fails."
+    },
+    {
+      "suite": "sv",
+      "name": "unions::unpacked_member_initializers",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_unpacked_union_members",
+      "note": "An uninitialized union variable takes the default of its first member’s type. Xezim uses 9 in a standalone union with member declarators initialized to 7 and 9. The explicit variable initializer returns 42 as expected."
+    },
+    {
+      "suite": "sv",
+      "name": "unions::unpacked_module_ports",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_unpacked_union_members",
+      "note": "The real arrives at the child output. After writing bit 128 of the same union, the check of the two forwarded wide members fails."
     }
   ]
 }

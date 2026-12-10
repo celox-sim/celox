@@ -1040,23 +1040,44 @@ fn validate_index(
     session: &mut Session,
     context: &PackedDimensions,
 ) -> Converted<()> {
-    let native = tree.declarations();
     let value = expression_binding::bind(root, tree, session, context)?;
     if expr_static_width(tree, &value, context).is_none() {
         return Err(unsupported("query index type"));
     }
+    validate_query_references(root, tree, |id| {
+        type_binding::expression_type(id, tree, session, context)?
+            .map(|_| ())
+            .ok_or_else(|| unsupported("query index type"))
+    })
+}
+
+pub(in crate::ast) fn validate_query_actual(
+    root: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
+) -> Converted<()> {
+    validate_query_references(root, tree, |id| {
+        expression_types::type_of(tree, session, id, tree.declarations(), context).map(|_| ())
+    })
+}
+
+/// Visit the value references of an unevaluated operand. A known result type
+/// does not excuse an unknown argument or a malformed index.
+fn validate_query_references(
+    root: ExprId,
+    tree: &AnalysisContext<'_>,
+    mut validate: impl FnMut(ExprId) -> Converted<()>,
+) -> Converted<()> {
+    let native = tree.declarations();
     let mut jobs = vec![root];
     while let Some(id) = jobs.pop() {
         match &native.expression(id).kind {
             ExprKind::Name(_) | ExprKind::Literal(_) => {
-                if type_binding::expression_type(id, tree, session, context)?.is_none() {
-                    return Err(unsupported("query index type"));
-                }
+                validate(id)?;
             }
             ExprKind::Member { .. } | ExprKind::Select { .. } => {
-                if type_binding::expression_type(id, tree, session, context)?.is_none() {
-                    return Err(unsupported("query index type"));
-                }
+                validate(id)?;
                 let mut base = id;
                 loop {
                     match &native.expression(base).kind {
@@ -1361,6 +1382,32 @@ pub(in crate::ast) fn shape(
                     }
                 }
                 match &native.expression(id).kind {
+                    ExprKind::Call { expression, .. }
+                        if let Some(name) =
+                            expression_binding::callable_name(tree, *expression, native)
+                            && let Some(ty) = context
+                                .function_return_types
+                                .get(&name)
+                                .and_then(|meta| meta.pattern_type.as_ref())
+                                .or_else(|| {
+                                    context
+                                        .functions
+                                        .get(&name)
+                                        .and_then(|f| f.return_type.as_ref())
+                                })
+                            && ty.plain_union_identity().is_some() =>
+                    {
+                        let shape = procedural::dimensions_from_type(ty);
+                        expression_binding::bind_value(
+                            id,
+                            native,
+                            tree,
+                            session,
+                            context,
+                            Some(&shape),
+                        )?;
+                        values.push(shape);
+                    }
                     ExprKind::Group(inner) => jobs.push(Job::Enter(*inner)),
                     ExprKind::Type(ty) => {
                         let Some(ty) = type_binding::bind(*ty, tree, session, context)? else {
