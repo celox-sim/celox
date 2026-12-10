@@ -1,0 +1,1 @@
+Allocate each fork activation’s fixed-row slot before computing the captured index.
