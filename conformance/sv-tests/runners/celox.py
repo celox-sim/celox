@@ -33,6 +33,7 @@ class celox(BaseRunner):
             executable=os.environ["CELOX_SV_TESTS_DRIVER"],
             supported_features={"preprocessing", "parsing", "elaboration", "simulation"},
         )
+        self.allowed_extensions.append(".c")
         self.url = "https://github.com/celox-sim/celox"
 
     def prepare_run_cb(self, tmp_dir, params):
@@ -53,9 +54,14 @@ class celox(BaseRunner):
             if not path.is_dir() and not known_missing_include(path, params):
                 raise FileNotFoundError(f"include directory is unavailable: {path}")
             self.cmd += ["--include", str(path)]
-        self.cmd += ["--"]
+        hdl = []
         for source in params["files"]:
             path = Path(source).resolve()
             if not path.is_file():
                 raise FileNotFoundError(f"source file is unavailable: {path}")
-            self.cmd.append(str(path))
+            if path.suffix == ".c":
+                if params["mode"] == "simulation":
+                    self.cmd += ["--dpi-source", str(path)]
+            else:
+                hdl.append(str(path))
+        self.cmd += ["--", *hdl]

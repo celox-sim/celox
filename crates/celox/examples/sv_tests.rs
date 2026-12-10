@@ -5,10 +5,13 @@
 //!
 //! ```text
 //! sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state \
-//!     [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--simvariant ARG] -- FILE...
+//!     [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--simvariant ARG] [--dpi-source FILE.c] -- FILE...
 //! ```
 
 #![allow(clippy::disallowed_methods)] // This binary is the process environment boundary.
+
+#[path = "../src/bin/celox/dpi_tasks.rs"]
+mod dpi_tasks;
 
 // The allocator of the `celox` CLI, which this driver stands in for.
 #[global_allocator]
@@ -36,6 +39,7 @@ struct Options {
     includes: Vec<PathBuf>,
     simvariants: Vec<String>,
     files: Vec<PathBuf>,
+    native: Vec<PathBuf>,
     source_encoding: celox_sv_analyzer::syntax::SourceEncoding,
     /// Stop a simulation once its time reaches this (not an sv-tests
     /// option): a window of a long run, for measuring it.
@@ -50,6 +54,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut includes = Vec::new();
     let mut simvariants = Vec::new();
     let mut files = Vec::new();
+    let mut native = Vec::new();
     let mut source_encoding = Default::default();
     let mut max_time = None;
     let mut args = args.iter();
@@ -110,6 +115,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 }
                 defines.push((name.to_string(), replacement));
             }
+            "--dpi-source" => native.push(value.into()),
             "--include" => includes.push(value.into()),
             "--simvariant" => simvariants.push(value.clone()),
             "--max-time" if max_time.is_none() => {
@@ -133,6 +139,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         includes,
         simvariants,
         files,
+        native,
         source_encoding,
         max_time,
     })
@@ -178,7 +185,7 @@ fn run(options: &Options) -> Result<(), String> {
         }
     }
     let includes: Vec<_> = options.includes.iter().map(PathBuf::as_path).collect();
-    let texts: Vec<_> = options
+    let mut texts: Vec<_> = options
         .files
         .iter()
         .map(|path| {
@@ -195,18 +202,26 @@ fn run(options: &Options) -> Result<(), String> {
             )
             .map_err(|error| error.to_string())?;
             report_preprocessor_warnings(&expanded.warnings);
-            Ok::<_, String>(expanded.text)
+            Ok::<_, String>((expanded.text, path.clone()))
         })
         .collect::<Result<_, _>>()?;
     if options.mode == Mode::Preprocessing {
-        for text in &texts {
+        for (text, _) in &texts {
             print!("{text}");
         }
         return Ok(());
     }
+    let native = if options.mode == Mode::Simulation && !options.native.is_empty() {
+        Some(dpi_tasks::NativeSources::build(
+            &mut texts,
+            &options.native,
+            &options.includes,
+        )?)
+    } else {
+        None
+    };
     let sources: Vec<_> = texts
         .iter()
-        .zip(&options.files)
         .map(|(text, path)| (text.as_str(), path.as_path()))
         .collect();
     // ParsedSource also builds semantic module metadata. Parsing-only cases
@@ -280,13 +295,20 @@ fn run(options: &Options) -> Result<(), String> {
                     .collect()
             };
             if let [plusargs] = variants.as_slice() {
-                let sim = celox::Simulation::from_sv_sources(sources, top)
-                    .tops(tops.clone())
-                    .four_state(options.four_state)
-                    .diagnostics_from_env()
-                    .plusargs(plusargs.clone())
-                    .build()
-                    .map_err(|error| error.to_string())?;
+                let instance = native
+                    .as_ref()
+                    .map(dpi_tasks::NativeSources::instance)
+                    .transpose()?;
+                let sim = dpi_tasks::Instance::link(
+                    instance.as_ref(),
+                    celox::Simulation::from_sv_sources(sources, top),
+                )
+                .tops(tops.clone())
+                .four_state(options.four_state)
+                .diagnostics_from_env()
+                .plusargs(plusargs.clone())
+                .build()
+                .map_err(|error| error.to_string())?;
                 return simulate(sim, options.max_time);
             }
             simulate_variants(
@@ -294,6 +316,7 @@ fn run(options: &Options) -> Result<(), String> {
                 &tops,
                 options.four_state,
                 &variants,
+                native.as_ref(),
                 options.max_time,
             )
         }
@@ -323,21 +346,30 @@ fn simulate_variants(
     tops: &[String],
     four_state: bool,
     variants: &[Vec<String>],
+    native: Option<&dpi_tasks::NativeSources>,
     max_time: Option<u64>,
 ) -> Result<(), String> {
-    let image = celox::Simulation::from_sv_sources(sources, &tops[0])
-        .tops(tops.to_vec())
-        .four_state(four_state)
-        .diagnostics_from_env()
-        .compile_native()
-        .map_err(|error| error.to_string())?
-        .into_program_image();
+    let linking = native.map(dpi_tasks::NativeSources::instance).transpose()?;
+    let image = dpi_tasks::Instance::link(
+        linking.as_ref(),
+        celox::Simulation::from_sv_sources(sources, &tops[0]),
+    )
+    .tops(tops.to_vec())
+    .four_state(four_state)
+    .diagnostics_from_env()
+    .compile_native()
+    .map_err(|error| error.to_string())?
+    .into_program_image();
     for plusargs in variants {
-        let sim = celox::Simulation::from_sv_sources(Vec::new(), "")
-            .diagnostics_from_env()
-            .plusargs(plusargs.clone())
-            .build_native_from_image(image.clone())
-            .map_err(|error| error.to_string())?;
+        let instance = native.map(dpi_tasks::NativeSources::instance).transpose()?;
+        let sim = dpi_tasks::Instance::link(
+            instance.as_ref(),
+            celox::Simulation::from_sv_sources(Vec::new(), ""),
+        )
+        .diagnostics_from_env()
+        .plusargs(plusargs.clone())
+        .build_native_from_image(image.clone())
+        .map_err(|error| error.to_string())?;
         simulate(sim, max_time)?;
     }
     Ok(())
@@ -360,16 +392,21 @@ fn simulate_variants(
     tops: &[String],
     four_state: bool,
     variants: &[Vec<String>],
+    native: Option<&dpi_tasks::NativeSources>,
     max_time: Option<u64>,
 ) -> Result<(), String> {
     for plusargs in variants {
-        let sim = celox::Simulation::from_sv_sources(sources.clone(), &tops[0])
-            .tops(tops.to_vec())
-            .four_state(four_state)
-            .diagnostics_from_env()
-            .plusargs(plusargs.clone())
-            .build()
-            .map_err(|error| error.to_string())?;
+        let instance = native.map(dpi_tasks::NativeSources::instance).transpose()?;
+        let sim = dpi_tasks::Instance::link(
+            instance.as_ref(),
+            celox::Simulation::from_sv_sources(sources.clone(), &tops[0]),
+        )
+        .tops(tops.to_vec())
+        .four_state(four_state)
+        .diagnostics_from_env()
+        .plusargs(plusargs.clone())
+        .build()
+        .map_err(|error| error.to_string())?;
         simulate(sim, max_time)?;
     }
     Ok(())
@@ -571,7 +608,7 @@ fn main() -> ExitCode {
         Ok(options) => options,
         Err(error) => {
             eprintln!(
-                "{error}\nusage: sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--simvariant ARG] -- FILE..."
+                "{error}\nusage: sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--simvariant ARG] [--dpi-source FILE.c] -- FILE..."
             );
             return ExitCode::from(2);
         }
@@ -687,9 +724,63 @@ mod tests {
             defines: Vec::new(),
             includes: Vec::new(),
             simvariants: Vec::new(),
+            native: Vec::new(),
             files,
             source_encoding: Default::default(),
             max_time: None,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timed_dpi_callbacks_keep_the_calling_scope_and_copy_outputs_on_return() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = fixture(
+            dir.path(),
+            "top.sv",
+            r#"timeunit 1ns / 1ps;
+package other;
+timeunit 1ns / 1ps;
+task automatic run(input int v, extra, output int sum);
+    #3; sum = v + extra;
+endtask
+export "DPI-C" delayed = task run;
+endpackage
+package entry;
+task automatic run(input int v, extra, output int sum);
+    #2; sum = v + extra;
+endtask
+export "DPI-C" delayed = task run;
+import "DPI-C" context task exercise(input int handle, output int request);
+endpackage
+module top;
+    int a,b;
+    initial begin
+        fork
+            entry::exercise(7,a);
+            entry::exercise(42,b);
+        join
+        if (a != 18 || b != 53 || $time != 5) $fatal(1,"got %d %d at %t",a,b,$time);
+        $display("timed callbacks completed");
+        $finish;
+    end
+endmodule"#,
+        );
+        let c_source = fixture(
+            dir.path(),
+            "stimulus.c",
+            r#"#include "sv_dpi.h"
+int exercise(int v, int *out) {
+    if (delayed(v, 1, out)) return 1;
+    if (!svSetScope(svGetScopeFromName("other"))) return 1;
+    return delayed(*out, 10, out);
+}"#,
+        );
+        let mut options = fixture_options(vec![source], Mode::Simulation);
+        options.native.push(c_source);
+        for four_state in [false, true] {
+            options.four_state = four_state;
+            run(&options).unwrap();
         }
     }
 
