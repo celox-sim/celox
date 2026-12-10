@@ -1,0 +1,6 @@
+Revision history for #5434:
+
+rev 2 (content) 2026-12-10 06:15 UTC — Address review on #5434: preserve enum-local names in query type operands and cover the accepted packed width.
+rev 1 (initial) 2026-12-10 06:15 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5434,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"5b7a0a7bdd18eb76d74d88f4b60daf98e01829d6","timestamp_iso":"2026-12-10T06:15:30Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"5b7a0a7bdd18eb76d74d88f4b60daf98e01829d6","new_sha":"0826164a9140864856677629165d57faaa831956","timestamp_iso":"2026-12-10T06:15:30Z","reason":"Address review on #5434: preserve enum-local names in query type operands and cover the accepted packed width.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/5b7a0a7bdd18eb76d74d88f4b60daf98e01829d6...0826164a9140864856677629165d57faaa831956"}]} -->
