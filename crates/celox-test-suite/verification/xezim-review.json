@@ -1702,6 +1702,10 @@
     "sv_unpacked_union_streams": {
       "title": "Streaming an untagged union does not transfer the first member in declaration order",
       "standard": "IEEE 1800-2023 11.4.14.1, 11.4.14.3"
+    },
+    "sv_global_clock_past_sample": {
+      "title": "Global-clock past samples differ from past samples on the same clock",
+      "standard": "IEEE 1800-2023 16.9.4"
     }
   },
   "cases": [
@@ -7987,6 +7991,14 @@
       "classification": "xezim_bug",
       "bug": "sv_unpacked_union_streams",
       "note": "The first members of the two elements must pack as A3, and unpacking 9D must write 9 and D to the selected members. The same assertions fail without the suite harness."
+    },
+    {
+      "suite": "sv",
+      "name": "concurrent_assertions::global_clock_past_samples",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_global_clock_past_sample",
+      "note": "With six rising edges, xezim 0.11.7 counts one previous value of 3 with $past(data) and zero with $past_gclk(data) on the same clock. Celox and Verilator count one."
     }
   ]
 }

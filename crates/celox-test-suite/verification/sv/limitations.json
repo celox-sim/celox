@@ -2993,6 +2993,7 @@
         "concurrent_assertions::sampled_predicate_live_action",
         "concurrent_assertions::unknown_predicates_and_disable_conditions",
         "concurrent_assertions::sampled_history_predicates",
+        "concurrent_assertions::global_clock_past_samples",
         "concurrent_assertions::sampled_history_gates_and_indices",
         "concurrent_assertions::sampled_history_unknown_transitions",
         "concurrent_assertions::sampled_history_while_disabled",

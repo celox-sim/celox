@@ -701,3 +701,22 @@ module Top(output bit first, second, held);
 endmodule"#)
  (top Top) (four_state) (run_until 7)
  (assert_eq first 1) (assert_eq second 1) (assert_eq held 1))
+
+(case global_clock_past_samples
+ (source "global_clock_past.sv" #"
+module Top(output int past_three, rises, falls, stable_count, changes);
+ bit clk;
+ bit [1:0] data;
+ global clocking @(posedge clk); endclocking
+ always @(posedge clk) data <= {data[0], !data[1]};
+ assert property (@(posedge clk) $past_gclk(data) == 3) past_three++; else;
+ assert property (@(posedge clk) $rose_gclk(data)) rises++; else;
+ assert property (@(posedge clk) $fell_gclk(data)) falls++; else;
+ assert property (@(posedge clk) $stable_gclk(data)) stable_count++; else;
+ assert property (@(posedge clk) $changed_gclk(data)) changes++; else;
+ initial repeat(6) begin #1 clk=1; #1 clk=0; end
+endmodule
+"#)
+ (top Top) (run_until 12)
+ (assert_eq past_three 1) (assert_eq rises 2) (assert_eq falls 1)
+ (assert_eq stable_count 1) (assert_eq changes 5))

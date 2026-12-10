@@ -993,11 +993,13 @@ impl BodyBuilder<'_, '_, '_> {
                                 // sequence or property it instantiates (the
                                 // parser waits for it); default clocking
                                 // (IEEE 1800-2023 16.15) is not supported.
-                                if clock.is_none() {
+                                let Some(clock) = *clock else {
                                     return Err(unsupported(
                                         "concurrent assertion without a clocking event",
                                     ));
-                                }
+                                };
+                                self.dims.sampling_global_clock =
+                                    clocking::is_global_event(&self.tree, clock, &self.dims)?;
                                 if !matches!(keyword.as_str(), "assert" | "assume" | "cover") {
                                     return Err(unsupported("concurrent assertion directive"));
                                 }
@@ -1036,10 +1038,7 @@ impl BodyBuilder<'_, '_, '_> {
                                     }
                                     let body =
                                         self.syntax().declarations().sequence(*sequence).clone();
-                                    let multiclock = self.multiclock_monitor(
-                                        clock.expect("a leading clock"),
-                                        &body,
-                                    )?;
+                                    let multiclock = self.multiclock_monitor(clock, &body)?;
                                     stages = Some(assertions::SequenceMonitor {
                                         stages: Vec::new(),
                                         ticks: None,
@@ -1120,6 +1119,7 @@ impl BodyBuilder<'_, '_, '_> {
                             }
                             _ => unreachable!(),
                         };
+                        self.dims.sampling_global_clock = false;
                         let statement = native.statement(id);
                         // The action of a deferred assertion is one
                         // subroutine call (IEEE 1800-2023 16.4), not a block.

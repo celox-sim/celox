@@ -285,6 +285,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "concurrent_assertions::global_clock_past_samples at 721:2: assert_eq past_three: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::global_clock_past_samples",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }
