@@ -227,28 +227,22 @@ impl SourceTree {
 }
 
 pub(crate) fn parse_source(code: &str, path: &Path) -> Result<SourceTree, AnalyzerError> {
-    source_tree(
-        with_binds(celox_sv_syntax::Declarations::parse(code, path))?,
-        path,
-    )
+    let declarations = celox_sv_syntax::Declarations::parse(code, path).map_err(parse_error)?;
+    one_unit(declarations, path)
 }
 
-/// `declarations` parsed again with the instantiations of their bind
-/// directives in their target scopes (see [`binds`]), or as they are when
-/// they have none.
-fn with_binds(
-    declarations: Result<celox_sv_syntax::Declarations, celox_sv_syntax::ParseError>,
-) -> Result<Result<celox_sv_syntax::Declarations, celox_sv_syntax::ParseError>, AnalyzerError> {
-    match declarations {
-        Ok(declarations) if binds::any(&declarations.tokens) => {
-            let tokens = binds::spliced(&declarations)?;
-            Ok(celox_sv_syntax::Declarations::from_tokens(
-                declarations.sources,
-                tokens,
-            ))
-        }
-        declarations => Ok(declarations),
-    }
+fn one_unit(
+    declarations: celox_sv_syntax::Declarations,
+    path: &Path,
+) -> Result<SourceTree, AnalyzerError> {
+    let declarations = if binds::any(&declarations) {
+        binds::apply(vec![declarations])?
+            .pop()
+            .expect("one compilation unit")
+    } else {
+        declarations
+    };
+    source_tree(declarations, path)
 }
 
 /// The validated tree of a parsed source.
@@ -262,10 +256,9 @@ fn parse_error(error: celox_sv_syntax::ParseError) -> AnalyzerError {
 }
 
 fn source_tree(
-    declarations: Result<celox_sv_syntax::Declarations, celox_sv_syntax::ParseError>,
+    declarations: celox_sv_syntax::Declarations,
     path: &Path,
 ) -> Result<SourceTree, AnalyzerError> {
-    let declarations = declarations.map_err(parse_error)?;
     let mut tree = SourceTree {
         declarations: declarations.into(),
         scope: scopes::View::default(),
@@ -288,6 +281,43 @@ pub(crate) fn parse_source_with_first_modules(
     path: &Path,
     declared: &mut fxhash::FxHashSet<String>,
 ) -> Result<(SourceTree, Vec<String>), AnalyzerError> {
+    let (declarations, names) = first_module_declarations(code, path, declared)?;
+    Ok((one_unit(declarations, path)?, names))
+}
+
+pub(crate) fn parse_units(
+    sources: &[(&str, &Path)],
+    first_modules: bool,
+) -> Result<Vec<(SourceTree, Vec<String>)>, AnalyzerError> {
+    let mut declared = fxhash::FxHashSet::default();
+    let (units, duplicates): (Vec<_>, Vec<_>) = sources
+        .iter()
+        .map(|(code, path)| {
+            if first_modules {
+                first_module_declarations(code, path, &mut declared)
+            } else {
+                Ok((
+                    celox_sv_syntax::Declarations::parse(code, path).map_err(parse_error)?,
+                    Vec::new(),
+                ))
+            }
+        })
+        .collect::<Result<Vec<_>, AnalyzerError>>()?
+        .into_iter()
+        .unzip();
+    binds::apply(units)?
+        .into_iter()
+        .zip(duplicates)
+        .zip(sources)
+        .map(|((unit, names), (_, path))| Ok((source_tree(unit, path)?, names)))
+        .collect()
+}
+
+fn first_module_declarations(
+    code: &str,
+    path: &Path,
+    declared: &mut fxhash::FxHashSet<String>,
+) -> Result<(celox_sv_syntax::Declarations, Vec<String>), AnalyzerError> {
     let mut preprocessor = celox_sv_syntax::Preprocessor::new(celox_sv_syntax::Options {
         includes: celox_sv_syntax::IncludePolicy::Ignore,
         ..celox_sv_syntax::Options::default()
@@ -316,11 +346,9 @@ pub(crate) fn parse_source_with_first_modules(
         tokens.extend_from_slice(&source.tokens[kept..]);
         tokens
     };
-    let declarations = with_binds(celox_sv_syntax::Declarations::from_tokens(
-        preprocessor.sources,
-        tokens,
-    ))?;
-    Ok((source_tree(declarations, path)?, names))
+    let declarations = celox_sv_syntax::Declarations::from_tokens(preprocessor.sources, tokens)
+        .map_err(parse_error)?;
+    Ok((declarations, names))
 }
 
 /// The token ranges of the declarations of modules that `declared` or an

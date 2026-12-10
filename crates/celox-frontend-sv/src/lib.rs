@@ -25,17 +25,7 @@ fn parse_sources(
     sources: &[(&str, &std::path::Path)],
     first_modules: bool,
 ) -> Result<Vec<celox_sv_analyzer::ParsedSource>, AnalyzerError> {
-    let mut declared = fxhash::FxHashSet::default();
-    sources
-        .iter()
-        .map(|(code, path)| {
-            if first_modules {
-                celox_sv_analyzer::ParsedSource::parse_with_first_modules(code, path, &mut declared)
-            } else {
-                celox_sv_analyzer::ParsedSource::parse(code, path)
-            }
-        })
-        .collect()
+    celox_sv_analyzer::ParsedSource::parse_units(sources, first_modules)
 }
 
 /// Resolve the configuration requested as the root of a pure SystemVerilog design.

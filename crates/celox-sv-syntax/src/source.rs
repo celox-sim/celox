@@ -62,6 +62,7 @@ impl SourceFile {
 
 #[derive(Clone, Debug, Default)]
 pub struct SourceMap {
+    imported: bool,
     files: Vec<SourceFile>,
     expansions: Vec<Expansion>,
 }
@@ -83,6 +84,40 @@ impl SourceMap {
             logical_lines: Vec::new(),
         });
         id
+    }
+
+    /// Whether this map includes tokens inserted from a separately parsed unit.
+    pub fn has_imported_sources(&self) -> bool {
+        self.imported
+    }
+
+    /// Import the source locations of tokens spliced from another compilation unit.
+    /// The returned mapping preserves both spelling and macro expansion history.
+    pub fn import(&mut self, other: &Self) -> impl Fn(&mut crate::Token) + use<> {
+        self.imported = true;
+        let files = self.files.len();
+        let expansions = self.expansions.len();
+        let span = move |mut span: Span| {
+            span.file.0 += files;
+            span
+        };
+        let origin = move |origin: Origin| Origin {
+            spelling: span(origin.spelling),
+            expansion: origin.expansion.map(|id| ExpansionId(id.0 + expansions)),
+        };
+        self.files.extend_from_slice(&other.files);
+        self.expansions
+            .extend(other.expansions.iter().map(|entry| Expansion {
+                name: entry.name.clone(),
+                invocation: origin(entry.invocation),
+                definition: entry.definition.map(span),
+            }));
+        move |token| {
+            token.origin = origin(token.origin);
+            for contributor in &mut token.contributors {
+                *contributor = origin(*contributor);
+            }
+        }
     }
 
     pub fn file(&self, id: FileId) -> &SourceFile {

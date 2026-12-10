@@ -92,7 +92,7 @@ Program region and `$exit` differences are listed under [Deviations affecting st
 
 | Aspect | Not supported |
 | --- | --- |
-| **Bind directives (23.11)** | Bind target instance lists (`bind m: u1, u2 ...`) and target instances (`bind top.u ...`); bind directives in generate blocks; instantiations whose actuals name an interface port or interface instance of the target or of the scope holding the directive; targets that another source of the design declares (each source is parsed on its own; one compilation unit, the CLI default, is one source) |
+| **Bind directives (23.11)** | Bind target instance lists (`bind m: u1, u2 ...`) and target instances (`bind top.u ...`); bind directives in generate blocks; instantiations whose actuals name an interface port or interface instance of the target or of the scope holding the directive |
 
 A bind directive binds once however many instances of the module holding it the design has, whereas the standard makes a second binding of the same name an error, and its instantiation also sees the declarations of `$unit` that the target scope sees, which the standard hides from it.
 
