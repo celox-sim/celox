@@ -1,0 +1,1 @@
+Preserve sampled expression width and signedness after the review showed a four-bit sum widening at its comparison.
