@@ -1499,7 +1499,9 @@ pub(super) fn random_selection(
                         "randomize arguments require integral properties with a supported enum domain",
                     ));
                 }
-                unsolvable |= !classes::constraints::constrainable(property) && !array;
+                unsolvable |= !classes::constraints::constrainable(property)
+                    && !classes::constraints::independent_wide(property, &session.types)
+                    && !array;
                 bits[class.property_bits[index]] = '1';
             }
             _ => {

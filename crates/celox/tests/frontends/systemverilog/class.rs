@@ -860,7 +860,6 @@ fn method_defaults_use_the_receiver_the_call_evaluated() {
 /// randomized with it as state.
 #[test]
 fn constraints_on_handle_and_string_properties_are_rejected() {
-    let wide = "class C; rand bit [3:0] x; bit [127:0] w; constraint k { x < 5; } endclass";
     for (body, call, want) in [
         (
             "class C; rand bit [3:0] x; string s; constraint k { x < s.len(); } endclass",
@@ -972,31 +971,6 @@ fn constraints_on_handle_and_string_properties_are_rejected() {
             "class C; rand bit [3:0] x; rand int a[int]; constraint k { x < 5; } endclass",
             "c.randomize()",
             "constraints currently require scalar integral rand properties",
-        ),
-        (
-            "class C; rand bit [3:0] x; rand bit [127:0] w; constraint k { x < 5; } endclass",
-            "c.randomize()",
-            "constraints currently require scalar integral rand properties",
-        ),
-        // Selecting a wide property makes it random, which the solver
-        // cannot do, with constraints of the class or of the call.
-        (
-            wide,
-            "c.randomize(w)",
-            "randomize argument wider than 64 bits under constraints",
-        ),
-        (
-            "class C; rand bit [3:0] x; bit [127:0] w; endclass",
-            "c.randomize(w) with { x < 5; }",
-            "randomize argument wider than 64 bits under constraints",
-        ),
-        // A base handle dispatches to the randomizer of a constrained
-        // derived class (18.6.2).
-        (
-            "class C; rand bit [3:0] x; bit [127:0] w; endclass \
-             class D extends C; constraint k { x < 5; } endclass",
-            "c.randomize(w)",
-            "randomize argument wider than 64 bits under constraints",
         ),
     ] {
         let source =

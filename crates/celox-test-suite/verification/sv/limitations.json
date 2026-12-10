@@ -75,6 +75,22 @@
     }
   },
   {
+    "id": "sv_verilator_wide_property_failed_solve",
+    "category": "simulator_disagreement",
+    "phase": "execute",
+    "observed_version": "Verilator 5.054",
+    "reason": "The first three randomize calls pass. The failed-solve and check-only calls do not satisfy the return-value and unchanged-payload checks (result 0x07, expected 0x1f). IEEE 1800-2023 18.6.1 and 18.11.1 specify failure and check-only behavior. Celox and xezim 0.11.7 pass all five checks.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/wide_class_properties.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "wide_class_properties::wide_random_properties_with_scalar_constraints"
+      ]
+    }
+  },
+  {
     "id": "sv_icarus_explicit_static_task_local",
     "category": "simulator_compile_limitation",
     "phase": "compile",
@@ -2776,7 +2792,8 @@
         "class::constrained_randomize_inline_package_instances",
         "class::constrained_randomize_inline_inputs",
         "class::constrained_randomize_inline_input_methods",
-        "class::constrained_randomize_inline_input_hooks"
+        "class::constrained_randomize_inline_input_hooks",
+        "wide_class_properties::wide_random_properties_with_scalar_constraints"
       ]
     }
   },
