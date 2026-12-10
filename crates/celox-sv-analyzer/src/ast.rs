@@ -520,6 +520,7 @@ pub struct PortConnection {
     actual: String,
     actual_expr: Option<Expr>,
     bound_pattern: Option<BoundPattern>,
+    pub(crate) union_actual: Option<crate::ir::UnionPortType>,
     array_operand: Option<crate::ir::ArrayAssignmentOperand>,
 }
 
@@ -636,14 +637,6 @@ impl Type {
                 .members
                 .first()
                 .is_some_and(|member| member.declaration().is_unpacked_union())
-    }
-
-    pub(crate) fn union_has_zero_default(&self) -> bool {
-        self.members.first().is_some_and(|first| {
-            first.declaration().is_unpacked_union()
-                && !first.is_tagged()
-                && first.r#type().kind() == TypeKind::Bit
-        })
     }
 
     /// The shape of the type, for a change that keeps its semantic type,

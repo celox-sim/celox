@@ -112,6 +112,18 @@ fn indexed_member_in(
         offset = offset.checked_add(member.offset)?;
         let mut r#type = member.r#type.clone();
         for index in indices {
+            if !r#type.unpacked_ranges().is_empty() {
+                let range = r#type.unpacked_ranges_mut().remove(0);
+                let (left, right) = (constant(range.left())?, constant(range.right())?);
+                if index < left.min(right) || index > left.max(right) {
+                    return None;
+                }
+                let position = usize::try_from(left.abs_diff(index)).ok()?;
+                let width =
+                    super::layout::member_width(&tree.functions, &r#type, &dimensions.const_env)?;
+                offset = offset.checked_add(position.checked_mul(width)?)?;
+                continue;
+            }
             // An element of the outermost packed dimension; an index of the
             // last one would select a bit, which has no members.
             if r#type.packed_ranges.len() < 2 {
@@ -137,7 +149,7 @@ fn indexed_member_in(
             let width = expr_type_from_type(&tree.functions, &r#type, &dimensions.const_env)?.width;
             offset = offset.checked_add(usize::try_from(position).ok()?.checked_mul(width)?)?;
         }
-        members = if r#type.packed_ranges.len() == 1 {
+        members = if r#type.unpacked_ranges().is_empty() && r#type.packed_ranges.len() == 1 {
             &member.r#type.members
         } else {
             &[]
@@ -246,7 +258,7 @@ fn finish_lvalue(
     dimensions: &PackedDimensions,
 ) -> Option<LValue> {
     let functions = &tree.functions;
-    let width = expr_type_from_type(&tree.functions, r#type, &dimensions.const_env)?.width;
+    let width = super::layout::member_width(&tree.functions, r#type, &dimensions.const_env)?;
     let (msb, lsb, signed) = match relative {
         // A selection within a member is of a variable.
         LValue::Object { .. } => lowered_object(),
@@ -473,7 +485,7 @@ pub(in crate::ast) fn select_member(
     }
     let (offset, ty) = selected_member(tree, &path, dimensions)
         .ok_or_else(|| unknown_member(&path, bound_interface, dimensions))?;
-    if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) {
+    if ty.unpacked_ranges.is_empty() && matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) {
         return Err(unsupported("bit-select or part-select of a real member"));
     }
     let relative = select(
@@ -670,9 +682,8 @@ pub(in crate::ast) fn select_member_element_member(
             path.join(".")
         )));
     }
-    let width = expr_type_from_type(&tree.functions, &ty, &dimensions.const_env)
-        .ok_or_else(outside)?
-        .width;
+    let width = super::layout::member_width(&tree.functions, &ty, &dimensions.const_env)
+        .ok_or_else(outside)?;
     let whole = dimensions
         .get(&path[0])
         .and_then(|shape| patterns::shape_width(&tree.functions, shape, dimensions))

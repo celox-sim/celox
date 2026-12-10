@@ -2485,10 +2485,17 @@ impl<'a> Frame<'a> {
     }
 
     fn initial_value(&self, name: &str, ty: &crate::ir::Type) -> Option<Value> {
-        if self.budget.two_state == Some(true)
-            || ty.kind() == crate::ir::TypeKind::Bit
-            || ty.union_has_zero_default()
+        if ty.is_unpacked_union()
+            && let Some(literal) = ty.union_initial_value(self.type_of(name)?.0)
         {
+            let value = Value::from_literal(literal);
+            return Some(if self.budget.two_state == Some(true) {
+                value.into_two_state()
+            } else {
+                value
+            });
+        }
+        if self.budget.two_state == Some(true) || ty.kind() == crate::ir::TypeKind::Bit {
             return Some(Value::integer(0));
         }
         let (width, _) = self.type_of(name)?;

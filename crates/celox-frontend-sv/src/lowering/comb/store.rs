@@ -188,11 +188,15 @@ impl Comb<'_, '_> {
     pub(super) fn default_value(&mut self, id: SourceVarId) -> Result<NodeId, sv::AnalyzerError> {
         let var = self.m.var(id);
         let width = var.width;
-        if var.defaults_to_x() && self.m.four_state {
-            slt_unknown(self.arena, width)
-        } else {
-            self.constant(0, width)
+        if var.union_default.is_none() {
+            return if var.is_4state && self.m.four_state {
+                slt_unknown(self.arena, width)
+            } else {
+                self.constant(0, width)
+            };
         }
+        let (value, mask) = var.default_bits(self.m.four_state);
+        self.alloc(SLTNode::Constant(value, mask, width, false))
     }
 
     pub(super) fn flag(&mut self, purpose: &str) -> SourceVarId {

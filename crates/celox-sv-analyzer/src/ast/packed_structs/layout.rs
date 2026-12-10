@@ -77,7 +77,13 @@ pub(in crate::ast) fn native_type(
             if !names.insert(name.clone()) || ty.is_chandle() && !unpacked_tagged {
                 return None;
             }
-            let captured = if unpacked_tagged
+            let unpacked = unpacked_tagged || matches!(kind, AggregateKind::UnpackedUnion);
+            let captured = if matches!(kind, AggregateKind::UnpackedUnion) {
+                ty.pattern_target(&const_functions::Environment {
+                    constants: env,
+                    functions,
+                })?
+            } else if unpacked_tagged
                 && ty.unpacked_ranges.is_empty()
                 && matches!(ty.kind, TypeKind::Real | TypeKind::Shortreal)
             {
@@ -85,9 +91,7 @@ pub(in crate::ast) fn native_type(
             } else {
                 capture_member_type(functions, ty, env)?
             };
-            // A tagged member retains its declared type; an unpacked
-            // union cannot supply a packed field or an untagged overlay.
-            if captured.is_unpacked_union() && !unpacked_tagged {
+            if captured.is_unpacked_union() && !unpacked {
                 return None;
             }
             Some(PackedMember {
@@ -117,7 +121,7 @@ fn finish_type(
         let member_width = if member.is_void {
             0
         } else {
-            expr_type_from_type(functions, &member.r#type, const_env)?.width
+            member_width(functions, &member.r#type, const_env)?
         };
         if !matches!(kind, AggregateKind::Struct) {
             // IEEE 1800-2023 7.3.1: hard packed members share all bits
@@ -132,6 +136,16 @@ fn finish_type(
         } else {
             member.offset = width;
             width = width.checked_add(member_width)?;
+        }
+    }
+    if matches!(kind, AggregateKind::UnpackedUnion) {
+        // The common initial sequence of two structure members overlaps
+        // (7.3). The first field is at the high end of a flat structure.
+        for member in &mut members {
+            if member.r#type.unpacked_struct().is_some() && member.r#type.unpacked_ranges.is_empty()
+            {
+                member.offset = width - member_width(functions, &member.r#type, const_env)?;
+            }
         }
     }
     let tagged = matches!(kind, AggregateKind::TaggedUnion { .. });
@@ -164,4 +178,24 @@ fn finish_type(
     ));
     r#type.members = members;
     Some(r#type)
+}
+
+/// Storage width of a member, including its fixed unpacked dimensions.
+pub(super) fn member_width(
+    functions: &const_functions::ConstantFunctions,
+    ty: &Type,
+    env: &ConstEnv,
+) -> Option<usize> {
+    if ty.unpacked_ranges.is_empty() {
+        return Some(expr_type_from_type(functions, ty, env)?.width);
+    }
+    ty.packed_ranges
+        .iter()
+        .map(|r| (r.left(), r.right()))
+        .chain(ty.unpacked_ranges.iter().map(|r| (r.left(), r.right())))
+        .try_fold(1usize, |width, (left, right)| {
+            let size = eval_ast_const_expr(functions, left, env)?
+                .abs_diff(eval_ast_const_expr(functions, right, env)?);
+            width.checked_mul(usize::try_from(size).ok()?.checked_add(1)?)
+        })
 }

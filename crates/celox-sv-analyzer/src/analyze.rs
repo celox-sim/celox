@@ -281,13 +281,15 @@ fn publish(
                         .port_connections()
                         .iter()
                         .map(|connection| {
-                            ir::PortConnection::new(
+                            let mut port = ir::PortConnection::new(
                                 connection.formal().to_string(),
                                 connection.actual().to_string(),
                                 connection.actual_expr().cloned().map(Into::into),
                                 connection.bound_pattern().cloned(),
                                 connection.array_assignment_operand().cloned(),
-                            )
+                            );
+                            port.union_actual = connection.union_actual;
+                            port
                         })
                         .collect(),
                     instance.array_range(),

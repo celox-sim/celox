@@ -98,7 +98,7 @@ A bind directive binds once however many instances of the module holding it the 
 
 ### Untagged unpacked unions {#unpacked-unions}
 
-Untagged unpacked unions do not support non-integral members, explicit member initializers, streaming, or use as class properties or module ports.
+Streaming untagged unpacked unions is unsupported.
 
 ### Unpacked structures {#unpacked-structures}
 

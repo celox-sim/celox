@@ -265,6 +265,13 @@ pub(in crate::ast) fn checked_typed_value(
 }
 
 impl Type {
+    pub(crate) fn plain_union_identity(&self) -> Option<&str> {
+        self.members
+            .first()
+            .filter(|m| m.declaration().is_unpacked_union() && !m.is_tagged())
+            .map(|m| m.owner().as_ref())
+    }
+
     pub(crate) fn tagged_identity(&self) -> Option<&str> {
         if let Some(s) = self.unpacked_struct().filter(|s| !s.variants.is_empty()) {
             return Some(s.identity());

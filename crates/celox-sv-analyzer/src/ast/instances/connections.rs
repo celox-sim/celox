@@ -91,22 +91,14 @@ pub(super) fn connections(
                         ))?);
                         continue;
                     }
-                    let actual_expr = match value {
-                        ConnectionValue::Implicit => Some(Expr::Ident(formal.clone())),
-                        ConnectionValue::Empty => None,
-                        ConnectionValue::Expression(id) => Some(expression_binding::value(
-                            *id,
-                            tree.declarations(),
-                            tree,
-                            session,
-                            dimensions,
-                        )?),
+                    let connection = match value {
+                        ConnectionValue::Implicit => {
+                            implicit_connection(formal, tree, session, dimensions)
+                        }
+                        ConnectionValue::Empty => PortConnection::new(formal.clone(), formal, None),
+                        ConnectionValue::Expression(_) => unreachable!(),
                     };
-                    let actual = actual_expr
-                        .as_ref()
-                        .and_then(expr_ident_name)
-                        .unwrap_or_else(|| formal.clone());
-                    lowered.push(PortConnection::new(formal, actual, actual_expr));
+                    lowered.push(connection);
                 }
                 InstanceConnectionKind::Ordered(_) => unreachable!(),
             }
@@ -134,16 +126,41 @@ pub(super) fn connections(
                     continue;
                 }
                 if dimensions.get(formal).is_some() {
-                    lowered.push(PortConnection::new(
+                    lowered.push(implicit_connection(
                         formal.clone(),
-                        formal.clone(),
-                        Some(Expr::Ident(formal.clone())),
+                        tree,
+                        session,
+                        dimensions,
                     ));
                 }
             }
         }
     }
     Ok(lowered)
+}
+
+fn plain_union_shape(shape: &VariableDimensions) -> bool {
+    shape
+        .members
+        .first()
+        .is_some_and(|member| member.declaration().is_unpacked_union() && !member.is_tagged())
+}
+
+/// An implicit connection identifies its actual by the formal name (23.3.2.3–4).
+/// Keep its type before instance-array distribution turns it into a slice.
+fn implicit_connection(
+    name: String,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> PortConnection {
+    let ty = dims
+        .get(&name)
+        .filter(|shape| plain_union_shape(shape))
+        .and_then(|shape| shape.type_id(&mut session.types, &tree.functions, &dims.const_env));
+    let mut connection = PortConnection::new(name.clone(), name.clone(), Some(Expr::Ident(name)));
+    connection.union_actual = ty.map(crate::ir::UnionPortType);
+    connection
 }
 
 fn expression_connection(
@@ -163,7 +180,40 @@ fn expression_connection(
         connection.bound_pattern = Some(bound_patterns::from_port(root, tree, session, dims)?);
         return Ok(connection);
     }
-    let expr = expression_binding::value(root, native, tree, session, dims)?;
+    // Bind a union-valued actual in its own type. The child port can only
+    // be checked once its module has been specialized.
+    let actual_type = expression_types::type_of(tree, session, root, native, dims).ok();
+    let mut union = None;
+    if let Some(ty) = actual_type
+        && matches!(
+            session.types.data(session.types.fixed_element(ty)),
+            semantic_types::TyData::UnpackedUnion(_)
+        )
+    {
+        let mut operand = root;
+        while let celox_sv_syntax::ExprKind::Conditional {
+            then_expression, ..
+        } = native.expression(operand).kind
+        {
+            operand = expression_binding::ungroup(then_expression, native);
+        }
+        if let Some(property) = expression_binding::object_static_property_declaration(
+            tree, session, operand, native, dims,
+        )? {
+            union =
+                Some(procedural::dimensions_from_type(&property.r#type)).filter(plain_union_shape);
+        } else if expression_binding::object_property(tree, session, operand, native, dims)?
+            .is_some()
+        {
+            return Err(unsupported(
+                "non-static class property in a nonprocedural port connection (IEEE 1800-2023 6.21)",
+            ));
+        } else {
+            union =
+                dimensions::operand_shape(operand, tree, session, dims)?.filter(plain_union_shape);
+        }
+    }
+    let expr = expression_binding::bind_value(root, native, tree, session, dims, union.as_ref())?;
     let actual = unpacked_structs::native_member(root, native, &session.types, dims)
         .or_else(|| match &native.expression(root).kind {
             celox_sv_syntax::ExprKind::Name(name)
@@ -178,8 +228,9 @@ fn expression_connection(
         .or_else(|| expr_ident_name(&expr))
         .unwrap_or_else(|| formal.clone());
     let mut connection = PortConnection::new(formal, actual, Some(expr));
+    connection.union_actual = union.and(actual_type).map(crate::ir::UnionPortType);
     let source = native.expression(root);
-    if let Ok(ty) = expression_types::type_of(tree, session, root, native, dims)
+    if let Some(ty) = actual_type
         && let Some(value) = array_compatibility::packed_value(&source.kind, session.types.data(ty))
             .or_else(|| array_compatibility::fixed_unpacked_value(&session.types, ty))
     {

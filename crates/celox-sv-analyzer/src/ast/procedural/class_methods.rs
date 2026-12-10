@@ -318,7 +318,18 @@ impl BodyBuilder<'_, '_, '_> {
             let Some(initializer) = property.initializer else {
                 // Each object has its own synchronization object for each
                 // event property (IEEE 1800-2023 15.5).
-                if events::is_event(&property.r#type) {
+                if let Some(initial) = property
+                    .r#type
+                    .union_initial_value(property.field.width as usize)
+                {
+                    body.push(Stmt::Eval(classes::object_call(
+                        system_functions::ObjectOp::Store(property.field),
+                        vec![
+                            Expr::Ident(this.to_owned()),
+                            Expr::Literal(typecheck::format_integral_literal_binary(&initial)),
+                        ],
+                    )));
+                } else if events::is_event(&property.r#type) {
                     body.push(Stmt::Eval(classes::object_call(
                         system_functions::ObjectOp::Store(property.field),
                         vec![Expr::Ident(this.to_owned()), events::new_event()],

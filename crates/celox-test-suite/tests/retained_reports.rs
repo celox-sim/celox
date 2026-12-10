@@ -3311,6 +3311,27 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "syntax error, unexpected new, expecting IDENTIFIER-for-type",
                         ),
+                        ("icarus", "unions::unpacked_aggregate_members") => {
+                            ("compile_error", "compile", "Unpacked structs not supported")
+                        }
+                        ("icarus", "unions::unpacked_class_properties") => {
+                            ("compile_error", "compile", "Unpacked structs not supported")
+                        }
+                        ("icarus", "unions::unpacked_floating_members") => {
+                            ("compile_error", "compile", "Unpacked structs not supported")
+                        }
+                        ("icarus", "unions::unpacked_member_initializers") => {
+                            ("compile_error", "compile", "Unpacked structs not supported")
+                        }
+                        ("icarus", "unions::unpacked_module_ports") => {
+                            ("compile_error", "compile", "Unpacked structs not supported")
+                        }
+                        ("verilator", "unions::unpacked_aggregate_members") => {
+                            ("compile_error", "compile", "no match for ‘operator&’")
+                        }
+                        ("verilator", "unions::unpacked_module_ports") => {
+                            ("compile_error", "compile", "no match for ‘operator[]’")
+                        }
                         ("icarus", "unions::unpacked_overlay") => {
                             ("compile_error", "compile", "Unpacked structs not supported")
                         }

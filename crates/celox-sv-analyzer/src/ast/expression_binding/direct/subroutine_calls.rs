@@ -584,6 +584,9 @@ fn enter_subroutine_call(
     let (actuals, order) = arguments(&name, args, dimensions)?;
     for (position, id) in actuals.iter().enumerate() {
         if let Some(id) = id {
+            if dimensions.type_query {
+                dimensions::validate_query_actual(*id, tree, session, dimensions)?;
+            }
             references::check_actual(&name, position, *id, native, tree, session, dimensions)?;
             check_argument(
                 &name,
