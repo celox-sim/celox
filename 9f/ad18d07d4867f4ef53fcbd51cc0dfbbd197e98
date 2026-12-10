@@ -1,0 +1,6 @@
+Revision history for #5443:
+
+rev 2 (content) 2026-12-10 08:46 UTC — Update the remaining repetition rejection to check the specific diagnostic for repetition inside implication.
+rev 1 (initial) 2026-12-10 08:46 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5443,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"0d73c23311df3c790c1be03e65920661cf92e63c","timestamp_iso":"2026-12-10T08:46:22Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"0d73c23311df3c790c1be03e65920661cf92e63c","new_sha":"801cdc8b75e3aaf79231dc3b65badbd34f9db0d6","timestamp_iso":"2026-12-10T08:46:22Z","reason":"Update the remaining repetition rejection to check the specific diagnostic for repetition inside implication.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/0d73c23311df3c790c1be03e65920661cf92e63c...801cdc8b75e3aaf79231dc3b65badbd34f9db0d6"}]} -->
