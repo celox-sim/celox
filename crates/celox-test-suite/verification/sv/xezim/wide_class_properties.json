@@ -48,6 +48,17 @@
       "category": "Types",
       "detail": "",
       "expectation": "Simulation",
+      "name": "wide_class_properties::wide_random_properties_with_scalar_constraints",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "wide_class_properties::wide_type_parameters_and_records",
       "phase": "execute",
       "status": "passed",

@@ -352,6 +352,19 @@ pub(in crate::ast) fn constrainable(property: &Property) -> bool {
     property.field.handle.is_none() && property.field.width <= 64
 }
 
+/// A packed integral property outside the scalar constraint evaluator that
+/// can still be randomized independently (IEEE 1800-2023 18.4).
+pub(in crate::ast) fn independent_wide(
+    property: &Property,
+    table: &semantic_types::TyTable,
+) -> bool {
+    property.field.width > 64
+        && property.field.handle.is_none()
+        && !property.field.real
+        && !property.randc
+        && !property.r#type.enumeration_in(table).enumeration
+}
+
 /// A constraint loop over the elements of a state array.
 #[derive(Clone)]
 struct Loop {
@@ -3227,6 +3240,7 @@ impl Class {
         env: &ConstEnv,
     ) -> Converted<Program> {
         let mut fields = Vec::new();
+        let mut wide_fields = Vec::new();
         let mut handles = Vec::new();
         let mut arrays = Vec::new();
         for property in &self.properties {
@@ -3240,6 +3254,17 @@ impl Class {
             }
             if property.constraint_array() {
                 arrays.push(array(property, tree, session, env)?);
+                continue;
+            }
+            if independent_wide(property, &session.types) {
+                wide_fields.push(Field {
+                    offset: property.field.offset,
+                    width: property.field.width,
+                    random: property.rand,
+                    domain: Vec::new(),
+                    cyclic: false,
+                    four_state: property.field.four_state,
+                });
                 continue;
             }
             if !constrainable(property) {
@@ -3339,6 +3364,7 @@ impl Class {
         }
         Ok(Program {
             fields,
+            wide_fields,
             constraints,
             handles,
             arrays,
