@@ -5472,7 +5472,7 @@ fn isunbounded_elaborates_unbounded_parameters() {
 #[test]
 fn isunbounded_rejects_non_parameter_operands() {
     for operand in [
-        "", "P, P", "1", "$", "P + 1", "P[0]", "v", "E", "missing", "f()",
+        "", "P, P", "1.5", r#""1""#, "$", "P + 1", "P[0]", "v", "E", "missing", "f()",
     ] {
         for body in [
             format!("assign y = $isunbounded({operand});"),

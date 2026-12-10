@@ -352,29 +352,17 @@ fn enter_system_call(
         return Ok(None);
     }
     if function == SystemFunction::Isunbounded {
-        let arg = args
-            .first()
-            .and_then(|arg| arg.value)
-            .and_then(|id| call_name(tree, id, native));
-        let Some(arg) = arg.filter(|name| {
-            dimensions
-                .const_env
-                .contains_key(&parameters::unbounded_parameter_marker(name))
-        }) else {
-            return Err(AnalyzerError::InvalidSystemTfCall {
-                name,
-                detail: "argument must name a value parameter".into(),
-            });
-        };
-        values.push(Expr::Literal(format!(
-            "1'b{}",
-            usize::from(
-                dimensions
-                    .const_env
-                    .get(&parameters::unbounded_parameter_marker(&arg))
-                    == Some(&1)
-            )
-        )));
+        let value = parameters::isunbounded_operand(
+            tree,
+            args.first().and_then(|arg| arg.value),
+            native,
+            &dimensions.const_env,
+        )?
+        .ok_or_else(|| AnalyzerError::InvalidSystemTfCall {
+            name,
+            detail: "argument must name a value parameter".into(),
+        })?;
+        values.push(Expr::Literal(format!("1'b{}", usize::from(value))));
         return Ok(None);
     }
     if function.is_coverage() {
