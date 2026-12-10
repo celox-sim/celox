@@ -496,7 +496,7 @@ fn class_argument_names(
 pub(in crate::ast) fn specialization_argument_names(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
-    specializations: &HashSet<String>,
+    specializations: &HashMap<String, std::sync::Arc<classes::specializations::Specialization>>,
 ) -> Result<
     (
         HashMap<String, Vec<String>>,
@@ -513,15 +513,18 @@ pub(in crate::ast) fn specialization_argument_names(
     for item in generate::subroutine_items(tree, session, &const_env, &type_aliases)? {
         let tree = &item.scoped(tree);
         for class in classes::item_classes(item.id, tree, session) {
-            if specializations.contains(&class) {
-                class_argument_names(
+            if let Some(parent) = specializations.get(&class) {
+                let caller = session.discovering_specialization.replace(parent.clone());
+                let result = class_argument_names(
                     tree,
                     session,
                     &item,
                     &class,
                     &type_aliases,
                     (&mut names, &mut shapes, &mut directions),
-                )?;
+                );
+                session.discovering_specialization = caller;
+                result?;
             }
         }
     }
