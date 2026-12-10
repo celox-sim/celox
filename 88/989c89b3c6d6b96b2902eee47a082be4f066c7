@@ -1,6 +1,1 @@
-Revision history for #5468:
-
-rev 2 (content) 2026-12-10 11:58 UTC — Follow output-net strengths through port connections, keep per-range X/Z provenance, and diagnose a bidirectional path before it loses a driver.
-rev 1 (initial) 2026-12-10 11:58 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":5468,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"bd0780b9bce22c1fe7bbe12f7cf5e1365dabe232","timestamp_iso":"2026-12-10T11:58:08Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"bd0780b9bce22c1fe7bbe12f7cf5e1365dabe232","new_sha":"88989c89b3c6d6b96b2902eee47a082be4f066c7","timestamp_iso":"2026-12-10T11:58:08Z","reason":"Follow output-net strengths through port connections, keep per-range X/Z provenance, and diagnose a bidirectional path before it loses a driver.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/bd0780b9bce22c1fe7bbe12f7cf5e1365dabe232...88989c89b3c6d6b96b2902eee47a082be4f066c7"}]} -->
+Treat unconnected input nets as undriven before two-state resolution and preserve default driver provenance.
