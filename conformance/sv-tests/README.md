@@ -195,6 +195,22 @@ use this exception to gain a false pass.
 testbench top, so its files declare no module; its entry is marked `no_module`,
 and its run is classified as an input issue only when the driver fails with its
 missing-module message.
+
+### Reproducing upstream input and verdict failures
+
+These cases use the unmodified fixtures and verdicts from sv-tests revision
+`675d15ea69c931be9fdcd7220b44ce92715c8108`. The last column describes
+a change to the upstream test that would exercise its stated intent.
+
+| Test | Observed outcome | Proposed fixture change |
+| --- | --- | --- |
+| `11.10.1--string_concat` | Each word occupies 14 bytes. Printing the 28-byte concatenation with `%s` emits ten interior NUL bytes. The official Python log evaluator cannot parse a source expression containing a NUL. | Declare the two packed operands as four bytes each for these four-character words. Test embedded NUL output separately by comparing bytes. |
+| `16.10--sequence-local-var-fail` | The DUT adds four and the sequence expects three. The intended `$fatal` exits with status 1. The runner accepts that status, then evaluates the diagnostic's literal `:assert: (False)` and reports FAIL. | Retain `should_fail_because` and the fatal exit. Remove the embedded false verdict from the fatal message. |
+| `16.7--sequence-and-uvm` | The test asserts the entire request/grant sequence on every edge. Its own source notes that the assertion fails on all tested simulators. The failure action prints a false verdict. | Trigger the grant check on a rising request, align its offsets with the sampled registered outputs, and exercise an accepted and a rejected grant trace. |
+| `apb_protocol_monitor` | The generator requests simulation and supplies only the monitor interface. There is no testbench root, clock or bus stimulus. | Supply a testbench that instantiates the interface, drives APB transfers and checks its protocol assertions. |
+| `biquad_example` | The generator supplies four agent files. Both requested UVM variants lack the RTL and the testbench. | Use the example's `sim/Makefile` compile list, including the RTL, register, environment, sequence and test packages and `tb/tb/biquad_tb.sv`. |
+| `uvm_alu_config_analysis` | The generator iterates characters of a string as source paths and emits a combined include-directory entry. | In `generators/uvm-examples`, make `files` a list of individual paths and set `incdirs` to `["agent", "uvm_tb"]`. |
+
 The UVM submodules named by upstream `conf/runners/libs.json` must be available
 before any test runs. For simulation cases, each `simvariants` entry is forwarded
 as one plusarg
