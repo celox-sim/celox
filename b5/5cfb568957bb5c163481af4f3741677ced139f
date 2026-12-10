@@ -1,0 +1,1 @@
+Keep write and unresolved-actual byte indexes local to the source file they index.
