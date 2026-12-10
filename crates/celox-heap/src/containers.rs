@@ -36,6 +36,8 @@ pub fn is_container_value_op(code: u64) -> bool {
             | SIZED
             | BIT_SIZE
             | FILLED
+            | REF_VALUE
+            | SWAP_NEXT
             | FILL_NULL
     )
 }
@@ -128,6 +130,18 @@ pub const SIZED: u64 = 140;
 /// Bit-stream size of container a. Descend b levels, then count c bits per
 /// element, or the current bits in each string for [`STRING_BITS`].
 pub const BIT_SIZE: u64 = 177;
+/// Capture the element at index b in a live reference cell, returning its handle.
+pub const REF_CELL: u64 = 180;
+/// Attach reference cell c to index b of queue a.
+pub const REF_ATTACH: u64 = 181;
+/// The position of cell b in queue a, or all ones for a detached reference.
+pub const REF_INDEX: u64 = 182;
+/// Copy the updated element at b to its live cell, if any.
+pub const REF_REFRESH: u64 = 183;
+/// Project a queue with reference bookkeeping onto its ordinary value.
+pub const REF_VALUE: u64 = 184;
+/// Exchange the elements at index b and b + 1, carrying their references.
+pub const SWAP_NEXT: u64 = 185;
 pub const STRING_BITS: u64 = u64::MAX;
 
 /// The [`EQUAL`] argument of containers whose elements, or those of their
@@ -219,6 +233,14 @@ impl Layout {
     }
     fn bits(self) -> u64 {
         u64::MAX >> (64 - (self.0 & 127))
+    }
+    // Object fields store complemented planes so zero-filled memory represents X.
+    fn cell_planes(self, mut element: Element) -> Element {
+        if !self.two_state() {
+            element.value ^= self.bits();
+            element.mask ^= self.bits();
+        }
+        element
     }
     pub(crate) fn default(self) -> Element {
         Element {
@@ -408,6 +430,9 @@ pub(crate) struct Container {
     #[serde(default)]
     default: Option<Element>,
     pub(crate) contents: Contents,
+    /// Allocated only for queues whose element has been passed by reference.
+    #[serde(default)]
+    references: Option<Arc<std::collections::BTreeMap<usize, Handle>>>,
 }
 /// The contents of a container that a store changed in place (see
 /// [`Heap::store_in_place`]): those of container `newer`, the store's
@@ -516,6 +541,40 @@ fn sequence_change(index: usize, before: Element, after: Element) -> u64 {
         .wrapping_mul(weight(index))
 }
 
+fn swap_references(
+    references: &mut Option<Arc<std::collections::BTreeMap<usize, Handle>>>,
+    i: usize,
+    j: usize,
+) {
+    if i != j
+        && let Some(refs) = references
+    {
+        let refs = Arc::make_mut(refs);
+        let left = refs.remove(&i);
+        if let Some(right) = refs.remove(&j) {
+            refs.insert(i, right);
+        }
+        if let Some(left) = left {
+            refs.insert(j, left);
+        }
+    }
+}
+
+fn remap_references(
+    references: &mut Option<Arc<std::collections::BTreeMap<usize, Handle>>>,
+    mut destination: impl FnMut(usize) -> Option<usize>,
+) {
+    if let Some(previous) = references.take() {
+        let mapped: std::collections::BTreeMap<_, _> = previous
+            .iter()
+            .filter_map(|(&i, &cell)| destination(i).map(|i| (i, cell)))
+            .collect();
+        if !mapped.is_empty() {
+            *references = Some(Arc::new(mapped));
+        }
+    }
+}
+
 impl Container {
     /// The hash of the lookup key of the container with contents digest
     /// `digest`.
@@ -523,11 +582,13 @@ impl Container {
         let default = self.default.map_or(0x452821e638d01377, |default| {
             mix(element_hash(default) ^ 0xbe5466cf34e90c6c)
         });
-        mix(digest ^ mix(self.layout ^ mix(default ^ self.len() as u64)))
+        let cells = self.references.as_deref().map_or(0, fxhash::hash64);
+        mix(digest ^ cells ^ mix(self.layout ^ mix(default ^ self.len() as u64)))
     }
     pub(crate) fn empty(layout: Layout) -> Self {
         Self {
             layout: layout.0,
+            references: None,
             default: None,
             contents: if layout.kind() == 2 {
                 Contents::Associative(OrdMap::new())
@@ -544,6 +605,9 @@ impl Container {
     }
     pub(crate) fn size(&self) -> usize {
         (self.len() + usize::from(self.default.is_some())) * std::mem::size_of::<Element>()
+            + self.references.as_ref().map_or(0, |cells| {
+                cells.len() * std::mem::size_of::<(usize, Handle)>()
+            })
             + match &self.contents {
                 Contents::Associative(v) => v
                     .keys()
@@ -950,7 +1014,11 @@ impl Heap {
         let Some(container) = self.containers.get(&handle) else {
             return Vec::new();
         };
-        let mut roots = Vec::new();
+        let mut roots: Vec<_> = container
+            .references
+            .iter()
+            .flat_map(|refs| refs.values().copied().map(Root::object))
+            .collect();
         // Object keys of an associative array keep their objects alive.
         if container.layout & (1 << 46) != 0
             && let Contents::Associative(v) = &container.contents
@@ -1196,6 +1264,80 @@ impl Heap {
         }
     }
 
+    /// Project an immutable container onto its SV value. Element references
+    /// belong to the variable that supplied the actual argument, including
+    /// when that variable holds nested containers. Class handles and keys
+    /// retain identity. Shared children are projected once per copy.
+    fn container_value(
+        &mut self,
+        handle: Handle,
+        visited: &mut crate::HashMap<Handle, Handle>,
+    ) -> Handle {
+        if let Some(&value) = visited.get(&handle) {
+            return value;
+        }
+        self.materialize(handle);
+        let Some(container) = self.containers.get(&handle).cloned() else {
+            return handle;
+        };
+        let mut value = (*container).clone();
+        let refs = value.references.take();
+        let result = if self.project_child_values(&mut value, visited) {
+            self.publish_container(value, true)
+        } else if refs.is_some() {
+            let digest = self.container_digest(handle);
+            self.publish_container_with_digest(value, true, Some(digest))
+        } else {
+            handle
+        };
+        visited.insert(handle, result);
+        result
+    }
+
+    fn project_child_values(
+        &mut self,
+        container: &mut Container,
+        visited: &mut crate::HashMap<Handle, Handle>,
+    ) -> bool {
+        if !Layout(container.layout).object_elements() {
+            return false;
+        }
+        let mut changed = false;
+        let mut project = |element: Element| {
+            let value = u64::from(self.container_value(element.value as Handle, visited));
+            changed |= value != element.value;
+            (value != element.value).then_some(Element { value, ..element })
+        };
+        if let Some(default) = container.default.and_then(&mut project) {
+            container.default = Some(default);
+        }
+        match &mut container.contents {
+            Contents::Sequence(values) => {
+                for (index, &element) in values.clone().iter().enumerate() {
+                    if let Some(value) = project(element) {
+                        values.set(index, value);
+                    }
+                }
+            }
+            Contents::Associative(values) => {
+                for (key, &element) in &values.clone() {
+                    if let Some(value) = project(element) {
+                        values.insert(key.clone(), value);
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// NEW, SLICE and CONCAT already create an independent outer container.
+    fn publish_value_copy(&mut self, mut container: Container) -> Handle {
+        if self.has_queue_references {
+            self.project_child_values(&mut container, &mut Default::default());
+        }
+        self.publish_container(container, true)
+    }
+
     /// The [`BOUND`] of container `handle` at nesting depth `depth`.
     fn bound(&mut self, handle: Handle, depth: u64, layout: Layout) -> Handle {
         self.materialize(handle);
@@ -1269,6 +1411,16 @@ impl Heap {
         b: u64,
         c: u64,
     ) -> u64 {
+        // Projection uses the stored layouts at every level. An object handle
+        // can also name a class instance, whose identity is its value.
+        if op == REF_VALUE {
+            return if self.has_queue_references {
+                self.container_value(a as Handle, &mut Default::default())
+                    .into()
+            } else {
+                a
+            };
+        }
         // The operations below read the containers they are given as they
         // are stored. Only arguments that are containers are rebuilt: a key,
         // index or count can equal the handle of one.
@@ -1357,6 +1509,67 @@ impl Heap {
                 .unwrap_or(default)
         };
         match op {
+            REF_CELL => {
+                if c == 0
+                    && let Some(cell) = existing
+                        .and_then(|q| q.references.as_ref())
+                        .and_then(|refs| refs.get(&(b as usize)))
+                {
+                    return u64::from(*cell);
+                }
+                let element = layout.cell_planes(if c == 0 { get() } else { default });
+                let bytes = layout.width().div_ceil(8) as usize;
+                let mut planes = [0; 16];
+                planes[..bytes].copy_from_slice(&element.value.to_le_bytes()[..bytes]);
+                planes[bytes..2 * bytes].copy_from_slice(&element.mask.to_le_bytes()[..bytes]);
+                let kind = match (layout.0 >> 8) & 3 {
+                    1 => Some(crate::HandleKind::String),
+                    2 => Some(crate::HandleKind::Object),
+                    _ => None,
+                };
+                return self.new_box(&planes[..2 * bytes], kind).into();
+            }
+            REF_ATTACH => {
+                let Some(queue) = existing.filter(|q| b < q.len() as u64) else {
+                    return a;
+                };
+                if queue
+                    .references
+                    .as_ref()
+                    .is_some_and(|refs| refs.contains_key(&(b as usize)))
+                {
+                    return a;
+                }
+                let mut queue = (**queue).clone();
+                self.has_queue_references = true;
+                Arc::make_mut(queue.references.get_or_insert_with(Default::default))
+                    .insert(b as usize, c as Handle);
+                let digest = self.container_digest(a as Handle);
+                return self
+                    .publish_container_with_digest(queue, true, Some(digest))
+                    .into();
+            }
+            REF_INDEX => {
+                return existing
+                    .and_then(|q| q.references.as_ref())
+                    .and_then(|refs| refs.iter().find(|(_, cell)| u64::from(**cell) == b))
+                    .map_or(u64::MAX, |(index, _)| *index as u64);
+            }
+            REF_REFRESH => {
+                if let Some(cell) = existing
+                    .and_then(|q| q.references.as_ref())
+                    .and_then(|refs| refs.get(&(b as usize)))
+                    .copied()
+                {
+                    let element = layout.cell_planes(get());
+                    let bytes = layout.width().div_ceil(8) as usize;
+                    let mut planes = [0; 16];
+                    planes[..bytes].copy_from_slice(&element.value.to_le_bytes()[..bytes]);
+                    planes[bytes..2 * bytes].copy_from_slice(&element.mask.to_le_bytes()[..bytes]);
+                    self.write(cell, 0, &planes[..2 * bytes]);
+                }
+                return a;
+            }
             EQUAL | CASE_EQUAL => {
                 return match self.equality(
                     a as Handle,
@@ -1540,7 +1753,7 @@ impl Heap {
                         );
                     }
                 }
-                return self.publish_container(result, true) as u64;
+                return self.publish_value_copy(result) as u64;
             }
             CONCAT => {
                 let mut result = Container::empty(layout);
@@ -1561,7 +1774,7 @@ impl Heap {
                     }
                 }
                 v.truncate(layout.capacity());
-                return self.publish_container(result, true) as u64;
+                return self.publish_value_copy(result) as u64;
             }
             NEW => {
                 // Bound allocation before converting to usize or reserving.
@@ -1601,7 +1814,7 @@ impl Heap {
                         *dst = *src;
                     }
                 }
-                return self.publish_container(result, true) as u64;
+                return self.publish_value_copy(result) as u64;
             }
             _ => {}
         }
@@ -1615,8 +1828,8 @@ impl Heap {
         // A store keeps the digest of the contents up to date from the
         // source's; the other operations visit every element anyway, and
         // the digest is computed when the result is finished.
-        let mut digest =
-            matches!(op, SET | INSERT | DELETE).then(|| self.container_digest(a as Handle));
+        let mut digest = matches!(op, SET | INSERT | DELETE | SWAP_NEXT)
+            .then(|| self.container_digest(a as Handle));
         let mut update = |change: &dyn Fn(u64) -> Option<u64>| {
             digest = digest.and_then(change);
         };
@@ -1626,7 +1839,24 @@ impl Heap {
                     return a;
                 };
                 match op {
-                    REVERSE => *v = v.iter().rev().copied().collect(),
+                    SWAP_NEXT => {
+                        if index >= v.len().saturating_sub(1) {
+                            return a;
+                        }
+                        let (left, right) = (v[index], v[index + 1]);
+                        update(&|d| {
+                            Some(
+                                d.wrapping_add(sequence_change(index, left, right))
+                                    .wrapping_add(sequence_change(index + 1, right, left)),
+                            )
+                        });
+                        v.swap(index, index + 1);
+                        swap_references(&mut result.references, index, index + 1);
+                    }
+                    REVERSE => {
+                        remap_references(&mut result.references, |i| Some(v.len() - 1 - i));
+                        *v = v.iter().rev().copied().collect();
+                    }
                     SHUFFLE => {
                         // Fisher-Yates with unbiased bounded draws from SplitMix64.
                         let mut state = b;
@@ -1648,6 +1878,7 @@ impl Heap {
                                 }
                             };
                             values.swap(i, j);
+                            swap_references(&mut result.references, i, j);
                         }
                         *v = values.into_iter().collect();
                     }
@@ -1683,6 +1914,21 @@ impl Heap {
                         }) {
                             known.sort_by(&compare);
                         }
+                        if result.references.is_some() {
+                            // The sort is stable, including elements whose keys compare equal.
+                            let mut positions = fxhash::FxHashMap::<
+                                Element,
+                                std::collections::VecDeque<usize>,
+                            >::default();
+                            for (i, &element) in values.iter().enumerate() {
+                                positions.entry(element).or_default().push_back(i);
+                            }
+                            let destinations: Vec<_> = v
+                                .iter()
+                                .map(|e| positions.get_mut(e).unwrap().pop_front().unwrap())
+                                .collect();
+                            remap_references(&mut result.references, |i| Some(destinations[i]));
+                        }
                         *v = values.into_iter().collect();
                     }
                     SET if index < v.len() => {
@@ -1697,6 +1943,10 @@ impl Heap {
                     }
                     INSERT if index <= v.len() && index < layout.capacity() => {
                         let len = v.len();
+                        remap_references(&mut result.references, |i| {
+                            let position = if i >= index { i + 1 } else { i };
+                            (position < layout.capacity()).then_some(position)
+                        });
                         v.insert(index, value);
                         // At the end the others keep their indices; at the
                         // front each moves one up. Elsewhere the digest is
@@ -1727,6 +1977,11 @@ impl Heap {
                     }
                     DELETE if index < v.len() => {
                         let last = v.len() - 1;
+                        remap_references(&mut result.references, |i| match i.cmp(&index) {
+                            std::cmp::Ordering::Equal => None,
+                            std::cmp::Ordering::Less => Some(i),
+                            std::cmp::Ordering::Greater => Some(i - 1),
+                        });
                         let removed = v.remove(index);
                         if index == last {
                             update(&|d| {
@@ -1782,6 +2037,45 @@ mod tests {
     fn call(heap: &mut Heap, op: u64, p: u64, a: u64, b: u64, c: u64) -> u64 {
         heap.call(encode(op, p), a, b, c)
     }
+    #[test]
+    fn captured_cells_follow_sort_shuffle_and_bounded_queue_operations() {
+        let mut heap = Heap::new();
+        let p = parameter(8, true, 0, 1, 3, false, false, false);
+        let mut queue = call(&mut heap, NEW, p, 3, 0, 0);
+        for (i, value) in [5, 9, 3].into_iter().enumerate() {
+            queue = call(&mut heap, SET, p, queue, i as u64, value);
+            queue = call(&mut heap, SET_MASK, p, queue, i as u64, 0);
+        }
+        let cell = call(&mut heap, REF_CELL, p, queue, 1, 0);
+        let captured = call(&mut heap, REF_ATTACH, p, queue, 1, cell);
+        assert_eq!(call(&mut heap, REF_VALUE, 0, captured, 0, 0), queue);
+        assert_eq!(call(&mut heap, REF_CELL, p, captured, 1, 0), cell);
+        let shuffled = call(&mut heap, SHUFFLE, p, captured, 321, 0);
+        let index = call(&mut heap, REF_INDEX, p, shuffled, cell, 0);
+        assert_eq!(call(&mut heap, GET, p, shuffled, index, 0), 9);
+        let sorted = call(&mut heap, SORT, p, shuffled, 0, 0);
+        assert_eq!(call(&mut heap, REF_INDEX, p, sorted, cell, 0), 2);
+        let shifted = call(&mut heap, INSERT, p, sorted, 0, 12);
+        assert_eq!(call(&mut heap, REF_INDEX, p, shifted, cell, 0), u64::MAX);
+    }
+    #[test]
+    fn projecting_associative_values_preserves_keys_and_copies_the_default() {
+        let mut heap = Heap::new();
+        let queue = parameter(32, true, 0, 1, 0, false, false, false);
+        let associative = parameter(32, true, 2, 2, 0, false, false, true);
+        let row = call(&mut heap, NEW, queue, 1, 0, 0);
+        let cell = call(&mut heap, REF_CELL, queue, row, 0, 0);
+        let captured = call(&mut heap, REF_ATTACH, queue, row, 0, cell);
+        let mut map = call(&mut heap, WITH_DEFAULT, associative, 0, captured, 0);
+        map = call(&mut heap, SET, associative, map, cell, captured);
+        map = call(&mut heap, SET_MASK, associative, map, cell, 0);
+        let copy = call(&mut heap, REF_VALUE, 0, map, 0, 0);
+        assert_eq!(call(&mut heap, EXISTS, associative, copy, cell, 0), 1);
+        assert_eq!(call(&mut heap, GET, associative, copy, cell, 0), row);
+        assert_eq!(call(&mut heap, GET, associative, copy, 0, 0), row);
+        assert_eq!(call(&mut heap, GET, associative, map, cell, 0), captured);
+    }
+
     #[test]
     fn bound_keeps_nested_queues_to_the_capacity_of_the_layout() {
         let mut heap = Heap::new();

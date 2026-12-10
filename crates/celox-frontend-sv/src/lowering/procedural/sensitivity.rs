@@ -138,15 +138,28 @@ impl ProcModule<'_> {
         body: &[sv::ir::Stmt],
         include_functions: bool,
     ) -> HashSet<VarAtomBase<SourceVarId>> {
+        self.implicit_reads_observing(body, include_functions, &mut |_| {})
+    }
+
+    /// Also visit expressions whose values have a waitable identity beyond
+    /// their storage operands, such as a captured queue element.
+    pub(in crate::lowering) fn implicit_reads_observing(
+        &self,
+        body: &[sv::ir::Stmt],
+        include_functions: bool,
+        observe: &mut impl FnMut(&sv::ir::Expr),
+    ) -> HashSet<VarAtomBase<SourceVarId>> {
         fn expression(
             m: &ProcModule<'_>,
             expr: &sv::ir::Expr,
             include_functions: bool,
             visited: &mut HashSet<String>,
             reads: &mut HashSet<VarAtomBase<SourceVarId>>,
+            observe: &mut impl FnMut(&sv::ir::Expr),
         ) {
             let mut exprs = Vec::new();
             use sv::ir::Expr;
+            observe(expr);
             match expr {
                 Expr::Call { callee, args, .. } => {
                     exprs.extend(args.iter().flatten().cloned());
@@ -176,8 +189,15 @@ impl ProcModule<'_> {
                         // but only the argument expressions of task calls.
                         if include_functions && !subroutine.is_task && visited.insert(name.clone())
                         {
-                            statements(m, &subroutine.body, true, visited, reads);
-                            statements(m, &subroutine.sensitivity_body, true, visited, reads);
+                            statements(m, &subroutine.body, true, visited, reads, observe);
+                            statements(
+                                m,
+                                &subroutine.sensitivity_body,
+                                true,
+                                visited,
+                                reads,
+                                observe,
+                            );
                         }
                     }
                 }
@@ -255,7 +275,7 @@ impl ProcModule<'_> {
                 Expr::Literal(_) => {}
             }
             for expr in exprs {
-                expression(m, &expr, include_functions, visited, reads);
+                expression(m, &expr, include_functions, visited, reads, observe);
             }
         }
         fn statements(
@@ -264,6 +284,7 @@ impl ProcModule<'_> {
             include_functions: bool,
             visited: &mut HashSet<String>,
             reads: &mut HashSet<VarAtomBase<SourceVarId>>,
+            observe: &mut impl FnMut(&sv::ir::Expr),
         ) {
             let mut exprs = Vec::new();
             let mut positions = Vec::new();
@@ -298,7 +319,7 @@ impl ProcModule<'_> {
                 });
             }
             for expr in exprs.into_iter().chain(positions) {
-                expression(m, &expr, include_functions, visited, reads);
+                expression(m, &expr, include_functions, visited, reads, observe);
             }
         }
         let mut reads = HashSet::default();
@@ -308,6 +329,7 @@ impl ProcModule<'_> {
             include_functions,
             &mut HashSet::default(),
             &mut reads,
+            observe,
         );
         reads
     }

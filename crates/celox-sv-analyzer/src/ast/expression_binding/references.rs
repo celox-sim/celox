@@ -115,32 +115,47 @@ pub(in crate::ast) fn check_actual(
                     "ref argument of `{name}` bound to an element of a class property"
                 )));
             };
-            if containers::holds_container(array, tree, session, dimensions) {
-                if indices == 1 {
-                    // Elements of dynamically sized arrays: their reference
-                    // must outlive a resize or a deletion of the element.
-                    return Err(unsupported(format!(
-                        "ref argument of `{name}` bound to an element of a dynamic array, queue, or associative array"
-                    )));
+            if array.unpacked.is_empty()
+                && let Some(container) = array.container()
+                && (matches!(
+                    container.layout.kind,
+                    system_functions::ContainerKind::Queue { .. }
+                ) || container.fixed.is_some() && container.element.queue_layout().is_some())
+                && indices == 1
+                && !container.element.is_unpacked_struct_in(&session.types)
+                && container.layout.fixed_elements.is_none()
+                && container.record.is_none()
+            {
+                Some(procedural::dimensions_from_type(&container.element))
+            } else {
+                if indices > array.unpacked.len()
+                    && containers::holds_container(array, tree, session, dimensions)
+                {
+                    if indices == 1 {
+                        // Elements of dynamically sized arrays: their reference
+                        // must outlive a resize or a deletion of the element.
+                        return Err(unsupported(format!(
+                            "ref argument of `{name}` bound to an element of a dynamic array, queue, or associative array"
+                        )));
+                    }
+                    return Err(invalid("a select of a container element is not a variable"));
                 }
-                return Err(invalid("a select of a container element is not a variable"));
-            }
-            if indices > array.unpacked.len() {
-                return Err(invalid(
-                    "a select of packed bits is not a variable (IEEE 1800-2023 13.5.2)",
-                ));
-            }
-            array_compatibility::selected_unpacked_shape(&variable, indices, dimensions).or_else(
-                || {
-                    (indices == array.unpacked.len()).then(|| {
-                        array.derived_keeping_container(VariableShape {
-                            declared: type_names::Declared::default(),
-                            unpacked: Vec::new(),
-                            ..array.clone_shape()
+                if indices > array.unpacked.len() {
+                    return Err(invalid(
+                        "a select of packed bits is not a variable (IEEE 1800-2023 13.5.2)",
+                    ));
+                }
+                array_compatibility::selected_unpacked_shape(&variable, indices, dimensions)
+                    .or_else(|| {
+                        (indices == array.unpacked.len()).then(|| {
+                            array.derived_keeping_container(VariableShape {
+                                declared: type_names::Declared::default(),
+                                unpacked: Vec::new(),
+                                ..array.clone_shape()
+                            })
                         })
                     })
-                },
-            )
+            }
         }
         _ => {
             return Err(invalid(

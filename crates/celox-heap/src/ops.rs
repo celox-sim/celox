@@ -289,6 +289,7 @@ impl Heap {
             | crate::containers::BIT_SIZE
             | crate::containers::SIZED
             | crate::containers::FILLED
+            | crate::containers::REF_CELL..=crate::containers::SWAP_NEXT
             | crate::containers::FILL_NULL) => self.container_call(op, parameter, a, b, c),
             op @ (crate::streams::NEW..=crate::streams::TRUNCATE
             | crate::streams::WIDE_CONTAINER) => self.stream_call(op, parameter, a, b, c),
