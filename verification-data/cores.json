@@ -1,22 +1,22 @@
 {
   "schema_version": 2,
   "classification_version": 1,
-  "revision": "db159ad8e9cbbd62036569d240153f753258f640",
+  "revision": "675d15ea69c931be9fdcd7220b44ce92715c8108",
   "complete": true,
-  "collected": 42,
+  "collected": 40,
   "meta_tags_expanded": true,
-  "requested": 42,
+  "requested": 40,
   "collection_errors": [],
   "groups": {
     "cores": {
       "2state": {
-        "passed": 7,
+        "passed": 6,
         "failed": 9,
         "skipped": 5,
-        "executed": 16,
-        "upstream_input_issues": 1,
-        "pass_percent": 43.75,
-        "tags_passed": 3,
+        "executed": 15,
+        "upstream_input_issues": 0,
+        "pass_percent": 40.0,
+        "tags_passed": 2,
         "tags_tested": 8,
         "skipped_by_tag": {
           "ibex": 1,
@@ -25,7 +25,7 @@
         },
         "by_tag": {
           "RgGen": {
-            "passed": 1,
+            "passed": 0,
             "executed": 1
           },
           "TNoC": {
@@ -34,7 +34,7 @@
           },
           "ariane": {
             "passed": 0,
-            "executed": 5
+            "executed": 4
           },
           "black-parrot": {
             "passed": 4,
@@ -42,7 +42,7 @@
           },
           "cva6": {
             "passed": 0,
-            "executed": 5
+            "executed": 4
           },
           "fx68k": {
             "passed": 1,
@@ -60,23 +60,22 @@
         "by_execution_mode": {
           "elaboration": {
             "fail": 9,
-            "pass": 7
+            "pass": 6
           }
         },
         "by_failure_category": {
-          "input_issue": 1,
-          "timeout": 2,
+          "timeout": 3,
           "unsupported": 6
         }
       },
       "4state": {
-        "passed": 3,
+        "passed": 2,
         "failed": 13,
         "skipped": 5,
-        "executed": 16,
-        "upstream_input_issues": 1,
-        "pass_percent": 18.75,
-        "tags_passed": 3,
+        "executed": 15,
+        "upstream_input_issues": 0,
+        "pass_percent": 13.33,
+        "tags_passed": 2,
         "tags_tested": 8,
         "skipped_by_tag": {
           "ibex": 1,
@@ -85,7 +84,7 @@
         },
         "by_tag": {
           "RgGen": {
-            "passed": 1,
+            "passed": 0,
             "executed": 1
           },
           "TNoC": {
@@ -94,7 +93,7 @@
           },
           "ariane": {
             "passed": 0,
-            "executed": 5
+            "executed": 4
           },
           "black-parrot": {
             "passed": 0,
@@ -102,7 +101,7 @@
           },
           "cva6": {
             "passed": 0,
-            "executed": 5
+            "executed": 4
           },
           "fx68k": {
             "passed": 1,
@@ -120,13 +119,12 @@
         "by_execution_mode": {
           "elaboration": {
             "fail": 13,
-            "pass": 3
+            "pass": 2
           }
         },
         "by_failure_category": {
-          "input_issue": 1,
           "unclassified": 6,
-          "unsupported": 6
+          "unsupported": 7
         }
       }
     }
@@ -213,26 +211,6 @@
       "input_issue": ""
     },
     {
-      "test": "generated/ariane/cva6_tb_cv64a6_imafdc_sv39.sv",
-      "state_mode": "2state",
-      "result": "fail",
-      "mode": "elaboration",
-      "tags": "ariane cva6",
-      "failure_category": "input_issue",
-      "diagnostic": "reviewed_upstream_input",
-      "input_issue": "The pinned CVA6 testbench generator retains an uninstalled Spike include and resolves its relative axi_node include against the sv-tests tests directory. Preserve the upstream input and report a driver input failure, not a language-support failure."
-    },
-    {
-      "test": "generated/ariane/cva6_tb_cv64a6_imafdc_sv39.sv",
-      "state_mode": "4state",
-      "result": "fail",
-      "mode": "elaboration",
-      "tags": "ariane cva6",
-      "failure_category": "input_issue",
-      "diagnostic": "reviewed_upstream_input",
-      "input_issue": "The pinned CVA6 testbench generator retains an uninstalled Spike include and resolves its relative axi_node include against the sv-tests tests directory. Preserve the upstream input and report a driver input failure, not a language-support failure."
-    },
-    {
       "test": "generated/black-parrot/bp_default.sv",
       "state_mode": "2state",
       "result": "pass",
@@ -435,21 +413,21 @@
     {
       "test": "generated/rggen/rggen.sv",
       "state_mode": "2state",
-      "result": "pass",
+      "result": "fail",
       "mode": "elaboration",
       "tags": "RgGen",
-      "failure_category": "",
-      "diagnostic": "",
+      "failure_category": "timeout",
+      "diagnostic": "runner_timeout",
       "input_issue": ""
     },
     {
       "test": "generated/rggen/rggen.sv",
       "state_mode": "4state",
-      "result": "pass",
+      "result": "fail",
       "mode": "elaboration",
       "tags": "RgGen",
-      "failure_category": "",
-      "diagnostic": "",
+      "failure_category": "unsupported",
+      "diagnostic": "unsupported_construct",
       "input_issue": ""
     },
     {
@@ -554,7 +532,7 @@
     }
   ],
   "driver_profile": "release",
-  "measured_at": "2026-12-08T16:22:56.835078+00:00",
-  "celox_revision": "86a4d2587dc9a39371d449024560fb0113002e13",
-  "run_url": "https://github.com/celox-sim/celox/actions/runs/48096594802"
+  "measured_at": "2026-12-10T06:45:45.069005+00:00",
+  "celox_revision": "13807b55a487b57e3da98aa1d097ab37c9168224",
+  "run_url": "https://github.com/celox-sim/celox/actions/runs/48483361572"
 }
