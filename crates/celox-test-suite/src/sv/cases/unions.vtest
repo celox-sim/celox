@@ -475,3 +475,35 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq ok 1))
+
+(case unpacked_stream_members
+  (source "unpacked_stream.sv" #"
+module Top(output bit ok);
+  typedef union { bit [3:0] first; bit [18:0] other; } digit;
+  digit d[2], x;
+  bit [7:0] packed_digits;
+  typedef digit pair[2];
+  int calls;
+  function automatic pair read_pair();
+    calls++;
+    return d;
+  endfunction
+  bit [23:0] stream;
+  typedef union { byte data[3]; bit [60:0] padding_; } header;
+  header h;
+  initial begin
+    d[0].first = 4'hA; d[1].first = 4'h3;
+    packed_digits = {>>{read_pair()}};
+    {>>{x,d[1]}} = 8'h9D;
+    ok = packed_digits == 8'hA3 && x.first == 9 && d[1].first == 13;
+    packed_digits = {>>{d with [1]}};
+    ok &= calls == 1 && packed_digits == 8'hD0;
+    {>>{d with [-1:1]}} = 12'hF5C;
+    ok &= d[0].first == 5 && d[1].first == 12;
+    {>>{h}} = 24'habc123;
+    stream = {>>{h}};
+    ok &= stream == 24'habc123 && h.data[0] == 8'hab && h.data[2] == 8'h23;
+  end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq ok 1))

@@ -1,6 +1,52 @@
 use super::*;
 
 sv_backends! {
+    // Union overlay reads keep the selected member's state domain in both
+    // fixed-size streams and streams that also contain a dynamic operand.
+    fn stream_union_member_state_and_operand_evaluation(sim) {
+        @setup { let source = r#"
+module Top(output bit ok);
+    typedef union { bit [7:0] first; logic [7:0] other; } U;
+    typedef U Pair[2];
+    Pair items;
+    int calls;
+    function automatic Pair read_pair();
+        calls++;
+        return items;
+    endfunction
+    typedef union { byte data[2]; bit [15:0] other; } Word;
+    Word words[2];
+    int next_calls, i, j;
+    byte lanes[2];
+    function automatic int next_index();
+        return next_calls++;
+    endfunction
+    logic [7:0] fixed_bits;
+    logic [15:0] dynamic_bits;
+    byte tail_[];
+    initial begin
+        items[0].other = 8'bxz01_1010;
+        fixed_bits = {>>{items[0]}};
+        tail_ = new[1]; tail_[0] = 8'h57;
+        dynamic_bits = {>>{items[0], tail_}};
+        ok = fixed_bits === 8'h1a && dynamic_bits === 16'h1a57;
+        fixed_bits = {>>{read_pair() with [2]}};
+        ok &= fixed_bits === 0 && calls == 1;
+        {>>{words[next_index()]}} = 16'hABCD;
+        ok &= next_calls == 1 && words[0].data[0] == 8'hab && words[0].data[1] == 8'hcd;
+        tail_ = new[2]; tail_[0] = 8'h12; tail_[1] = 8'h34;
+        {>>{words[next_index()]}} = {>>{tail_}};
+        ok &= next_calls == 2 && words[1].data[0] == 8'h12 && words[1].data[1] == 8'h34;
+        {>>{items[j], i, lanes[i]}} = 48'hAA00000001BB;
+        ok &= i == 1 && lanes[0] == 8'hbb && lanes[1] == 0;
+    end
+endmodule
+"#; }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("union_stream.sv"))], "Top").four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+    }
+
     // An unpacked union is no bit-stream type (IEEE 1800-2023 6.24.3), so
     // `$cast` assigns nothing between one and a vector of its width, and its
     // type name is not that of a packed union (20.6.1). Verilator and
@@ -44,10 +90,6 @@ fn unpacked_union_whole_value_uses_are_rejected() {
         (
             "u_t values[2]; int x; initial x = values.sum();",
             "array reduction of unpacked union",
-        ),
-        (
-            "u_t values[2]; bit [15:0] x; initial x = {>>{values}};",
-            "unpacked union",
         ),
         (
             "u_t values[2]; initial void'(values.min());",
@@ -179,14 +221,6 @@ fn unpacked_union_whole_value_uses_are_rejected() {
         (
             "u_t u; bit x; initial {u, x} = 9'd0;",
             "target of a concatenation assignment",
-        ),
-        (
-            "u_t u; bit [7:0] b; initial {>>{u}} = b;",
-            "streaming concatenation of an unpacked union",
-        ),
-        (
-            "u_t u; bit [7:0] b; initial b = {>>{u}};",
-            "streaming concatenation of an unpacked union",
         ),
         (
             "typedef union { bit v; } o_t; o_t u; initial u = '{v: 1'b1};",

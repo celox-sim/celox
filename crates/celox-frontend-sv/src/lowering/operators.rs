@@ -65,9 +65,28 @@ pub(super) fn lower_stream<A: std::hash::Hash + Eq + Clone>(
         // An operand is evaluated in its own self-determined type (11.4.14.1).
         let node = lower(arg.as_ref()?, arena, None, None)?;
         let node = coerce_node_width(arena, node, Some(layout.width), false).ok()?;
-        let bits = layout.bits.unwrap_or((0, layout.width));
-        let node = slice(arena, node, bits)?;
-        parts.push((gather(arena, node, layout.elements(bits.1))?, bits.1));
+        for field in layout.source_ranges() {
+            let part = if let Some(lsb) = field.lsb {
+                let part = slice(arena, node, (lsb, field.width))?;
+                if field.two_state {
+                    arena
+                        .alloc(SLTNode::Unary(UnaryOp::ToTwoState, part))
+                        .ok()?
+                } else {
+                    part
+                }
+            } else {
+                let mask = if field.two_state {
+                    BigUint::default()
+                } else {
+                    (BigUint::from(1u8) << field.width) - 1u8
+                };
+                arena
+                    .alloc(SLTNode::Constant(mask.clone(), mask, field.width, false))
+                    .ok()?
+            };
+            parts.push((part, field.width));
+        }
     }
     let generic = match parts.as_slice() {
         [(node, _)] => *node,
