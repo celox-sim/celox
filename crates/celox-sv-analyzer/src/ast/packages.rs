@@ -1867,7 +1867,10 @@ pub(super) fn analyze_package_or_specializations(
     // those packages' variables: they give it no state of its own.
     let own_prefix = format!("{name}::");
     for subroutine in module.subroutines.iter().filter(|subroutine| {
-        !foreign_subroutines.contains(&subroutine.name) || subroutine.name.starts_with(&own_prefix)
+        // Specializations made after import resolution can hand over more
+        // class methods. Their static storage belongs to the declaring package.
+        subroutine.name.starts_with(&own_prefix)
+            || !subroutine.class_member && !foreign_subroutines.contains(&subroutine.name)
     }) {
         variables.extend(subroutine.persistent_locals.iter().cloned());
     }
@@ -1915,6 +1918,15 @@ pub(super) fn analyze_package_or_specializations(
             "package net `{name}::{net}`"
         )));
     }
+    // Only variables stored in this scope require a package state module.
+    // An imported routine may refer to its owner's persistent receiver.
+    let owns_state = state.iter().any(|signal| {
+        signal.package_variable.is_none() && variables.contains(signal.name())
+            || signal
+                .package_variable
+                .as_ref()
+                .is_some_and(|(owner, _)| owner == name)
+    });
     symbols.state_signals = state
         .into_iter()
         .map(|mut signal| {
@@ -1928,7 +1940,7 @@ pub(super) fn analyze_package_or_specializations(
     // specializations are made (see `Package::pending_state`).
     let mut pending_state = None;
     let state_module = if session.foreign_batch || specializations.is_some() || pending {
-        let (module, scope) = if !variables.is_empty() {
+        let (module, scope) = if owns_state {
             (Some(module), None)
         } else if session.foreign.owns(name) && specializations.is_none() {
             (None, Some(module))
@@ -1947,7 +1959,7 @@ pub(super) fn analyze_package_or_specializations(
             second: own_items.is_some(),
         }));
         None
-    } else if variables.is_empty() {
+    } else if !owns_state {
         None
     } else {
         Some(publish_state(module, session)?)
@@ -2034,6 +2046,30 @@ fn subroutine_local_names(subroutine: &Subroutine) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_specialized_methods_keep_their_static_locals_in_the_owner() {
+        let source = "package lib;
+                class Registry #(type T = int);
+                    static function int next(); static int n; return ++n; endfunction
+                endclass
+            endpackage
+            package client;
+                import lib::*;
+                class Item; endclass
+                class Factory;
+                    static function int create(); return Registry#(Item)::next(); endfunction
+                endclass
+            endpackage
+            module Top; initial $display(client::Factory::create()); endmodule";
+        let path = Path::new("foreign-method-static.sv");
+        let tree = crate::source_tree::parse_source(source, path).unwrap();
+        let packages = Packages::analyze(&[(&tree, path)]).unwrap();
+        let states = packages.specialized_state_modules(&packages.design());
+        let owner = states.iter().find(|m| m.name() == "lib").unwrap();
+        assert!(owner.signals().iter().any(|s| s.name().starts_with("n%")));
+        assert!(states.iter().all(|m| m.name() != "client"));
+    }
 
     #[test]
     fn package_states_carry_only_the_subroutines_their_initializers_reach() {

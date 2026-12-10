@@ -169,10 +169,16 @@ the mask of the bus width leaves 0, and a written index reaches the bus as 0
 the same way. Probes in a copy of the sources show the right values on the
 bus, in the DUT and in the mirror the predictor keeps, and the reversed ones
 at the adapter. The agent of the test constructs no coverage monitor, so its
-covergroup is compiled and never constructed. `uvm_register_spi_bl_tb` and
-`uvm_tb_build_bl_tb`, whose covergroups compile as well, keep failing on a
-constraint over a random property that is not a scalar integral. No failure
-expectation is broadened.
+covergroup is compiled and never constructed.
+
+The pinned runner passes `uvm_register_spi_bl_tb` and `uvm_tb_build_bl_tb` in
+both state modes. Each SPI scoreboard reports ten transfers with no errors.
+
+The separate `uvm_c_stimulus_bl_example` fails in both modes at the
+`import "DPI-C" context task start_c_code()` declaration. Its C stimulus calls
+the exported SystemVerilog tasks `c_reg_read`, `c_reg_write` and `wait_1ns`.
+Running this case requires timed DPI callbacks and linking the fixture’s C code
+against its generated `sv_dpi.h`. The current adapter passes only HDL files.
 
 The official runner’s process exit code is separate from the case verdict.
 The wrapper reads its `PASS`/`FAIL` log messages; it does not reconstruct their
