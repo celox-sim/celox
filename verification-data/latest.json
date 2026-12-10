@@ -10,12 +10,12 @@
   "groups": {
     "imported": {
       "2state": {
-        "passed": 3181,
-        "failed": 266,
+        "passed": 3182,
+        "failed": 265,
         "skipped": 0,
         "executed": 3447,
         "upstream_input_issues": 0,
-        "pass_percent": 92.28,
+        "pass_percent": 92.31,
         "tags_passed": 4,
         "tags_tested": 8,
         "skipped_by_tag": {},
@@ -49,14 +49,14 @@
             "executed": 127
           },
           "yosys": {
-            "passed": 194,
+            "passed": 195,
             "executed": 216
           }
         },
         "by_execution_mode": {
           "elaboration": {
-            "pass": 549,
-            "fail": 27
+            "pass": 550,
+            "fail": 26
           },
           "parsing": {
             "pass": 309,
@@ -73,16 +73,16 @@
           "timeout": 2,
           "unclassified": 13,
           "unexpected_success": 19,
-          "unsupported": 190
+          "unsupported": 189
         }
       },
       "4state": {
-        "passed": 3193,
-        "failed": 254,
+        "passed": 3194,
+        "failed": 253,
         "skipped": 0,
         "executed": 3447,
         "upstream_input_issues": 0,
-        "pass_percent": 92.63,
+        "pass_percent": 92.66,
         "tags_passed": 4,
         "tags_tested": 8,
         "skipped_by_tag": {},
@@ -116,14 +116,14 @@
             "executed": 127
           },
           "yosys": {
-            "passed": 194,
+            "passed": 195,
             "executed": 216
           }
         },
         "by_execution_mode": {
           "elaboration": {
-            "pass": 549,
-            "fail": 27
+            "pass": 550,
+            "fail": 26
           },
           "parsing": {
             "pass": 309,
@@ -139,14 +139,14 @@
           "runtime_error": 15,
           "unclassified": 13,
           "unexpected_success": 19,
-          "unsupported": 180
+          "unsupported": 179
         }
       }
     }
   },
   "cases": [],
   "driver_profile": "release",
-  "measured_at": "2026-12-10T06:24:12.488995+00:00",
-  "celox_revision": "13807b55a487b57e3da98aa1d097ab37c9168224",
-  "run_url": "https://github.com/celox-sim/celox/actions/runs/48483361572"
+  "measured_at": "2026-12-10T20:12:53.342796+00:00",
+  "celox_revision": "e3770dbb2db1c5b1bef1a3cea39e2c236f076625",
+  "run_url": "https://github.com/celox-sim/celox/actions/runs/48633668868"
 }
