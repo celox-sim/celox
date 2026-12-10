@@ -1,1 +1,7 @@
-Resolve overlapping module and corpus changes after the sequence event update landed.
+Revision history for #5442:
+
+rev 3 (content) 2026-12-10 08:37 UTC — Resolve overlapping module and corpus changes after the sequence event update landed.
+rev 2 (content) 2026-12-10 08:09 UTC — Diagnose triregs on bidirectional switch networks before lowering their independent charge storage; add the release regression from review.
+rev 1 (initial) 2026-12-10 08:09 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5442,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"6e6c48c3f99bafd2ec1bbff3de166185b5cc5d9d","timestamp_iso":"2026-12-10T08:09:22Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"6e6c48c3f99bafd2ec1bbff3de166185b5cc5d9d","new_sha":"28ed1957c6da0f0c7e8f5b3bdd7002b7a7d0c6e5","timestamp_iso":"2026-12-10T08:09:22Z","reason":"Diagnose triregs on bidirectional switch networks before lowering their independent charge storage; add the release regression from review.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/6e6c48c3f99bafd2ec1bbff3de166185b5cc5d9d...28ed1957c6da0f0c7e8f5b3bdd7002b7a7d0c6e5"},{"number":3,"change_type":"content","old_sha":"28ed1957c6da0f0c7e8f5b3bdd7002b7a7d0c6e5","new_sha":"6440aa008bedd80150151d223d6fdf908f4bc896","timestamp_iso":"2026-12-10T08:37:25Z","reason":"Resolve overlapping module and corpus changes after the sequence event update landed.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/28ed1957c6da0f0c7e8f5b3bdd7002b7a7d0c6e5...6440aa008bedd80150151d223d6fdf908f4bc896"}]} -->
