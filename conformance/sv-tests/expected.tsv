@@ -3239,8 +3239,8 @@ generic/typedef/typedef_test_24.sv	2state	pass
 generic/typedef/typedef_test_24.sv	4state	pass
 generic/typedef/typedef_test_25.sv	2state	pass
 generic/typedef/typedef_test_25.sv	4state	pass
-generic/typedef/typedef_test_25__bad.sv	2state	fail
-generic/typedef/typedef_test_25__bad.sv	4state	fail
+generic/typedef/typedef_test_25__bad.sv	2state	pass
+generic/typedef/typedef_test_25__bad.sv	4state	pass
 generic/typedef/typedef_test_26.sv	2state	pass
 generic/typedef/typedef_test_26.sv	4state	pass
 generic/typedef/typedef_test_27.sv	2state	pass
