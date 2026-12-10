@@ -814,3 +814,33 @@
   (top Top)
   (run_to_finish)
   (expect_output "3 5 2 5a\n"))
+
+; A continuous driver contributes to the target net's resolution (6.6, 23.6).
+(case resolves_drivers_of_nets_in_another_instance
+  (source "net_drivers.sv" #"
+module Pins;
+  wire w;
+  assign (weak0, weak1) w = 1'b0;
+  wand a;
+  wor o;
+  assign a = 1'b1;
+  assign o = 1'b0;
+endmodule
+
+module Top;
+  logic v = 1'b1;
+  Pins pins();
+  assign pins.w = v;
+  assign pins.a = v;
+  assign pins.o = v;
+  initial begin
+    #1 $display("%b%b%b", pins.w, pins.a, pins.o);
+    v = 0;
+    #1 $display("%b%b%b", pins.w, pins.a, pins.o);
+    $finish;
+  end
+endmodule
+"#)
+  (top Top)
+  (run_to_finish)
+  (expect_output "111\n000\n"))

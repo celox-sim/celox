@@ -198,7 +198,7 @@ pub(super) fn join(
         // A driver of high impedance for 0 or 1 drives z for it, also alone.
         let mut expr = match (values.as_slice(), &covering_strengths) {
             (_, Some(strengths))
-                if strengths.len() > 1
+                if (strengths.len() > 1 && resolution == NetResolution::Wire)
                     || strengths
                         .iter()
                         .any(|strength| strength.zero == 0 || strength.one == 0) =>
