@@ -15,6 +15,7 @@ mod checkpoint_file;
 pub use checkpoint_file::CheckpointFileError;
 mod differential;
 mod vcd_tasks;
+pub(crate) use vcd_tasks::ports::PortStreams;
 mod waveform_state;
 pub use waveform_state::SourceWaveformState;
 
@@ -323,6 +324,11 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
     }
 
     fn try_freeze(&mut self) -> Result<(), RuntimeErrorCode> {
+        self.close_evcd(None)
+            .map_err(|err| RuntimeErrorCode::Runtime {
+                message: err.to_string(),
+                signals: vec![],
+            })?;
         let output = self.flush_output();
         self.freeze();
         output
@@ -420,6 +426,7 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
             || self.vcd_writer.is_some()
             || vcd.path.is_some()
             || vcd.started.is_some()
+            || vcd.ports.active()
             || vcd.pending
             || (!self.handle_slots().is_empty() && !native_slot_end)
             // A fused flip-flop's delayed updates are collected by the
@@ -729,6 +736,7 @@ impl<B: SimBackend> Simulation<B> {
     /// Final procedures are not run here: [`Self::finish`] runs them. A drop
     /// after this repeats none of it.
     pub fn finish_outputs(&mut self) -> std::io::Result<()> {
+        self.simulator.close_evcd(Some(self.time()))?;
         let waveform = self
             .simulator
             .vcd_writer

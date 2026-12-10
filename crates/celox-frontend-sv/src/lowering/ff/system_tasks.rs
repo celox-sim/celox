@@ -17,19 +17,25 @@ impl Ff<'_, '_> {
         let mut values = Vec::new();
         let mut strings = Vec::new();
         for (index, arg) in args.iter().enumerate() {
-            if operation == VcdTask::Vars
-                && index == 0
-                && matches!(arg, sv::ir::SystemTaskArg::Empty)
+            if matches!(arg, sv::ir::SystemTaskArg::Empty)
+                && (operation == VcdTask::Vars && index == 0
+                    || operation == VcdTask::Ports && (index == 0 || index + 1 == args.len()))
             {
                 continue;
             }
-            if operation == VcdTask::Vars && index > 0 {
-                let sv::ir::SystemTaskArg::Str(name) = arg else {
-                    return Err(unsupported("$dumpvars module or variable selection"));
-                };
+            if let sv::ir::SystemTaskArg::Str(name) = arg
+                && (operation == VcdTask::Vars && index > 0 || operation == VcdTask::Ports)
+            {
                 strings.push(name.clone());
                 continue;
             }
+            let handle =
+                matches!(arg, sv::ir::SystemTaskArg::Expr(expr) if self.m.expr_is_string(expr));
+            let value_kind = if handle {
+                celox_design::ValueKind::StrRef
+            } else {
+                celox_design::ValueKind::Bits
+            };
             let (reg, signed, is_string) = match arg {
                 sv::ir::SystemTaskArg::Expr(expr) => {
                     (self.eval(expr, None)?, self.expr_signed(expr), false)
@@ -53,9 +59,14 @@ impl Ff<'_, '_> {
             let width = self.b.register(&reg).width();
             let is_4state = matches!(self.b.register(&reg), RegisterType::Logic { .. });
             let (id, _) = self.m.temp("vcd_argument", width, signed, is_4state);
+            self.m
+                .variables
+                .get_mut(&id)
+                .expect("VCD argument")
+                .value_kind = value_kind;
             self.store(id, SIROffset::Static(0), width, reg);
             values.push(HostRequestValue {
-                value_kind: celox_design::ValueKind::Bits,
+                value_kind,
                 float_precision: None,
                 id,
                 width,

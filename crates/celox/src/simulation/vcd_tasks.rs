@@ -1,4 +1,5 @@
 //! Host-side execution of IEEE 1800-2023 21.7.1 VCD tasks.
+pub(crate) mod ports;
 use crate::ir::SignalRef;
 use crate::{Simulator, backend::SimBackend};
 use celox_design::HostRequestSite;
@@ -21,6 +22,29 @@ impl<B: SimBackend> Simulator<B> {
         })
     }
 
+    fn dump_filename(
+        &self,
+        arg: &celox_design::HostRequestValue<SignalRef>,
+        value: &num_bigint::BigUint,
+    ) -> Result<String, String> {
+        let bytes = if arg.value_kind == celox_design::ValueKind::StrRef {
+            self.backend
+                .heap()
+                .string(value.to_u32().ok_or("invalid string handle")?)
+                .to_vec()
+        } else {
+            value
+                .to_bytes_be()
+                .into_iter()
+                .skip_while(|b| *b == 0)
+                .collect()
+        };
+        if bytes.contains(&0) {
+            return Err("VCD filename contains a NUL byte".into());
+        }
+        String::from_utf8(bytes).map_err(|_| "VCD filename is not UTF-8".into())
+    }
+
     fn vcd_request(
         &mut self,
         site: &HostRequestSite<SignalRef>,
@@ -32,7 +56,7 @@ impl<B: SimBackend> Simulator<B> {
             if !mask.is_zero() {
                 return Err("VCD task argument contains x or z".into());
             }
-            if matches!(site.operation, 1 | 6)
+            if (matches!(site.operation, 1 | 6) || site.operation == 11 && args.is_empty())
                 && arg.signed
                 && arg.width > 0
                 && value.bit((arg.width - 1) as u64)
@@ -49,18 +73,7 @@ impl<B: SimBackend> Simulator<B> {
                 }
                 let path = args
                     .first()
-                    .map(|arg| {
-                        let bytes = arg
-                            .to_bytes_be()
-                            .into_iter()
-                            .skip_while(|byte| *byte == 0)
-                            .collect::<Vec<_>>();
-                        if bytes.contains(&0) {
-                            return Err("$dumpfile filename contains a NUL byte".to_string());
-                        }
-                        String::from_utf8(bytes)
-                            .map_err(|_| "$dumpfile filename is not UTF-8".to_string())
-                    })
+                    .map(|arg| self.dump_filename(&site.args[0], arg))
                     .transpose()?
                     .unwrap_or_else(|| "dump.vcd".into());
                 self.sv_vcd.path = Some(path.into());
@@ -280,6 +293,7 @@ impl<B: SimBackend> Simulator<B> {
                     writer.set_byte_limit(self.sv_vcd.limit);
                 }
             }
+            7..=12 => self.port_request(site, timestamp, &args)?,
             _ => return Err("unknown VCD task operation".into()),
         }
         Ok(())

@@ -152,3 +152,15 @@ blackout records. `$dumplimit` applies approximately for FST: already-queued,
 uncompressed changes can take the file past the limit before recording stops.
 Source controls enable the necessary trace storage automatically; a host
 waveform path is optional. Host waveform methods remain available.
+
+### Extended VCD port recording
+
+`$dumpports(Top.dut, filename)` writes the selected instance’s ports in EVCD
+declaration order, with values and drive strengths. Omit the scope to select
+the calling module and the filename to use `dumpports.vcd`. Use
+`$dumpportsoff`, `$dumpportson`, `$dumpportsall`, `$dumpportsflush`, and
+`$dumpportslimit` to control individual files or all open port dumps.
+
+Celox records packed variable input and output ports and output nets driven
+by a single whole-port continuous assignment. Ports that require resolving
+multiple drive contributions, including bidirectional ports, report an error.

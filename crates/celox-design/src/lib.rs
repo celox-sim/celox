@@ -2636,6 +2636,17 @@ pub struct TimeScale {
     pub precision: TimePrecision,
 }
 
+/// One module port in declaration order for extended VCD (IEEE 1800-2023 21.7.4).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EvcdPort<A> {
+    pub address: A,
+    pub name: String,
+    pub range: Option<(i128, i128)>,
+    pub output: bool,
+    /// Single driver's zero and one strengths if its contribution is known.
+    pub strengths: Option<(u8, u8)>,
+}
+
 /// Backend-neutral semantic design data after hierarchy flattening.
 ///
 /// This is intentionally not a frontend lookup table: every state object is
@@ -2664,6 +2675,8 @@ pub struct ElaboratedDesign<A> {
     /// relative names up in, by key.
     #[serde(default)]
     pub memory_file_bases: Vec<MemoryFileBase>,
+    #[serde(default)]
+    pub evcd_ports: HashMap<InstanceId, Vec<EvcdPort<A>>>,
 }
 
 impl<A> Default for ElaboratedDesign<A> {
@@ -2676,6 +2689,7 @@ impl<A> Default for ElaboratedDesign<A> {
             initial_state: Vec::new(),
             hidden_root: false,
             memory_file_bases: Vec::new(),
+            evcd_ports: HashMap::default(),
         }
     }
 }
