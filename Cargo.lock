@@ -440,6 +440,7 @@ dependencies = [
  "celox-slt",
  "celox-state-layout",
  "celox-sv-analyzer",
+ "celox-sv-syntax",
  "celox-test-suite",
  "celox-testbench",
  "clap",
