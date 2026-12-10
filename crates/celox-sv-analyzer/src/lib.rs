@@ -852,10 +852,7 @@ mod tests;
 /// Analyze the packages declared in `sources`, each once, after the packages
 /// it depends on.
 pub fn analyze_packages(sources: &[(&str, &Path)]) -> Result<Packages, AnalyzerError> {
-    let parsed = sources
-        .iter()
-        .map(|(code, path)| ParsedSource::parse(code, path))
-        .collect::<Result<Vec<_>, _>>()?;
+    let parsed = ParsedSource::parse_units(sources, false)?;
     ParsedSource::analyze_packages(&parsed.iter().collect::<Vec<_>>())
 }
 

@@ -121,17 +121,11 @@ fn prototypes(
     }
     // The declarations a `duplicate_module` diagnostic leaves out are not
     // parsed for the interfaces either.
-    let mut declared = fxhash::FxHashSet::default();
-    let files = sources
-        .iter()
-        .map(|(code, path)| {
-            if options.first_duplicate_module {
-                File::with_first_modules(code, path, &mut declared)
-            } else {
-                File::new(code, path)
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let files: Vec<_> = crate::source_tree::parse_units(sources, options.first_duplicate_module)?
+        .into_iter()
+        .zip(sources)
+        .map(|((tree, _), (code, _))| File::of_tree(code, tree))
+        .collect();
     let declaration_warnings: Vec<_> = files
         .iter()
         .map(|file| super::warnings::components(&file.syntax_tree))
@@ -523,7 +517,39 @@ fn native_name(name: &native::Name) -> String {
     normalize_identifier(&name.spelling)
 }
 
+/// Positions in the elaborated token stream, used by the interface planner
+/// when one compilation unit contains tokens from a bind in another. Original
+/// source locations remain on the syntax tree for diagnostics.
+struct BoundTokens {
+    text: String,
+    starts: Vec<usize>,
+    names: HashMap<native::Origin, Span>,
+}
+
+impl BoundTokens {
+    fn new(native: &native::Declarations) -> Self {
+        let mut text = String::new();
+        let mut starts = Vec::with_capacity(native.tokens.len() + 1);
+        let mut names = HashMap::default();
+        for token in &native.tokens {
+            let start = text.len();
+            starts.push(start);
+            text.push_str(&token.text);
+            if !token.is_trivia() {
+                names.insert(token.origin, (start, text.len()));
+            }
+        }
+        starts.push(text.len());
+        Self {
+            text,
+            starts,
+            names,
+        }
+    }
+}
+
 struct File<'a> {
+    bound: Option<BoundTokens>,
     code: &'a str,
     syntax_tree: SyntaxTree,
     /// The spans of all tokens other than white space and comments, in order.
@@ -537,49 +563,37 @@ struct File<'a> {
 }
 
 impl<'a> File<'a> {
-    fn new(code: &'a str, path: &Path) -> Result<Self, AnalyzerError> {
-        Ok(Self::of_tree(
-            code,
-            crate::source_tree::parse_source(code, path)?,
-        ))
-    }
-
-    /// The file without the later declarations of a module that `declared`
-    /// or an earlier one in it declares, as the sources are analyzed with
-    /// `first_duplicate_module`.
-    fn with_first_modules(
-        code: &'a str,
-        path: &Path,
-        declared: &mut fxhash::FxHashSet<String>,
-    ) -> Result<Self, AnalyzerError> {
-        let (tree, _) = crate::source_tree::parse_source_with_first_modules(code, path, declared)?;
-        Ok(Self::of_tree(code, tree))
-    }
-
     fn of_tree(code: &'a str, syntax_tree: SyntaxTree) -> Self {
         let path = syntax_tree.compilation_path();
         let native = syntax_tree.declarations();
         let mut tokens = Vec::new();
         let mut identifiers = HashSet::default();
         let mut type_names = HashSet::default();
-        for token in &native.tokens {
+        let bound = native
+            .sources
+            .has_imported_sources()
+            .then(|| BoundTokens::new(native));
+        for (i, token) in native.tokens.iter().enumerate() {
             if token.is_trivia() {
                 continue;
             }
-            let span = native.sources.invocation(token.origin);
-            if native.sources.file(span.file).path != path {
-                continue;
+            if let Some(bound) = &bound {
+                tokens.push((bound.starts[i], bound.starts[i + 1]));
+            } else {
+                let span = native.sources.invocation(token.origin);
+                if native.sources.file(span.file).path == path {
+                    tokens.push((span.start, span.end));
+                }
             }
-            tokens.push((span.start, span.end));
         }
-        // Value names and authored declarations, rather than keyword-shaped
-        // lexer words: an escaped handle can be named `logic` or `input`.
-        let mut mark = |name: &native::Name| {
-            let span = native.sources.invocation(name.origin);
-            if native.sources.file(span.file).path == path {
-                identifiers.insert(span.start);
+        let local_start = |name: &native::Name| {
+            if let Some(bound) = &bound {
+                return bound.names.get(&name.origin).map(|span| span.0);
             }
+            let span = native.sources.invocation(name.origin);
+            (native.sources.file(span.file).path == path).then_some(span.start)
         };
+        let mut mark = |name: &native::Name| identifiers.extend(local_start(name));
         for expression in &native.expressions {
             match &expression.kind {
                 native::ExprKind::Name(name) | native::ExprKind::Member { name, .. } => mark(name),
@@ -616,18 +630,19 @@ impl<'a> File<'a> {
             }
         }
         for instance in &native.instantiations {
-            type_names.insert(native.sources.invocation(instance.name.origin).start);
+            type_names.extend(local_start(&instance.name));
         }
         for ty in &native.types {
             if let native::DataTypeKind::Struct { fields, .. } = &ty.kind {
                 for field in fields {
-                    type_names.insert(native.sources.invocation(field.name.origin).start);
+                    type_names.extend(local_start(&field.name));
                 }
             }
         }
         tokens.sort_unstable();
         tokens.dedup();
         Self {
+            bound,
             code,
             syntax_tree,
             tokens,
@@ -636,6 +651,14 @@ impl<'a> File<'a> {
         }
     }
     fn range_span(&self, range: native::TokenRange) -> Option<Span> {
+        if let Some(bound) = &self.bound {
+            let native = self.syntax_tree.declarations();
+            let mut significant =
+                (range.start..range.end).filter(|&i| !native.tokens[i].is_trivia());
+            let first = significant.next()?;
+            let last = significant.next_back().unwrap_or(first);
+            return Some((bound.starts[first], bound.starts[last + 1]));
+        }
         let native = self.syntax_tree.declarations();
         native
             .tokens
@@ -650,6 +673,22 @@ impl<'a> File<'a> {
                 })
             })
     }
+    /// Start of an expression in this file's handle-reference index. A
+    /// bound instance may supply an actual authored in another file.
+    fn local_start(&self, range: native::TokenRange) -> Option<usize> {
+        let native = self.syntax_tree.declarations();
+        if self.bound.is_some() {
+            return self.range_span(range).map(|span| span.0);
+        }
+        let token = native
+            .tokens
+            .get(range.start..range.end)?
+            .iter()
+            .find(|token| !token.is_trivia())?;
+        let span = native.sources.invocation(token.origin);
+        (native.sources.file(span.file).path == self.syntax_tree.compilation_path())
+            .then_some(span.start)
+    }
     fn span(&self, range: native::TokenRange) -> Converted<Span> {
         self.range_span(range)
             .ok_or_else(|| unsupported("interface elaboration of an empty node"))
@@ -659,6 +698,9 @@ impl<'a> File<'a> {
     /// the offsets of the directive (`source_tree::binds`), which a span
     /// over all of them would reach.
     fn unit_span(&self, unit: &native::Unit) -> Converted<Span> {
+        if self.bound.is_some() {
+            return self.span(unit.tokens);
+        }
         let native = self.syntax_tree.declarations();
         let mut tokens = native
             .tokens
@@ -674,6 +716,11 @@ impl<'a> File<'a> {
         Ok((first.start, last.end))
     }
     fn name_span(&self, name: &native::Name) -> Span {
+        if let Some(bound) = &self.bound
+            && let Some(span) = bound.names.get(&name.origin)
+        {
+            return *span;
+        }
         let span = self
             .syntax_tree
             .declarations()
@@ -698,17 +745,29 @@ impl<'a> File<'a> {
     }
 
     fn binding_span(&self, binding: &package_owners::Binding) -> Result<Span, AnalyzerError> {
+        if self.bound.is_some() {
+            return self.span(
+                self.syntax_tree
+                    .declarations()
+                    .package_binding(binding.id)
+                    .tokens,
+            );
+        }
         binding
             .original
             .map(|range| self.token_span(range))
             .ok_or_else(|| unsupported("interface elaboration of an empty import"))
     }
 
-    fn text(&self, (start, end): Span) -> &'a str {
-        &self.code[start..end]
+    fn text(&self, (start, end): Span) -> &str {
+        self.bound
+            .as_ref()
+            .map_or(self.code, |bound| bound.text.as_str())
+            .get(start..end)
+            .expect("a planner token span")
     }
 
-    fn previous_token(&self, start: usize) -> Option<&'a str> {
+    fn previous_token(&self, start: usize) -> Option<&str> {
         let index = self.tokens.partition_point(|&(_, end)| end <= start);
         index
             .checked_sub(1)
@@ -768,7 +827,7 @@ impl<'a> File<'a> {
                 )
             });
             let selects = match &item {
-                Some(_) if !self.code[token.1..tokens[next].0].trim().is_empty() => {
+                Some(_) if !self.text((token.1, tokens[next].0)).trim().is_empty() => {
                     Some((token.1, tokens[next].0))
                 }
                 _ => None,
@@ -783,7 +842,7 @@ impl<'a> File<'a> {
         references
     }
 
-    fn next_token(&self, end: usize) -> Option<&'a str> {
+    fn next_token(&self, end: usize) -> Option<&str> {
         let index = self.tokens.partition_point(|&(start, _)| start < end);
         self.tokens.get(index).map(|&span| self.text(span))
     }
@@ -1889,10 +1948,7 @@ impl<'a> Design<'a> {
                                 if !seen.insert(id) {
                                     continue;
                                 }
-                                unknown.extend(
-                                    file.range_span(native.expression(id).tokens)
-                                        .map(|span| span.0),
-                                );
+                                unknown.extend(file.local_start(native.expression(id).tokens));
                                 pending.extend(parameters::skipped::children(id, native));
                             }
                         }
@@ -2450,7 +2506,7 @@ fn written_expression(expression: ExprId, file: &File<'_>, writes: &mut HashSet<
             continue;
         }
         let expression = native.expression(id);
-        writes.extend(file.range_span(expression.tokens).map(|span| span.0));
+        writes.extend(file.local_start(expression.tokens));
         match &expression.kind {
             native::ExprKind::Select { expression, .. }
             | native::ExprKind::Member { expression, .. }
@@ -2939,7 +2995,21 @@ impl InterfaceDecl {
             start: span.0,
             has_parameter_port_list: unit.parameters.is_some(),
             uses_unit_items: false,
-            uses_macros: has_directive(file.text(span)),
+            uses_macros: {
+                let first = native
+                    .sources
+                    .invocation(native.tokens[unit.tokens.start].origin);
+                let last = native
+                    .sources
+                    .invocation(native.tokens[unit.tokens.end - 1].origin);
+                first.file == last.file
+                    && native
+                        .sources
+                        .file(first.file)
+                        .text
+                        .get(first.start..last.end)
+                        .is_some_and(has_directive)
+            },
             parameters: Vec::new(),
             reflected_parameters: Vec::new(),
             type_parameters: Vec::new(),
@@ -3860,18 +3930,11 @@ pub fn plan_interfaces_of_first_modules(
     bindings: &[(String, String, Vec<(String, String)>)],
     first_modules: bool,
 ) -> Converted<(NativeInterfacePlan, InterfaceMemberPaths)> {
-    let mut declared = fxhash::FxHashSet::default();
-    let trees = sources
-        .iter()
-        .map(|(code, path)| {
-            let tree = if first_modules {
-                crate::source_tree::parse_source_with_first_modules(code, path, &mut declared)?.0
-            } else {
-                crate::source_tree::parse_source(code, path)?
-            };
-            Ok((*code, tree))
-        })
-        .collect::<Converted<Vec<_>>>()?;
+    let trees: Vec<_> = crate::source_tree::parse_units(sources, first_modules)?
+        .into_iter()
+        .zip(sources)
+        .map(|((tree, _), (code, _))| (*code, tree))
+        .collect();
     let sources = trees
         .iter()
         .map(|(code, tree)| (*code, tree))
@@ -4372,4 +4435,31 @@ pub(crate) fn plan_interfaces_from_trees(
         );
     }
     Ok((result, reflected_paths))
+}
+
+#[cfg(test)]
+mod file_offsets_tests {
+    use super::*;
+
+    #[test]
+    fn a_foreign_bind_type_at_the_same_offset_does_not_hide_an_interface_read() {
+        let target = "interface bus; logic value; endinterface
+            module unit(bus b, output logic result); assign result = b.value; endmodule";
+        let offset = target.find("b.value").unwrap();
+        let prefix = "bind unit ";
+        let bind = format!(
+            "{}{prefix}probe instance_name(); module probe; endmodule",
+            " ".repeat(offset - prefix.len())
+        );
+        let sources = [
+            (target, Path::new("unit.sv")),
+            (bind.as_str(), Path::new("bind.sv")),
+        ];
+        let trees = crate::source_tree::parse_units(&sources, false).unwrap();
+        let (tree, _) = trees.into_iter().next().unwrap();
+        let file = File::of_tree(target, tree);
+        let reads = file.handle_references((offset, target.len()), |name| name == "b");
+        assert_eq!(reads.len(), 1);
+        assert_eq!(reads[0].item.as_ref().unwrap().0, "value");
+    }
 }

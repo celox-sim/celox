@@ -163,6 +163,17 @@ pub fn parse_source(
     Ok(crate::source_tree::parse_source(code, path)?.into_declarations())
 }
 
+/// Parse compilation units of one design including cross-file bind targets,
+/// without elaborating module interfaces or package bodies.
+pub fn parse_units(
+    sources: &[(&str, &Path)],
+) -> Result<Vec<celox_sv_syntax::Declarations>, AnalyzerError> {
+    Ok(crate::source_tree::parse_units(sources, false)?
+        .into_iter()
+        .map(|(tree, _)| tree.into_declarations())
+        .collect())
+}
+
 pub fn source_module_implicit_net_permissions(
     code: &str,
     path: &Path,

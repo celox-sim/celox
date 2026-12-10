@@ -38,6 +38,19 @@ enum ModuleAnalysis<'a> {
 }
 
 impl ParsedSource {
+    /// Parse separate compilation units of one design, resolving module and
+    /// interface bind targets after all units have been parsed (23.11).
+    pub fn parse_units(
+        sources: &[(&str, &Path)],
+        first_modules: bool,
+    ) -> Result<Vec<Self>, AnalyzerError> {
+        source_tree::parse_units(sources, first_modules)?
+            .into_iter()
+            .zip(sources)
+            .map(|((tree, names), (code, path))| Self::index(tree, names, code, path))
+            .collect()
+    }
+
     pub fn parse(code: &str, path: &Path) -> Result<Self, AnalyzerError> {
         Self::index(
             source_tree::parse_source(code, path)?,
