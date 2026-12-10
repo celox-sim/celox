@@ -1,0 +1,1 @@
+Retain ordinary function results at the original clock tick when a sibling requests a future sample.
