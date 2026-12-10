@@ -307,7 +307,9 @@ impl Ff<'_, '_> {
                     sv::typecheck::eval_const_expr_with_types(msb, constants, parameter_types),
                     sv::typecheck::eval_const_expr_with_types(lsb, constants, parameter_types),
                 ) {
-                    let (access, drop) = constant_select_write(self.m.var(id), msb, lsb)
+                    let (access, drop) = self
+                        .m
+                        .constant_lvalue_write(lhs, self.m.var(id), msb, lsb)
                         .ok_or_else(|| unsupported("assignment position"))?;
                     let Some(access) = access else {
                         return Ok(());
@@ -433,6 +435,7 @@ impl Ff<'_, '_> {
                         })
                         .map_err(slt_error)?;
                     let wide = var_width
+                        .max(width)
                         .max(celox_slt::get_width(up, arena))
                         .max(celox_slt::get_width(down, arena));
                     let wide =

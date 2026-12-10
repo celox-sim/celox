@@ -260,26 +260,22 @@ pub(super) fn lvalue_from_range(
     indices: Vec<ConstExpr>,
     mut msb: ConstExpr,
     mut lsb: ConstExpr,
-    dynamic: bool,
+    clip_packed: bool,
     packed_dimensions: &PackedDimensions,
 ) -> Converted<LValue> {
-    if dynamic {
-        return Ok(LValue::Select {
-            name,
-            msb,
-            lsb,
-            signed: false,
-            array_slice_width: None,
-            array_slice_reversed: false,
-            window: None,
-            is_2state: false,
-        });
-    }
     let (array_slice_width, array_slice_reversed) =
         unpacked_select_range_metadata(tree, &name, &indices, &msb, &lsb, packed_dimensions)
             .map_or((None, false), |(width, reversed)| (Some(width), reversed));
     let window = if array_slice_width.is_none() {
-        element_window(tree, &name, &indices, &msb, &lsb, packed_dimensions)
+        element_window(
+            tree,
+            &name,
+            &indices,
+            &msb,
+            &lsb,
+            packed_dimensions,
+            clip_packed,
+        )
     } else {
         None
     };
@@ -290,6 +286,7 @@ pub(super) fn lvalue_from_range(
         msb.clone(),
         lsb.clone(),
         packed_dimensions,
+        window.is_some(),
     )
     .ok_or_else(|| {
         select_error(
@@ -312,12 +309,10 @@ pub(super) fn lvalue_from_range(
     })
 }
 
-/// The window of a run-time select `[msb:lsb]` within the element of array
-/// variable `name` that `indices` select: the element's bits, which the
-/// select stays within (IEEE 1800-2023 7.4.5, 11.5.1). At a run-time
-/// position for a run-time element; none for a constant element of an
-/// unpacked array, which the lowering keeps the select within itself, and
-/// none for a constant select.
+/// The bits of the selected array element that a part-select may access
+/// (IEEE 1800-2023 7.4.5, 11.5.1). A constant part-select needs this window
+/// only if a bound crosses the element boundary. For a run-time select within
+/// a constant unpacked element the frontend derives it from the element offset.
 fn element_window(
     tree: &AnalysisContext<'_>,
     name: &str,
@@ -325,11 +320,12 @@ fn element_window(
     msb: &ConstExpr,
     lsb: &ConstExpr,
     packed_dimensions: &PackedDimensions,
+    clip_packed: bool,
 ) -> Option<crate::ast::SelectWindow> {
     let functions = &tree.functions;
     let constant =
         |expr: &ConstExpr| eval_ast_const_expr(functions, expr, &packed_dimensions.const_env);
-    if indices.is_empty() || (constant(msb).is_some() && constant(lsb).is_some()) {
+    if indices.is_empty() {
         return None;
     }
     let dimensions = packed_dimensions.get(name)?;
@@ -340,7 +336,13 @@ fn element_window(
     let packed_indices = indices.len() - unpacked;
     let dimension = dimensions.packed.get(packed_indices)?;
     let constant_element = indices.iter().all(|index| constant(index).is_some());
-    if unpacked > 0 && constant_element {
+    if let (Some(msb), Some(lsb)) = (constant(msb), constant(lsb)) {
+        let (left, right) = (constant(&dimension.left)?, constant(&dimension.right)?);
+        let valid = left.min(right)..=left.max(right);
+        if !clip_packed || (valid.contains(&msb) && valid.contains(&lsb)) {
+            return None;
+        }
+    } else if unpacked > 0 && constant_element {
         return None;
     }
     // The bits of the element: those of the dimension the select is in and
@@ -357,6 +359,7 @@ fn element_window(
         dimension.left.clone(),
         dimension.right.clone(),
         packed_dimensions,
+        false,
     )?;
     let msb = u32::try_from(width.checked_sub(1)?).ok()?;
     Some(
@@ -750,6 +753,7 @@ fn flatten_select_range(
     mut msb: ConstExpr,
     mut lsb: ConstExpr,
     packed_dimensions: &PackedDimensions,
+    clip_packed: bool,
 ) -> Option<(ConstExpr, ConstExpr)> {
     let functions = &tree.functions;
     let Some(dimensions) = packed_dimensions.get(name) else {
@@ -775,19 +779,21 @@ fn flatten_select_range(
     }
     let (array_offset, packed_indices) = flatten_variable_select(name, indices, packed_dimensions)?;
     let dimension = dimensions.packed.get(packed_indices.len())?;
-    if const_expr_is_out_of_range(
-        functions,
-        &msb,
-        &dimension.left,
-        &dimension.right,
-        &packed_dimensions.const_env,
-    ) || const_expr_is_out_of_range(
-        functions,
-        &lsb,
-        &dimension.left,
-        &dimension.right,
-        &packed_dimensions.const_env,
-    ) {
+    if !clip_packed
+        && (const_expr_is_out_of_range(
+            functions,
+            &msb,
+            &dimension.left,
+            &dimension.right,
+            &packed_dimensions.const_env,
+        ) || const_expr_is_out_of_range(
+            functions,
+            &lsb,
+            &dimension.left,
+            &dimension.right,
+            &packed_dimensions.const_env,
+        ))
+    {
         return None;
     }
     msb = packed_index_offset(dimension, msb);

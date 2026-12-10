@@ -72,7 +72,9 @@ impl Comb<'_, '_> {
                     sv::typecheck::eval_const_expr_with_types(lsb, constants, parameter_types);
                 if let (Some(msb), Some(lsb)) = (msb_value, lsb_value) {
                     let width = usize::try_from(msb.abs_diff(lsb)).unwrap_or(0) + 1;
-                    let (access, drop) = constant_select_write(self.m.var(id), msb, lsb)
+                    let (access, drop) = self
+                        .m
+                        .constant_lvalue_write(&lvalue, self.m.var(id), msb, lsb)
                         .ok_or_else(|| unsupported("assignment position"))?;
                     let Some(access) = access else {
                         // A constant select entirely outside the vector writes nothing.
@@ -169,32 +171,18 @@ impl Comb<'_, '_> {
         }
         let mut cases = Vec::with_capacity(choice.cases.len());
         for case in &choice.cases {
-            let (access, drop) = constant_select_write(variable, case.msb, case.lsb)?;
-            // A select of a member writes only the member's bits, at a fixed
-            // offset or above its element's run-time position (IEEE
-            // 1800-2023 11.5.1); the rest of the select is past the member.
-            let access = match (access, member) {
-                (Some(access), Some(member)) => {
-                    let base = match (&member.at, case.at) {
-                        (Some(_), Some(at)) => at,
-                        (None, _) => 0,
-                        (Some(_), None) => return None,
-                    };
-                    let low = base.checked_add(i128::from(member.lsb))?;
-                    let high = base.checked_add(i128::from(member.msb))?;
-                    let start = i128::try_from(access.lsb).ok()?.max(low);
-                    let end = i128::try_from(access.msb).ok()?.min(high);
-                    if start <= end {
-                        let start = usize::try_from(start).ok()?;
-                        let end = usize::try_from(end).ok()?;
-                        Some((BitAccess::new(start, end), drop + (start - access.lsb)))
-                    } else {
-                        None
-                    }
+            let window = match member {
+                Some(member) => {
+                    let base = if member.at.is_some() { case.at? } else { 0 };
+                    Some((
+                        base.checked_add(member.lsb.into())?,
+                        base.checked_add(member.msb.into())?,
+                    ))
                 }
-                (access, None) => access.map(|access| (access, drop)),
-                (None, Some(_)) => None,
+                None => None,
             };
+            let (access, drop) = constant_select_write(variable, case.msb, case.lsb, window)?;
+            let access = access.map(|access| (access, drop));
             cases.push(EnumeratedWrite {
                 value: case.value,
                 access,
@@ -482,7 +470,10 @@ impl Comb<'_, '_> {
                         (up, down)
                     }
                 };
-                let wide = var_width.max(self.width(up)).max(self.width(down));
+                let wide = var_width
+                    .max(width)
+                    .max(self.width(up))
+                    .max(self.width(down));
                 let wide = moving.map_or(wide, |(at, _, _)| wide.max(self.width(at)));
                 let mask_value = (BigUint::from(1u8) << width) - BigUint::from(1u8);
                 let mask = slt_constant(self.arena, mask_value, wide, false)?;

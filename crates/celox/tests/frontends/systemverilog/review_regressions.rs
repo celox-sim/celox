@@ -1303,19 +1303,52 @@ fn rejects_out_of_range_packed_array_element_indices() {
     );
 }
 
-#[test]
-fn rejects_out_of_range_packed_array_part_select_bounds() {
-    let error = cranelift_build_error(
-        r#"
-        module Top(input logic [7:0] a[0:1], output logic [1:0] y);
-            assign y = a[0][9:8];
-        endmodule
-        "#,
-    );
-    assert!(
-        error.contains("part-select of `a` outside its declared range"),
-        "unexpected error: {error}"
-    );
+sv_backends! {
+    fn clips_part_selects_to_their_packed_element(sim) {
+        @setup { let source = r#"
+module Top(input int base, input logic [129:0] data, output bit ok, output logic [3:0] comb);
+    logic [3:0] a[3];
+    logic [0:3] ascending[3];
+    logic [3:0] lanes[3];
+    always_comb lanes[1][5:2] = data[3:0];
+    always_comb lanes[0] = 4'ha;
+    always_comb lanes[2] = 4'h5;
+    int i;
+    always_comb begin
+        comb = 0;
+        comb[base +: 130] = data;
+    end
+    initial begin
+        a[0] = '1; a[1] = '0; a[2] = '1;
+        a[1][5:-2] = 8'h24;
+        a[1][6:5] = '0;
+        ok = {a[0], a[1], a[2]} === 12'hf9f && a[1][9:8] === 2'bxx;
+        i = 1;
+        a[i][5:-2] <= 8'h14;
+        #1;
+        ok &= {a[0], a[1], a[2]} === 12'hf5f && a[i][5:-2] === 8'bxx0101xx;
+        a[2][0:-1] <= 2'b00;
+        #1;
+        ok &= {a[0], a[1], a[2]} === 12'hf5e;
+        ascending[0] = '1; ascending[1] = '0; ascending[2] = '1;
+        ascending[1][-2:5] = 8'h28;
+        ok &= {ascending[0], ascending[1], ascending[2]} === 12'hfaf;
+        ok &= {lanes[0], lanes[1][3:2], lanes[2]} === {4'ha, data[1:0], 4'h5};
+    end
+endmodule
+"#; }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("part_select.sv"))], "Top")
+            .four_state(true);
+        let base = sim.signal("base");
+        let data = sim.signal("data");
+        sim.modify(|io| {
+            io.set(base, (-125i32) as u32);
+            io.set_four_state(data, BigUint::from(11u8) << 125usize, BigUint::default());
+        }).unwrap();
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u8.into());
+        assert_eq!(sim.get(sim.signal("comb")), 11u8.into());
+    }
 }
 
 #[test]
