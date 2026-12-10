@@ -48,6 +48,17 @@
       "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
+      "name": "concurrent_assertions::boolean_repetition_endpoints",
+      "phase": "execute",
+      "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
+      "detail": "",
+      "expectation": "Simulation",
       "name": "concurrent_assertions::disable_iff_after_nba",
       "phase": "execute",
       "status": "passed",

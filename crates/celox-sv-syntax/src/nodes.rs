@@ -1513,6 +1513,11 @@ pub enum SequenceExpr {
     /// A Boolean expression, which matches in one tick, with the match items
     /// it runs when it matches (16.10, 16.11).
     Boolean(SequenceBoolean),
+    /// Consecutive, goto, or nonconsecutive repetition (16.9.2).
+    Repeat {
+        sequence: Box<SequenceExpr>,
+        range: TransitionRepeat,
+    },
     /// `left ##delay right` (16.7): `right` starts `delay` ticks after the
     /// tick `left` ends its match at, or after the start of the sequence
     /// without `left`.
@@ -1570,7 +1575,9 @@ impl SequenceExpr {
                     found.push(condition);
                     pending.push(sequence);
                 }
-                SequenceExpr::Clocked { sequence, .. } => pending.push(sequence),
+                SequenceExpr::Clocked { sequence, .. } | SequenceExpr::Repeat { sequence, .. } => {
+                    pending.push(sequence)
+                }
             }
         }
         found

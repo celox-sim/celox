@@ -702,6 +702,43 @@ endmodule"#)
  (top Top) (four_state) (run_until 7)
  (assert_eq first 1) (assert_eq second 1) (assert_eq held 1))
 
+; IEEE 1800-2023 16.9.2. A gap after the second hit permits the nonconsecutive
+; form's tail, and not the goto form's. Overlapping starts can end together.
+(case boolean_repetition_endpoints
+ (source "repetition.sv" #"module Top(output int consecutive_pass, goto_pass, nonconsecutive_pass);
+bit clk, p, sample_bit, finish_bit;
+sequence consecutive; @(posedge clk) p ##1 sample_bit [*2:3] ##1 finish_bit; endsequence
+sequence go; @(posedge clk) p ##1 sample_bit [->2:3] ##1 finish_bit; endsequence
+sequence noncons; @(posedge clk) p ##1 sample_bit [=2:3] ##1 finish_bit; endsequence
+assert property(consecutive) consecutive_pass++; else;
+assert property(go) goto_pass++; else;
+assert property(noncons) nonconsecutive_pass++; else;
+task automatic tick(input bit p0,a0,b0);
+ p=p0; sample_bit=a0; finish_bit=b0; #1 clk=1; #1 clk=0;
+endtask
+initial begin
+ tick(1,0,0);
+ tick(1,1,0);
+ tick(0,0,0);
+ tick(0,1,0);
+ tick(0,0,0);
+ tick(1,0,1);
+ tick(0,1,0);
+ tick(0,1,0);
+ tick(0,0,1);
+ tick(0,0,1);
+ tick(0,1,0);
+ tick(0,0,1);
+ tick(1,0,0);
+ tick(0,1,0);
+ tick(0,1,0);
+end
+endmodule"#)
+ (top Top) (run_until 12)
+ (assert_eq consecutive_pass 0) (assert_eq goto_pass 0) (assert_eq nonconsecutive_pass 1)
+ (run_until 30)
+ (assert_eq consecutive_pass 1) (assert_eq goto_pass 2) (assert_eq nonconsecutive_pass 3))
+
 (case global_clock_past_samples
  (source "global_clock_past.sv" #"
 module Top(output int past_three, rises, falls, stable_count, changes);

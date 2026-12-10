@@ -5672,7 +5672,7 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
-            "concurrent assertion",
+            "repetition in this sequence expression",
             r#"
             module Top(input logic clk, valid);
                 assert property (@(posedge clk) valid |=> valid[*2]);

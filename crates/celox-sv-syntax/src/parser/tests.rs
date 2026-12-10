@@ -3891,15 +3891,22 @@ fn clocked_overlapped_implication_retains_both_boolean_operands() {
         })
         .unwrap();
     assert!(syntax.expression(antecedent).tokens.end < syntax.expression(condition).tokens.start);
-    for property in [
-        "a |-> b |-> c",
-        "a |=> b[*2]",
-        "a |-> b[*2]",
-        "a[->1] ##1 b",
-        "a ##1 b[=2]",
-        "a ##1 b[+]",
-        "(a |-> b)",
-    ] {
+    for property in ["a |=> b[*2]", "a |-> b[*2]", "a[->1] ##1 b", "a ##1 b[=2]"] {
+        let syntax = parse(&format!(
+            "module M; assert property (@(posedge clk) {property}); endmodule"
+        ));
+        assert!(
+            syntax.statements.iter().any(|stmt| matches!(
+                stmt.kind,
+                StatementKind::Assertion {
+                    header: AssertionHeader::Concurrent { .. },
+                    ..
+                }
+            )),
+            "{property}"
+        );
+    }
+    for property in ["a |-> b |-> c", "a ##1 b[+]", "(a |-> b)"] {
         let syntax = parse(&format!(
             "module M; assert property (@(posedge clk) {property}); endmodule"
         ));
@@ -4076,7 +4083,7 @@ fn until_properties_of_boolean_operands_parse_into_their_form() {
 #[test]
 fn named_assertion_declarations_outside_the_subset_keep_their_boundary() {
     for declaration in [
-        "sequence s; a ##1 b[*2]; endsequence",
+        "sequence s; a ##1 b[+]; endsequence",
         "sequence s(x); x; endsequence",
         "property p; a |-> b ##[0:$] c; endproperty",
         "sequence s; disable iff (r) a; endsequence",
@@ -4156,6 +4163,11 @@ fn sequences_keep_their_operators() {
                 syntax.token_text(syntax.expression(condition.expression).tokens),
                 show(syntax, sequence)
             ),
+            SequenceExpr::Repeat { sequence, range } => format!(
+                "{}{}",
+                show(syntax, sequence),
+                syntax.token_text(range.tokens)
+            ),
             SequenceExpr::Clocked { clock, sequence } => format!(
                 "({} {})",
                 syntax.token_text(syntax.timing_control(*clock).tokens),
@@ -4190,6 +4202,12 @@ fn sequences_keep_their_operators() {
             "module M; assert property (@(posedge clk) a ##1 (b or c ##2 d) ##[1:4] e); endmodule"
         ),
         "((a ##[1:1] (b or (c ##[2:2] d))) ##[1:4] e)"
+    );
+    assert_eq!(
+        shown(
+            "module M; sequence s; a ##1 b[0][*2] ##1 c; endsequence assert property (@(posedge c) s); endmodule"
+        ),
+        "((a ##[1:1] b[0][*2]) ##[1:1] c)"
     );
     // Redundant parentheses around a sequence.
     assert_eq!(
@@ -4298,6 +4316,7 @@ fn sequences_over_cycles_keep_steps_and_local_variables() {
                 | SequenceExpr::And(..)
                 | SequenceExpr::Intersect(..)
                 | SequenceExpr::Throughout { .. }
+                | SequenceExpr::Repeat { .. }
                 | SequenceExpr::Clocked { .. } => panic!("a linear sequence"),
             }
         }

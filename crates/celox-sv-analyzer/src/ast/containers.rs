@@ -1870,7 +1870,7 @@ pub(super) fn scalar_call(function: SystemFunction, value: Expr) -> Expr {
 }
 
 /// Convert an element value to the representation used by the heap.
-fn stored_element(target: &ContainerType, value: Expr) -> Expr {
+pub(super) fn stored_element(target: &ContainerType, value: Expr) -> Expr {
     if let Some(record) = &target.record {
         classes::object_call(ObjectOp::Box(record.clone()), vec![value])
     } else {

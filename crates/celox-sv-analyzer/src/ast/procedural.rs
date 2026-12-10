@@ -35,6 +35,7 @@ mod places;
 pub(super) mod randomization;
 mod randsequence;
 pub(super) mod references;
+mod repetition;
 mod sequence_event;
 pub(crate) mod static_references;
 pub(in crate::ast) mod subroutines;
