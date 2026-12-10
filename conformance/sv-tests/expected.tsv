@@ -2497,8 +2497,8 @@ generated/nets/6.6.3--net_wand.sv	2state	pass
 generated/nets/6.6.3--net_wand.sv	4state	pass
 generated/nets/6.6.3--net_wor.sv	2state	pass
 generated/nets/6.6.3--net_wor.sv	4state	pass
-generated/nets/6.6.4--net_trireg.sv	2state	fail
-generated/nets/6.6.4--net_trireg.sv	4state	fail
+generated/nets/6.6.4--net_trireg.sv	2state	pass
+generated/nets/6.6.4--net_trireg.sv	4state	pass
 generated/nets/6.6.5--net_tri0.sv	2state	pass
 generated/nets/6.6.5--net_tri0.sv	4state	pass
 generated/nets/6.6.5--net_tri1.sv	2state	pass

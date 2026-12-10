@@ -50,6 +50,7 @@ pub(crate) use covergroups::{
     outside_the_interface as interface_covergroup_outside,
 };
 pub(crate) use warnings::COVERAGE_DATABASE_TASKS;
+mod charge_storage;
 mod events;
 mod mailboxes;
 mod net_delays;
@@ -440,6 +441,8 @@ pub enum NetDrive {
     None,
     Pull(bool),
     Supply(bool),
+    /// Charge retained when every driver releases a trireg (6.6.4).
+    Charge,
 }
 
 /// How the values of the drivers of a net combine (IEEE 1800-2023 6.6).

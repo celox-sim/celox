@@ -1,0 +1,26 @@
+{
+  "cases": [
+    {
+      "category": "Combinational",
+      "detail": "Icarus 13.0 rejects trireg declarations with “trireg nets not supported”. IEEE 1800-2023 6.6.4 specifies their driven and capacitive states.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "id": "sv_icarus_trireg_storage",
+        "category": "simulator_compile_limitation",
+        "phase": "compile",
+        "observed_version": "Icarus Verilog version 13.0 (stable) (v13_0)",
+        "reason": "Icarus 13.0 rejects trireg declarations with “trireg nets not supported”. IEEE 1800-2023 6.6.4 specifies their driven and capacitive states.",
+        "upstream": [],
+        "evidence": [
+          "src/sv/cases/net_strengths.vtest"
+        ]
+      },
+      "name": "net_strengths::trireg_holds_resolved_charge",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    }
+  ]
+}
