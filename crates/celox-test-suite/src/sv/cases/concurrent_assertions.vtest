@@ -785,3 +785,29 @@ endmodule
  (top Top) (run_until 10)
  (assert_eq first 0) (assert_eq count 3) (assert_eq rises 1) (assert_eq falls 1)
  (assert_eq changes 3) (assert_eq steady 1) (assert_eq comparisons 4) (assert_eq enabled 2))
+
+(case long_delays_and_many_matches
+ (source "delays.sv" #"module Top(output int fixed_hits, range_hits, joined_hits);
+ bit clk, a, b, middle, last;
+ int tick;
+ assert property (@(posedge clk) a ##1025 b) fixed_hits++; else;
+ assert property (@(posedge clk) a ##[1:2048] b) range_hits++; else;
+ assert property (@(posedge clk) a ##[0:40] middle ##[0:40] last) joined_hits++; else;
+ initial begin
+   a = 1;
+   repeat (1027) begin
+     #1 clk = 1;
+     #1 clk = 0;
+     tick++;
+     a = 0;
+     middle = (tick == 40);
+     last = (tick == 80);
+     b = (tick == 1025);
+   end
+ end
+endmodule"#)
+ (top Top) (run_until 159) (assert_eq joined_hits 0)
+ (run_until 2049)
+ (assert_eq fixed_hits 0) (assert_eq range_hits 0) (assert_eq joined_hits 1)
+ (run_until 2054)
+ (assert_eq fixed_hits 1) (assert_eq range_hits 1) (assert_eq joined_hits 1))

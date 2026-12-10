@@ -21,10 +21,57 @@ pub(super) struct Multiclock {
     pub wake: Vec<Stmt>,
     /// The statements of the Observed region that decide the subsequences.
     pub observed: Vec<Stmt>,
-    /// The local that counts the attempts that pass at this activation.
-    pub passes: String,
-    /// The local that counts the attempts that fail at this activation.
-    pub fails: String,
+    pub outcomes: Outcomes,
+}
+
+pub(super) enum Outcomes {
+    Counts {
+        passes: String,
+        fails: String,
+    },
+    /// One Boolean per decided attempt, oldest first.
+    Ordered {
+        queue: String,
+        layout: system_functions::ContainerLayout,
+    },
+}
+
+impl Outcomes {
+    pub fn action_loops(
+        self,
+        index: &str,
+        pass: Vec<Stmt>,
+        fail: Vec<Stmt>,
+    ) -> Vec<(Expr, Vec<Stmt>)> {
+        let actions = |body: Vec<Stmt>| body.into_iter().skip(1).collect();
+        match self {
+            Self::Counts { passes, fails } => vec![
+                (Expr::Ident(passes), actions(pass)),
+                (Expr::Ident(fails), actions(fail)),
+            ],
+            Self::Ordered { queue, layout } => {
+                use system_functions::ContainerOp;
+                let len = containers::call(
+                    ContainerOp::Size,
+                    layout.clone(),
+                    vec![Expr::Ident(queue.clone())],
+                );
+                let passed = containers::call(
+                    ContainerOp::Get,
+                    layout,
+                    vec![Expr::Ident(queue), Expr::Ident(index.into())],
+                );
+                vec![(
+                    len,
+                    vec![Stmt::If {
+                        condition: passed,
+                        then_body: actions(pass),
+                        else_body: actions(fail),
+                    }],
+                )]
+            }
+        }
+    }
 }
 
 /// A singly clocked subsequence of a multiclocked one.
@@ -240,12 +287,9 @@ impl BodyBuilder<'_, '_, '_> {
                 if !step.items.is_empty() {
                     return Err(unsupported("match item in a multiclocked sequence"));
                 }
-                at = at
-                    .checked_add(step.delay)
-                    .filter(|at| *at <= 1024)
-                    .ok_or_else(|| {
-                        unsupported("multiclocked subsequence longer than 1024 ticks")
-                    })?;
+                at = at.checked_add(step.delay).ok_or_else(|| {
+                    unsupported("multiclocked subsequence delay overflows its representation")
+                })?;
                 steps.push((at, step.expression));
             }
             linear.push(steps);
@@ -342,9 +386,13 @@ impl BodyBuilder<'_, '_, '_> {
         };
         for (index, (segment, steps)) in segments.iter().zip(&linear).enumerate() {
             let length = steps.last().map_or(0, |(at, _)| *at);
-            let counts = (0..=length)
-                .map(|_| self.declare("count@multiclock", int_type()))
-                .collect::<Vec<_>>();
+            let ages = std::iter::once(0)
+                .chain(steps.iter().map(|(at, _)| *at))
+                .collect::<std::collections::BTreeSet<_>>();
+            let counts = ages
+                .into_iter()
+                .map(|at| (at, self.declare("count@multiclock", int_type())))
+                .collect::<std::collections::BTreeMap<_, _>>();
             let mut tick = Vec::new();
             // The attempts that start at this tick: one of each tick of the
             // first clock while assertions are on, read in the Observed region
@@ -361,16 +409,28 @@ impl BodyBuilder<'_, '_, '_> {
                 tick.push(release(index));
                 Expr::Ident(ready[index].clone())
             };
-            for age in (1..=length as usize).rev() {
-                tick.push(assign(&counts[age], Expr::Ident(counts[age - 1].clone())));
+            let mut histories = Vec::new();
+            let mut previous = None;
+            for (&age, name) in &counts {
+                if let Some((at, source)) = previous {
+                    let i = histories.len();
+                    histories.push(assertions::SequenceRegister {
+                        now: Expr::Ident(source),
+                        ty: int_type(),
+                        chain: Default::default(),
+                    });
+                    let tap = self.sequence_register(&mut histories, i, age - at);
+                    tick.push(assign(name, Expr::Ident(tap)));
+                }
+                previous = Some((age, name.clone()));
             }
-            tick.push(assign(&counts[0], start));
+            tick.push(assign(&counts[&0], start));
             if index > 0 {
                 tick.push(assign(&ready[index], int(0)));
             }
             // Each age with steps, the oldest attempts first: a miss fails
             // them, a match of the last step ends the subsequence.
-            for age in (0..=length).rev() {
+            for (&age, name) in counts.iter().rev() {
                 let conditions = steps
                     .iter()
                     .filter(|(at, _)| *at == age)
@@ -388,7 +448,7 @@ impl BodyBuilder<'_, '_, '_> {
                 }) else {
                     continue;
                 };
-                let count = Expr::Ident(counts[age as usize].clone());
+                let count = Expr::Ident(name.clone());
                 let ended = if age < length {
                     Vec::new()
                 } else if index + 1 == segments.len() {
@@ -413,7 +473,7 @@ impl BodyBuilder<'_, '_, '_> {
                 };
                 let mut on_match = ended;
                 if age == length {
-                    on_match.push(assign(&counts[age as usize], int(0)));
+                    on_match.push(assign(name, int(0)));
                 }
                 tick.push(Stmt::If {
                     condition: not_equal(count.clone(), int(0)),
@@ -422,12 +482,13 @@ impl BodyBuilder<'_, '_, '_> {
                         then_body: on_match,
                         else_body: vec![
                             assign(&fails, add(Expr::Ident(fails.clone()), count)),
-                            assign(&counts[age as usize], int(0)),
+                            assign(name, int(0)),
                         ],
                     }],
                     else_body: Vec::new(),
                 });
             }
+            tick.extend(self.register_updates(histories)?);
             let ticked = clocks
                 .iter()
                 .find(|(clock, _)| *clock == segment.clock)
@@ -442,8 +503,7 @@ impl BodyBuilder<'_, '_, '_> {
         Ok(Multiclock {
             wake,
             observed,
-            passes,
-            fails,
+            outcomes: Outcomes::Counts { passes, fails },
         })
     }
 }

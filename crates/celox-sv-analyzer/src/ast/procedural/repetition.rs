@@ -46,6 +46,17 @@ fn adjacent(expr: &SequenceExpr) -> Option<(&SequenceExpr, &SequenceExpr)> {
 }
 
 impl BodyBuilder<'_, '_, '_> {
+    pub(super) fn bounded_monitor(
+        &mut self,
+        id: SequenceId,
+        disable: Option<ExprId>,
+    ) -> Converted<Option<multiclock::Multiclock>> {
+        match self.window_monitor(id, disable)? {
+            Some(monitor) => Ok(Some(monitor)),
+            None => self.repetition_monitor(id, disable),
+        }
+    }
+
     fn repeat_bound(&mut self, id: ExprId) -> Converted<BigUint> {
         let value = self.native_scalar_value(id)?;
         let value = substitute_expr_constants_with_parameter_literals(
@@ -252,8 +263,7 @@ impl BodyBuilder<'_, '_, '_> {
         Ok(Some(multiclock::Multiclock {
             wake: Vec::new(),
             observed,
-            passes,
-            fails,
+            outcomes: multiclock::Outcomes::Counts { passes, fails },
         }))
     }
 }
