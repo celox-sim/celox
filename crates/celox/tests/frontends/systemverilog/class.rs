@@ -3,6 +3,32 @@
 use super::*;
 
 sv_backends! {
+    fn foreach_uses_the_packed_bounds_of_the_selected_class_property(sim) {
+        @setup {
+            let source = r#"module Top(output int own, output int member_order);
+                class Base;
+                    logic [3:1] bits;
+                    function int order();
+                        int value = 0;
+                        foreach (bits[i]) value = 10 * value + i;
+                        return value;
+                    endfunction
+                endclass
+                class Derived extends Base; logic [2:4] ascending; endclass
+                Derived item;
+                initial begin
+                    item = new;
+                    own = item.order();
+                    foreach (item.ascending[i]) member_order = 10 * member_order + i;
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("foreach-class.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("own")), 321u32.into());
+        assert_eq!(sim.get(sim.signal("member_order")), 234u32.into());
+    }
+
     // Actuals are evaluated in the order they are written, as for other
     // calls with named arguments.
     fn named_constructor_arguments_are_evaluated_in_written_order(sim) {
