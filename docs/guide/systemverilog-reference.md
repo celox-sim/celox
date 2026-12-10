@@ -96,10 +96,6 @@ Program region and `$exit` differences are listed under [Deviations affecting st
 
 A bind directive binds once however many instances of the module holding it the design has, whereas the standard makes a second binding of the same name an error, and its instantiation also sees the declarations of `$unit` that the target scope sees, which the standard hides from it.
 
-### Untagged unpacked unions {#unpacked-unions}
-
-Streaming untagged unpacked unions is unsupported.
-
 ### Unpacked structures {#unpacked-structures}
 
 | Aspect | Not supported |

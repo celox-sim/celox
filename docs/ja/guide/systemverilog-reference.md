@@ -95,10 +95,6 @@ program の region と `$exit` に関する差異は[標準準拠コードに影
 
 bind 指令を含むモジュールのインスタンスが設計に複数あっても bind は 1 回だけ行います。標準では同じ名前を 2 回目に bind するとエラーです。また bind のインスタンス化からは、ターゲットのスコープから見える `$unit` の宣言も見えます。標準ではこれらは見えません。
 
-### タグなしの unpacked union {#unpacked-unions}
-
-タグなし unpacked union のストリーミングには未対応です。
-
 ### unpacked 構造体 {#unpacked-structures}
 
 | 観点 | 未対応 |

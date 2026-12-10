@@ -52,10 +52,8 @@ impl Ff<'_, '_> {
                             let expr = next()?;
                             let signed = self.expr_signed(expr);
                             let value = self.eval(expr, Some((arg.width, signed)))?;
-                            let (lsb, size) = arg.bits.unwrap_or((0, arg.width));
-                            for (offset, width) in arg.elements(size) {
-                                stream =
-                                    self.append_stream_bits(stream, value, lsb + offset, width);
+                            for field in arg.source_ranges() {
+                                stream = self.append_stream_bits(stream, value, field);
                             }
                             stream
                         }
@@ -242,7 +240,7 @@ impl Ff<'_, '_> {
             StreamOp::Pack(pack) => pack
                 .items
                 .iter()
-                .flat_map(|item| match *item {
+                .flat_map(|item| match item {
                     StreamItem::Bits(arg) => vec![((arg.width, None), None)],
                     StreamItem::String => vec![((32, Some(false)), Some(StrRef))],
                     StreamItem::Container { range, .. } => {
@@ -275,22 +273,38 @@ impl Ff<'_, '_> {
         &mut self,
         mut stream: RegisterId,
         value: RegisterId,
-        lsb: usize,
-        width: usize,
+        field: sv::ir::StreamField,
     ) -> RegisterId {
         let four_state = matches!(self.b.register(&value), RegisterType::Logic { .. });
-        let mut remaining = width;
+        let mut remaining = field.width;
         while remaining > 0 {
             let count = remaining.min(64);
             remaining -= count;
-            let chunk = if four_state {
-                self.b.alloc_logic(count)
+            let (bits, mask) = if let Some(lsb) = field.lsb {
+                let chunk = if four_state {
+                    self.b.alloc_logic(count)
+                } else {
+                    self.b.alloc_bit(count, false)
+                };
+                self.b
+                    .emit(SIRInstruction::Slice(chunk, value, lsb + remaining, count));
+                let chunk = if four_state && field.two_state {
+                    let known = self.b.alloc_bit(count, false);
+                    self.b
+                        .emit(SIRInstruction::Unary(known, UnaryOp::ToTwoState, chunk));
+                    known
+                } else {
+                    chunk
+                };
+                self.container_split(chunk)
             } else {
-                self.b.alloc_bit(count, false)
+                let fill = self.constant64(if field.two_state || !self.m.four_state {
+                    0
+                } else {
+                    u64::MAX
+                });
+                (fill, fill)
             };
-            self.b
-                .emit(SIRInstruction::Slice(chunk, value, lsb + remaining, count));
-            let (bits, mask) = self.container_split(chunk);
             stream = self.heap_call(encode(heap::BITS, count as u64), &[stream, bits, mask]);
         }
         stream

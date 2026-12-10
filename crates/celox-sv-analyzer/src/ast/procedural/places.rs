@@ -1,5 +1,6 @@
 //! Writes to streams, concatenations and the places of class objects and containers.
 use super::*;
+use celox_sv_syntax::ExprKind;
 
 impl BodyBuilder<'_, '_, '_> {
     /// An assignment to a streaming concatenation (IEEE 1800-2023 11.4.14.3),
@@ -15,23 +16,51 @@ impl BodyBuilder<'_, '_, '_> {
         right: celox_sv_syntax::ExprId,
     ) -> Converted<Option<Vec<Stmt>>> {
         let native = self.syntax().declarations();
-        let Some(unpack) = expression_binding::stream_unpack(
+        if !expression_binding::is_stream(left, native) {
+            return Ok(None);
+        }
+        // A stream may expand into several writes. Capture every target's
+        // address after the source and before the first write (11.4.14.3).
+        let saved = (
+            self.dims.effect_values.clone(),
+            self.dims.last_indices.clone(),
+        );
+        let mut addresses = Vec::new();
+        let mut pending = vec![left];
+        while let Some(id) = pending.pop() {
+            let id = expression_binding::ungroup(id, native);
+            match &native.expression(id).kind {
+                ExprKind::Streaming { expressions, .. } => {
+                    pending.extend(expressions.iter().rev().copied())
+                }
+                ExprKind::StreamSelect { expression, .. } => pending.push(*expression),
+                ExprKind::Member { .. } | ExprKind::Select { .. } => {
+                    self.save_runtime_destination(id, &mut addresses)?;
+                }
+                _ => {}
+            }
+        }
+        let unpack = expression_binding::stream_unpack(
             left,
             right,
             native,
             &self.tree,
             self.session,
             &self.dims,
-        )?
-        else {
-            return Ok(None);
-        };
+        )?;
+        (self.dims.effect_values, self.dims.last_indices) = saved;
         if op != "=" {
             return Err(unsupported(
                 "compound assignment to a streaming concatenation",
             ));
         }
-        let mut stmts = match unpack {
+        let mut lowered = Vec::new();
+        let stmts = match unpack {
+            expression_binding::StreamUnpack::Fixed(parts, rhs) if !addresses.is_empty() => {
+                return self
+                    .stream_places(parts, rhs, nonblocking, addresses)
+                    .map(Some);
+            }
             expression_binding::StreamUnpack::Fixed(parts, rhs) => vec![Stmt::AssignConcat {
                 parts,
                 rhs,
@@ -63,11 +92,9 @@ impl BodyBuilder<'_, '_, '_> {
                     &self.dims,
                 );
                 let stream = Expr::Ident(name.clone());
-                let mut stmts = vec![Stmt::Assign {
-                    lhs: LValue::Ident(name),
-                    rhs: source,
-                    nonblocking: false,
-                }];
+                lowered.extend(self.emit_assign(LValue::Ident(name), source, false)?);
+                lowered.extend(addresses);
+                let mut stmts = Vec::new();
                 for (lhs, take) in targets {
                     let (rhs, read) = expression_binding::stream_take(&stream, take);
                     stmts.push(Stmt::Assign {
@@ -86,8 +113,7 @@ impl BodyBuilder<'_, '_, '_> {
         // (4.9.3). The targets of a stream are bound before it is lowered,
         // so an address with effects, which must be evaluated once, is not
         // supported.
-        let mut lowered = Vec::new();
-        for stmt in std::mem::take(&mut stmts) {
+        for stmt in stmts {
             match stmt {
                 Stmt::Assign {
                     lhs,
@@ -107,7 +133,7 @@ impl BodyBuilder<'_, '_, '_> {
                     .iter()
                     .any(|part| matches!(part, LValue::Object { .. })) =>
                 {
-                    lowered.extend(self.stream_places(left, parts, rhs, nonblocking)?)
+                    lowered.extend(self.stream_places(parts, rhs, nonblocking, Vec::new())?)
                 }
                 mut stmt => {
                     self.rename_stream_stmt(&mut stmt);
@@ -119,14 +145,14 @@ impl BodyBuilder<'_, '_, '_> {
     }
 
     /// `parts = rhs`, the unpacking of streaming concatenation target
-    /// `left`, with places among `parts`: the value into a local of the
+    /// with places among `parts`: the value into a local of the
     /// target's type, then each part its bits, from the most significant.
-    pub(super) fn stream_places(
+    fn stream_places(
         &mut self,
-        left: celox_sv_syntax::ExprId,
         parts: Vec<LValue>,
         mut rhs: Expr,
         nonblocking: bool,
+        addresses: Vec<Stmt>,
     ) -> Converted<Vec<Stmt>> {
         let mut widths = Vec::new();
         for part in &parts {
@@ -139,13 +165,27 @@ impl BodyBuilder<'_, '_, '_> {
             widths.push(width);
         }
         let total = widths.iter().sum::<usize>();
-        let (source, unique) = self.hidden_of(left)?;
+        let (source, unique) = self.hidden(vector_type(total, false));
         self.rename_expr(&mut rhs);
         let mut stmts = vec![Stmt::Assign {
             lhs: LValue::Ident(unique),
             rhs,
             nonblocking: false,
         }];
+        stmts.extend(addresses);
+        if !parts
+            .iter()
+            .any(|part| matches!(part, LValue::Object { .. }))
+        {
+            let mut write = Stmt::AssignConcat {
+                parts,
+                rhs: Expr::Ident(source),
+                nonblocking,
+            };
+            self.rename_stream_stmt(&mut write);
+            stmts.push(write);
+            return Ok(stmts);
+        }
         let mut offset = total;
         for (part, width) in parts.into_iter().zip(widths) {
             offset -= width;

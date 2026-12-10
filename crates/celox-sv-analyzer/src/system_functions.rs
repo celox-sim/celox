@@ -2344,14 +2344,33 @@ pub struct Stream {
     pub targets: Vec<StreamArg>,
 }
 
-/// An argument or target of a [`Stream`].
+/// One part of a fixed-size streaming operand, in declaration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StreamField {
+    /// Least significant source bit, or None for a nonexistent array element.
+    pub lsb: Option<usize>,
+    pub width: usize,
+    /// Read a two-state field from shared four-state storage.
+    pub two_state: bool,
+}
+
+impl StreamField {
+    pub fn bits(lsb: usize, width: usize) -> Self {
+        Self {
+            lsb: Some(lsb),
+            width,
+            two_state: false,
+        }
+    }
+}
+
+/// An argument or target of a [`Stream`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StreamArg {
     /// The width the argument is evaluated at, or the target's width.
     pub width: usize,
-    /// The bits `(lsb, width)` of the argument that the stream holds, or all
-    /// of them.
-    pub bits: Option<(usize, usize)>,
+    /// Selected ranges in streaming order. An empty list selects the whole operand.
+    pub ranges: Vec<StreamField>,
     /// For a fixed-size unpacked array, the width of its elements: the value
     /// is in the array's layout, the first element in the least significant
     /// bits, and the stream holds the first element first.
@@ -2363,14 +2382,41 @@ impl StreamArg {
     pub fn packed(width: usize) -> Self {
         Self {
             width,
-            bits: None,
+            ranges: Vec::new(),
             element: None,
         }
     }
 
     /// The bits the stream holds.
     pub fn stream_width(&self) -> usize {
-        self.bits.map_or(self.width, |(_, width)| width)
+        if self.ranges.is_empty() {
+            self.width
+        } else {
+            self.ranges.iter().map(|range| range.width).sum()
+        }
+    }
+
+    /// Bit ranges of this argument in the order in which they enter the stream.
+    pub fn source_ranges(&self) -> Vec<StreamField> {
+        if self.ranges.is_empty() {
+            return self
+                .elements(self.width)
+                .into_iter()
+                .map(|(lsb, width)| StreamField::bits(lsb, width))
+                .collect();
+        }
+        self.ranges
+            .iter()
+            .flat_map(|field| {
+                self.elements(field.width)
+                    .into_iter()
+                    .map(move |(offset, width)| StreamField {
+                        lsb: field.lsb.map(|base| base + offset),
+                        width,
+                        two_state: field.two_state,
+                    })
+            })
+            .collect()
     }
 
     /// The ranges `(lsb, width)` of a `size`-bit part of this value that
@@ -2433,9 +2479,14 @@ impl Stream {
         };
         let mut stream = 0u128;
         for (&value, arg) in args.iter().zip(&self.args) {
-            let (lsb, size) = arg.bits.unwrap_or((0, arg.width));
-            let value = bits(value as u128, lsb, size);
-            stream = (stream << size) | reorder(value, arg.elements(size));
+            for field in arg.source_ranges() {
+                let part = match field.lsb {
+                    Some(lsb) => bits(value as u128, lsb, field.width),
+                    None if field.two_state => 0,
+                    None => return None,
+                };
+                stream = (stream << field.width) | part;
+            }
         }
         let ordered = if self.unpack {
             let stream = stream >> self.args[0].width.checked_sub(stream_width)?;
