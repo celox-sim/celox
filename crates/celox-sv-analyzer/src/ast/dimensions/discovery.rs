@@ -614,6 +614,7 @@ pub(in crate::ast) fn specialization_return_types(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     names: &[String],
+    specializations: &HashMap<String, std::sync::Arc<classes::specializations::Specialization>>,
 ) -> Converted<HashMap<String, FunctionReturnMetadata>> {
     let mut context = PackedDimensions::default();
     let mut scopes =
@@ -622,7 +623,12 @@ pub(in crate::ast) fn specialization_return_types(
         let Some(class) = classes::declaration(tree, session, name) else {
             return Err(crate::ast::unsupported(format!("class `{name}`")));
         };
-        class_signatures(class, name, tree, session, &mut context, &mut scopes)?;
+        let caller = session
+            .discovering_specialization
+            .replace(specializations[name].clone());
+        let result = class_signatures(class, name, tree, session, &mut context, &mut scopes);
+        session.discovering_specialization = caller;
+        result?;
     }
     Ok(context
         .function_return_types

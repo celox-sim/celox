@@ -130,6 +130,8 @@ pub struct AnalysisOptions {
 pub enum AnalyzerError {
     #[error("a union cannot be the target of an assignment pattern (IEEE 1800-2023 10.9)")]
     UnionAssignmentPattern,
+    #[error("recursive specialization of class `{0}` during class body discovery")]
+    RecursiveClassSpecialization(String),
     /// Diagnostics discovered before a later analysis failure.
     #[error("{error}")]
     WithWarnings {
