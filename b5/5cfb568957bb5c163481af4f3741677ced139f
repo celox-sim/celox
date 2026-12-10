@@ -1,1 +1,7 @@
-Keep write and unresolved-actual byte indexes local to the source file they index.
+Revision history for #5463:
+
+rev 3 (content) 2026-12-10 11:17 UTC — Keep write and unresolved-actual byte indexes local to the source file they index.
+rev 2 (content) 2026-12-10 11:08 UTC — Scope interface-planner name offsets to the compilation unit they describe.
+rev 1 (initial) 2026-12-10 11:08 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5463,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"c92b6bebac5bfae11e664585bf4db7bcdb2c75d8","timestamp_iso":"2026-12-10T11:08:14Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"c92b6bebac5bfae11e664585bf4db7bcdb2c75d8","new_sha":"0dceb9cb15a1cb207d2144aec8c34afc9ef05cf9","timestamp_iso":"2026-12-10T11:08:14Z","reason":"Scope interface-planner name offsets to the compilation unit they describe.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/c92b6bebac5bfae11e664585bf4db7bcdb2c75d8...0dceb9cb15a1cb207d2144aec8c34afc9ef05cf9"},{"number":3,"change_type":"content","old_sha":"0dceb9cb15a1cb207d2144aec8c34afc9ef05cf9","new_sha":"b55cfb568957bb5c163481af4f3741677ced139f","timestamp_iso":"2026-12-10T11:17:23Z","reason":"Keep write and unresolved-actual byte indexes local to the source file they index.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/0dceb9cb15a1cb207d2144aec8c34afc9ef05cf9...b55cfb568957bb5c163481af4f3741677ced139f"}]} -->
