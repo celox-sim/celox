@@ -552,6 +552,37 @@ pub(super) fn attribute_reports(
 /// The most Boolean operands of a sequence the analyzer expands.
 const MAX_SEQUENCE_OPERANDS: usize = 1024;
 
+/// A single-path consumer can reject an explicit choice before expanding
+/// its range. Intersection can discard choices with different lengths.
+fn has_alternatives(expr: &celox_sv_syntax::SequenceExpr) -> bool {
+    use celox_sv_syntax::SequenceExpr;
+    match expr {
+        SequenceExpr::Or(..) => true,
+        SequenceExpr::Concat { left, delay, right } => {
+            delay.min != delay.max
+                || left.as_deref().is_some_and(has_alternatives)
+                || has_alternatives(right)
+        }
+        SequenceExpr::And(a, b) => has_alternatives(a) || has_alternatives(b),
+        SequenceExpr::Throughout { sequence, .. } => has_alternatives(sequence),
+        _ => false,
+    }
+}
+
+pub(super) fn single_path(
+    expr: &celox_sv_syntax::SequenceExpr,
+    diagnostic: &str,
+) -> Converted<Vec<celox_sv_syntax::SequenceStep>> {
+    if has_alternatives(expr) {
+        return Err(unsupported(diagnostic));
+    }
+    let mut paths = sequence_paths(expr)?;
+    if paths.len() != 1 {
+        return Err(unsupported(diagnostic));
+    }
+    Ok(paths.pop().expect("a single path"))
+}
+
 /// The ways sequence `expr` matches (IEEE 1800-2023 16.7, 16.9.5 to
 /// 16.9.7), each a linear sequence of steps a fixed number of ticks apart:
 /// a delay range is one way per delay, `or` the ways of either operand,
@@ -585,6 +616,15 @@ fn expand_paths(
             tokens: boolean.tokens,
         }]],
         SequenceExpr::Or(left, right) => {
+            if expr
+                .booleans()
+                .iter()
+                .any(|boolean| !boolean.items.is_empty())
+            {
+                return Err(unsupported(
+                    "match item in a sequence with more than one way to match",
+                ));
+            }
             let mut paths = expand_paths(left)?;
             paths.extend(expand_paths(right)?);
             paths

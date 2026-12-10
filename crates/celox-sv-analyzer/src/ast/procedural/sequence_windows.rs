@@ -1,4 +1,4 @@
-//! A linear sequence of Boolean expressions separated by finite delay windows.
+//! Boolean sequence endpoints connected by finite delay windows and alternatives.
 //! A stage matches when some preceding match is in its window (16.7). Within
 //! one assertion attempt only existence at a given endpoint matters (16.12).
 use super::*;
@@ -36,38 +36,56 @@ fn advance(name: &str) -> Stmt {
     assign(name, bin(var(name), BinaryOp::Add, number(1)))
 }
 
-/// Flatten concatenations without expanding the individual delay choices.
+/// Each stage refers to endpoints earlier in the same clock sample. Endpoint
+/// zero starts a new attempt. Joining endpoints does not duplicate either
+/// their input stages or the stages that follow the join (16.7, 16.9.7).
+enum Stage {
+    Test {
+        input: usize,
+        delay: (u64, u64),
+        condition: ExprId,
+    },
+    Either(usize, usize),
+}
+
 fn windows(
     expr: &SequenceExpr,
+    input: usize,
     initial: (u64, u64),
-    out: &mut Vec<((u64, u64), ExprId)>,
-) -> Option<()> {
+    stages: &mut Vec<Stage>,
+) -> Option<usize> {
     match expr {
         SequenceExpr::Concat {
             left,
             delay: CycleDelay { min, max },
             right,
         } => {
-            let base = if let Some(left) = left {
-                windows(left, initial, out)?;
-                (0, 0)
-            } else {
-                initial
+            let (input, base) = match left {
+                Some(left) => (windows(left, input, initial, stages)?, (0, 0)),
+                None => (input, initial),
             };
-            windows(
+            return windows(
                 right,
+                input,
                 (
                     base.0.checked_add(u64::from(*min))?,
                     base.1.checked_add(u64::from(*max))?,
                 ),
-                out,
-            )
+                stages,
+            );
         }
-        _ => {
-            out.push((initial, expr.boolean()?));
-            Some(())
+        SequenceExpr::Or(left, right) => {
+            let left = windows(left, input, initial, stages)?;
+            let right = windows(right, input, initial, stages)?;
+            stages.push(Stage::Either(left, right));
         }
+        _ => stages.push(Stage::Test {
+            input,
+            delay: initial,
+            condition: expr.boolean()?,
+        }),
     }
+    Some(stages.len())
 }
 
 impl BodyBuilder<'_, '_, '_> {
@@ -84,31 +102,45 @@ impl BodyBuilder<'_, '_, '_> {
             } if condition.items.is_empty() => (sequence.as_ref(), Some(condition.expression)),
             other => (other, None),
         };
+        if !sequence.locals.is_empty() {
+            return Ok(None);
+        }
         let mut stages = Vec::new();
-        if !sequence.locals.is_empty()
-            || windows(consequent, (0, 0), &mut stages).is_none()
-            || !stages
-                .iter()
-                .any(|((low, high), _)| low != high || throughout.is_some() && *high > 0)
+        if let Some(antecedent) = &sequence.antecedent
+            && (windows(antecedent, 0, (0, 0), &mut stages).is_none()
+                || !stages
+                    .iter()
+                    .all(|s| matches!(s, Stage::Test { delay: (a, b), .. } if a == b)))
         {
             return Ok(None);
         }
-        let guard = sequence.antecedent.as_ref().and_then(SequenceExpr::boolean);
-        if sequence.antecedent.is_some() && guard.is_none() {
+        let antecedent_end = stages.len();
+        if windows(consequent, antecedent_end, (0, 0), &mut stages).is_none() {
             return Ok(None);
         }
-        let mut sample = |id| -> Converted<Expr> {
-            let value = self.native_scalar_value(id)?;
-            self.concurrent_operand(&value)?;
-            Ok(procedural_truth_condition(assertions::sampled(value)))
-        };
-        let guard = guard.map(&mut sample).transpose()?;
-        let throughout = throughout.map(&mut sample).transpose()?;
-        let stages = stages
-            .into_iter()
-            .map(|(range, id)| Ok((range, sample(id)?)))
-            .collect::<Converted<Vec<_>>>()?;
-        let maximum = stages.iter().map(|((_, high), _)| *high).max().unwrap_or(0);
+        let mut maximum = 0;
+        let mut needs_window = throughout.is_some();
+        for stage in &stages {
+            match stage {
+                Stage::Test {
+                    delay: (low, high), ..
+                } => {
+                    maximum = maximum.max(*high);
+                    needs_window |= low != high;
+                }
+                Stage::Either(..) => needs_window = true,
+            }
+        }
+        if maximum == 0 || !needs_window {
+            return Ok(None);
+        }
+        let throughout = throughout
+            .map(|id| -> Converted<Expr> {
+                let value = self.native_scalar_value(id)?;
+                self.concurrent_operand(&value)?;
+                Ok(procedural_truth_condition(assertions::sampled(value)))
+            })
+            .transpose()?;
         let mut stamp_ty = vector_type(maximum.ilog2() as usize + 1, false);
         stamp_ty.kind = TypeKind::Bit;
         let clock = self.declare("tick@window", stamp_ty.clone());
@@ -122,7 +154,6 @@ impl BodyBuilder<'_, '_, '_> {
         let rows = |op, args| containers::call(op, rows_layout.clone(), args);
         let count = self.declare("count@window", int_type());
         let index = self.declare("index@window", int_type());
-        let last = self.declare("matched@window", Type::new(TypeKind::Bit));
         let future = self.declare("pending@window", Type::new(TypeKind::Bit));
         let outcomes_ty = containers::queue_of(
             Type::new(TypeKind::Bit),
@@ -145,16 +176,75 @@ impl BodyBuilder<'_, '_, '_> {
         };
         let new_attempt = || bin(var(&index), BinaryOp::Eq, var(&count));
         let mut init = Vec::new();
-        let mut step = vec![assign(&future, number(0)), assign(&last, new_attempt())];
+        let mut step = vec![assign(&future, number(0))];
+        // An attempt can fail its deterministic antecedent at just one step.
+        // Its action is a vacuous success on that tick (16.12.7).
+        let vacuous =
+            (antecedent_end != 0).then(|| self.declare("vacuous@window", Type::new(TypeKind::Bit)));
+        if let Some(vacuous) = &vacuous {
+            step.push(assign(vacuous, number(0)));
+        }
+        let antecedent_pending = (antecedent_end != 0 && throughout.is_some())
+            .then(|| self.declare("antecedent_pending@window", Type::new(TypeKind::Bit)));
+        let mut endpoints = vec![new_attempt()];
         let mut retain = Vec::new();
         let mut commit = Vec::new();
         let mut reset = Vec::new();
-        for ((low, high), condition) in stages {
+        for (index_in_sequence, stage) in stages.into_iter().enumerate() {
+            if index_in_sequence == antecedent_end
+                && let Some(pending) = &antecedent_pending
+            {
+                step.push(assign(pending, var(&future)));
+            }
+            let matched = self.declare("matched@window", Type::new(TypeKind::Bit));
+            let (input, (low, high), id) = match stage {
+                Stage::Either(left, right) => {
+                    step.push(assign(
+                        &matched,
+                        bin(
+                            endpoints[left].clone(),
+                            BinaryOp::LogicOr,
+                            endpoints[right].clone(),
+                        ),
+                    ));
+                    endpoints.push(var(&matched));
+                    continue;
+                }
+                Stage::Test {
+                    input,
+                    delay,
+                    condition,
+                } => (endpoints[input].clone(), delay, condition),
+            };
+            endpoints.push(var(&matched));
+            let value = self.native_scalar_value(id)?;
+            self.concurrent_operand(&value)?;
+            let condition = procedural_truth_condition(assertions::sampled(value));
+            let test = |ready: Expr| {
+                let success = assign(
+                    &matched,
+                    bin(ready.clone(), BinaryOp::LogicAnd, condition.clone()),
+                );
+                let mut body = vec![success];
+                if index_in_sequence < antecedent_end {
+                    let missed = bin(
+                        ready,
+                        BinaryOp::LogicAnd,
+                        Expr::Unary {
+                            op: UnaryOp::LogicNot,
+                            expr: Box::new(var(&matched)),
+                        },
+                    );
+                    body.push(when(
+                        missed,
+                        vec![assign(vacuous.as_ref().expect("antecedent"), number(1))],
+                        vec![],
+                    ));
+                }
+                body
+            };
             if high == 0 {
-                step.push(assign(
-                    &last,
-                    bin(var(&last), BinaryOp::LogicAnd, condition),
-                ));
+                step.extend(test(input));
                 continue;
             }
             // Keep an ordered queue of preceding endpoints per attempt. At
@@ -176,71 +266,55 @@ impl BodyBuilder<'_, '_, '_> {
                 )],
             ));
             step.push(when(
-                var(&last),
+                input,
                 vec![Stmt::Eval(timers(
                     ContainerOp::PushBack,
                     vec![var(&q), var(&clock)],
                 ))],
                 vec![],
             ));
-            step.push(assign(&last, number(0)));
+            step.push(assign(&matched, number(0)));
             let size = || timers(ContainerOp::Size, vec![var(&q)]);
-            step.push(when(
-                size(),
-                vec![
-                    assign(
-                        &age,
-                        bin(
-                            var(&clock),
-                            BinaryOp::Sub,
-                            timers(ContainerOp::Get, vec![var(&q), number(0)]),
-                        ),
-                    ),
-                    assign(
-                        &last,
-                        bin(
-                            bin(var(&age), BinaryOp::Ge, number(low)),
-                            BinaryOp::LogicAnd,
-                            condition,
-                        ),
-                    ),
-                    when(
-                        bin(var(&age), BinaryOp::Eq, number(high)),
-                        vec![Stmt::Eval(timers(ContainerOp::PopFront, vec![var(&q)]))],
-                        vec![],
-                    ),
-                    assign(&future, bin(var(&future), BinaryOp::LogicOr, size())),
-                ],
+            let mut live = vec![assign(
+                &age,
+                bin(
+                    var(&clock),
+                    BinaryOp::Sub,
+                    timers(ContainerOp::Get, vec![var(&q), number(0)]),
+                ),
+            )];
+            live.extend(test(bin(var(&age), BinaryOp::Ge, number(low))));
+            live.push(when(
+                bin(var(&age), BinaryOp::Eq, number(high)),
+                vec![Stmt::Eval(timers(ContainerOp::PopFront, vec![var(&q)]))],
                 vec![],
             ));
+            live.push(assign(
+                &future,
+                bin(var(&future), BinaryOp::LogicOr, size()),
+            ));
+            step.push(when(size(), live, vec![]));
             retain.push(Stmt::Eval(rows(
                 ContainerOp::PushBack,
                 vec![var(&next), var(&q)],
             )));
             commit.push(assign(&active, var(&next)));
         }
-        step.push(when(
-            var(&last),
+        let mut outcome = when(
+            endpoints.pop().expect("sequence endpoint"),
             vec![record(1)],
             vec![when(var(&future), retain, vec![record(0)])],
-        ));
-        if let Some(condition) = throughout {
-            step = vec![when(condition, step, vec![record(0)])];
+        );
+        if let Some(mut condition) = throughout {
+            if let Some(pending) = antecedent_pending {
+                condition = bin(var(&pending), BinaryOp::LogicOr, condition);
+            }
+            outcome = when(condition, vec![outcome], vec![record(0)]);
         }
-        if let Some(guard) = guard {
-            step = vec![when(
-                bin(
-                    new_attempt(),
-                    BinaryOp::LogicAnd,
-                    Expr::Unary {
-                        op: UnaryOp::LogicNot,
-                        expr: Box::new(guard),
-                    },
-                ),
-                vec![record(1)],
-                step,
-            )];
+        if let Some(vacuous) = vacuous {
+            outcome = when(var(&vacuous), vec![record(1)], vec![outcome]);
         }
+        step.push(outcome);
         let include_new = if self.controls_assertions() {
             assertion_control::on()
         } else {

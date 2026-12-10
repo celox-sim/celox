@@ -2561,25 +2561,26 @@ impl BodyBuilder<'_, '_, '_> {
         }
         // The ways the sequence matches; one is decided step by step, with
         // its local variables and match items.
-        let mut consequent = assertions::sequence_paths(&sequence.consequent)?;
-        let antecedent = match &sequence.antecedent {
-            None => Vec::new(),
-            Some(antecedent) => {
-                let mut paths = assertions::sequence_paths(antecedent)?;
-                if paths.len() > 1 {
-                    return Err(unsupported(
-                        "implication whose antecedent sequence has more than one way to match",
-                    ));
-                }
-                paths.pop().expect("a sequence has a way to match")
-            }
+        let antecedent = sequence
+            .antecedent
+            .as_ref()
+            .map(|expr| {
+                assertions::single_path(
+                    expr,
+                    "implication whose antecedent sequence has more than one way to match",
+                )
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let mut consequent = if sequence.locals.is_empty() {
+            assertions::sequence_paths(&sequence.consequent)?
+        } else {
+            vec![assertions::single_path(
+                &sequence.consequent,
+                "local variable of a sequence with more than one way to match",
+            )?]
         };
         if consequent.len() > 1 {
-            if !sequence.locals.is_empty() {
-                return Err(unsupported(
-                    "local variable of a sequence with more than one way to match",
-                ));
-            }
             let monitor = self.sequence_alternatives(consequent, antecedent);
             self.pop_scope();
             return monitor;
@@ -3119,13 +3120,10 @@ impl BodyBuilder<'_, '_, '_> {
                 }
                 // One way to match, decided step by step.
                 let single = |expr: &celox_sv_syntax::SequenceExpr| {
-                    let mut paths = assertions::sequence_paths(expr)?;
-                    if paths.len() > 1 {
-                        return Err(unsupported(
-                            "sequence with more than one way to match in an expect statement",
-                        ));
-                    }
-                    Ok(paths.pop().expect("a sequence has a way to match"))
+                    assertions::single_path(
+                        expr,
+                        "sequence with more than one way to match in an expect statement",
+                    )
                 };
                 let antecedent = sequence.antecedent.as_ref().map(single).transpose()?;
                 let consequent = single(&sequence.consequent)?;
