@@ -1,0 +1,1 @@
+Track recursion while binding procedure-local typedefs and preserve previously valid finite specialization chains during iterative discovery.
