@@ -44,6 +44,10 @@ fn defaulted_parts(unit: bool, precision: bool) -> &'static str {
 /// What a [`FrontendWarning`] reports.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, thiserror::Error)]
 pub enum FrontendWarningKind {
+    #[error(
+        "input net port `{port}` is driven through a hierarchical name; the port retains its input direction"
+    )]
+    DrivenInputPort { port: String },
     #[error("latch inference inside always_comb: assignments retain their previous values")]
     InferredLatch,
     /// Design element `element` takes the default time unit (`unit`) or
@@ -343,6 +347,7 @@ impl miette::Diagnostic for FrontendWarning {
             FrontendWarningKind::InterfaceArrayParameter { .. } => "interface_array_parameter",
             FrontendWarningKind::MultipleAlwaysFfDrivers { .. } => "multiple_always_ff_drivers",
             FrontendWarningKind::UnpackedPortDefault { .. } => "unpacked_port_default",
+            FrontendWarningKind::DrivenInputPort { .. } => "driven_input_port",
             FrontendWarningKind::InferredLatch => "inferred_latch",
             FrontendWarningKind::UnusedLocatorResult => "unused_locator_result",
             FrontendWarningKind::ExitOutsideProgram => "exit_outside_program",
@@ -367,6 +372,9 @@ impl miette::Diagnostic for FrontendWarning {
 
     fn help<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
         Some(Box::new(match self.kind {
+            FrontendWarningKind::DrivenInputPort { .. } => {
+                "declare the port inout for bidirectional net connectivity (IEEE 1800-2023 23.3.3.1)"
+            }
             FrontendWarningKind::InferredLatch => {
                 "assign every output on every path, or configure diagnostics.inferred_latch as warn or allow"
             }
