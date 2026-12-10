@@ -94,3 +94,20 @@ endmodule"#)
  (top Top) (run_until 0) (assert_eq single_done 1) (assert_eq pair_done 0) (assert_eq alias_done 0)
  (run_until 2) (assert_eq pair_done 1) (assert_eq alias_done 0)
  (run_until 3) (assert_eq alias_done 1))
+
+; IEEE 1800-2023 9.4.2.4. A late waiter observes an attempt which started
+; before it registered, and an overlapping attempt wakes the early waiter again.
+(case named_sequence_endpoints_wake_waiters
+ (source "sequence_event.sv" #"module Top(output int early, late, seen);
+ bit clk, a, b;
+ sequence pair; @(posedge clk) a ##1 b; endsequence
+ initial repeat (2) begin @pair; early++; end
+ initial begin #2; @(pair); late++; seen=a; end
+ initial begin
+   a=1; b=0; #1 clk=1; #1 clk=0;
+   b=1; #1 clk=1; #1 clk=0; a=0; #1 clk=1; #1 clk=0;
+ end
+endmodule"#)
+ (top Top) (run_until 2) (assert_eq early 0) (assert_eq late 0)
+ (run_until 4) (assert_eq early 1) (assert_eq late 1) (assert_eq seen 1)
+ (run_until 6) (assert_eq early 2) (assert_eq late 1))

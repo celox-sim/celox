@@ -24,6 +24,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "events::named_sequence_endpoints_wake_waiters at 112:16: assert_eq early: expected 0x1, got 0x0",
+      "expectation": "Simulation",
+      "name": "events::named_sequence_endpoints_wake_waiters",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "events::trigger_unblocks_processes_already_waiting",

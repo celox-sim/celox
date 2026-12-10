@@ -411,6 +411,10 @@ other side-effecting expressions, selected targets with effectful right-hand
 sides, unpacked aggregate results, and selected nominal target types remain
 explicitly unsupported.
 
+The named sequence event in `chapter-9/9.4.2.4--event_sequence.sv` passes in
+both state modes. The shared regression also checks a waiter that registers
+after the first clock of an overlapping sequence match.
+
 Blocking intra-assignment controls (9.4.5, 10.4.1) update 12 rows: six of the
 seven `chapter-9/9.4.5--event_*` cases now pass in both state modes. The focused
 official run checked all 14 combinations. Several upstream filenames say

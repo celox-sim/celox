@@ -3,6 +3,10 @@
   "version": "xezim version 0.11.7",
   "description": "Review of the executed failures in the retained xezim 0.11.7 SystemVerilog and Veryl reports. Earlier version-specific observations in the notes identify the original evidence. Each current failure remains checked by case, phase, status and diagnostic.",
   "bugs": {
+    "sv_named_sequence_endpoint": {
+      "title": "A waiter remains blocked after the named sequence matches",
+      "standard": "IEEE 1800-2023 9.4.2.4"
+    },
     "sv_let_free_names_bound_at_caller": {
       "title": "A let expression and its default argument use shadowing call-site declarations",
       "standard": "IEEE 1800-2023 11.12, 13.5.4"
@@ -1709,6 +1713,14 @@
     }
   },
   "cases": [
+    {
+      "suite": "sv",
+      "name": "events::named_sequence_endpoints_wake_waiters",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_named_sequence_endpoint",
+      "note": "The first a ##1 b match ends on the second rising edge. Verilator and Celox wake the process at that edge. xezim 0.11.7 leaves the early count at zero."
+    },
     {
       "suite": "sv",
       "name": "operators::let_captures_generate_parameters_and_signals",
