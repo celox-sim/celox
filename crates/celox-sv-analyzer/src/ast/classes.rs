@@ -288,7 +288,9 @@ fn reads_input(expr: &celox_heap::randomization::Expr) -> bool {
     expr.any(&mut |expr| {
         matches!(
             expr,
-            Expr::Input { .. } | Expr::Member { input: Some(_), .. }
+            Expr::Input { .. }
+                | Expr::Member { input: Some(_), .. }
+                | Expr::ChainedMember { input: Some(_), .. }
         )
     })
 }

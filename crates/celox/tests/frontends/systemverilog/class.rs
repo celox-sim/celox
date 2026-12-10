@@ -2729,6 +2729,37 @@ fn constraints_name_members_of_objects_their_handles_refer_to() {
 }
 
 #[test]
+fn constraints_follow_nested_object_handles_and_aliases() {
+    let source = r#"class Leaf; rand bit [7:0] value; endclass
+    class Bank; rand Leaf field; endclass
+    class Model;
+        rand Bank bank;
+        Bank alias_bank;
+        function new();
+            bank = new;
+            bank.field = new;
+            alias_bank = bank;
+        endfunction
+    endclass
+    module Top;
+        Model model;
+        bit ok, impossible;
+        initial begin
+            model = new;
+            ok = model.randomize() with { model.bank.field.value == 37; };
+            impossible = model.randomize() with {
+                bank.field.value == 11; alias_bank.field.value == 12;
+            };
+            $display("%0d %0d %0d", ok, impossible, model.bank.field.value);
+        end
+    endmodule"#;
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["1 0 37"]
+    );
+}
+
+#[test]
 fn constraints_name_a_member_size_of_the_object_a_handle_refers_to() {
     // `h.size` is a member of the object handle `h` refers to, by the type
     // of `h`, not the size of an array (IEEE 1800-2023 18.5.9).
@@ -3072,10 +3103,13 @@ fn distributions_constrain_values_and_weigh_their_items() {
         "h.b + 4'd1",
         "s.b",
         "s.b + 4'd1",
+        "nested.h.b",
     ] {
         let source = format!(
             "class D; randc bit [3:0] b; endclass
+            class Nested; rand D h; endclass
             class C;
+                rand Nested nested;
                 randc bit [3:0] b;
                 rand D h;
                 static D s;

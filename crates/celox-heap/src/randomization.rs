@@ -191,6 +191,15 @@ pub enum Expr {
         membership: Box<Expr>,
         choices: Vec<DistChoice>,
     },
+    /// As `Member`, following the object handles at `through` in order
+    /// before reading the final property.
+    ChainedMember {
+        handle: u32,
+        through: Vec<u32>,
+        member: u32,
+        width: u32,
+        input: Option<usize>,
+    },
 }
 
 /// An item of a distribution, by its membership and its weight: an
@@ -606,6 +615,14 @@ fn boolean(value: Term) -> Term {
 }
 
 impl Expr {
+    /// Object handles between the root handle and the terminal member.
+    pub fn intermediate_handles(&self) -> &[u32] {
+        match self {
+            Self::ChainedMember { through, .. } => through,
+            _ => &[],
+        }
+    }
+
     /// The expressions directly under this one, in order: the one traversal
     /// of the shape of a constraint, which every pass that treats each
     /// subexpression alike goes through, so that none misses a variant.
@@ -644,6 +661,7 @@ impl Expr {
             | Self::ElementAt { .. }
             | Self::Sum(_)
             | Self::Member { .. }
+            | Self::ChainedMember { .. }
             | Self::Input { .. } => (None, None, &[]),
         };
         first
@@ -690,6 +708,7 @@ impl Expr {
                 | Self::ElementAt { .. }
                 | Self::Sum(_)
                 | Self::Member { .. }
+                | Self::ChainedMember { .. }
                 | Self::Input { .. } => (None, None, &mut []),
             };
         first
@@ -796,6 +815,7 @@ impl Expr {
             | Self::Input { .. }
             | Self::Index { .. }
             | Self::Member { .. }
+            | Self::ChainedMember { .. }
             | Self::Element { .. }
             | Self::ElementAt { .. } => {}
         }
@@ -804,7 +824,7 @@ impl Expr {
     /// Whether the expression reads an input from index `first` on.
     pub fn reads_input_from(&self, first: usize) -> bool {
         self.any(&mut |expr| {
-            matches!(expr, Self::Input { index, .. } | Self::Member { input: Some(index), .. } if *index >= first)
+            matches!(expr, Self::Input { index, .. } | Self::Member { input: Some(index), .. } | Self::ChainedMember { input: Some(index), .. } if *index >= first)
         })
     }
 
@@ -882,7 +902,9 @@ impl Expr {
                 sizes.get(*index).ok_or("invalid constraint array")?.clone(),
                 None,
             ),
-            Self::Member { .. } => return Err("constraint member of an unread handle".into()),
+            Self::Member { .. } | Self::ChainedMember { .. } => {
+                return Err("constraint member of an unread handle".into());
+            }
             Self::Foreach { .. } | Self::Any { .. } | Self::Index { .. } | Self::Element { .. } => {
                 return Err("constraint loop outside its array".into());
             }
@@ -1737,14 +1759,27 @@ impl Heap {
                 member,
                 width,
                 input,
+            }
+            | Expr::ChainedMember {
+                handle,
+                member,
+                width,
+                input,
+                ..
             } => {
                 if !(1..=64).contains(width) {
                     return Err("invalid constraint member width".into());
                 }
-                let target = match input {
+                let mut target = match input {
                     Some(input) => *inputs.get(*input).ok_or("missing constraint input")? as Handle,
                     None => self.load(object, *handle as usize, crate::HANDLE_BYTES) as Handle,
                 };
+                for offset in constraint.intermediate_handles() {
+                    if target == crate::objects::NULL {
+                        return Err("a null object handle in a constraint".into());
+                    }
+                    target = self.load(target, *offset as usize, crate::HANDLE_BYTES) as Handle;
+                }
                 if target == crate::objects::NULL {
                     return Err("a null object handle in a constraint".into());
                 }
