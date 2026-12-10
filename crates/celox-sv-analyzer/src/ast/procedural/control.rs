@@ -2969,7 +2969,10 @@ impl BodyBuilder<'_, '_, '_> {
         // A named sequence or property of the module stands for its body
         // (16.8, 16.12), unless the expect's scope declares the name too.
         let named = |this: &Self, id: Option<celox_sv_syntax::ExprId>| {
-            id.and_then(|id| this.expect_instance(id))
+            id.and_then(|id| {
+                this.assertion_declaration(id)
+                    .map(|declaration| declaration.body)
+            })
         };
         let resolved;
         let mut declared = false;
@@ -3042,7 +3045,7 @@ impl BodyBuilder<'_, '_, '_> {
     /// The steps of `property` by offset, each with whether it matches,
     /// sampled, and whether it is an antecedent step (see
     /// [`ExpectAttempt::steps`]).
-    fn expect_steps(
+    pub(super) fn expect_steps(
         &mut self,
         property: &celox_sv_syntax::PropertySpec,
     ) -> Converted<Vec<(u32, Expr, bool)>> {
@@ -3132,10 +3135,10 @@ impl BodyBuilder<'_, '_, '_> {
     /// The body of the named sequence or property of the module that
     /// expression `id`, a bare name, instantiates, if no local or formal of
     /// the current scope has the name.
-    fn expect_instance(
+    pub(super) fn assertion_declaration(
         &self,
         id: celox_sv_syntax::ExprId,
-    ) -> Option<celox_sv_syntax::PropertySpec> {
+    ) -> Option<&celox_sv_syntax::AssertionDeclaration> {
         let native = self.syntax().declarations();
         let id = expression_binding::ungroup(id, native);
         let celox_sv_syntax::ExprKind::Name(name) = &native.expression(id).kind else {
@@ -3151,15 +3154,11 @@ impl BodyBuilder<'_, '_, '_> {
             return None;
         }
         let unit = self.tree.root_unit().ok()?.tokens;
-        native
-            .assertion_declarations
-            .iter()
-            .find(|declaration| {
-                declaration.name.value() == name
-                    && unit.start <= declaration.tokens.start
-                    && declaration.tokens.end <= unit.end
-            })
-            .map(|declaration| declaration.body)
+        native.assertion_declarations.iter().find(|declaration| {
+            declaration.name.value() == name
+                && unit.start <= declaration.tokens.start
+                && declaration.tokens.end <= unit.end
+        })
     }
 
     /// The statements of an `expect`: the process waits for each tick of

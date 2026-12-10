@@ -769,7 +769,7 @@ fn merged_path(
 }
 
 /// A Boolean conjunction of `terms`, true without any.
-fn all(terms: impl IntoIterator<Item = Expr>) -> Expr {
+pub(super) fn all(terms: impl IntoIterator<Item = Expr>) -> Expr {
     terms
         .into_iter()
         .reduce(|left, right| Expr::Binary {
