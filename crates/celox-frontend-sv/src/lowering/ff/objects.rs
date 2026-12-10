@@ -890,12 +890,17 @@ impl Ff<'_, '_> {
                 .any(x_power)
         };
         if self.m.four_state
-            || !(program.fields.iter().any(|field| field.four_state) || expressions(program))
+            || !(program
+                .fields
+                .iter()
+                .chain(&program.wide_fields)
+                .any(|field| field.four_state)
+                || expressions(program))
         {
             return std::borrow::Cow::Borrowed(program);
         }
         let mut program = program.clone();
-        for field in &mut program.fields {
+        for field in program.fields.iter_mut().chain(&mut program.wide_fields) {
             field.four_state = false;
         }
         let mut two_state = |expr: &mut Expr| {

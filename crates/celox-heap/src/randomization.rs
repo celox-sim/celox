@@ -210,6 +210,10 @@ type Rank = (Vec<u32>, u64);
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Program {
     pub fields: Vec<Field>,
+    /// Packed properties drawn after a successful solve. Constraint expressions
+    /// index only `fields`, so these independent draws cannot affect the model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wide_fields: Vec<Field>,
     pub constraints: Vec<Expr>,
     /// The byte offsets of the object's rand class handles: the variables
     /// and constraints of the objects they refer to are solved with the
@@ -1518,6 +1522,23 @@ impl Heap {
             target.copy_from_slice(&value);
         }
         self.finish_record(record).into()
+    }
+
+    fn draw_wide_field(&mut self, object: Handle, field: &Field) {
+        let bytes = field.width.div_ceil(8) as usize;
+        for byte in (0..bytes).step_by(8) {
+            let width = (field.width as usize - byte * 8).min(64);
+            let len = width.div_ceil(8);
+            let mask = u64::MAX >> (64 - width);
+            let value = self.random_object(object) & mask;
+            let offset = field.offset as usize + byte;
+            if field.four_state {
+                self.store(object, offset, len, !value & mask);
+                self.store(object, offset + bytes, len, mask);
+            } else {
+                self.store(object, offset, len, value);
+            }
+        }
     }
 
     fn store_field(&mut self, object: Handle, field: &Field, value: u64) {
@@ -3396,6 +3417,15 @@ impl Heap {
                     }
                     for (object, field, value) in updates {
                         self.store_field(object, field, value);
+                    }
+                    if !check_only {
+                        for (object, program) in &members {
+                            for field in &program.wide_fields {
+                                if self.random_mode(*object, field.offset, field.random) {
+                                    self.draw_wide_field(*object, field);
+                                }
+                            }
+                        }
                     }
                     // Each random array, resized to its size, gets the solved
                     // elements, or random ones when no constraint names them.

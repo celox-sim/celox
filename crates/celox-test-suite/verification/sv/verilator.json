@@ -56,6 +56,7 @@
     "verilator/unions.json",
     "verilator/unpacked_structs.json",
     "verilator/virtual_interfaces.json",
+    "verilator/wide_class_properties.json",
     "verilator/wide_container_elements.json"
   ],
   "exclude_stronger_than_sv": false,

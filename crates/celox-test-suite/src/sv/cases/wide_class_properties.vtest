@@ -162,3 +162,33 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq done 1)
   (expect_output "1 4294967295 4294967295 ffffffffffff\n"))
+
+(case wide_random_properties_with_scalar_constraints
+ (source "random_wide.sv" #"
+module Top(output int checks);
+  class Packet;
+    rand logic [258:0] payload;
+    logic [139:0] extra;
+    rand bit [3:0] tag;
+    constraint fix_tag { tag == 3; }
+  endclass
+  Packet p;
+  logic [258:0] before_payload;
+  initial begin
+    p = new;
+    p.srandom(409);
+    p.payload = '0;
+    p.extra = '0;
+    if (p.randomize() && p.tag == 3 && p.extra === '0 &&
+        !$isunknown(p.payload) && p.payload[255:192] != 0) checks |= 1;
+    before_payload = p.payload;
+    if (p.randomize(extra) && !$isunknown(p.extra) && p.extra[127:64] != 0 &&
+        p.payload === before_payload) checks |= 2;
+    p.payload.rand_mode(0);
+    if (p.randomize() && p.payload === before_payload) checks |= 4;
+    p.payload.rand_mode(1);
+    if (!p.randomize() with { tag == 4; } && p.payload === before_payload) checks |= 8;
+    if (p.randomize(null) && p.payload === before_payload) checks |= 16;
+  end
+endmodule"#)
+ (top Top) (run_until 0) (assert_eq checks 31))
