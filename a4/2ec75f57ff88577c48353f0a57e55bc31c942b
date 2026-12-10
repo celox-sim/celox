@@ -1,0 +1,1 @@
+Qualify the exported task in each adapter and inherit omitted formal types using the SV port rules.
