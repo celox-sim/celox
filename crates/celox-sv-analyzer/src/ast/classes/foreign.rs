@@ -430,9 +430,6 @@ pub(in crate::ast) fn request(
         {
             Some(index) => index,
             None => {
-                if requests.len() >= 1024 {
-                    return Err(unsupported("more than 1024 foreign class specializations"));
-                }
                 requests.push(Request {
                     generic: generic.into(),
                     arguments,
@@ -567,6 +564,7 @@ fn declare(
             class_declaration_scopes: facts.class_declaration_scopes.clone(),
             class_scope_recordings: facts.class_scope_recordings,
             class_specializations: facts.class_specializations.clone(),
+            discovering_specialization: session.discovering_specialization.clone(),
             foreign: std::mem::take(&mut session.foreign),
             types: std::mem::take(&mut session.types),
             virtual_interfaces: session.virtual_interfaces.clone(),
@@ -718,19 +716,28 @@ fn declare_made(
     let own = format!("{owner}::");
     let mut made: Vec<(String, Arc<specializations::Specialization>)> = Vec::new();
     let mut directions = (*symbols.subroutine_directions).clone();
+    // Keep siblings in one signature pass. Visit their newly discovered
+    // families before taking another family from the stack, so branching
+    // recursion reaches its ancestry check without materializing a generation.
+    let mut pending = Vec::new();
     loop {
-        let new: Vec<_> = scope.class_specializations
-            [seen.min(scope.class_specializations.len())..]
-            .iter()
-            .filter(|(_, specialization)| specialization.generic.starts_with(&own))
-            .cloned()
-            .collect();
-        seen = scope.class_specializations.len();
-        if new.is_empty() {
-            break;
+        let added = &scope.class_specializations[seen.min(scope.class_specializations.len())..];
+        for siblings in added.chunk_by(|(_, a), (_, b)| a.same_discoverer(b)).rev() {
+            let batch: Vec<_> = siblings
+                .iter()
+                .filter(|(_, specialization)| specialization.generic.starts_with(&own))
+                .cloned()
+                .collect();
+            if !batch.is_empty() {
+                pending.push(batch);
+            }
         }
+        seen = scope.class_specializations.len();
+        let Some(new) = pending.pop() else { break };
         let names: Vec<String> = new.iter().map(|(name, _)| name.clone()).collect();
-        for class in &names {
+        let caller = scope.discovering_specialization.clone();
+        for (class, specialization) in &new {
+            scope.discovering_specialization = Some(specialization.clone());
             super::class(tree, scope, class, &facts.const_env, &facts.type_aliases)?;
             let layout = Arc::new(
                 super::exported_class(tree, scope, class, &facts.const_env)
@@ -758,7 +765,8 @@ fn declare_made(
                     tree, scope, class,
                 ));
         }
-        let set: HashSet<String> = names.iter().cloned().collect();
+        scope.discovering_specialization = caller;
+        let set: HashMap<_, _> = new.iter().cloned().collect();
         let (params, shapes, new_directions) =
             procedural::specialization_argument_names(tree, scope, &set)?;
         symbols.subroutine_params.extend(params);
@@ -771,7 +779,7 @@ fn declare_made(
         symbols
             .function_return_types
             .extend(dimensions::specialization_return_types(
-                tree, scope, &names,
+                tree, scope, &names, &set,
             )?);
         made.extend(new);
     }
