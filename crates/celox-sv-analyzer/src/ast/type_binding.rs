@@ -280,6 +280,7 @@ pub(super) fn net_signals(
 /// The net `name` of type `ty` and of net type `net_type`.
 fn net_signal(name: String, ty: Type, net_type: &str) -> Signal {
     let drive = match net_type {
+        "trireg" => NetDrive::Charge,
         "tri0" => NetDrive::Pull(false),
         "tri1" => NetDrive::Pull(true),
         "supply0" => NetDrive::Supply(false),

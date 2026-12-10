@@ -10,7 +10,7 @@ pub(super) fn lower(
 ) {
     for signal in signals {
         let (value, strength) = match signal.net_drive() {
-            NetDrive::None => continue,
+            NetDrive::None | NetDrive::Charge => continue,
             NetDrive::Pull(value) => (value, crate::ir::DriveStrength::PULL),
             NetDrive::Supply(value) => (value, crate::ir::DriveStrength::SUPPLY),
         };
