@@ -182,8 +182,7 @@ impl BodyBuilder<'_, '_, '_> {
             decisions: multiclock::Multiclock {
                 wake: Vec::new(),
                 observed,
-                passes,
-                fails,
+                outcomes: multiclock::Outcomes::Counts { passes, fails },
             },
             unresolved,
         })
