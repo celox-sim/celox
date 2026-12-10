@@ -98,6 +98,7 @@ pub(crate) struct Session {
     pub(super) constraint_guards: Vec<celox_heap::randomization::Expr>,
     /// How many class specializations are being made, one inside another.
     pub(super) class_specialization_depth: usize,
+    pub(super) discovering_specialization: Option<Arc<classes::specializations::Specialization>>,
     /// The specializations of classes made so far, in order.
     pub(super) class_specializations: Vec<(
         String,

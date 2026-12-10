@@ -19,6 +19,8 @@ use celox_sv_syntax::{Argument, ExprKind, ParameterKind};
 pub(in crate::ast) struct Specialization {
     /// The name of the class declaration.
     pub generic: String,
+    /// The specialization whose body first requested this one during discovery.
+    discovered_from: Option<Arc<Specialization>>,
     /// The values of the value parameters, with their markers.
     pub env: ConstEnv,
     /// The constants the value parameters hide without a value of their
@@ -43,6 +45,18 @@ pub(in crate::ast) struct Specialization {
     pub arguments: Vec<type_names::ClassArgument>,
     /// The types visible in the class body, which its property types name.
     pub type_declarations: Arc<types::TypeDeclarations>,
+}
+
+impl Specialization {
+    /// Whether the two declarations were discovered while binding the same
+    /// class body. Independent root requests can share a batch as well.
+    pub(super) fn same_discoverer(&self, other: &Self) -> bool {
+        match (&self.discovered_from, &other.discovered_from) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 
 /// The types that a scope inside the class declared as `own` sees from
@@ -88,13 +102,13 @@ fn lineage(session: &Session, name: &str) -> Vec<Arc<Specialization>> {
     lineage
 }
 
-/// Bound on the specializations of one design, which a class that
-/// specializes itself with ever new parameters would exceed.
-const MAX_SPECIALIZATIONS: usize = 1024;
-
 /// Bound on specializations made while making another, which a class that
 /// extends a specialization of itself would exceed.
 const MAX_NESTING: usize = 64;
+
+/// Retain the discovery budget previously available to a recursively
+/// generated family. Iterative traversal does not consume Rust stack.
+const RECURSIVE_DISCOVERY_BUDGET: usize = 1024;
 
 /// The key under which the scope of a class finds the specialization being
 /// declared: inside a parameterized class and its out-of-block methods,
@@ -1065,10 +1079,20 @@ fn prepare_bound(
             "specialization `{name}` that only a procedure names, as with a value of a procedural localparam"
         )));
     }
-    if session.class_specializations.len() >= MAX_SPECIALIZATIONS {
-        return Err(unsupported(format!(
-            "more than {MAX_SPECIALIZATIONS} class specializations"
-        )));
+    // A body may repeatedly request its own generic with changing arguments.
+    // Independent specializations do not consume this recursion budget.
+    let mut repeats = 0;
+    let mut ancestor = session.discovering_specialization.as_deref();
+    while let Some(parent) = ancestor {
+        if parent.generic == generic {
+            repeats += 1;
+            if repeats >= RECURSIVE_DISCOVERY_BUDGET {
+                return Err(AnalyzerError::RecursiveClassSpecialization(
+                    generic.to_owned(),
+                ));
+            }
+        }
+        ancestor = parent.discovered_from.as_deref();
     }
     Ok(Preparation::Pending(Box::new(PendingSpecialization {
         name,
@@ -1363,6 +1387,7 @@ fn finish_specialization(
     session.class_specializations.push((
         name.clone(),
         Arc::new(Specialization {
+            discovered_from: session.discovering_specialization.clone(),
             generic: generic.to_owned(),
             hidden: parameters
                 .own_env
@@ -2343,65 +2368,70 @@ pub(in crate::ast) fn collect(
     let local =
         |session: &mut Session, tokens: celox_sv_syntax::TokenRange, context: &PackedDimensions| {
             let mut context = context.clone();
-            crate::ast::dimensions::local_constants(tokens, tree, session, &mut context).ok()?;
-            Some(context)
+            crate::ast::dimensions::local_constants(tokens, tree, session, &mut context)?;
+            Ok(context)
         };
-    let mut done = HashSet::<(usize, String)>::default();
     // A class scope's references with the same spelling name the same
     // specialization: each is made once, in the scope's context built once.
     let mut spelled = HashSet::<(String, String, String)>::default();
     let mut contexts = HashMap::<String, Option<PackedDimensions>>::default();
     let mut undeclared = None;
-    loop {
-        let before = session.class_specializations.len();
-        for (index, (scope, name, arguments, tokens)) in references.iter().enumerate() {
-            let block = block_of(*tokens);
-            let scopes = match scope {
-                None => {
-                    if done.insert((index, String::new())) {
-                        for context in module_scopes(*tokens) {
-                            let context = match block {
-                                Some(_) => local(session, *tokens, &context),
-                                None => Some(context),
-                            };
-                            // A specialization that cannot be made reports
-                            // why where it is used, unless it names no
-                            // visible type.
-                            if let Some(context) = context
-                                && let Err(error @ AnalyzerError::UndeclaredIdentifier { .. }) =
-                                    specialize(tree, session, name, arguments, &context)
-                            {
-                                undeclared.get_or_insert(error);
-                            }
-                        }
-                    }
-                    continue;
-                }
-                Some(scope) => of(session, scope),
+    let mut by_class = HashMap::<&str, Vec<usize>>::default();
+    for (index, (scope, name, arguments, tokens)) in references.iter().enumerate() {
+        if let Some(scope) = scope {
+            by_class.entry(scope.as_str()).or_default().push(index);
+            continue;
+        }
+        for context in module_scopes(*tokens) {
+            let context = match block_of(*tokens) {
+                Some(_) => local(session, *tokens, &context).ok(),
+                None => Some(context),
             };
-            for scope in scopes {
-                let shared = !crate::ast::dimensions::unshared_discovery();
-                // A spelling names the same specialization within one block.
-                let lexical = match block {
-                    Some(block) => format!("{scope}@{}", block.start),
-                    None => scope.clone(),
-                };
-                if !done.insert((index, scope.clone()))
-                    || (shared
-                        && !spelled.insert((
-                            lexical.clone(),
-                            name.clone(),
-                            argument_spelling(native, arguments),
-                        )))
-                {
-                    continue;
-                }
-                if !shared {
-                    contexts.remove(&lexical);
-                }
-                #[cfg(test)]
-                crate::ast::dimensions::CLASS_REFERENCE_SPECIALIZATIONS
-                    .with(|count| count.set(count.get() + 1));
+            if let Some(context) = context
+                && let Err(error @ AnalyzerError::UndeclaredIdentifier { .. }) =
+                    specialize(tree, session, name, arguments, &context)
+            {
+                undeclared.get_or_insert(error);
+            }
+        }
+    }
+    // Visit newly discovered bodies first so a recursively expanding class
+    // reaches its recursion diagnostic without expanding sibling branches.
+    let mut pending: Vec<_> = (0..session.class_specializations.len()).rev().collect();
+    while let Some(index) = pending.pop() {
+        let (scope, specialization) = session.class_specializations[index].clone();
+        let Some(sites) = by_class.get(specialization.generic.as_str()) else {
+            continue;
+        };
+        let before = session.class_specializations.len();
+        for &site in sites {
+            let (_, name, arguments, tokens) = &references[site];
+            let block = block_of(*tokens);
+            let shared = !crate::ast::dimensions::unshared_discovery();
+            // A spelling names the same specialization within one block.
+            let lexical = match block {
+                Some(block) => format!("{scope}@{}", block.start),
+                None => scope.clone(),
+            };
+            if shared
+                && !spelled.insert((
+                    lexical.clone(),
+                    name.clone(),
+                    argument_spelling(native, arguments),
+                ))
+            {
+                continue;
+            }
+            if !shared {
+                contexts.remove(&lexical);
+            }
+            #[cfg(test)]
+            crate::ast::dimensions::CLASS_REFERENCE_SPECIALIZATIONS
+                .with(|count| count.set(count.get() + 1));
+            let previous = session
+                .discovering_specialization
+                .replace(specialization.clone());
+            let result = (|| {
                 if !contexts.contains_key(&lexical) {
                     let mut scoped = context.clone();
                     let (env, aliases) =
@@ -2409,20 +2439,28 @@ pub(in crate::ast) fn collect(
                     scoped.const_env = env;
                     scoped.type_aliases = aliases;
                     let scoped = match block {
-                        Some(_) => local(session, *tokens, &scoped),
+                        Some(_) => match local(session, *tokens, &scoped) {
+                            Ok(scoped) => Some(scoped),
+                            Err(error @ AnalyzerError::RecursiveClassSpecialization(_)) => {
+                                return Err(error);
+                            }
+                            Err(_) => None,
+                        },
                         None => Some(scoped),
                     };
                     contexts.insert(lexical.clone(), scoped);
                 }
                 if let Some(context) = &contexts[&lexical] {
-                    let _ = specialize(tree, session, name, arguments, context);
+                    specialize(tree, session, name, arguments, context)?;
                 }
+                Ok(())
+            })();
+            session.discovering_specialization = previous;
+            if let Err(error @ AnalyzerError::RecursiveClassSpecialization(_)) = result {
+                return Some(error);
             }
         }
-        let after = session.class_specializations.len();
-        if after == before || after >= MAX_SPECIALIZATIONS {
-            break;
-        }
+        pending.extend((before..session.class_specializations.len()).rev());
     }
     undeclared
 }
@@ -2651,6 +2689,78 @@ mod tests {
         };
         assert_eq!(width(session, 4), 4);
         assert_eq!(width(session, 12), 12);
+    }
+
+    #[test]
+    fn independent_class_specializations_share_no_design_wide_limit() {
+        let mut source = String::from("module Top; class C #(int N = 0); endclass ");
+        for n in 0..1030 {
+            source.push_str(&format!("C#({n}) h{n}; "));
+        }
+        source.push_str("endmodule");
+        crate::analyze_source(&source, Path::new("many-specializations.sv")).unwrap();
+    }
+
+    #[test]
+    fn recursively_expanding_body_reports_its_class() {
+        let error = crate::analyze_source(
+            "module Top;
+             class C #(parameter longint N = 0);
+               C#(N + 1) left; C#(N - 1) right;
+             endclass
+             C#(0) root; endmodule",
+            Path::new("recursive-specializations.sv"),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("recursive specialization of class `C`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn expanding_foreign_class_properties_report_recursion() {
+        let error = crate::analyze_source(
+            "package p; class C #(longint N=0); C#(N == 0 ? 0 : N+1) next; endclass endpackage
+             module Top; p::C#(1) root; endmodule",
+            Path::new("foreign-recursion.sv"),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("recursive specialization"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn branching_foreign_class_properties_and_method_signatures_are_declared() {
+        crate::analyze_source(
+            "package p; class C #(int N=0);
+               C#(N > 1 ? N-1 : 0) left;
+               function C#(N > 2 ? N-2 : 0) right(); return null; endfunction
+             endclass endpackage
+             module Top; p::C#(16) root; endmodule",
+            Path::new("finite-package-tree.sv"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn procedural_typedefs_and_finite_chains_share_body_discovery() {
+        crate::analyze_source(
+            "module Top; class C #(int N = 0); C#(N > 0 ? N - 1 : 0) next; endclass C#(100) head; endmodule",
+            Path::new("finite-specializations.sv"),
+        ).unwrap();
+        let error = crate::analyze_source(
+            "module Top; class C #(longint N = 0); function void f(); typedef C#(N + 1) next_t; endfunction endclass C#(0) root; endmodule",
+            Path::new("recursive-typedef.sv"),
+        ).unwrap_err();
+        assert!(
+            matches!(error, crate::AnalyzerError::RecursiveClassSpecialization(_)),
+            "{error}"
+        );
     }
 
     #[test]
