@@ -20,11 +20,12 @@ PR corpus. Imported tests run in the daily extended workflow described below.
 ## Daily extended verification and website
 
 `sv-tests-daily.yml` runs daily and on manual dispatch, outside PR gates. It
-measures the **imported** (3,442 cases) and **cores** (21 cases) groups separately
+measures the **imported** and **cores** groups separately
 at the pinned revision, in both state modes. A shared release driver is built once;
 the two matrix jobs fetch only their own dependencies. Case failures are
 measurements, while infrastructure failures fail collection. Neither group
-changes the PR expectation contract.
+changes the PR expectation contract. Pin updates regenerate both groups and record their counts in
+`corpus.json` for review. Daily runs check those counts before collecting results.
 
 The Verification page also reads the main group's current `expected.tsv` at docs
 build time. That is a reviewed baseline assembled from multiple runs, not a fresh
@@ -64,12 +65,7 @@ python conformance/sv-tests/run.py ../sv-tests \
 
 The unmodified upstream generators produce the core wrappers and file lists.
 The preparer initializes required nested RTL/testbench dependencies and rejects
-missing sources or unreviewed missing includes. CVA6's testbench retains two
-upstream include defects: the uninstalled Spike include and an `axi_node` path
-resolved against `tests/`. Exact paths, case and revision are recorded in
-`input-issues.json`; only this positive fixture may forward them to the driver.
-It remains an official failure and is classified as an upstream input issue.
-No source or metadata is repaired. Upstream compatible-runner restrictions remain
+missing sources or unreviewed missing includes. Upstream compatible-runner restrictions remain
 in force; skipped core tags stay visible without entering the executed denominator.
 
 Complete imported summaries publish to `verification-data/latest.json`; cores

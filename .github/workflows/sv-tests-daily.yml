@@ -53,24 +53,12 @@ jobs:
       - name: Prepare imported cases
         if: matrix.group == 'imported'
         run: |
-          git -C work/upstream submodule update --init --depth 1 \
-            third_party/tests/easyUVM third_party/tests/uvm-examples \
-            third_party/tests/hdlconvertor third_party/tests/utd-sv \
-            third_party/tests/projf-explore third_party/cores/basejump_stl \
-            third_party/tools/yosys third_party/tools/icarus
-          git -C work/upstream/third_party/tools/icarus submodule update --init --depth 1 ivtest
+          git -C work/upstream submodule update --init --depth 1 third_party/tests/{easyUVM,uvm-examples}
           python conformance/sv-tests/prepare.py work/upstream
-          python conformance/sv-tests/prepare_imported.py work/upstream
+          python conformance/sv-tests/prepare_imported.py work/upstream --init
       - name: Prepare cores
         if: matrix.group == 'cores'
-        run: |
-          git -C work/upstream submodule update --init --depth 1 \
-            third_party/cores/ariane third_party/cores/black-parrot \
-            third_party/cores/fx68k third_party/cores/ibex \
-            third_party/cores/rggen-sample third_party/cores/rggen-sv-rtl \
-            third_party/cores/rsd third_party/cores/scr1 third_party/cores/tnoc \
-            third_party/cores/veer-eh1 third_party/cores/veer-el2
-          python conformance/sv-tests/prepare_cores.py work/upstream
+        run: python conformance/sv-tests/prepare_cores.py work/upstream --init
       - name: Validate official runner contracts
         env:
           SV_TESTS_ROOT: ${{ github.workspace }}/work/upstream
