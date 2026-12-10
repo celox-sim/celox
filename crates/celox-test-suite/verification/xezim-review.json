@@ -1706,6 +1706,10 @@
     "sv_global_clock_past_sample": {
       "title": "Global-clock past samples differ from past samples on the same clock",
       "standard": "IEEE 1800-2023 16.9.4"
+    },
+    "sv_global_clock_future_sample": {
+      "title": "A property using the following global sample misses nonzero data on the next tick",
+      "standard": "IEEE 1800-2023 16.9.4"
     }
   },
   "cases": [
@@ -7999,6 +8003,14 @@
       "classification": "xezim_bug",
       "bug": "sv_global_clock_past_sample",
       "note": "With six rising edges, xezim 0.11.7 counts one previous value of 3 with $past(data) and zero with $past_gclk(data) on the same clock. Celox and Verilator count one."
+    },
+    {
+      "suite": "sv",
+      "name": "concurrent_assertions::global_clock_future_samples",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_global_clock_future_sample",
+      "note": "The next samples after the first four attempts are 3, 4, 4 and 0. The first three are true; xezim 0.11.7 executes none of the three pass actions."
     }
   ]
 }

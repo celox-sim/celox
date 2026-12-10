@@ -48,6 +48,28 @@
     },
     {
       "category": "Sequential",
+      "detail": "The action of a property containing a global-clock future sample runs at the following global tick (IEEE 1800-2023 16.9.4). With a single rising edge so far, Verilator has already run two actions.",
+      "expectation": "Simulation",
+      "known_issue": {
+        "id": "sv_verilator_global_future_action",
+        "category": "simulator_disagreement",
+        "phase": "execute",
+        "observed_version": "Verilator 5.054",
+        "reason": "The action of a property containing a global-clock future sample runs at the following global tick (IEEE 1800-2023 16.9.4). With a single rising edge so far, Verilator has already run two actions.",
+        "upstream": [],
+        "evidence": [
+          "src/sv/cases/concurrent_assertions.vtest"
+        ]
+      },
+      "name": "concurrent_assertions::global_clock_future_samples",
+      "phase": "skip",
+      "status": "ignored",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "Verilator build exit status: 1; see <case>/build.log\n%Error-UNSUPPORTED: <case>/source_0.sv:6:3: Unsupported: multiclocked sequence or property\n                                          : ... note: In instance 'celox_suite_tb.dut'\n    6 |   @(negedge clk) cnt < 2;\n      |   ^\n                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=5.052\n%Error-UNSUPPORTED: <case>/source_0.sv:9:17: Unsupported: clocking event inside sequence expression\n                                           : ... note: In instance 'celox_suite_tb.dut'\n    9 |  sequence tick; @(posedge clk) cnt == 2; endsequence\n      |                 ^\n%Error: <case>/source_0.sv:11:2: Concurrent assertion has no clock (IEEE 1800-2023 16.16)\n                               : ... note: In instance 'celox_suite_tb.dut'\n                               : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context\n   11 |  assert property (tick |-> zero) else tick_failed++;\n      |  ^~~~~~\n        ... See the manual at https://verilator.org/verilator_doc.html?v=5.052 for more assistance.\n%Error: Exiting due to 3 error(s)\n",
       "expectation": "Simulation",
       "name": "concurrent_assertions::named_sequence_leading_clock",

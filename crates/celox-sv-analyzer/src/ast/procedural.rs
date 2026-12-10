@@ -20,6 +20,7 @@ mod effects;
 pub(super) mod external_disables;
 mod final_procedures;
 mod foreach;
+mod global_future;
 mod initial_processes;
 mod intra_assignment;
 mod leaf_statements;

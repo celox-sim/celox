@@ -222,3 +222,25 @@ fn global_history_does_not_use_an_unrelated_assertion_clock() {
         AnalyzerError::InvalidSystemTfCall { .. }
     ));
 }
+
+#[test]
+fn future_samples_require_a_property_and_cannot_nest() {
+    assert_unsupported(
+        "global clocking @(posedge clk); endclocking initial d = $future_gclk(d);",
+        "$future_gclk",
+    );
+    assert_unsupported(
+        "global clocking @(posedge clk); endclocking assert property (@(posedge clk) $future_gclk($rising_gclk(d)));",
+        "nested global clocking future",
+    );
+    assert_unsupported(
+        "global clocking @(negedge clk); endclocking assert property (@(posedge clk) $future_gclk(d));",
+        "$future_gclk",
+    );
+    assert!(matches!(
+        rejected(
+            "global clocking @(posedge clk); endclocking assert property (@(posedge clk) $future_gclk(d,d));"
+        ),
+        AnalyzerError::InvalidSystemTfCall { .. }
+    ));
+}

@@ -720,3 +720,31 @@ endmodule
  (top Top) (run_until 12)
  (assert_eq past_three 1) (assert_eq rises 2) (assert_eq falls 1)
  (assert_eq stable_count 1) (assert_eq changes 5))
+
+(case global_clock_future_samples
+ (source "global_clock_future.sv" #"
+module Top(output int rises, falls, changes, steady, enabled, count, comparisons, first);
+bit clk;
+bit [2:0] data, want;
+bit disabled;
+global clocking @(posedge clk); endclocking
+assert property (@(posedge clk) $future_gclk(data)) count++; else;
+assert property (@(posedge clk) $rising_gclk(data)) rises++; else;
+assert property (@(posedge clk) $falling_gclk(data)) falls++; else;
+assert property (@(posedge clk) $changing_gclk(data)) changes++; else;
+assert property (@(posedge clk) $steady_gclk(data)) steady++; else;
+assert property (@(posedge clk) $future_gclk(data) == want) comparisons++; else;
+assert property (@(posedge clk) disable iff(disabled) $future_gclk(data)) enabled++; else;
+task automatic tick(input bit [2:0] d, input bit [2:0] w, input bit dis);
+ data=d; want=w; disabled=dis; #1 clk=1; #1 clk=0;
+endtask
+initial begin
+ tick(0,3,0);
+ first = count + rises + falls + changes + steady + comparisons + enabled;
+ tick(3,4,1); tick(4,4,0); tick(4,0,0); tick(0,0,0);
+end
+endmodule
+"#)
+ (top Top) (run_until 10)
+ (assert_eq first 0) (assert_eq count 3) (assert_eq rises 1) (assert_eq falls 1)
+ (assert_eq changes 3) (assert_eq steady 1) (assert_eq comparisons 4) (assert_eq enabled 2))

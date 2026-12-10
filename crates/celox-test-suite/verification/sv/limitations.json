@@ -2993,6 +2993,7 @@
         "concurrent_assertions::sampled_predicate_live_action",
         "concurrent_assertions::unknown_predicates_and_disable_conditions",
         "concurrent_assertions::sampled_history_predicates",
+        "concurrent_assertions::global_clock_future_samples",
         "concurrent_assertions::global_clock_past_samples",
         "concurrent_assertions::sampled_history_gates_and_indices",
         "concurrent_assertions::sampled_history_unknown_transitions",
@@ -5206,6 +5207,22 @@
     "cases": {
       "xezim": [
         "timing::blocking_intra_assignment_nonpositive_unknown_repeat"
+      ]
+    }
+  },
+  {
+    "id": "sv_verilator_global_future_action",
+    "category": "simulator_disagreement",
+    "phase": "execute",
+    "observed_version": "Verilator 5.054",
+    "reason": "The action of a property containing a global-clock future sample runs at the following global tick (IEEE 1800-2023 16.9.4). With a single rising edge so far, Verilator has already run two actions.",
+    "upstream": [],
+    "evidence": [
+      "src/sv/cases/concurrent_assertions.vtest"
+    ],
+    "cases": {
+      "verilator": [
+        "concurrent_assertions::global_clock_future_samples"
       ]
     }
   }

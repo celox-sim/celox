@@ -1071,6 +1071,9 @@ impl BodyBuilder<'_, '_, '_> {
                                     stages = Some(monitor);
                                     (Expr::Literal("1'b1".into()), &None, Some(disable))
                                 } else {
+                                    let saved = self.dims.effect_values.clone();
+                                    let roots = [Some(*condition), *antecedent, *equivalent];
+                                    let future = self.prepare_future_operands(roots)?;
                                     let mut operand = self.native_scalar_value(*condition)?;
                                     self.concurrent_operand(&operand)?;
                                     // `p iff q` holds when both are true or
@@ -1104,6 +1107,7 @@ impl BodyBuilder<'_, '_, '_> {
                                         args: vec![Some(operand)],
                                         arg_order: Vec::new(),
                                     });
+                                    self.dims.effect_values = saved;
                                     let disable = disable
                                         .map(|id| {
                                             self.native_scalar_value(id)
@@ -1114,7 +1118,14 @@ impl BodyBuilder<'_, '_, '_> {
                                         self.concurrent_operand(disable)?;
                                         assertions::concurrent_disable(disable)?;
                                     }
-                                    (condition, &None, Some(disable))
+                                    if let Some(captures) = future {
+                                        let mut monitor = self.future_decision(condition, disable);
+                                        monitor.start.extend(captures);
+                                        stages = Some(monitor);
+                                        (Expr::Literal("1'b1".into()), &None, Some(None))
+                                    } else {
+                                        (condition, &None, Some(disable))
+                                    }
                                 }
                             }
                             _ => unreachable!(),
