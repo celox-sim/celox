@@ -186,6 +186,17 @@
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
+    },
+    {
+      "category": "Types",
+      "detail": "Icarus build exit status: 12; see <case>/build.log\n<case>/source_0.sv:3: sorry: Unpacked structs not supported.\n<case>/source_0.sv:13: sorry: Unpacked structs not supported.\n<case>/source_0.sv:17: sorry: Streaming concatenation not supported.\n<case>/source_0.sv:18: sorry: Streaming concatenation not supported.\n<case>/source_0.sv:18: sorry: Streaming concatenation not supported in l-values.\n<case>/source_0.sv:20: syntax error\n<case>/source_0.sv:20: error: Malformed statement\n<case>/source_0.sv:22: syntax error\n<case>/source_0.sv:22: Syntax in assignment statement l-value.\n<case>/source_0.sv:24: sorry: Streaming concatenation not supported.\n<case>/source_0.sv:24: sorry: Streaming concatenation not supported in l-values.\n<case>/source_0.sv:25: sorry: Streaming concatenation not supported.\n",
+      "expectation": "Simulation",
+      "name": "unions::unpacked_stream_members",
+      "phase": "compile",
+      "status": "compile_error",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
     }
   ]
 }

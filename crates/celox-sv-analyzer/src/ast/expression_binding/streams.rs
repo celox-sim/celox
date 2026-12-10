@@ -6,8 +6,8 @@
 use super::*;
 use celox_sv_syntax::{Dimension, DimensionKind, ExprId, ExprKind};
 use system_functions::{
-    ContainerKind, ContainerLayout, HandleProperty, Stream, StreamArg, StreamItem, StreamOp,
-    StreamPack, StreamRange, StreamSize,
+    ContainerKind, ContainerLayout, HandleProperty, Stream, StreamArg, StreamField, StreamItem,
+    StreamOp, StreamPack, StreamRange, StreamSize,
 };
 
 /// A heap stream operation.
@@ -110,6 +110,137 @@ fn fixed_array(
 fn chandle() -> AnalyzerError {
     AnalyzerError::IllegalChandleUse {
         detail: "a chandle is not of bit-stream type".into(),
+    }
+}
+
+/// Packing and unpacking visit the first declared member of an untagged
+/// union recursively (11.4.14.1, 11.4.14.3). Its size may be smaller than
+/// the storage shared by all members.
+fn union_fields(
+    shape: &VariableDimensions,
+    tree: &AnalysisContext<'_>,
+    dims: &PackedDimensions,
+) -> Converted<Option<Vec<(usize, usize, bool)>>> {
+    let Some(first) = shape
+        .members
+        .first()
+        .filter(|m| m.declaration().is_unpacked_union() && !m.is_tagged())
+    else {
+        return Ok(None);
+    };
+    let mut fields = Vec::new();
+    let mut pending = vec![(first.offset(), first.r#type().clone())];
+    while let Some((base, mut ty)) = pending.pop() {
+        if !ty.unpacked_ranges.is_empty() {
+            let count = fixed_array(
+                &procedural::dimensions_from_type(&ty),
+                &tree.functions,
+                dims,
+            )?
+            .unwrap()
+            .1;
+            ty.unpacked_ranges_mut().clear();
+            let width = casts::expr_type_from_type(&tree.functions, &ty, &dims.const_env)
+                .ok_or_else(|| unsupported("union array element width"))?
+                .width;
+            pending.extend((0..count).rev().map(|i| (base + i * width, ty.clone())));
+        } else if ty.plain_union_identity().is_some() {
+            let first = &ty.members[0];
+            pending.push((base + first.offset(), first.r#type().clone()));
+        } else if ty.unpacked_struct().is_some() {
+            pending.extend(
+                ty.members
+                    .iter()
+                    .rev()
+                    .map(|m| (base + m.offset(), m.r#type().clone())),
+            );
+        } else {
+            if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) {
+                return Err(invalid("a real value is not of bit-stream type"));
+            }
+            if ty.is_unpacked_union() {
+                return Err(invalid("a tagged unpacked union is not of bit-stream type"));
+            }
+            let width = casts::expr_type_from_type(&tree.functions, &ty, &dims.const_env)
+                .ok_or_else(|| unsupported("stream of a union member of unknown width"))?
+                .width;
+            fields.push((base, width, ty.kind() == TypeKind::Bit));
+        }
+    }
+    Ok(Some(fields))
+}
+
+/// Positions visited by a stream of a scalar union or fixed array of unions.
+fn union_positions(
+    range: Option<&Dimension>,
+    shape: &VariableDimensions,
+    count: usize,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<(i128, i128)> {
+    Ok(if let Some(range) = range {
+        let [dimension] = shape.unpacked.as_slice() else {
+            return Err(invalid("with applies to a one-dimensional unpacked array"));
+        };
+        let bound = |e| {
+            eval_ast_const_expr(&tree.functions, e, &dims.const_env)
+                .ok_or_else(|| unsupported("union array bound"))
+        };
+        with_positions(
+            range,
+            (bound(&dimension.left)?, bound(&dimension.right)?),
+            tree,
+            session,
+            dims,
+        )?
+    } else {
+        (0, count as i128 - 1)
+    })
+}
+
+/// Select a subrange relative to an already bound destination, retaining
+/// bounds checks on a selected array element or object.
+fn stream_field(target: LValue, offset: usize, width: usize, two_state: bool) -> LValue {
+    let plus = |base: &ConstExpr, n: usize| {
+        if n == 0 {
+            base.clone()
+        } else {
+            ConstExpr::Binary {
+                left: Box::new(base.clone()),
+                op: BinaryOp::Add,
+                right: Box::new(ConstExpr::Literal(n.to_string())),
+            }
+        }
+    };
+    let (name, base, window) = match target {
+        LValue::Ident(name) => (name, ConstExpr::Literal("0".into()), None),
+        LValue::Select {
+            name, lsb, window, ..
+        } => (name, lsb, window),
+        LValue::Object {
+            place,
+            select,
+            guards,
+            whole,
+        } => {
+            return LValue::Object {
+                place,
+                select: Box::new(stream_field(*select, offset, width, two_state)),
+                guards,
+                whole,
+            };
+        }
+    };
+    LValue::Select {
+        name,
+        msb: plus(&base, offset + width - 1),
+        lsb: plus(&base, offset),
+        signed: false,
+        window,
+        array_slice_width: None,
+        array_slice_reversed: false,
+        is_2state: two_state,
     }
 }
 
@@ -239,7 +370,7 @@ pub(in crate::ast) fn receiver(
     if let Some((element, count)) = fixed_array(shape, functions, dims)? {
         return Ok(Receiver::Fixed(StreamArg {
             width: element * count,
-            bits: None,
+            ranges: Vec::new(),
             element: Some(element),
         }));
     }
@@ -286,7 +417,7 @@ pub(in crate::ast) fn selection_receiver(
     };
     Ok(Receiver::Fixed(StreamArg {
         width,
-        bits: None,
+        ranges: Vec::new(),
         element,
     }))
 }
@@ -434,6 +565,7 @@ fn container_items(
 
 fn operand(
     id: ExprId,
+    stream_operand: bool,
     native: &Declarations,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -456,6 +588,40 @@ fn operand(
         }]);
     }
     let shape = dimensions::operand_shape(id, tree, session, dims)?;
+    if stream_operand
+        && let Some(shape) = &shape
+        && let Some(fields) = union_fields(shape, tree, dims)?
+    {
+        let width = patterns::shape_width(&tree.functions, shape, dims)
+            .ok_or_else(|| unsupported("union storage width"))?;
+        let (stride, count) = fixed_array(shape, &tree.functions, dims)?.unwrap_or((width, 1));
+        let (first, last) = union_positions(range, shape, count, tree, session, dims)?;
+        let mut ranges = Vec::new();
+        for position in first..=last {
+            let index = usize::try_from(position)
+                .ok()
+                .filter(|index| *index < count);
+            ranges.extend(
+                fields
+                    .iter()
+                    .map(|&(offset, width, two_state)| StreamField {
+                        lsb: index.map(|i| i * stride + offset),
+                        width,
+                        two_state,
+                    }),
+            );
+        }
+        // Even a wholly out-of-range selection evaluates its operand once.
+        let value = bind_value(id, native, tree, session, dims, Some(shape))?;
+        return Ok(vec![Item::Fixed(
+            value,
+            StreamArg {
+                width,
+                ranges,
+                element: None,
+            },
+        )]);
+    }
     // A container variable, or any expression of container type, such as a
     // bit-stream cast to a queue type.
     let container = match containers::native_type(id, native, tree, session, dims)? {
@@ -553,7 +719,7 @@ fn operand(
             value,
             StreamArg {
                 width,
-                bits: None,
+                ranges: Vec::new(),
                 element: Some(element),
             },
         )]);
@@ -584,7 +750,7 @@ fn operand(
                 value.clone(),
                 StreamArg {
                     width,
-                    bits: Some((position as usize * element, size)),
+                    ranges: vec![StreamField::bits(position as usize * element, size)],
                     element: Some(element),
                 },
             ));
@@ -684,7 +850,14 @@ fn packed(
     };
     let mut items = Vec::new();
     for expression in expressions {
-        items.extend(operand(expression, native, tree, session, dims)?);
+        items.extend(operand(
+            expression,
+            is_stream(id, native),
+            native,
+            tree,
+            session,
+            dims,
+        )?);
     }
     if items.iter().any(|item| matches!(item, Item::Dynamic(..))) {
         return Ok(Packed::Dynamic(heap_stream(items, slice, false, None)));
@@ -799,7 +972,7 @@ pub(in crate::ast) fn fixed_chandle_item(
         .ok_or_else(|| unsupported("chandle array concatenation exceeds the storage limit"))?;
     let layout = StreamArg {
         width,
-        bits: None,
+        ranges: Vec::new(),
         element: Some(element_width),
     };
     let value = array_value(id, native, tree, session, dims)?;
@@ -868,7 +1041,7 @@ pub(in crate::ast) fn fixed_from_container(
         heap_stream(items, None, false, None),
         Receiver::Assignment(StreamArg {
             width: element * count,
-            bits: None,
+            ranges: Vec::new(),
             element: Some(element),
         }),
     ))
@@ -964,7 +1137,7 @@ pub(super) fn byte_array_stream(
             value.clone(),
             StreamArg {
                 width,
-                bits: None,
+                ranges: Vec::new(),
                 element: Some(8),
             },
         )]
@@ -1091,6 +1264,7 @@ pub(in crate::ast) enum Unpack {
 pub(in crate::ast) fn take(stream: &Expr, take: Take) -> (Expr, Option<Expr>) {
     match take {
         Take::Fixed(target) => {
+            let width = target.width;
             let bits = stream_op(
                 StreamOp::Peek(target.width),
                 vec![stream.clone(), Expr::Literal("64'd0".into())],
@@ -1110,10 +1284,7 @@ pub(in crate::ast) fn take(stream: &Expr, take: Take) -> (Expr, Option<Expr>) {
             };
             (
                 value,
-                Some(stream_op(
-                    StreamOp::Skip(target.width),
-                    vec![stream.clone()],
-                )),
+                Some(stream_op(StreamOp::Skip(width), vec![stream.clone()])),
             )
         }
         Take::Rest { layout, reserve } => (
@@ -1146,8 +1317,7 @@ pub(in crate::ast) fn free(stream: Expr) -> Expr {
     stream_op(StreamOp::Free, vec![stream])
 }
 
-/// An assignment to stream `left` from `right` (11.4.14.3), or `None` when
-/// `left` is no stream.
+/// An assignment to stream `left` from `right` (11.4.14.3).
 pub(in crate::ast) fn unpack(
     left: ExprId,
     right: ExprId,
@@ -1155,10 +1325,7 @@ pub(in crate::ast) fn unpack(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dims: &PackedDimensions,
-) -> Converted<Option<Unpack>> {
-    if !is_stream(left, native) {
-        return Ok(None);
-    }
+) -> Converted<Unpack> {
     let (slice, expressions) = parts(left, native, tree, session, dims)?;
     let mut lvalues = Vec::new();
     let mut takes = Vec::new();
@@ -1205,6 +1372,42 @@ pub(in crate::ast) fn unpack(
         }
         let shape = dimensions::operand_shape(id, tree, session, dims)?
             .ok_or_else(|| unsupported("streaming concatenation unpack target"))?;
+        if let Some(fields) = union_fields(&shape, tree, dims)? {
+            let (stride, count) = fixed_array(&shape, &tree.functions, dims)?.unwrap_or((0, 1));
+            let target = variable_lvalue(id, native, tree, session, dims, false)?;
+            let (first, last) = union_positions(range, &shape, count, tree, session, dims)?;
+            for position in first..=last {
+                // Out-of-range elements consume their bits but receive no write.
+                let Some(index) = usize::try_from(position).ok().filter(|i| *i < count) else {
+                    let width = fields.iter().map(|field| field.1).sum();
+                    let sink = dims.locator_locals.as_ref().ok_or_else(|| {
+                        unsupported("discarded stream bits outside a procedural body")
+                    })?;
+                    let site = format!("{}.{}.discard", native.expression(id).tokens.start, width);
+                    let name = sink.declare(
+                        &site,
+                        "stream",
+                        procedural::vector_type(width, false),
+                        tree,
+                        session,
+                        dims,
+                    );
+                    takes.push(Take::Fixed(StreamArg::packed(width)));
+                    lvalues.push(LValue::Ident(name));
+                    continue;
+                };
+                for &(offset, width, two_state) in &fields {
+                    takes.push(Take::Fixed(StreamArg::packed(width)));
+                    lvalues.push(stream_field(
+                        target.clone(),
+                        index * stride + offset,
+                        width,
+                        two_state,
+                    ));
+                }
+            }
+            continue;
+        }
         let dynamic = shape.container().is_some() || shape.string;
         if let Some(range) = range {
             let Some(container) = shape.container() else {
@@ -1285,7 +1488,7 @@ pub(in crate::ast) fn unpack(
             Packed::Dynamic(stream) => Item::Dynamic(StreamItem::Stream, vec![stream]),
         }]
     } else {
-        operand(right, native, tree, session, dims)?
+        operand(right, false, native, tree, session, dims)?
     };
     let fixed = takes.iter().all(|take| matches!(take, Take::Fixed(_)));
     if !fixed || source.iter().any(|item| matches!(item, Item::Dynamic(..))) {
@@ -1300,12 +1503,12 @@ pub(in crate::ast) fn unpack(
                 _ => {}
             }
         }
-        return Ok(Some(Unpack::Dynamic {
+        return Ok(Unpack::Dynamic {
             // Fixed-size variables take the source's leading bits, which
             // alone are put back in order (11.4.14.3).
             source: heap_stream(source, slice, true, fixed.then_some(after)),
             targets: lvalues.into_iter().zip(takes).collect(),
-        }));
+        });
     }
     let targets = takes
         .into_iter()
@@ -1344,7 +1547,7 @@ pub(in crate::ast) fn unpack(
             arg.width
         )));
     }
-    Ok(Some(Unpack::Fixed(
+    Ok(Unpack::Fixed(
         lvalues,
         call(
             Stream {
@@ -1355,5 +1558,5 @@ pub(in crate::ast) fn unpack(
             },
             vec![source],
         ),
-    )))
+    ))
 }

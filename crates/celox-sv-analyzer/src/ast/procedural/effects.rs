@@ -1128,7 +1128,7 @@ impl BodyBuilder<'_, '_, '_> {
             } => Ok(expression_binding::StreamReceiver::CastFixed(
                 system_functions::StreamArg {
                     width: width(bits)?,
-                    bits: None,
+                    ranges: Vec::new(),
                     element: Some(width(element)?),
                 },
             )),

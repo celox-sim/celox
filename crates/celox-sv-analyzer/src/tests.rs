@@ -9292,7 +9292,7 @@ fn constant_streams_evaluate_like_the_lrm_examples() {
     let array = Stream {
         args: vec![StreamArg {
             width: 16,
-            bits: None,
+            ranges: Vec::new(),
             element: Some(8),
         }],
         slice: None,
