@@ -1,0 +1,1 @@
+Keep the nominal union element type when distributing a fixed array across module instances.
