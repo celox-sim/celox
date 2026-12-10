@@ -1,1 +1,7 @@
-Qualify the exported task in each adapter and inherit omitted formal types using the SV port rules.
+Revision history for #5478:
+
+rev 3 (content) 2026-12-10 19:09 UTC — Qualify the exported task in each adapter and inherit omitted formal types using the SV port rules.
+rev 2 (content) 2026-12-10 18:58 UTC — Address review of generated task formal names and package time scopes, with a timed callback regression.
+rev 1 (initial) 2026-12-10 18:58 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5478,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"e291f86be7a4b5701cfb6cb9cb1e937ffd975513","timestamp_iso":"2026-12-10T18:58:05Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"e291f86be7a4b5701cfb6cb9cb1e937ffd975513","new_sha":"dcbdfd618d55b13485152550153ddf4a00f754eb","timestamp_iso":"2026-12-10T18:58:05Z","reason":"Address review of generated task formal names and package time scopes, with a timed callback regression.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/e291f86be7a4b5701cfb6cb9cb1e937ffd975513...dcbdfd618d55b13485152550153ddf4a00f754eb"},{"number":3,"change_type":"content","old_sha":"dcbdfd618d55b13485152550153ddf4a00f754eb","new_sha":"a42ec75f57ff88577c48353f0a57e55bc31c942b","timestamp_iso":"2026-12-10T19:09:08Z","reason":"Qualify the exported task in each adapter and inherit omitted formal types using the SV port rules.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/dcbdfd618d55b13485152550153ddf4a00f754eb...a42ec75f57ff88577c48353f0a57e55bc31c942b"}]} -->
