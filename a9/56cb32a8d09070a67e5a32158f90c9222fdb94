@@ -1,3 +1,1 @@
-Publish successful reads to event observers before the caller resumes, and exercise an immediate overwrite on all host backends.
-
-The selected-edge regression also required retaining the operands of computed bit-select waits as observed writes.
+Settle driven event expressions at blocking publication. The backdoor has already spilled its caller across the host request, so it can publish before the next statement even in a return expression.
