@@ -38,9 +38,13 @@ impl Ff<'_, '_> {
     /// to an element of a container variable is a write of the variable; a
     /// property of an object is no variable a wait can watch.
     pub(super) fn store_place(&mut self, store: &sv::ir::Expr) -> Result<(), sv::AnalyzerError> {
-        self.eval(store, None)?;
         if let Some(target) = place_store_target(store) {
+            // A standalone mutator has a statement boundary after the
+            // receiver store. Its argument expressions still call hoist().
+            self.hoist_inner(store)?;
             self.observe_assignment(&[sv::ir::LValue::Ident(target)])?;
+        } else {
+            self.eval(store, None)?;
         }
         Ok(())
     }
@@ -991,11 +995,8 @@ impl Ff<'_, '_> {
     }
 }
 
-/// The store that copies `value` back into the class property that `actual`
-/// reads through the object of a reference formal (see
-/// [`references::Alias`]), when it is such a read.
-/// The container variable that place store `store` writes, a container
-/// element set on a variable, if it is one.
+/// A standalone mutator's receiver, whose change a statement boundary
+/// can publish to activation-local waiters.
 pub(super) fn place_store_target(store: &sv::ir::Expr) -> Option<String> {
     match store {
         sv::ir::Expr::Call {
@@ -1003,11 +1004,7 @@ pub(super) fn place_store_target(store: &sv::ir::Expr) -> Option<String> {
             args,
             ..
         } if matches!(
-            **op,
-            sv::ir::ObjectOp::Container {
-                op: sv::ir::ContainerOp::Set,
-                ..
-            }
+            **op, sv::ir::ObjectOp::Container { op, .. } if op.mutates() || op == sv::ir::ContainerOp::RefStore
         ) =>
         {
             match args.first() {

@@ -351,9 +351,36 @@ pub(crate) fn watched_properties(
     };
     let mut conditions = Vec::new();
     let mut events = Vec::new();
+    let mut implicit = false;
+    let reference_tasks: HashMap<_, _> = module
+        .subroutines()
+        .iter()
+        .filter(|sub| sub.params.iter().any(|p| p.direction.is_reference()))
+        .map(|sub| (sub.name.as_str(), &sub.params))
+        .collect();
+    let mut captures_queue = false;
     let mut visit = |stmts: &[sv::ir::Stmt]| {
         for stmt in stmts {
             stmt.walk(&mut |stmt| match stmt {
+                sv::ir::Stmt::Call { name, args, .. } if !captures_queue => {
+                    captures_queue = reference_tasks.get(name.as_str()).is_some_and(|params| {
+                        params.iter().enumerate().any(|(position, param)| {
+                            let arg = args
+                                .get(position)
+                                .and_then(Option::as_ref)
+                                .or(param.default.as_ref());
+                            param.direction.is_reference() && arg.is_some_and(|arg| {
+                                matches!(super::actuals::element_place(arg),
+                                    sv::ir::Expr::Call {callee: sv::ir::Callee::Object(op), ..}
+                                    if matches!(op.as_ref(), sv::ir::ObjectOp::Container {
+                                        op: sv::ir::ContainerOp::Get, layout
+                                    } if matches!(layout.kind, sv::ir::ContainerKind::Queue { .. }))
+                                )
+                            })
+                        })
+                    });
+                }
+                sv::ir::Stmt::WaitImplicit { .. } => implicit = true,
                 sv::ir::Stmt::Wait(condition) => conditions.push(condition.clone()),
                 sv::ir::Stmt::WaitEvent(items) => {
                     events.extend(items.iter().map(|item| item.expr.clone()));
@@ -373,6 +400,12 @@ pub(crate) fn watched_properties(
     }
     for subroutine in module.subroutines() {
         visit(&subroutine.body);
+    }
+    // Only a task call that captures a queue element can suspend on that
+    // element. Scalar ref arguments, including covergroup constructor and
+    // sampler arguments, need no shared wakeup counter.
+    if captures_queue && (implicit || !conditions.is_empty() || !events.is_empty()) {
+        keys.insert(QUEUE_CELL_CHANGES);
     }
     for condition in &conditions {
         for op in heap_reads(subroutine, condition) {
@@ -395,6 +428,10 @@ pub(crate) fn watched_properties(
         }
     }
 }
+
+/// Captured queue elements share a wakeup key. Each cell's own edge count
+/// distinguishes changes to that element, as for class properties sharing a key.
+pub(super) const QUEUE_CELL_CHANGES: u32 = u32::from_be_bytes(*b"qref");
 
 /// The name of the variable that counts the stores of the class property
 /// with key `key`, which the level waits that read the property watch: a

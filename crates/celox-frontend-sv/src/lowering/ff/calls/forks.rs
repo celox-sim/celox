@@ -305,6 +305,7 @@ impl Ff<'_, '_> {
                 formal: name.clone(),
                 source_name: name.clone(),
                 target: super::super::references::Target::Property {
+                    queue: None,
                     handle: handle.clone(),
                     field,
                 },

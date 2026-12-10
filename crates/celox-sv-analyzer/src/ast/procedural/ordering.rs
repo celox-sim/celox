@@ -263,10 +263,10 @@ impl BodyBuilder<'_, '_, '_> {
             ));
             handle
         };
-        let (item_type, held_type) = match &target.record {
-            Some(_) => (handle_type(), handle_type()),
-            None if layout.real => (element.clone(), vector_type(layout.width as usize, false)),
-            None => (element.clone(), element.clone()),
+        let item_type = if target.record.is_some() {
+            handle_type()
+        } else {
+            element.clone()
         };
         let record = target.record.is_some().then(|| target.clone());
         let item = self.declare("$celox_sort_item", item_type);
@@ -322,7 +322,6 @@ impl BodyBuilder<'_, '_, '_> {
         let key_layout = keys_storage.layout.clone();
         let keys = self.declare("$celox_sort_keys", keys_type);
         let slot = self.declare("$celox_sort_slot", int_type());
-        let held = self.declare("$celox_sort_held", held_type);
         let held_key = self.declare(
             "$celox_sort_held_key",
             if keys_storage.record.is_some() {
@@ -355,11 +354,11 @@ impl BodyBuilder<'_, '_, '_> {
         let key_at = |at: Expr| {
             containers::call(ContainerOp::Get, key_layout.clone(), vec![ident(&keys), at])
         };
-        let set = |at: Expr, value| {
+        let swap_next = |at: Expr| {
             Stmt::Eval(containers::call(
-                ContainerOp::Set,
+                ContainerOp::SwapNext,
                 layout.clone(),
-                vec![array.clone(), at, value],
+                vec![array.clone(), at],
             ))
         };
         let set_key = |at: Expr, value| {
@@ -441,7 +440,6 @@ impl BodyBuilder<'_, '_, '_> {
         Ok(vec![
             local(&keys),
             local(&held_key),
-            local(&held),
             local(&item),
             local(&index),
             local(&slot),
@@ -454,7 +452,6 @@ impl BodyBuilder<'_, '_, '_> {
                 &index,
                 "1",
                 vec![
-                    assign(&held, get(&index)),
                     assign(&held_key, key_at(ident(&index))),
                     assign(&slot, binary(ident(&index), BinaryOp::Sub, literal("1"))),
                     Stmt::Loop {
@@ -467,12 +464,11 @@ impl BodyBuilder<'_, '_, '_> {
                         )),
                         step: Vec::new(),
                         body: vec![
-                            set(next(&slot), get(&slot)),
+                            swap_next(ident(&slot)),
                             set_key(next(&slot), key_at(ident(&slot))),
                             assign(&slot, binary(ident(&slot), BinaryOp::Sub, literal("1"))),
                         ],
                     },
-                    set(next(&slot), ident(&held)),
                     set_key(next(&slot), ident(&held_key)),
                 ],
             ),

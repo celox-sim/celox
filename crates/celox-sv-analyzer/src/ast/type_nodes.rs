@@ -94,6 +94,18 @@ impl Type {
         self.kept_container.declaration()
     }
 
+    /// Whether the container can hold queue element references.
+    pub fn contains_queue(&self) -> bool {
+        self.container()
+            .is_some_and(|container| container.contains_queue())
+    }
+
+    /// Layout of a queue variable.
+    pub fn queue_layout(&self) -> Option<&crate::ir::ContainerLayout> {
+        let layout = &self.container()?.layout;
+        matches!(layout.kind, crate::ir::ContainerKind::Queue { .. }).then_some(layout)
+    }
+
     pub(crate) fn structure_identity(&self) -> Option<&str> {
         self.unpacked_struct().map(|ty| ty.identity())
     }

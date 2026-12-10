@@ -284,6 +284,13 @@ impl Ff<'_, '_> {
                 let mut sample =
                     || self.event_sample("event_value", width, signed, float.is_none(), float);
                 let value = (sample()?, sample()?);
+                if Self::event_value_kind(&expr) == celox_design::ValueKind::ObjRef {
+                    for name in [&value.0, &value.1] {
+                        let id = self.m.id(name).expect("event value sample");
+                        self.m.variables.get_mut(&id).unwrap().value_kind =
+                            celox_design::ValueKind::ObjRef;
+                    }
+                }
                 // A compound item, as `a & b` beside a member item, is
                 // materialized as an event expression, as in the general
                 // event path: its variable's assignments keep its value

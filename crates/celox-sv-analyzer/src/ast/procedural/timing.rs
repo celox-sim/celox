@@ -251,7 +251,7 @@ impl BodyBuilder<'_, '_, '_> {
                     // `@c` is `@(c)` (9.4.2).
                     EventControl::Named(id) => Ok(Stmt::WaitEvent(vec![EventItemBase {
                         edge: EventEdge::Any,
-                        expr: self.native_value(*id)?,
+                        expr: self.event_item_value(*id, TimingEdge::Any)?,
                         iff: None,
                     }])),
                     // The statement it controls gives its event expression.
@@ -273,6 +273,24 @@ impl BodyBuilder<'_, '_, '_> {
             &self.dims,
         );
         let value = self.native_value(id)?;
+        if !named
+            && edge == TimingEdge::Any
+            && let Some(container) = containers::native_type(
+                id,
+                self.tree.declarations(),
+                &self.tree,
+                self.session,
+                &self.dims,
+            )?
+            && array_compatibility::native_unpacked_shape(id, &self.tree, self.session, &self.dims)
+                .is_none()
+            && container.contains_queue()
+        {
+            return Ok(classes::object_call(
+                system_functions::ObjectOp::ContainerValue,
+                vec![value],
+            ));
+        }
         if named && edge != TimingEdge::Any {
             return Err(unsupported("edge qualifier on a named event"));
         }

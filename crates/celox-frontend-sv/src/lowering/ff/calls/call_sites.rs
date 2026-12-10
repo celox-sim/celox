@@ -234,7 +234,13 @@ impl Ff<'_, '_> {
             }
             let alias = aliases.iter().find(|alias| alias.formal == param.name)?;
             places.push(match &alias.target {
-                super::super::references::Target::Property { handle, field } => Place::Property {
+                super::super::references::Target::QueueRow { .. }
+                | super::super::references::Target::Property { queue: Some(_), .. } => return None,
+                super::super::references::Target::Property {
+                    handle,
+                    field,
+                    queue: None,
+                } => Place::Property {
                     // Places of properties that no wait watches share a
                     // function whichever property they are.
                     field: sv::ir::ObjectField {

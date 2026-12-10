@@ -3,7 +3,67 @@ use super::*;
 use celox_heap::{containers as heap, ops::encode};
 use sv::ir::{ContainerKind, ContainerLayout, ContainerOp, HandleProperty};
 
+pub(super) fn cell_field(layout: &ContainerLayout) -> sv::ir::ObjectField {
+    sv::ir::ObjectField {
+        offset: 0,
+        width: layout.width,
+        signed: layout.signed,
+        handle: layout.handle,
+        four_state: !layout.two_state,
+        nullable: false,
+        real: layout.real,
+        key: sv::ir::ChangeKey::Property(super::waits::QUEUE_CELL_CHANGES),
+    }
+}
+
 impl Ff<'_, '_> {
+    pub(super) fn capture_queue_cell(
+        &mut self,
+        queue: &sv::ir::Expr,
+        index: &sv::ir::Expr,
+        layout: &ContainerLayout,
+    ) -> Result<String, sv::AnalyzerError> {
+        let (id, name) = self.m.temp(references::OBJECT_TEMP, 32, false, false);
+        self.m.variables.get_mut(&id).unwrap().value_kind = celox_design::ValueKind::ObjRef;
+        if self.activation.forked {
+            let slot = self.activation.frame_locals.len();
+            self.activation.frame_locals.push(id);
+            self.with_kernel(|kernel| kernel.local(slot))
+                .map_err(kernel_error)?;
+        }
+        let (index, mask) = self.container_index(index, layout, ContainerOp::Get)?;
+        let source = self.handle(queue)?;
+        let parameter = self.container_parameter(layout);
+        let cell = self.heap_call(encode(heap::REF_CELL, parameter), &[source, index, mask]);
+        let narrow = self.b.alloc_bit(32, false);
+        self.b.emit(SIRInstruction::Slice(narrow, cell, 0, 32));
+        self.store(id, SIROffset::Static(0), 32, narrow);
+        let zero = self.constant64(0);
+        let valid = self.b.alloc_bit(1, false);
+        self.b
+            .emit(SIRInstruction::Binary(valid, mask, BinaryOp::Eq, zero));
+        self.when(valid, |this| {
+            let updated =
+                this.heap_call(encode(heap::REF_ATTACH, parameter), &[source, index, cell]);
+            let narrow = this.b.alloc_bit(32, false);
+            this.b.emit(SIRInstruction::Slice(narrow, updated, 0, 32));
+            if let sv::ir::Expr::Ident(name) = queue {
+                let id = this
+                    .m
+                    .id(name)
+                    .ok_or_else(|| unsupported("queue reference receiver"))?;
+                this.store(id, SIROffset::Static(0), 32, narrow);
+            } else {
+                let (id, name) = this.m.temp("attached_queue", 32, false, false);
+                this.m.variables.get_mut(&id).unwrap().value_kind = celox_design::ValueKind::ObjRef;
+                this.store(id, SIROffset::Static(0), 32, narrow);
+                this.container_write_back(queue, sv::ir::Expr::Ident(name))?;
+            }
+            Ok(())
+        })?;
+        Ok(name)
+    }
+
     /// The heap's parameter for a container of `layout`.
     pub(super) fn container_parameter(&self, layout: &ContainerLayout) -> u64 {
         let encoded_key = layout.kind.wildcard_index() || wide_key(layout).is_some();
@@ -146,6 +206,45 @@ impl Ff<'_, '_> {
         args: &[Option<sv::ir::Expr>],
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
         use ContainerOp::*;
+        if matches!(op, RefValue | RefStore) {
+            let field = cell_field(&layout);
+            let [Some(queue), Some(cell), tail @ ..] = args else {
+                return Err(unsupported("queue reference operands"));
+            };
+            if op == RefValue {
+                return self.object_call(&sv::ir::ObjectOp::Load(field), &[Some(cell.clone())]);
+            }
+            let [Some(value)] = tail else {
+                return Err(unsupported("queue reference store"));
+            };
+            self.object_call(
+                &sv::ir::ObjectOp::Store(field),
+                &[Some(cell.clone()), Some(value.clone())],
+            )?;
+            let current = self.handle(queue)?;
+            let handle = self.handle(cell)?;
+            let index = self.heap_call(
+                encode(heap::REF_INDEX, self.container_parameter(&layout)),
+                &[current, handle],
+            );
+            let (id, name) = self.m.temp("queue_ref_index", 64, true, false);
+            self.store(id, SIROffset::Static(0), 64, index);
+            let value = self.object_call(&sv::ir::ObjectOp::Load(field), &[Some(cell.clone())])?;
+            let value = layout.encode_element(value, |function, value| sv::ir::Expr::Call {
+                callee: sv::ir::Callee::System(function),
+                args: vec![Some(value)],
+                arg_order: Vec::new(),
+            });
+            return self.container_call(
+                Set,
+                layout,
+                &[
+                    Some(queue.clone()),
+                    Some(sv::ir::Expr::Ident(name)),
+                    Some(value),
+                ],
+            );
+        }
         if let Position { left, right } = op {
             let [Some(index)] = args else {
                 return Err(unsupported("fixed array index operand"));
@@ -202,7 +301,7 @@ impl Ff<'_, '_> {
             // read, whose indices `freeze_receiver` has evaluated.
             if !value_receiver
                 && self.m.calls(&args[0])
-                && !matches!(&args[0], sv::ir::Expr::Call { callee: sv::ir::Callee::Object(op), .. } if matches!(**op, sv::ir::ObjectOp::Load(_) | sv::ir::ObjectOp::Container { op: Get, .. }))
+                && !matches!(&args[0], sv::ir::Expr::Call { callee: sv::ir::Callee::Object(op), .. } if matches!(**op, sv::ir::ObjectOp::Load(_) | sv::ir::ObjectOp::Container { op: Get | RefValue, .. }))
             {
                 args[0] = self.heap_operand(
                     &args[0],
@@ -374,7 +473,8 @@ impl Ff<'_, '_> {
                 self.fill_fixed_elements(&layout, new)
             }
             Convert if matches!(layout.kind, ContainerKind::Associative { .. }) => {
-                self.handle(&args[0])?
+                let source = self.handle(&args[0])?;
+                self.heap_call(code(heap::REF_VALUE), &[source])
             }
             Slice => {
                 let source = self.handle(&args[0])?;
@@ -622,6 +722,7 @@ impl Ff<'_, '_> {
                                 Clear => heap::CLEAR,
                                 Shuffle => heap::SHUFFLE,
                                 Reverse => heap::REVERSE,
+                                SwapNext => heap::SWAP_NEXT,
                                 Sort => heap::SORT,
                                 Rsort => heap::RSORT,
                                 _ => heap::DELETE,
@@ -630,6 +731,11 @@ impl Ff<'_, '_> {
                             if matches!(op, Set | Insert | PushFront | PushBack) {
                                 updated =
                                     this.heap_call(code(heap::SET_MASK), &[updated, index, mask]);
+                            }
+                            if op == Set && matches!(layout.kind, ContainerKind::Queue { .. }) {
+                                updated =
+                                    this.heap_call(code(heap::REF_REFRESH), &[updated, index]);
+                                this.property_stored(&cell_field(&layout));
                             }
                             if let Some((field, owner)) = property {
                                 let place = this.constant64(
@@ -871,19 +977,27 @@ impl Ff<'_, '_> {
             } if matches!(
                 **op,
                 sv::ir::ObjectOp::Container {
-                    op: ContainerOp::Get,
+                    op: ContainerOp::Get | ContainerOp::RefValue,
                     ..
                 }
             ) =>
             {
-                let sv::ir::ObjectOp::Container { ref layout, .. } = **op else {
+                let sv::ir::ObjectOp::Container {
+                    op: read,
+                    ref layout,
+                } = **op
+                else {
                     unreachable!("matched a container read")
                 };
                 let [Some(outer), Some(index)] = args.as_slice() else {
                     return Err(unsupported("container element receiver"));
                 };
                 self.container_call(
-                    ContainerOp::Set,
+                    if read == ContainerOp::RefValue {
+                        ContainerOp::RefStore
+                    } else {
+                        ContainerOp::Set
+                    },
                     layout.clone(),
                     &[Some(outer.clone()), Some(index.clone()), Some(updated)],
                 )?;
@@ -1352,6 +1466,7 @@ enum Operand {
 fn operand(op: ContainerOp, index: usize, count: usize) -> Operand {
     use ContainerOp::*;
     match op {
+        RefValue | RefStore => unreachable!("handled before operand conversion"),
         Literal | WithDefault => Operand::Element,
         // A keyed pattern's default comes first, then its keys and their
         // values in turn.
@@ -1383,6 +1498,7 @@ fn operand(op: ContainerOp, index: usize, count: usize) -> Operand {
         Set | Insert | PushFront | PushBack if index + 1 == count => Operand::Element,
         Shuffle
         | Reverse
+        | SwapNext
         | Sort
         | Rsort
         | ReduceSum

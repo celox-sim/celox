@@ -7,7 +7,7 @@ use sv::ir::{
     Locator, LocatorKey, LocatorMethod, LocatorSource, LoopKind, ObjectOp, Stmt, UnaryOp,
 };
 
-fn container(op: ContainerOp, layout: ContainerLayout, args: Vec<Expr>) -> Expr {
+pub(super) fn container(op: ContainerOp, layout: ContainerLayout, args: Vec<Expr>) -> Expr {
     object(ObjectOp::Container { op, layout }, args)
 }
 

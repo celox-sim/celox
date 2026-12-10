@@ -103,6 +103,7 @@ pub(super) struct ProcModule<'a> {
     /// The continuous assignments `$event[k] = expr` of the event
     /// expressions the module's processes wait on, by target.
     pub event_assignments: Vec<(SourceVarId, Vec<sv::ir::Stmt>)>,
+    pub(super) queue_events: HashSet<SourceVarId>,
     fixed_memories: HashMap<SourceVarId, FixedMemory<'a>>,
     /// Where the warnings found while lowering go. A process lowered more
     /// than once repeats its warnings; the frontend reports each once.
@@ -439,11 +440,17 @@ impl<'a> ProcModule<'a> {
                     .iter()
                     .map(|local| (local.name.as_str(), &local.r#type)),
             );
+        let mut queue_events = HashSet::default();
         let mut fixed_memories = HashMap::default();
         for (name, r#type) in declarations {
             let Some(&id) = name_to_id.get(name) else {
                 continue;
             };
+            if r#type.unpacked_ranges().is_empty()
+                && r#type.container().is_some_and(|ty| ty.contains_queue())
+            {
+                queue_events.insert(id);
+            }
             let bounds: Option<Vec<_>> = r#type
                 .unpacked_ranges()
                 .iter()
@@ -521,6 +528,7 @@ impl<'a> ProcModule<'a> {
             box_changes: Vec::new(),
             event_assignments: Vec::new(),
             fixed_memories,
+            queue_events,
             warnings,
             calls: None,
             requesting_subroutines: Default::default(),

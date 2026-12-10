@@ -187,6 +187,19 @@ impl Ff<'_, '_> {
                         join: celox_design::ForkJoin::Arm,
                         ..
                     } => found = true,
+                    sv::ir::Stmt::WaitImplicit { reads, .. } => {
+                        let mut names = HashSet::default();
+                        for read in reads {
+                            read.visit(
+                                &mut |expr| expr_idents(expr, &mut names),
+                                &mut |_| {},
+                                &mut |_| {},
+                            );
+                        }
+                        found |= names
+                            .iter()
+                            .any(|name| m.id(name).is_some_and(|id| m.queue_events.contains(&id)));
+                    }
                     sv::ir::Stmt::WaitEvent(items) => {
                         found |= items.iter().any(|item| {
                             item.iff.is_some() || !matches!(&item.expr, sv::ir::Expr::Ident(_))
