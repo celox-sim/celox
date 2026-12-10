@@ -1,0 +1,1 @@
+Settle driven event expressions at blocking publication. The backdoor has already spilled its caller across the host request, so it can publish before the next statement even in a return expression.
