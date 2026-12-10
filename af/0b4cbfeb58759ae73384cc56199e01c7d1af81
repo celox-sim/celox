@@ -1,0 +1,1 @@
+Preserve nested container updates and projected-sort element identity, observe writes to live or detached cells, and root event samples across collection.
