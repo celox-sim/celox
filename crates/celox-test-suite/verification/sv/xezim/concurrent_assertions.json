@@ -68,6 +68,17 @@
     },
     {
       "category": "Sequential",
+      "detail": "concurrent_assertions::global_clock_future_samples at 749:22: assert_eq count: expected 0x3, got 0x0",
+      "expectation": "Simulation",
+      "name": "concurrent_assertions::global_clock_future_samples",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Sequential",
       "detail": "",
       "expectation": "Simulation",
       "name": "concurrent_assertions::labeled_assertion_actions_name_the_label",
