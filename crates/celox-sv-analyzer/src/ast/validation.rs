@@ -1234,7 +1234,9 @@ fn validate_scope(
             return Err(unsupported("enum port"));
         }
         if let Some(net_type) = &port.net_type {
-            validate_net_type(net_type)?;
+            if net_type == "trireg" {
+                return Err(unsupported("trireg port charge sharing"));
+            }
             if net_type == "interconnect"
                 && let celox_sv_syntax::PortKind::Named(name) = &port.kind
             {
@@ -1247,7 +1249,9 @@ fn validate_scope(
         if !selected(net.tokens) {
             continue;
         }
-        validate_net_type(&net.net_type)?;
+        if net.net_type == "trireg" && net.delay.is_some() {
+            return Err(unsupported("trireg net delays and charge decay"));
+        }
         if net.net_type == "interconnect" {
             interconnect_names.extend(
                 net.variables
@@ -1588,16 +1592,6 @@ fn validate_scope(
     }
 
     Ok(())
-}
-
-fn validate_net_type(name: &str) -> Converted<()> {
-    // Pull and supply nets take an implicit driver (6.6.5-6; see
-    // `net_drives`). The charge storage of a `trireg` net (6.6.4) is
-    // not modeled, so the type stays rejected.
-    match name {
-        "trireg" => Err(unsupported("trireg charge storage")),
-        _ => Ok(()),
-    }
 }
 
 fn dimension_expressions(

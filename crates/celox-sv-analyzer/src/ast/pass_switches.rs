@@ -415,10 +415,13 @@ pub(super) fn lower(
             if names.insert(terminal.name.clone()) {
                 let name = &terminal.name;
                 let port = ports.iter().find(|p| p.name() == name);
-                let valid = circuit
-                    .signals
-                    .iter()
-                    .find(|s| s.name() == name)
+                let signal = circuit.signals.iter().find(|s| s.name() == name);
+                if signal.is_some_and(|s| s.net_drive() == NetDrive::Charge) {
+                    return Err(unsupported(
+                        "trireg charge sharing through a bidirectional switch",
+                    ));
+                }
+                let valid = signal
                     .map(|s| {
                         s.is_net()
                             && !s.is_unresolved_net()

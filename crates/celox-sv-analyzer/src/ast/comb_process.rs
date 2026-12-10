@@ -188,7 +188,7 @@ fn comb_processes_from_item(
                     vec![assignment],
                 );
                 process.delay = delay;
-                // A charge strength belongs to a `trireg`, which is rejected.
+                // A charge strength describes stored charge, not an active driver.
                 process.drive_strength = drive_strength(match &declaration.strength {
                     Some(celox_sv_syntax::NetStrength::Drive(strength)) => Some(strength),
                     _ => None,

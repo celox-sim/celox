@@ -7141,18 +7141,34 @@ fn preserves_constant_system_function_result_types() {
 }
 
 #[test]
-fn rejects_trireg_charge_storage() {
+fn rejects_trireg_charge_sharing_through_switches() {
+    for switch in ["tran (q, w)", "tranif1 (w, q, en)"] {
+        let source = format!(
+            "module Top(input bit en, output wire y);
+            trireg q; wire w; {switch}; assign q = en ? 1'b1 : 1'bz;
+            assign y = w; endmodule"
+        );
+        let error = cranelift_build_error(&source);
+        assert!(
+            error.contains("trireg charge sharing through a bidirectional switch"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn rejects_unimplemented_trireg_decay_time() {
     let error = cranelift_build_error(
         r#"
         module Top(input logic en, output logic y);
-            trireg q;
+            trireg #(0,0,5) q;
             assign q = en ? 1'b1 : 1'bz;
             assign y = q;
         endmodule
         "#,
     );
     assert!(
-        error.contains("trireg charge storage"),
+        error.contains("trireg net delays and charge decay"),
         "unexpected error: {error}"
     );
 }
