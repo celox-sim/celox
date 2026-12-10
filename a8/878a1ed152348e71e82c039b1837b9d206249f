@@ -1,6 +1,1 @@
-Revision history for #5460:
-
-rev 2 (content) 2026-12-10 10:45 UTC — Track recursion while binding procedure-local typedefs and preserve previously valid finite specialization chains during iterative discovery.
-rev 1 (initial) 2026-12-10 10:45 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":5460,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"7985e2d728dee8d0bdfba6e60b5361abb1ca519b","timestamp_iso":"2026-12-10T10:45:23Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"7985e2d728dee8d0bdfba6e60b5361abb1ca519b","new_sha":"a8878a1ed152348e71e82c039b1837b9d206249f","timestamp_iso":"2026-12-10T10:45:23Z","reason":"Track recursion while binding procedure-local typedefs and preserve previously valid finite specialization chains during iterative discovery.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/7985e2d728dee8d0bdfba6e60b5361abb1ca519b...a8878a1ed152348e71e82c039b1837b9d206249f"}]} -->
+Propagate discovery ancestry while declaring foreign package specializations.
