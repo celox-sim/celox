@@ -1219,6 +1219,18 @@ fn systemverilog_extensions_warn_by_default_and_error_in_strict_mode() {
             5,
         ),
         (
+            "isunbounded_literal",
+            "package Limits; localparam bit B = $isunbounded(8193'h1); endpackage
+             module Top; parameter U = $; parameter N = 3;
+                localparam bit L = $isunbounded(-1);
+                initial begin
+                    if (Limits::B || L || $isunbounded('x) || $isunbounded(N) || !$isunbounded(U))
+                        $fatal(1, \"boundedness\");
+                end
+             endmodule",
+            3,
+        ),
+        (
             "psprintf_alias",
             "`define FORMAT $psprintf
              package Formats;

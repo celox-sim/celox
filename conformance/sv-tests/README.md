@@ -860,9 +860,9 @@ trips (plus heap unit tests of the `%g` form), last-value-wins and
 member-over-type pattern key priority (including `int` matching
 `bit signed [31:0]`), and external constraint randomization within bounds.
 Boundaries: pattern type keys do not descend into subarrays or nested
-structures and integer patterns reject them. `20.6--isunbounded` stays
-failing: the case calls `$isunbounded(1)`, but 20.6.3 requires a parameter
-name, which Celox's reviewed strictness enforces.
+structures and integer patterns reject them. `20.6--isunbounded` passes in
+both state modes with the default `isunbounded_literal` diagnostic.
+Strict mode enforces the parameter-name requirement of IEEE 1800-2023 §20.6.3.
 
 Wildcard associative indices (7.8.1) and pull/supply nets (6.6.5–6.6.6, with
 `vectored` / `scalared` declarations) update fourteen reviewed expectations.
