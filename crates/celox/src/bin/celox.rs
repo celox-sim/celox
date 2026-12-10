@@ -27,6 +27,8 @@ mod cdsp;
 mod checkpoint_fs;
 #[path = "celox/counters.rs"]
 mod counters;
+#[path = "celox/dpi_tasks.rs"]
+mod dpi_tasks;
 #[path = "celox/project.rs"]
 mod project;
 #[path = "celox/runner.rs"]
@@ -79,6 +81,10 @@ struct RunArgs {
     /// Does not bound compilation or work within a single step/tick.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     max_steps: Option<u64>,
+
+    /// Compile a C source that provides DPI imports (repeatable).
+    #[arg(long = "dpi-source", value_name = "FILE.c")]
+    dpi_sources: Vec<PathBuf>,
 
     #[command(flatten)]
     save_state: SaveStateArgs,
@@ -139,6 +145,7 @@ impl SaveStateArgs {
 }
 
 struct RunConfig {
+    dpi_sources: Vec<PathBuf>,
     cdsp: Option<u16>,
     execution: runner::ExecutionArgs,
     design: Design,
@@ -205,6 +212,7 @@ fn resolve_run_config(arguments: RunArgs) -> RunConfig {
                 .exit()
         });
     RunConfig {
+        dpi_sources: arguments.dpi_sources,
         cdsp: arguments.cdsp,
         execution: arguments.execution,
         opt_level: design.opt_level.unwrap_or(celox::OptLevel::O2),
@@ -224,6 +232,9 @@ fn run_testbench(arguments: RunArgs) -> Result<(), String> {
     arguments.design.opt_level = Some(arguments.opt_level);
     if arguments.design.is_sv() {
         return run_sv(arguments);
+    }
+    if !arguments.dpi_sources.is_empty() {
+        return Err("--dpi-source requires a SystemVerilog design".into());
     }
     if arguments.cdsp.is_some() {
         return Err("--cdsp requires a SystemVerilog testbench".into());
@@ -277,7 +288,16 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
             clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, message).exit()
         });
     arguments.execution.report_jit(force_signals, hotspot);
-    let sources = arguments.design.sv_sources()?;
+    let mut sources = arguments.design.sv_sources()?;
+    let native = if arguments.dpi_sources.is_empty() {
+        None
+    } else {
+        Some(dpi_tasks::NativeSources::build(
+            &mut sources,
+            &arguments.dpi_sources,
+            &arguments.design.include_dirs,
+        )?)
+    };
     let source_refs = sources
         .iter()
         .map(|(text, path)| (text.as_str(), path.as_path()))
@@ -305,6 +325,11 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
     } else {
         builder
     };
+    let instance = native
+        .as_ref()
+        .map(dpi_tasks::NativeSources::instance)
+        .transpose()?;
+    let builder = dpi_tasks::Instance::link(instance.as_ref(), builder);
     let builder = arguments
         .design
         .dpi_libraries
@@ -500,6 +525,7 @@ fn check_coverage_report(path: &Path, arguments: &RunConfig) -> Result<(), Strin
         ("a source", &arguments.design.sources),
         ("the project or a file list", &arguments.design.read_files),
         ("--dpi-lib", &arguments.design.dpi_libraries),
+        ("--dpi-source", &arguments.dpi_sources),
     ] {
         others.extend(paths.iter().map(|path| (option, path.as_path())));
     }
