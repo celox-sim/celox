@@ -68,6 +68,8 @@ pub struct VariableInfo {
     /// arrays because that is the source-independent storage shape. The
     /// testbench adapter also needs packed shape for chained selects.
     pub packed_dims: Vec<usize>,
+    /// Declared packed bounds, most significant dimension first.
+    pub packed_ranges: Vec<(i128, i128)>,
     /// Declared unpacked bounds, in storage order; empty uses zero-based dimensions.
     pub unpacked_ranges: Vec<(i128, i128)>,
 }

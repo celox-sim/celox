@@ -16,6 +16,14 @@ impl ProcModule<'_> {
                 sv::ir::Callee::System(function) if function.is_host_request() => return true,
                 sv::ir::Callee::String(sv::ir::StringOp::Format { .. }) => return true,
                 sv::ir::Callee::Subroutine(name) => {
+                    if self
+                        .dpi_imports
+                        .get(&name)
+                        .and_then(|import| import.builtin())
+                        == Some(sv::ir::DpiBuiltin::HdlRead)
+                    {
+                        return true;
+                    }
                     let Some(subroutine) = self.subroutine(&name) else {
                         continue;
                     };
@@ -42,6 +50,15 @@ impl ProcModule<'_> {
         let mut found = false;
         while let Some(name) = pending.pop() {
             if found {
+                break;
+            }
+            if self
+                .dpi_imports
+                .get(&name)
+                .and_then(|import| import.builtin())
+                == Some(sv::ir::DpiBuiltin::HdlRead)
+            {
+                found = true;
                 break;
             }
             if !visited.insert(name.clone()) {

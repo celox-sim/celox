@@ -1245,9 +1245,9 @@ UVM's C library functions are provided by Celox and shadow any user
 implementation of the same name. The `uvm_re_*` functions use the Rust
 `regex` crate, whose syntax differs from POSIX extended regular expressions
 in rare constructs; `uvm_dpi_get_next_arg_c` returns `celox` followed by
-the plusargs and `uvm_dpi_get_tool_name_c` returns `Celox`. The `uvm_hdl_*`
-and `uvm_polling_*` functions return 0 or `null`, so UVM reports those
-facilities as unavailable. UVM 1.2's `uvm_re_match`, `uvm_glob_to_re`,
+the plusargs and `uvm_dpi_get_tool_name_c` returns `Celox`. `uvm_hdl_read` reads an integral signal by hierarchical name, including packed
+bit- and part-selects. Other `uvm_hdl_*` and `uvm_polling_*` functions report
+the facility as unavailable. UVM 1.2's `uvm_re_match`, `uvm_glob_to_re`,
 `uvm_dump_re_cache`, `uvm_dpi_regcomp`, `uvm_dpi_regexec`, and
 `uvm_dpi_regfree` are provided too. Their reports (`UVM/DPI/REGEX_INV`,
 `UVM/DPI/REGEX_MAX`, `UVM/DPI/REGCOMP`, and the cache message) go through

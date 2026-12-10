@@ -165,6 +165,7 @@ impl<B: SimBackend> SimulationState<B> {
                 // NBA events created by a final never run after termination (9.2.3).
                 Some(
                     ProcessStatus::Yield
+                    | ProcessStatus::PublishOutput
                     | ProcessStatus::Nba
                     | ProcessStatus::Local
                     | ProcessStatus::DisableFork,

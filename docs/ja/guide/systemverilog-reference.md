@@ -1083,7 +1083,8 @@ SystemVerilog 側の引数が変わらなければ C 関数の結果が変わっ
 UVM の C ライブラリ関数は Celox が提供し、同名のユーザー実装を覆い隠します。
 `uvm_re_*` は Rust の `regex` クレートを使うため、まれな構文で POSIX 拡張正規表現と異なります。
 `uvm_dpi_get_next_arg_c` は `celox` と plusargs を返し、`uvm_dpi_get_tool_name_c` は `Celox` を返します。
-`uvm_hdl_*` と `uvm_polling_*` は 0 または `null` を返すため、UVM はそれらの機能を利用不可と報告します。
+`uvm_hdl_read` は階層名で整数信号を読み出せます。packed 配列のビット選択・部分選択にも対応します。
+その他の `uvm_hdl_*` と `uvm_polling_*` は利用不可を返します。
 UVM 1.2 の `uvm_re_match`・`uvm_glob_to_re`・`uvm_dump_re_cache`・`uvm_dpi_regcomp`・`uvm_dpi_regexec`・`uvm_dpi_regfree` も提供します。
 これらのレポート（`UVM/DPI/REGEX_INV`・`UVM/DPI/REGEX_MAX`・`UVM/DPI/REGCOMP` とキャッシュメッセージ）は
 UVM の C ライブラリと同じく UVM パッケージがエクスポートする `m__uvm_report_dpi` を通して出すため UVM のレポートとして数えられ、

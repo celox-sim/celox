@@ -2,6 +2,7 @@
 use std::path::Path;
 
 const SOURCE: &str = r#"
+`timescale 1ns/1ns
 package dpi;
   import "DPI-C" function chandle uvm_re_comp(string re, bit deglob);
   import "DPI-C" function int uvm_re_exec(chandle rexp, string str);
@@ -29,6 +30,11 @@ endpackage
 
 module Top(output int checks, output int failed);
   import dpi::*;
+  logic [1:8] ascending = 8'h81;
+  logic [151:0] wide = {4'b1xz0, 146'habc, 2'b11};
+  bit [7:0] observed;
+  bit saw_posedge;
+  initial @(posedge observed[0]) saw_posedge = 1;
   int selections;
   function automatic int next_slot();
     selections++;
@@ -40,6 +46,7 @@ module Top(output int checks, output int failed);
     automatic string args[$];
     automatic string arg;
     automatic uvm_hdl_data_t data = '0;
+    automatic logic [1030:0] wider = '1;
     automatic uvm_hdl_data_t slots[2] = '{'0, '0};
     checks = 0; failed = 0;
     if (glob_hit("uvm_test_top.*", "uvm_test_top.env.agent")) checks++; else failed |= 1;
@@ -55,10 +62,18 @@ module Top(output int checks, output int failed);
     while (arg != "") begin args.push_back(arg); arg = uvm_dpi_get_next_arg_c(0); end
     if (args.size() == 3 && args[1] == "+UVM_TESTNAME=smoke" && args[2] == "+UVM_VERBOSITY=LOW") checks++; else failed |= 128;
     if (uvm_dpi_get_tool_name_c() == "Celox" && uvm_dpi_get_tool_version_c() != "") checks++; else failed |= 256;
-    // Not provided yet: failure, outputs unchanged.
-    if (uvm_hdl_read("Top.checks", data) == 0 && data == '0 && uvm_polling_create("x", 1) == null) checks++; else failed |= 512;
-    // The selector of the output is still evaluated.
-    if (uvm_hdl_read("Top.checks", slots[next_slot()]) == 0 && selections == 1 && slots[1] == '0) checks++; else failed |= 1024;
+    // A register read observes preceding blocking assignments.
+    if (uvm_hdl_read("Top.checks", data) == 1 && data == 9 && uvm_polling_create("x", 1) == null) checks++; else failed |= 512;
+    // Capture the selected output once, including on a failed lookup.
+    if (uvm_hdl_read("Top.ascending[1:4]", slots[next_slot()]) == 1 && selections == 1 && slots[1] == 8) checks++; else failed |= 1024;
+    if (uvm_hdl_read("Top.missing", slots[next_slot()]) != 0 || selections != 2 || slots[1] != 8) failed |= 2048;
+    if (!uvm_hdl_read("Top.wide", data) || data !== wide) failed |= 4096;
+    if (uvm_hdl_read("Top.ascending[9]", wider) || wider !== '1) failed |= 8192;
+    #1;
+    if (!uvm_hdl_read("Top.ascending", observed)) failed |= 16384;
+    observed = 0;
+    #1;
+    if (!saw_posedge) failed |= 16384;
   end
 endmodule
 "#;
@@ -76,7 +91,7 @@ macro_rules! run_uvm_dpi {
                 .plusargs(["+UVM_TESTNAME=smoke", "UVM_VERBOSITY=LOW"])
                 .$backend()
                 .unwrap();
-                sim.run_until(0).unwrap();
+                sim.run_until(2).unwrap();
                 assert_eq!(
                     sim.get(sim.signal("failed")),
                     0u8.into(),

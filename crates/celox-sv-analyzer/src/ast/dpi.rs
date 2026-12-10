@@ -304,7 +304,7 @@ const BUILTINS: &[(&str, DpiBuiltin, Option<Kind>, &[(Kind, bool)])] = {
         ),
         (
             "uvm_hdl_read",
-            Unavailable,
+            HdlRead,
             Some(Int),
             &[(String, false), (HdlData, true)],
         ),
@@ -388,11 +388,7 @@ fn builtin_type(kind: Kind) -> DpiType {
             width: 32,
             signed: true,
         },
-        // `UVM_HDL_MAX_WIDTH` bits, written by no builtin yet.
-        Kind::HdlData => DpiType::Integer {
-            width: 64,
-            signed: false,
-        },
+        Kind::HdlData => unreachable!("the declaration supplies the HDL data width"),
     }
 }
 
@@ -402,6 +398,7 @@ fn builtin(
     declaration: &celox_sv_syntax::DpiDeclaration,
     c_name: &str,
     syntax: &celox_sv_syntax::Declarations,
+    width: &mut dyn FnMut(celox_sv_syntax::TypeId) -> Option<usize>,
 ) -> Option<DpiImport> {
     use celox_sv_syntax::{DataTypeKind, Direction, DpiKind};
     let &(_, builtin, result, arguments) = BUILTINS.iter().find(|(name, ..)| *name == c_name)?;
@@ -431,10 +428,18 @@ fn builtin(
             return None;
         }
         let name = port.name.as_ref()?.spelling.clone();
-        lowered.push(if output {
-            DpiArgument::output(name, builtin_type(expected))
+        let ty = if expected == Kind::HdlData {
+            DpiType::LogicVector {
+                width: width(port.data_type)?,
+                signed: false,
+            }
         } else {
-            DpiArgument::new(name, builtin_type(expected))
+            builtin_type(expected)
+        };
+        lowered.push(if output {
+            DpiArgument::output(name, ty)
+        } else {
+            DpiArgument::new(name, ty)
         });
     }
     Some(
@@ -463,7 +468,7 @@ fn lower_native_dpi(
             .c_name
             .as_ref()
             .map_or(name, |name| &name.spelling);
-        if let Some(import) = builtin(declaration, c_name, syntax) {
+        if let Some(import) = builtin(declaration, c_name, syntax, width) {
             return Ok(import);
         }
     }
@@ -635,7 +640,8 @@ mod tests {
         assert_eq!(imports[0].builtin(), Some(DpiBuiltin::ReComp));
         assert_eq!(imports[1].builtin(), Some(DpiBuiltin::ReCompExecFree));
         assert!(imports[1].arguments()[3].is_output());
-        assert_eq!(imports[2].builtin(), Some(DpiBuiltin::Unavailable));
+        assert_eq!(imports[2].builtin(), Some(DpiBuiltin::HdlRead));
+        assert_eq!(imports[2].arguments()[1].r#type().width(), 1024);
         // Another C name, or another prototype, is an ordinary import.
         assert_eq!(imports[3].builtin(), None);
         assert_eq!(imports[4].builtin(), None);

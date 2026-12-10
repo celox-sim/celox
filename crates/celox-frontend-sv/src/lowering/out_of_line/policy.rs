@@ -896,10 +896,8 @@ impl ProcModule<'_> {
                     | sv::ir::Callee::Lookup { .. }
                     | sv::ir::Callee::Stream(_) => {}
                     sv::ir::Callee::Subroutine(callee) => {
-                        if self.dpi_imports.contains_key(&callee) {
-                            // A unit calls a C function as an inlined body
-                            // does, and UVM's C functions that Celox provides
-                            // are heap calls (see `Ff::builtin_dpi_call`).
+                        if let Some(import) = self.dpi_imports.get(&callee) {
+                            state.suspends |= import.builtin() == Some(sv::ir::DpiBuiltin::HdlRead);
                         } else if let Some(subroutine) = self.subroutine(&callee) {
                             default_calls(subroutine, &args, &mut calls, &mut seen_defaults);
                             callees.push(callee);

@@ -177,7 +177,8 @@ both state modes. Each SPI scoreboard reports ten transfers with no errors.
 For `uvm_c_stimulus_bl_example`, the adapter forwards the C files listed by
 sv-tests. The driver compiles them against a generated `sv_dpi.h`. The
 interrupt and polling variants each get fresh C globals and call the exported
-`c_reg_read`, `c_reg_write`, and `wait_1ns` tasks in their package scopes.
+`c_reg_read`, `c_reg_write`, and `wait_1ns` tasks in their package scopes. In both state
+modes, each variant checks ten SPI transfers with zero UVM errors or fatals.
 
 The official runner’s process exit code is separate from the case verdict.
 The wrapper reads its `PASS`/`FAIL` log messages; it does not reconstruct their
