@@ -54,7 +54,7 @@ impl BodyBuilder<'_, '_, '_> {
                 registers.push(assertions::SequenceRegister {
                     now: value,
                     ty: Type::new(TypeKind::Bit),
-                    chain: Vec::new(),
+                    chain: Default::default(),
                 });
                 conditions.push(Expr::Ident(self.sequence_register(
                     &mut registers,
@@ -80,9 +80,7 @@ impl BodyBuilder<'_, '_, '_> {
             Stmt::AssertionRegion { reactive: false },
             assign(matched.clone(), assertions::all(conditions)),
         ];
-        body.extend(assertions::register_updates(registers, |ty| {
-            self.declare("sample@sequence", ty.clone())
-        }));
+        body.extend(self.register_updates(registers)?);
         body.push(Stmt::If {
             condition: Expr::Ident(matched),
             then_body: vec![

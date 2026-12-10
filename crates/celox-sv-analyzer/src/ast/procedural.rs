@@ -37,6 +37,7 @@ mod randsequence;
 pub(super) mod references;
 mod repetition;
 mod sequence_event;
+mod sequence_windows;
 pub(crate) mod static_references;
 pub(in crate::ast) mod subroutines;
 mod synchronous_drives;

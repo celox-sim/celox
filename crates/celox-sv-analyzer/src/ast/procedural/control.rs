@@ -1022,7 +1022,7 @@ impl BodyBuilder<'_, '_, '_> {
                                     (Expr::Literal("1'b1".into()), &None, Some(None))
                                 } else if let Some(sequence) = sequence
                                     && let Some(decisions) =
-                                        self.repetition_monitor(*sequence, *disable)?
+                                        self.bounded_monitor(*sequence, *disable)?
                                 {
                                     stages = Some(assertions::SequenceMonitor {
                                         stages: Vec::new(),
@@ -1467,11 +1467,11 @@ impl BodyBuilder<'_, '_, '_> {
                         output.splice(region..region, multiclock.wake);
                         output.extend(multiclock.observed);
                         output.push(Stmt::AssertionRegion { reactive: true });
-                        for (count, body) in [
-                            (multiclock.passes, then_body),
-                            (multiclock.fails, else_body),
-                        ] {
-                            let index = self.declare(assertions::ACTION_LOOP, int_type());
+                        let index = self.declare(assertions::ACTION_LOOP, int_type());
+                        for (count, body) in multiclock
+                            .outcomes
+                            .action_loops(&index, then_body, else_body)
+                        {
                             output.push(Stmt::Loop {
                                 kind: LoopKind::For,
                                 init: vec![Stmt::Local {
@@ -1481,18 +1481,18 @@ impl BodyBuilder<'_, '_, '_> {
                                 condition: Some(Expr::Binary {
                                     left: Box::new(Expr::Ident(index.clone())),
                                     op: BinaryOp::Lt,
-                                    right: Box::new(Expr::Ident(count)),
+                                    right: Box::new(count),
                                 }),
                                 step: vec![Stmt::Assign {
                                     lhs: LValue::Ident(index.clone()),
                                     rhs: Expr::Binary {
-                                        left: Box::new(Expr::Ident(index)),
+                                        left: Box::new(Expr::Ident(index.clone())),
                                         op: BinaryOp::Add,
                                         right: Box::new(Expr::Literal("1".into())),
                                     },
                                     nonblocking: false,
                                 }],
-                                body: body.into_iter().skip(1).collect(),
+                                body,
                             });
                         }
                         continue;
@@ -2580,7 +2580,7 @@ impl BodyBuilder<'_, '_, '_> {
                     "local variable of a sequence with more than one way to match",
                 ));
             }
-            let monitor = self.sequence_alternatives(consequent, antecedent, MAX_SEQUENCE_TICKS);
+            let monitor = self.sequence_alternatives(consequent, antecedent);
             self.pop_scope();
             return monitor;
         }
@@ -2679,7 +2679,7 @@ impl BodyBuilder<'_, '_, '_> {
                             registers.push(assertions::SequenceRegister {
                                 now: assertions::sampled(value.clone()),
                                 ty: local_types[&unique].clone(),
-                                chain: Vec::new(),
+                                chain: Default::default(),
                             });
                             let register = registers.len() - 1;
                             locals.get_mut(&unique).expect("a local variable").push(
@@ -2726,13 +2726,12 @@ impl BodyBuilder<'_, '_, '_> {
             }
         }
         let length = offset;
-        // A value later ticks read takes a register per tick it is kept.
-        if length > MAX_SEQUENCE_TICKS {
-            return Err(unsupported(format!(
-                "sequence longer than {MAX_SEQUENCE_TICKS} ticks"
-            )));
-        }
-        let ticks = (length > 0).then(|| self.declare("ticks@sequence", super::int_type()));
+        let ticks = (length > 0).then(|| {
+            self.declare(
+                "ticks@sequence",
+                classes::unsigned_type(length.ilog2() as usize + 1),
+            )
+        });
         // Each step's match at this tick, kept for the later steps of the
         // attempt.
         let mut bit = Type::new(TypeKind::Bit);
@@ -2743,7 +2742,7 @@ impl BodyBuilder<'_, '_, '_> {
             registers.push(assertions::SequenceRegister {
                 now: matched.clone(),
                 ty: bit.clone(),
-                chain: Vec::new(),
+                chain: Default::default(),
             });
             matches.push((matched, registers.len() - 1));
         }
@@ -2763,7 +2762,7 @@ impl BodyBuilder<'_, '_, '_> {
             registers.push(assertions::SequenceRegister {
                 now: Expr::Ident(on),
                 ty: bit.clone(),
-                chain: Vec::new(),
+                chain: Default::default(),
             });
             Some(registers.len() - 1)
         } else {
@@ -2821,8 +2820,7 @@ impl BodyBuilder<'_, '_, '_> {
                 offset: point.at,
             });
         }
-        let updates =
-            assertions::register_updates(registers, |ty| self.declare("now@sequence", ty.clone()));
+        let updates = self.register_updates(registers)?;
         self.pop_scope();
         Ok(assertions::SequenceMonitor {
             stages,
@@ -2845,12 +2843,10 @@ impl BodyBuilder<'_, '_, '_> {
         disable: &Expr,
         length: u32,
     ) -> assertions::DisableHistory {
-        let mut bits = Type::new(TypeKind::Bit);
-        bits.packed_ranges = vec![PackedRange::new(
-            ConstExpr::Literal(length.to_string()),
-            ConstExpr::Literal("0".into()),
-        )];
-        let bits = self.declare("disabled@sequence", bits);
+        let max_count = u64::from(length) + 1;
+        let mut ty = vector_type(max_count.ilog2() as usize + 1, false);
+        ty.kind = TypeKind::Bit;
+        let enabled_ticks = self.declare("enabled_ticks@sequence", ty);
         let seen = self.declare("seen@sequence", Type::new(TypeKind::Bit));
         self.disable_watchers.push(vec![Stmt::Loop {
             kind: crate::procedural::LoopKind::Forever,
@@ -2874,7 +2870,10 @@ impl BodyBuilder<'_, '_, '_> {
                 }]),
             ],
         }]);
-        assertions::DisableHistory { bits, seen }
+        assertions::DisableHistory {
+            enabled_ticks,
+            seen,
+        }
     }
 
     /// Rewrite the arguments of match-item call `statement` at `here`. An
@@ -2974,10 +2973,6 @@ impl BodyBuilder<'_, '_, '_> {
         Ok(())
     }
 }
-
-/// The most ticks a sequence may span: each value a later tick reads is
-/// kept in a register per tick.
-const MAX_SEQUENCE_TICKS: u32 = 1024;
 
 impl BodyBuilder<'_, '_, '_> {
     /// The attempt of `expect (property)` (IEEE 1800-2023 16.17): a
@@ -3141,14 +3136,9 @@ impl BodyBuilder<'_, '_, '_> {
                         if !native.items.is_empty() {
                             return Err(unsupported("match item in an expect statement"));
                         }
-                        offset = offset
-                            .checked_add(native.delay)
-                            .filter(|&offset| offset <= MAX_SEQUENCE_TICKS)
-                            .ok_or_else(|| {
-                                unsupported(format!(
-                                    "sequence longer than {MAX_SEQUENCE_TICKS} ticks"
-                                ))
-                            })?;
+                        offset = offset.checked_add(native.delay).ok_or_else(|| {
+                            unsupported("sequence delay overflows its representation")
+                        })?;
                         step(self, offset, native.expression, antecedent)?;
                     }
                 }
@@ -3206,13 +3196,25 @@ impl BodyBuilder<'_, '_, '_> {
         };
         let is_alive = || Expr::Ident(alive.clone());
         let mut output = vec![assign(&alive, "1"), assign(&passed, "1")];
-        let length = attempt.steps.last().map_or(0, |(offset, ..)| *offset);
         let mut steps = attempt.steps.into_iter().peekable();
-        for tick in 0..=length {
-            let mut body = vec![
-                attempt.clock.clone(),
-                Stmt::AssertionRegion { reactive: false },
-            ];
+        let mut previous = None;
+        while let Some(&(tick, ..)) = steps.peek() {
+            // Await the intervening edges with one runtime loop. Evaluate each
+            // group of Boolean steps in Observed on its own edge.
+            let gap = previous.map_or(u64::from(tick) + 1, |last: u32| u64::from(tick - last));
+            previous = Some(tick);
+            let wait = if gap == 1 {
+                attempt.clock.clone()
+            } else {
+                Stmt::Loop {
+                    kind: LoopKind::Repeat(Expr::Literal(format!("{}'d{gap}", gap.ilog2() + 1))),
+                    init: vec![],
+                    condition: None,
+                    step: vec![],
+                    body: vec![attempt.clock.clone()],
+                }
+            };
+            let mut body = vec![wait, Stmt::AssertionRegion { reactive: false }];
             while let Some((_, matched, antecedent)) = steps.next_if(|(offset, ..)| *offset == tick)
             {
                 // A missed antecedent step succeeds vacuously (16.12.7).

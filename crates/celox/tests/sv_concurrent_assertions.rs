@@ -411,9 +411,7 @@ endmodule"#;
     }
 }
 
-/// The 1024-way cap counts the ways of `intersect` operands of one length,
-/// not every pair: 33 ways on each side share one length (IEEE 1800-2023
-/// 16.9.6).
+/// Of the 33 ways on each side, only the common length can match (16.9.6).
 #[test]
 fn intersect_counts_only_ways_of_one_length() {
     let source = r#"`timescale 1ns/1ns
@@ -692,15 +690,6 @@ fn sequences_with_several_ways_to_match_name_what_they_do_not_support() {
         (
             "@(posedge clk) (a or b) ##1 b |-> b",
             "implication whose antecedent sequence has more than one way to match",
-        ),
-        (
-            "@(posedge clk) a ##[0:40] b ##[0:40] a",
-            "sequence with more than 1024 ways to match",
-        ),
-        // Many ways over many ticks would make too large a monitor.
-        (
-            "@(posedge clk) a ##[0:1000] b",
-            "sequence whose monitor takes more than 1048576 terms",
         ),
         (
             "@(posedge clk) (a, note()) and b",
@@ -1353,5 +1342,49 @@ endmodule"#;
             1u8.into(),
             "four_state={four_state}"
         );
+    }
+}
+
+#[test]
+fn long_pending_delays_allocate_history_as_clocks_arrive() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int passed);
+ bit clk, rst;
+ assert property (@(posedge clk) disable iff (rst) 1 ##4294967295 1) passed++; else;
+ initial expect (@(posedge clk) 1 ##4294967295 1) passed++; else;
+ initial repeat(5) begin #1 clk=1; #1 clk=0; end
+endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("pending.sv"))], "Top")
+            .build()
+            .unwrap();
+    sim.run_until(10).unwrap();
+    assert_eq!(sim.get(sim.signal("passed")), 0u32.into());
+}
+
+#[test]
+fn expect_and_multiclock_reach_the_long_delayed_edge() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int expected, handed);
+ bit clk, second_clk, start_bit, end_bit;
+ assert property (@(posedge clk) start_bit ##1025 end_bit ##1 @(posedge second_clk) 1) handed++; else;
+ initial expect (@(posedge clk) start_bit ##1025 end_bit) expected++; else;
+ initial begin
+   start_bit = 1;
+   repeat (1025) begin #1 clk=1; second_clk=0; #1 clk=0; second_clk=1; start_bit=0; end
+   end_bit=1; #1 clk=1; second_clk=0; #1 second_clk=1;
+ end
+endmodule"#;
+    for four_state in [false, true] {
+        let mut sim =
+            celox::Simulation::from_sv_sources(vec![(source, Path::new("handoff.sv"))], "Top")
+                .four_state(four_state)
+                .build()
+                .unwrap();
+        for (time, expected, handed) in [(2049, 0u32, 0u32), (2051, 1, 0), (2052, 1, 1)] {
+            sim.run_until(time).unwrap();
+            assert_eq!(sim.get(sim.signal("expected")), expected.into());
+            assert_eq!(sim.get(sim.signal("handed")), handed.into());
+        }
     }
 }
