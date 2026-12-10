@@ -274,13 +274,10 @@ impl BodyBuilder<'_, '_, '_> {
         // Each subsequence a linear sequence of steps at their offsets.
         let mut linear = Vec::new();
         for segment in &segments {
-            let mut paths = assertions::sequence_paths(&segment.expr)?;
-            if paths.len() > 1 {
-                return Err(unsupported(
-                    "multiclocked sequence whose subsequence has more than one way to match",
-                ));
-            }
-            let path = paths.pop().expect("a sequence has a way to match");
+            let path = assertions::single_path(
+                &segment.expr,
+                "multiclocked sequence whose subsequence has more than one way to match",
+            )?;
             let mut at = 0u32;
             let mut steps = Vec::new();
             for step in path {
