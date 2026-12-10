@@ -212,16 +212,10 @@ fn run(options: &Options) -> Result<(), String> {
     // ParsedSource also builds semantic module metadata. Parsing-only cases
     // must stop at the syntax tree, before that analysis or root selection.
     if options.mode == Mode::Parsing {
-        for (text, path) in &sources {
-            celox_sv_analyzer::syntax::parse_source(text, path)
-                .map_err(|error| error.to_string())?;
-        }
+        celox_sv_analyzer::syntax::parse_units(&sources).map_err(|error| error.to_string())?;
         return Ok(());
     }
-    let parsed = sources
-        .iter()
-        .map(|(text, path)| celox_sv_analyzer::ParsedSource::parse(text, path))
-        .collect::<Result<Vec<_>, _>>()
+    let parsed = celox_sv_analyzer::ParsedSource::parse_units(&sources, false)
         .map_err(|error| error.to_string())?;
     // Sources of packages and compilation-unit items alone, such as
     // classes, elaborate those scopes (IEEE 1800-2023 3.12.1).

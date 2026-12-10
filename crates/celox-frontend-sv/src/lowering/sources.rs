@@ -26,13 +26,9 @@ pub(super) fn analyze_sources_with_requests(
     analysis_options: sv::AnalysisOptions,
 ) -> Result<(HashMap<String, AnalyzedSvModule>, HashMap<String, String>), sv::AnalyzerError> {
     if !declarations.is_empty() {
-        let mut declared_modules = HashSet::default();
-        for (code, path) in sources {
-            let parsed = if analysis_options.first_duplicate_module {
-                sv::ParsedSource::parse_with_first_modules(code, path, &mut declared_modules)?
-            } else {
-                sv::ParsedSource::parse(code, path)?
-            };
+        for parsed in
+            sv::ParsedSource::parse_units(sources, analysis_options.first_duplicate_module)?
+        {
             if let Some(name) = parsed
                 .module_names()
                 .iter()
@@ -98,24 +94,20 @@ pub(super) fn analyze_sources_with_requests(
     } else {
         None
     };
-    let mut declared_modules = HashSet::default();
-    let sources: Vec<_> = sources
-        .iter()
-        .map(|(code, path)| {
-            let mut parsed = if analysis_options.first_duplicate_module {
-                sv::ParsedSource::parse_with_first_modules(code, path, &mut declared_modules)?
-            } else {
-                sv::ParsedSource::parse(code, path)?
-            };
-            if let Some(plan) = &analysis_options.configuration
-                && !generated_root
-                    .is_some_and(|root| parsed.module_names().iter().any(|name| name == root))
-            {
-                parsed.bind_configuration(plan)?;
-            }
-            Ok((std::sync::Arc::new(parsed), *code, *path))
-        })
-        .collect::<Result<_, sv::AnalyzerError>>()?;
+    let sources: Vec<_> =
+        sv::ParsedSource::parse_units(sources, analysis_options.first_duplicate_module)?
+            .into_iter()
+            .zip(sources)
+            .map(|(mut parsed, (code, path))| {
+                if let Some(plan) = &analysis_options.configuration
+                    && !generated_root
+                        .is_some_and(|root| parsed.module_names().iter().any(|name| name == root))
+                {
+                    parsed.bind_configuration(plan)?;
+                }
+                Ok((std::sync::Arc::new(parsed), *code, *path))
+            })
+            .collect::<Result<_, sv::AnalyzerError>>()?;
     step("parse");
     let parsed: Vec<&sv::ParsedSource> = sources.iter().map(|(source, ..)| &**source).collect();
     let (mut elaboration, mut interface_member_paths) =

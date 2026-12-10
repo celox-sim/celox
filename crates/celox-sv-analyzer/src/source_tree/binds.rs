@@ -20,10 +20,8 @@ fn unsupported(construct: impl Into<String>) -> AnalyzerError {
     AnalyzerError::Unsupported(construct.into())
 }
 
-/// Whether `tokens` hold a bind directive: `bind` is a keyword, so a token
-/// of that text is one.
-pub(super) fn any(tokens: &[Token]) -> bool {
-    tokens.iter().any(|token| token.text == "bind")
+pub(super) fn any(declarations: &Declarations) -> bool {
+    declarations.body_items.iter().any(|item| matches!(&item.kind, BodyItemKind::Unconverted { category, .. } if category == "bind"))
 }
 
 fn contains(outer: TokenRange, inner: TokenRange) -> bool {
@@ -54,10 +52,65 @@ pub(crate) fn visible_nested_unit<'a>(
         .map(|(_, nested)| nested)
 }
 
-/// The tokens of `declarations` with the instantiation of each of its bind
-/// directives moved before the end keyword of the module or interface it
-/// binds into, and the directives left out.
-pub(super) fn spliced(declarations: &Declarations) -> Result<Vec<Token>, AnalyzerError> {
+#[derive(Default)]
+struct Edits {
+    // Insertion offset in the target, source compilation unit and instantiation tokens.
+    inserted: Vec<(usize, usize, TokenRange)>,
+    removed: Vec<TokenRange>,
+}
+
+/// Resolve bind targets across the design, preserving each compilation unit.
+pub(super) fn apply(mut units: Vec<Declarations>) -> Result<Vec<Declarations>, AnalyzerError> {
+    let mut edits: Vec<_> = (0..units.len()).map(|_| Edits::default()).collect();
+    for (index, declarations) in units.iter().enumerate() {
+        if any(declarations) {
+            plan(index, &units, &mut edits)?;
+        }
+    }
+    let mut edit_results = Vec::new();
+    for (target, mut edit) in edits.into_iter().enumerate() {
+        if edit.inserted.is_empty() && edit.removed.is_empty() {
+            continue;
+        }
+        edit.inserted
+            .sort_by_key(|(end, source, range)| (*end, *source, range.start));
+        edit.removed.sort_by_key(|range| range.start);
+        let mut sources = units[target].sources.clone();
+        let mut mappings = fxhash::FxHashMap::default();
+        let mut insertions = edit.inserted.into_iter().peekable();
+        let mut removals = edit.removed.into_iter().peekable();
+        let mut tokens = Vec::with_capacity(units[target].tokens.len());
+        for (index, token) in units[target].tokens.iter().enumerate() {
+            while let Some((_, source, range)) = insertions.next_if(|(end, ..)| *end == index) {
+                let borrowed = &units[source].tokens[range.start..range.end];
+                let start = tokens.len();
+                tokens.extend_from_slice(borrowed);
+                if source != target {
+                    let remap = mappings
+                        .entry(source)
+                        .or_insert_with(|| sources.import(&units[source].sources));
+                    tokens[start..].iter_mut().for_each(remap);
+                }
+            }
+            while removals.next_if(|range| range.end <= index).is_some() {}
+            if !removals.peek().is_some_and(|range| range.start <= index) {
+                tokens.push(token.clone());
+            }
+        }
+        // Other targets may still import tokens from this original unit.
+        edit_results.push((
+            target,
+            Declarations::from_tokens(sources, tokens).map_err(super::parse_error)?,
+        ));
+    }
+    for (target, parsed) in edit_results {
+        units[target] = parsed;
+    }
+    Ok(units)
+}
+
+fn plan(index: usize, design: &[Declarations], edits: &mut [Edits]) -> Result<(), AnalyzerError> {
+    let declarations = &design[index];
     let tokens = &declarations.tokens;
     let units = || declarations.units.iter().chain(&declarations.nested_units);
     // The innermost design element whose tokens hold `range`.
@@ -67,12 +120,20 @@ pub(super) fn spliced(declarations: &Declarations) -> Result<Vec<Token>, Analyze
             .min_by_key(|unit| unit.tokens.end - unit.tokens.start)
     };
     let declared = |name: &str, range: TokenRange| {
-        visible_nested_unit(declarations, name, range).or_else(|| {
-            declarations
-                .units
-                .iter()
-                .find(|unit| crate::normalize_identifier(&unit.name.spelling) == name)
-        })
+        visible_nested_unit(declarations, name, range)
+            .map(|unit| (index, unit))
+            .or_else(|| {
+                design
+                    .iter()
+                    .enumerate()
+                    .find_map(|(source, declarations)| {
+                        declarations
+                            .units
+                            .iter()
+                            .find(|unit| crate::normalize_identifier(&unit.name.spelling) == name)
+                            .map(|unit| (source, unit))
+                    })
+            })
     };
     let generate_blocks: Vec<TokenRange> = declarations
         .body_items
@@ -90,8 +151,6 @@ pub(super) fn spliced(declarations: &Declarations) -> Result<Vec<Token>, Analyze
         .collect();
     // The instantiations to insert before each end keyword, and the token
     // ranges of the directives.
-    let mut inserted: Vec<(usize, TokenRange)> = Vec::new();
-    let mut removed: Vec<TokenRange> = Vec::new();
     for item in &declarations.body_items {
         if !matches!(&item.kind, BodyItemKind::Unconverted { category, .. } if category == "bind") {
             continue;
@@ -162,9 +221,9 @@ pub(super) fn spliced(declarations: &Declarations) -> Result<Vec<Token>, Analyze
                 "bind directive to the instance `{target}`"
             )));
         }
-        let Some(scope) = declared(&name, range) else {
+        let Some((target_index, scope)) = declared(&name, range) else {
             return Err(unsupported(format!(
-                "bind directive whose target `{target}` is not a module or an interface of its compilation unit"
+                "bind directive whose target `{target}` is not a module or an interface in the design"
             )));
         };
         let end_keyword = match scope.kind {
@@ -178,7 +237,7 @@ pub(super) fn spliced(declarations: &Declarations) -> Result<Vec<Token>, Analyze
         };
         let bound = crate::normalize_identifier(text(position));
         if scope.kind == UnitKind::Interface
-            && let Some(unit) = declared(&bound, range)
+            && let Some((_, unit)) = declared(&bound, range)
             && unit.kind != UnitKind::Interface
         {
             return Err(invalid(format!(
@@ -187,7 +246,7 @@ pub(super) fn spliced(declarations: &Declarations) -> Result<Vec<Token>, Analyze
         }
         let Some(end) = (scope.tokens.start..scope.tokens.end)
             .rev()
-            .find(|&index| tokens[index].text == end_keyword)
+            .find(|&index| design[target_index].tokens[index].text == end_keyword)
         else {
             return Err(invalid(format!("`{target}` has no `{end_keyword}`")));
         };
@@ -201,9 +260,13 @@ pub(super) fn spliced(declarations: &Declarations) -> Result<Vec<Token>, Analyze
         // where the instantiation still is in its container: an actual that
         // names an interface port or instance there would be taken for one of
         // the container's.
-        let handles: HashSet<String> = std::iter::once(scope)
-            .chain(container)
-            .flat_map(|unit| interface_handles(declarations, unit))
+        let handles: HashSet<String> = interface_handles(design, &design[target_index], scope)
+            .into_iter()
+            .chain(
+                container
+                    .into_iter()
+                    .flat_map(|unit| interface_handles(design, declarations, unit)),
+            )
             .collect();
         if let Some(handle) = actual_names(&text, position)
             .map(crate::normalize_identifier)
@@ -213,31 +276,17 @@ pub(super) fn spliced(declarations: &Declarations) -> Result<Vec<Token>, Analyze
                 "bind directive into `{target}` whose instantiation names the interface port or instance `{handle}`"
             )));
         }
-        inserted.push((
+        edits[target_index].inserted.push((
             end,
+            index,
             TokenRange {
                 start,
                 end: range.end,
             },
         ));
-        removed.push(range);
+        edits[index].removed.push(range);
     }
-    inserted.sort_by_key(|(end, range)| (*end, range.start));
-    removed.sort_by_key(|range| range.start);
-    let mut spliced = Vec::with_capacity(tokens.len());
-    let mut insertions = inserted.iter().peekable();
-    let mut removals = removed.iter().peekable();
-    for (index, token) in tokens.iter().enumerate() {
-        while let Some((_, range)) = insertions.next_if(|(end, _)| *end == index) {
-            spliced.extend_from_slice(&tokens[range.start..range.end]);
-        }
-        while removals.next_if(|range| range.end <= index).is_some() {}
-        if removals.peek().is_some_and(|range| range.start <= index) {
-            continue;
-        }
-        spliced.push(token.clone());
-    }
-    Ok(spliced)
+    Ok(())
 }
 
 /// Whether the significant tokens from `position` start an instantiation:
@@ -355,11 +404,15 @@ fn declares_instance(
 }
 
 /// The names of the interface ports and interface instances of `unit`.
-fn interface_handles(declarations: &Declarations, unit: &Unit) -> Vec<String> {
+fn interface_handles(
+    design: &[Declarations],
+    declarations: &Declarations,
+    unit: &Unit,
+) -> Vec<String> {
     let interface = |name: &str| {
         let name = crate::normalize_identifier(name);
         name == "interface"
-            || declarations.units.iter().any(|unit| {
+            || design.iter().flat_map(|source| &source.units).any(|unit| {
                 unit.kind == UnitKind::Interface
                     && crate::normalize_identifier(&unit.name.spelling) == name
             })
