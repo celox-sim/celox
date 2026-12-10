@@ -1,0 +1,1 @@
+Limit the backdoor copy-out sample to successful HDL reads; keep ordinary yields, iff sampling, and forced hierarchy scheduling at their existing boundaries.
