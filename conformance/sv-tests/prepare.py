@@ -24,6 +24,19 @@ def test_paths(directory):
             if p.is_file() and p.suffix.lower() == ".sv"}
 
 
+def extended_count(group, count, *, refresh_counts=False):
+    corpus = HERE / "corpus.json"
+    counts = json.loads(corpus.read_text())
+    key = f"{group}_cases"
+    if not count:
+        raise ValueError(f"empty {group} corpus")
+    if refresh_counts:
+        counts[key] = count
+        corpus.write_text(json.dumps(counts, indent=2) + "\n")
+    elif count != counts[key]:
+        raise ValueError(f"incomplete {group} corpus: {count} cases, expected {counts[key]}")
+
+
 def prepare(root, *, refresh_counts=False):
     revision = (HERE / "revision").read_text().strip()
     if git(root, "rev-parse", "HEAD") != revision:

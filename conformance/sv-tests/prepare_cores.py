@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 
-from prepare import HERE, git
+from prepare import HERE, extended_count, git
 
 SUBMODULES = ('ariane', 'black-parrot', 'fx68k', 'ibex', 'rggen-sample',
               'rggen-sv-rtl', 'rsd', 'scr1', 'tnoc', 'veer-eh1', 'veer-el2')
@@ -46,10 +46,13 @@ def validate_inputs(root, cases):
                 raise ValueError(f'missing core {key} input: {candidate}')
 
 
-def prepare_cores(root):
+def prepare_cores(root, *, initialize=False, refresh_counts=False):
     revision = (HERE / 'revision').read_text().strip()
     if git(root, 'rev-parse', 'HEAD') != revision:
         raise ValueError(f'sv-tests must be checked out at {revision}')
+    if initialize:
+        subprocess.run(['git', '-C', str(root), 'submodule', 'update', '--init', '--depth', '1',
+                        *[f'third_party/cores/{name}' for name in SUBMODULES]], check=True)
     for name in SUBMODULES:
         relative = f'third_party/cores/{name}'
         directory = root / relative
@@ -72,17 +75,18 @@ def prepare_cores(root):
                        cwd=root, env=environment, check=True)
     cases = [path for path in (root / 'tests/generated').rglob('*.sv')
              if fields(path).get('results_group') == 'cores']
-    if len(cases) != 21:
-        raise ValueError(f'incomplete cores corpus: {len(cases)} cases, expected 21')
     validate_inputs(root, cases)
+    extended_count('cores', len(cases), refresh_counts=refresh_counts)
     print(f'sv-tests cores: {len(cases)} cases, revision {revision}')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('sv_tests', type=Path)
+    parser.add_argument('--init', action='store_true', help='initialize pinned group dependencies')
+    parser.add_argument('--refresh-counts', action='store_true', help='record the count for pin review')
     args = parser.parse_args()
     try:
-        prepare_cores(args.sv_tests.resolve())
+        prepare_cores(args.sv_tests.resolve(), initialize=args.init, refresh_counts=args.refresh_counts)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(2, f'{error}\n')
