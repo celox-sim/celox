@@ -1,0 +1,1 @@
+Preserve nested queue reference receivers and project implicit event reads of automatic queue locals and formals.
