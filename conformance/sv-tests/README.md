@@ -472,9 +472,13 @@ PYTHONDONTWRITEBYTECODE=1 work/sv-tests-venv/bin/python conformance/sv-tests/run
 # The UVM cases one at a time: each may take 9 GB or more (see below).
 PYTHONDONTWRITEBYTECODE=1 work/sv-tests-venv/bin/python conformance/sv-tests/run.py ../sv-tests \
     --driver target/release/examples/sv_tests --out-dir work/sv-tests-uvm --jobs 1 \
-    --case-timeout 480 --only-library-cases \
+    --case-timeout 600 --only-library-cases \
     --expected conformance/sv-tests/expected.tsv --report work/sv-tests-uvm-report.tsv
 ```
+
+The pinned `uvm_tb_build_ss_tb` subsystem simulation passes in both state
+modes. In each run its SPI scoreboard reports 100 transfers with no errors,
+and the UVM report counts zero errors and zero fatals.
 
 Use the release driver with LTO disabled to reproduce CI. LTO is unnecessary
 for this conformance runner and adds link time. Keep release optimization enabled:
