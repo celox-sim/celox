@@ -1,0 +1,1 @@
+Treat unconnected input nets as undriven before two-state resolution and preserve default driver provenance.
