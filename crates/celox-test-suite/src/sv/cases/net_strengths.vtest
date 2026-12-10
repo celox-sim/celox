@@ -149,3 +149,24 @@ endmodule
     (list (0 1 0 1 10 0) (1 0 0 1 11 0) (1 0 0 0 11 9) (0 0 1 0 11 1))
     (modify (set a (fourstate av am)) (set b (fourstate bv bm)))
     (assert_eq y (fourstate result mask))))
+
+; IEEE 1800-2023 6.6.4. Released bits retain their last resolved value,
+; including X from a conflict. Each bit switches to storage independently.
+(case trireg_holds_resolved_charge
+ (four_state)
+ (source "trireg.sv" #"module Top(output int passed);
+ logic [3:0] a=4'bzzzz, b=4'bzzzz;
+ trireg (small) [1:4] q;
+ trireg undriven;
+ assign q=a;
+ assign q=b;
+ initial begin
+   #1; if (undriven === 1'bx && q === 4'bxxxx) passed++;
+   a=4'b0101; #1; if (q === 4'b0101) passed++;
+   a=4'bz1z0; #1; if (q === 4'b0100) passed++;
+   b=4'bz0zz; #1; if (q === 4'b0x00) passed++;
+   a=4'bzzzz; #1; if (q === 4'b0000) passed++;
+   b=4'bzzzz; #1; if (q === 4'b0000) passed++;
+ end
+endmodule"#)
+ (top Top) (run_until 6) (assert_eq passed 6))

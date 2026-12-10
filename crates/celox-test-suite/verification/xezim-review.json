@@ -7,6 +7,10 @@
       "title": "A waiter remains blocked after the named sequence matches",
       "standard": "IEEE 1800-2023 9.4.2.4"
     },
+    "sv_undriven_trireg_initial_charge": {
+      "title": "An undriven trireg initializes to high impedance",
+      "standard": "IEEE 1800-2023 6.6.4, 6.7"
+    },
     "sv_let_free_names_bound_at_caller": {
       "title": "A let expression and its default argument use shadowing call-site declarations",
       "standard": "IEEE 1800-2023 11.12, 13.5.4"
@@ -1740,6 +1744,14 @@
       "classification": "xezim_bug",
       "bug": "sv_let_free_names_bound_at_caller",
       "note": "In Child, offset is 2 and the two data inputs are 3 and 8. The explicit actual uses the block variables 9 and 40. xezim 0.11.3 returns 59, 49, 59, 49, using the block variables in both the let body and the omitted argument. The declaring-instance bindings yield 52, 5, 52, 10."
+    },
+    {
+      "suite": "sv",
+      "name": "net_strengths::trireg_holds_resolved_charge",
+      "status": "mismatch",
+      "classification": "xezim_bug",
+      "bug": "sv_undriven_trireg_initial_charge",
+      "note": "With no drivers on a scalar trireg, xezim 0.11.7 gives Z at time 1. The initial stored charge is X. The other five checks with two drivers pass."
     },
     {
       "suite": "sv",

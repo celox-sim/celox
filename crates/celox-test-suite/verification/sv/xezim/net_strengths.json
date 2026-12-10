@@ -24,6 +24,17 @@
     },
     {
       "category": "Combinational",
+      "detail": "net_strengths::trireg_holds_resolved_charge at 172:26: assert_eq passed: expected 0x6, got 0x5",
+      "expectation": "Simulation",
+      "name": "net_strengths::trireg_holds_resolved_charge",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Combinational",
       "detail": "",
       "expectation": "Simulation",
       "name": "net_strengths::two_state_drivers_of_different_strengths",

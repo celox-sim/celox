@@ -30,6 +30,7 @@
     "icarus/logic_gates.json",
     "icarus/mailboxes.json",
     "icarus/mixed_array_dimensions.json",
+    "icarus/net_strengths.json",
     "icarus/operators.json",
     "icarus/packed_structs.json",
     "icarus/pattern_matching.json",

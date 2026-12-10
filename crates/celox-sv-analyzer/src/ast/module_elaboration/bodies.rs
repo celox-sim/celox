@@ -289,6 +289,14 @@ impl ScopeElaboration<'_> {
             &mut self.signals,
             &mut self.comb_processes,
         )?;
+        charge_storage::lower(
+            syntax_tree,
+            &mut self.packed_dimensions,
+            &self.ports,
+            &self.instances,
+            &mut self.signals,
+            &mut self.comb_processes,
+        )?;
         let path_delays = if only_classes.is_none() && !self.imported.declarations_only {
             module_paths::collect(
                 syntax_tree,
