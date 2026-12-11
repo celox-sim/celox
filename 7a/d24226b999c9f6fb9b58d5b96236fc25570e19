@@ -1,0 +1,6 @@
+Revision history for #5541:
+
+rev 2 (content) 2026-12-11 16:17 UTC — Review identified that cycle delays accept a sized integral literal. Consume the unsigned decimal token only in the bare # delay grammar and cover the ## clocking-drive case.
+rev 1 (initial) 2026-12-11 16:17 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5541,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f4d653549cbe30e502de3859302b72df42449474","timestamp_iso":"2026-12-11T16:17:14Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"f4d653549cbe30e502de3859302b72df42449474","new_sha":"468bd7e7f25efad0e732bef07f7ac8f8b16e6f1c","timestamp_iso":"2026-12-11T16:17:14Z","reason":"Review identified that cycle delays accept a sized integral literal. Consume the unsigned decimal token only in the bare # delay grammar and cover the ## clocking-drive case.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f4d653549cbe30e502de3859302b72df42449474...468bd7e7f25efad0e732bef07f7ac8f8b16e6f1c"}]} -->
