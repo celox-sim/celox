@@ -274,6 +274,10 @@ pub enum AnalyzerError {
     /// 6.20.2).
     #[error("parameter `{name}` depends on its own value")]
     CircularParameter { name: String },
+    #[error(
+        "module `{module}` requires an override for parameter `{name}` (IEEE 1800-2023 6.20.1)"
+    )]
+    MissingModuleParameter { module: String, name: String },
     #[error("unknown top-level parameter override `{name}`")]
     UnknownParameterOverride { name: String },
     #[error("localparam override `{name}`")]
