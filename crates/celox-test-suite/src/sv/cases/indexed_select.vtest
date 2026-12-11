@@ -2313,3 +2313,37 @@ module Top(input int index, output bit ok);
 endmodule
 "#)
   (top Top) (run_until 0) (set index 1) (run_until 1) (assert_eq ok 1))
+
+(case division_and_remainder_in_array_indices
+  (source "indexed_division.sv" #"
+    package sizes;
+      localparam int LANES = 3;
+    endpackage
+    module Top(input logic clk, reset, input logic [3:0] slot, divisor, data,
+               output logic [3:0] quotient, remainder, output logic [11:0] contents);
+      import sizes::*;
+      logic [3:0] lane[LANES];
+      always_ff @(posedge clk)
+        if (reset) begin
+          lane[0] <= 4;
+          lane[1] <= 5;
+          lane[2] <= 6;
+        end else lane[slot % LANES] <= data;
+      assign quotient = lane[slot / divisor];
+      assign remainder = lane[slot % divisor];
+      assign contents = {lane[0], lane[1], lane[2]};
+    endmodule
+  "#)
+  (top Top)
+  (modify (set reset 1) (set slot 5) (set divisor 2) (set data 10))
+  (tick clk)
+  (assert_eq quotient 6)
+  (assert_eq remainder 5)
+  (modify (set reset 0))
+  (tick clk)
+  (assert_eq contents 0x45a)
+  (modify (set slot 4) (set divisor 3) (set data 13))
+  (tick clk)
+  (assert_eq quotient 13)
+  (assert_eq remainder 13)
+  (assert_eq contents 0x4da))
