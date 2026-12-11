@@ -98,6 +98,8 @@ pub fn post_regalloc_peephole(func: &mut MFunction, assignment: &AssignmentMap) 
 
             let end = (idx + IMM_FOLD_SCAN_LIMIT + 1).min(block.insts.len());
             for (use_idx, inst) in block.insts.iter().enumerate().take(end).skip(idx + 1) {
+                // Another operand may already have been folded at this use.
+                let inst = replacements.get(&use_idx).unwrap_or(inst);
                 if !inst.uses().contains(&imm_vreg) {
                     continue;
                 }
