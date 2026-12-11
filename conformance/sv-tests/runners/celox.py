@@ -5,6 +5,7 @@ Metadata, mode selection, timeouts and result judgement belong to sv-tests.
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -26,6 +27,22 @@ def known_missing_include(path, params):
     return revision == issues["revision"]
 
 
+def prepare_ivtest_runtime(tmp_dir):
+    """Reproduce ivtest's relative data and output paths in the case's own cwd."""
+    root = Path(os.environ["THIRD_PARTY_DIR"]) / "tools/icarus/ivtest"
+    for name in ("work", "log"):
+        (tmp_dir / name).mkdir()
+    # These directories hold the memory images, text/binary inputs and delay
+    # annotations alongside HDL passed separately in the ordered file list.
+    for name in ("ivltests", "contrib"):
+        case_data = tmp_dir / name
+        case_data.mkdir()
+        with os.scandir(root / name) as entries:
+            for entry in entries:
+                if entry.name.lower().endswith((".dat", ".hex", ".rom", ".txt", ".in", ".sdf")) and entry.is_file():
+                    shutil.copyfile(entry.path, case_data / entry.name)
+
+
 class celox(BaseRunner):
     def __init__(self):
         super().__init__(
@@ -43,6 +60,8 @@ class celox(BaseRunner):
             "--state-mode", os.environ["CELOX_SV_STATE_MODE"],
         ]
         if params["mode"] == "simulation":
+            if params.get("results_group") == "imported" and "ivtest" in params["tags"].split():
+                prepare_ivtest_runtime(Path(tmp_dir))
             for variant in params["simvariants"]:
                 self.cmd += ["--simvariant", variant]
         if params["top_module"]:
