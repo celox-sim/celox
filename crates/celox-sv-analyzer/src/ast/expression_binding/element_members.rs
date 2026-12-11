@@ -8,11 +8,16 @@ use semantic_types::{ArrayKind, Packed, PackedElement, TyData};
 /// and the member path in the element.
 pub(in crate::ast) struct ElementMember {
     pub name: String,
-    /// The selected element before its trailing member path, such as `m[i]`.
-    pub element: ExprId,
     /// The member path from the variable to the array, when the array is
     /// a member of a packed structure variable, as `regs` of `s.regs[i].q`.
     pub prefix: Vec<String>,
+    pub first: IndexedMember,
+    /// Further indexed members, from the first selected field outwards.
+    pub nested: Vec<IndexedMember>,
+}
+
+pub(in crate::ast) struct IndexedMember {
+    pub element: ExprId,
     pub indices: Vec<ExprId>,
     pub members: Vec<String>,
 }
@@ -62,6 +67,7 @@ pub(in crate::ast) fn element_member(
     }
     // The array may be a member of a packed structure variable: its
     // elements are selected within the member (7.2.1, 7.4.5).
+    let array = id;
     let mut prefix = Vec::new();
     while let ExprKind::Member {
         expression,
@@ -75,7 +81,20 @@ pub(in crate::ast) fn element_member(
         prefix.push(instances::normalize_identifier(&name.spelling));
         id = ungroup(*expression, native);
     }
+    members.reverse();
+    indices.reverse();
     prefix.reverse();
+    if !prefix.is_empty()
+        && matches!(native.expression(id).kind, ExprKind::Select { .. })
+        && let Some(mut outer) = element_member(array, native, tree, session, dimensions)
+    {
+        outer.nested.push(IndexedMember {
+            element,
+            indices,
+            members,
+        });
+        return Some(outer);
+    }
     // The variable, or a parameter table of a package, such as `p::T`, or
     // the start of a hierarchical name with constant indices of instance
     // arrays, such as `key_vault[1]` (23.6).
@@ -132,13 +151,14 @@ pub(in crate::ast) fn element_member(
         TyData::UnpackedStruct(_) | TyData::UnpackedUnion(_) if packed_indices == 0 => {}
         _ => return None,
     }
-    members.reverse();
-    indices.reverse();
     Some(ElementMember {
-        element,
         name,
         prefix,
-        indices,
-        members,
+        first: IndexedMember {
+            element,
+            indices,
+            members,
+        },
+        nested: Vec::new(),
     })
 }

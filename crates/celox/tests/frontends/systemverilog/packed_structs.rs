@@ -846,6 +846,97 @@ fn display_lines(source: &str, four_state: bool) -> Vec<String> {
         .collect()
 }
 
+// RSD writes a packed array of structures inside each element of a modport
+// variable. The write window must move with the element and clip at its field.
+#[test]
+fn nested_indexed_modport_members_clip_to_the_selected_field() {
+    let source = r#"`timescale 1ns/1ns
+package regs;
+  typedef struct packed { logic valid; logic [3:0] num; } tag_t;
+  typedef struct packed { logic [4:0] head; tag_t [3:2] tags; logic [4:0] tail; } slot_t;
+endpackage
+interface bus;
+  regs::slot_t slots[1:2];
+  modport writer(output slots);
+endinterface
+module driver(bus.writer port);
+  int i = 1, j = 2, off = 0;
+  logic [3:0] readback;
+  always_comb readback = port.slots[i].tags[j].num;
+  initial begin
+    port.slots[1] = '1;
+    port.slots[2] = '1;
+    port.slots[i].tags[j].num = 5;
+    #1 $display("initial %h %h", port.slots[1], readback);
+    off = 3;
+    port.slots[i].tags[j].num[off+:3] <= 1;
+    #1 $display("part %h", port.slots[1]);
+    j = 1;
+    port.slots[i].tags[j].num = 0;
+    #1 $display("inner %h %h", port.slots[1], readback);
+    j = 3;
+    i = 3;
+    port.slots[i].tags[j].num = 0;
+    #1 $display("outer %h %h %h", port.slots[1], port.slots[2], readback);
+  end
+endmodule
+module top;
+  bus b();
+  driver d(b);
+endmodule"#;
+    for four_state in [false, true] {
+        let invalid = if four_state { "x" } else { "0" };
+        assert_eq!(
+            display_lines(source, four_state),
+            [
+                "initial ffebf 5".to_owned(),
+                "part fffbf".to_owned(),
+                format!("inner fffbf {invalid}"),
+                format!("outer fffbf fffff {invalid}"),
+            ]
+        );
+    }
+}
+
+#[test]
+fn nested_member_write_uses_each_index_once_and_preserves_siblings() {
+    let source = r#"module top;
+  typedef struct packed { logic [3:0] v; } leaf_t;
+  typedef struct packed { logic [3:0] hi; leaf_t [2:1] leaf; logic [3:0] lo; } group_t;
+  typedef struct packed { logic [15:0] hi; group_t [0:1] groups; logic [15:0] lo; } row_t;
+  row_t rows[2];
+  int calls, k, off;
+  function automatic int idx(input int value);
+    calls++;
+    return value;
+  endfunction
+  initial begin
+    rows[0] = '1;
+    rows[1] = '1;
+    k = 3;
+    rows[idx(0)].groups[idx(0)].leaf[idx(k)].v = 0;
+    $display("%0d %h %h", calls, rows[0], rows[1]);
+    k = 2;
+    off = 1;
+    rows[idx(0)].groups[idx(0)].leaf[idx(k)].v[off+:2] = 0;
+    $display("%0d %h %h", calls, rows[0], rows[1]);
+    $display("%h", rows[idx(0)].groups[idx(0)].leaf[idx(k)].v);
+    $display("%0d", calls);
+  end
+endmodule"#;
+    for four_state in [false, true] {
+        assert_eq!(
+            display_lines(source, four_state),
+            [
+                "3 ffffffffffffffff ffffffffffffffff",
+                "6 fffff9ffffffffff ffffffffffffffff",
+                "9",
+                "9",
+            ]
+        );
+    }
+}
+
 /// A process that writes members of the elements of packed array members
 /// in a `for` loop, at the loop's variable, as OpenTitan's usbdev writes
 /// `hw2reg.out_stall[i].d`, drives the bits those members take in the
