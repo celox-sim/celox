@@ -108,9 +108,11 @@ rootless unit, package and interface inputs. The official runner still decides
 the case verdict, including expected failures. There is no `no_top` verdict
 or preemptive skip. Without an explicit top, the driver infers a single root from
 parsed declarations and instantiations; multiple roots receive a diagnostic
-because Celox’s simulator requires one root. Each input file is a separate
-compilation unit, so source-defined macros do not leak between files;
-command-line defines apply to each file.
+because Celox’s simulator requires one root. The adapter passes ordered file
+lists from the imported and cores generators as one compilation unit. Earlier
+files can supply macros and compilation-unit declarations to later files.
+Main cases use a separate compilation unit for each input file. Command-line
+defines apply to both.
 
 Source files and included headers accept non-UTF-8 bytes inside comments by
 default. Invalid comment bytes are replaced with spaces, preserving valid UTF-8
