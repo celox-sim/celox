@@ -39,7 +39,7 @@ fn enum_type(
     };
     assert!(matches!(
         packed.element,
-        PackedElement::Enum { array: false, .. }
+        PackedElement::Enum { array_dims: 0, .. }
     ));
     assert_eq!(
         (packed.bits(), packed.signed, packed.four_state),

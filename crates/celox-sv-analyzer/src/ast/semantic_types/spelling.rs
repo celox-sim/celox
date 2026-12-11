@@ -36,11 +36,11 @@ impl TyTable {
     fn spell_element(&self, id: TyId) -> String {
         match self.data(id) {
             TyData::Packed(packed) => match &packed.element {
-                PackedElement::Enum { decl, array } => {
+                PackedElement::Enum { decl, array_dims } => {
                     let name = format!("enum {}", self.spell_decl(decl));
-                    match array {
-                        false => name,
-                        true => format!("{name} [{}:0]", packed.bits() - 1),
+                    match array_dims {
+                        0 => name,
+                        _ => format!("{name} [{}:0]", packed.bits() - 1),
                     }
                 }
                 // A packed aggregate is spelled by its bits.

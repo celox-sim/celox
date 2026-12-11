@@ -582,8 +582,8 @@ fn packed_name(
     env: &ConstEnv,
 ) -> Converted<String> {
     match &packed.element {
-        PackedElement::Enum { decl, array } => {
-            if *array {
+        PackedElement::Enum { decl, array_dims } => {
+            if *array_dims != 0 {
                 return Err(unsupported_operand("a packed array of an enumerated type"));
             }
             enum_name(packed, decl, tree, session, env)
