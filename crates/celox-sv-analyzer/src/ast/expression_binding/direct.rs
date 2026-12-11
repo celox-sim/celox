@@ -95,12 +95,29 @@ pub(in crate::ast) fn function_name(
     native: &Declarations,
     dimensions: &PackedDimensions,
 ) -> Option<String> {
-    call_name(tree, id, native).or_else(|| {
-        let path = hierarchical_callee(tree, session, id, native, dimensions)?.join(".");
-        scope::imported(tree)
-            .hierarchical_subroutine(&path)
-            .map(|subroutine| subroutine.name.clone())
-    })
+    call_name(tree, id, native)
+        .or_else(|| hierarchical_function_name(tree, session, id, native, dimensions))
+}
+
+pub(in crate::ast) fn hierarchical_function_name(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    id: ExprId,
+    native: &Declarations,
+    dimensions: &PackedDimensions,
+) -> Option<String> {
+    let path = hierarchical_callee(tree, session, id, native, dimensions)?.join(".");
+    // A function in an elaborated generate block is declared by this
+    // design element under the block's hierarchical name (27.3).
+    if dimensions.subroutine_param_names.contains_key(&path)
+        || dimensions.function_return_types.contains_key(&path)
+        || dimensions.functions.contains_key(&path)
+    {
+        return Some(path);
+    }
+    scope::imported(tree)
+        .hierarchical_subroutine(&path)
+        .map(|subroutine| subroutine.name.clone())
 }
 
 pub(in crate::ast) fn callable_name(
@@ -227,11 +244,8 @@ pub(super) fn bound_callable_name(
     {
         return Ok(Some(name));
     }
-    if let Some(components) = hierarchical_callee(tree, session, id, native, dimensions)
-        && let Some(subroutine) =
-            scope::imported(tree).hierarchical_subroutine(&components.join("."))
-    {
-        return Ok(Some(subroutine.name.clone()));
+    if let Some(name) = hierarchical_function_name(tree, session, id, native, dimensions) {
+        return Ok(Some(name));
     }
     interface_member_name(tree, session, id, native, dimensions)
 }

@@ -286,8 +286,12 @@ fn binding_declaration_view<'a>(
                 && !imported.interface_arrays.contains_key(name)
         })
         .collect::<HashSet<_>>();
-    let references = imports::unqualified_names(tree);
     let mut header_tree = declaration_view(tree)?;
+    if deferred.is_empty() {
+        let header_tree = selected.project(&header_tree)?;
+        return Ok((selected, header_tree));
+    }
+    let references = imports::referenced_names(tree, false);
     loop {
         let mut removed = false;
         header_tree = retain_body(&header_tree, |id| {

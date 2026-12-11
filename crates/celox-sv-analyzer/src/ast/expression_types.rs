@@ -429,7 +429,12 @@ pub(super) fn function_result(
 ) -> Option<TyId> {
     let name = match objects::call_method(tree, session, id, native, dims) {
         Ok(Some((name, ..))) => name,
-        Ok(None) => expression_binding::callable_name(tree, objects::callee(id, native), native)?,
+        Ok(None) => {
+            let callee = objects::callee(id, native);
+            expression_binding::callable_name(tree, callee, native).or_else(|| {
+                expression_binding::hierarchical_function_name(tree, session, callee, native, dims)
+            })?
+        }
         Err(_) => return None,
     };
     named_function_result(&name, dims)
