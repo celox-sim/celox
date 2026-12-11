@@ -811,3 +811,27 @@ endmodule"#)
  (assert_eq fixed_hits 0) (assert_eq range_hits 0) (assert_eq joined_hits 1)
  (run_until 2054)
  (assert_eq fixed_hits 1) (assert_eq range_hits 1) (assert_eq joined_hits 1))
+
+(case module_default_assertion_clock
+ (source "default_clock.sv" #"module Counts(input bit clk, other, enabled, output int inherited, explicit_hits);
+   clocking cb @(posedge clk); endclocking
+   default clocking cb;
+   property on_other; @(posedge other) enabled; endproperty
+   cover property (enabled) inherited++;
+   cover property (on_other) explicit_hits++;
+ endmodule
+ module Top(output int inherited, explicit_hits, unnamed);
+   bit clk, other, enabled;
+   Counts u(.*);
+   default clocking @(negedge clk); endclocking
+   cover property (enabled) unnamed++;
+   initial begin
+     #1 enabled = 1;
+     #1 clk = 1;
+     #1 other = 1;
+     #1 clk = 0;
+     #1 clk = 1;
+   end
+ endmodule"#)
+ (top Top) (run_until 3) (assert_eq inherited 1) (assert_eq explicit_hits 1) (assert_eq unnamed 0)
+ (run_until 5) (assert_eq inherited 2) (assert_eq explicit_hits 1) (assert_eq unnamed 1))

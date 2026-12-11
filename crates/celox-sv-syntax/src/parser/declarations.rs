@@ -623,6 +623,7 @@ impl Parser<'_> {
                 self.substitute_assertion_instances(
                     &frame.assertion_declarations,
                     &frame.concurrent_assertions,
+                    &frame.builder.roots,
                 )?;
                 frame.unit.items = std::mem::take(&mut frame.builder.roots);
                 self.adopt_non_ansi_ports(&mut frame.unit)?;

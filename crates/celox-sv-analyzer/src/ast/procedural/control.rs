@@ -989,10 +989,7 @@ impl BodyBuilder<'_, '_, '_> {
                                     return Err(unsupported("procedural concurrent assertion"));
                                 }
                                 self.concurrent_assertion = true;
-                                // Its clock is explicit or that of the named
-                                // sequence or property it instantiates (the
-                                // parser waits for it); default clocking
-                                // (IEEE 1800-2023 16.15) is not supported.
+                                // The module assertion has its resolved leading clock (16.16).
                                 let Some(clock) = *clock else {
                                     return Err(unsupported(
                                         "concurrent assertion without a clocking event",

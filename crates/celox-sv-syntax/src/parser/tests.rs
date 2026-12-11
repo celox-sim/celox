@@ -4750,3 +4750,77 @@ fn let_declarations_are_recorded_and_calls_stay_calls() {
 }
 
 mod declaration_names;
+
+#[test]
+fn default_clock_resolves_named_consequents_and_transparent_generate_regions() {
+    for clock in [
+        "generate default clocking @(posedge clk); endclocking endgenerate",
+        "generate clocking cb @(posedge clk); endclocking endgenerate default clocking cb;",
+    ] {
+        let source = format!(
+            "module M(input bit clk, other, a, b);
+            {clock}
+            property p; @(posedge clk) b; endproperty
+            sequence s; @(posedge clk) b; endsequence
+            property nested; a |-> p; endproperty
+            sequence different; @(posedge other) a; endsequence
+            assert property (a |-> p);
+            assert property (a ##1 s);
+            assert property (nested);
+            assert property (different ##1 b);
+            endmodule"
+        );
+        let parsed = parse(&source);
+        let leading: Vec<_> = parsed
+            .procedures
+            .iter()
+            .map(|proc| {
+                let StatementKind::Timing { control, .. } = parsed.statement(proc.body).kind else {
+                    panic!("module assertion did not inherit its clock");
+                };
+                parsed.token_text(parsed.timing_control(control).tokens)
+            })
+            .collect();
+        assert_eq!(
+            leading,
+            [
+                "@(posedge clk)",
+                "@(posedge clk)",
+                "@(posedge clk)",
+                "@(posedge other)"
+            ]
+        );
+    }
+}
+
+#[test]
+fn nested_clock_requirements_follow_the_leading_instance() {
+    let source = |edge| {
+        format!(
+            "module M(input bit clk, a, b);
+         default clocking @(posedge clk); endclocking
+         sequence lead; @(negedge clk) a; endsequence
+         sequence operand; @({edge} clk) b; endsequence
+         sequence tail; a ##1 operand; endsequence
+         sequence nested; tail; endsequence
+         assert property (lead ##1 nested);
+         endmodule"
+        )
+    };
+    let parsed = parse(&source("negedge"));
+    let StatementKind::Timing { control, .. } = parsed.statement(parsed.procedures[0].body).kind
+    else {
+        panic!("missing leading clock");
+    };
+    assert_eq!(
+        parsed.token_text(parsed.timing_control(control).tokens),
+        "@(negedge clk)"
+    );
+    let error = Declarations::parse(&source("posedge"), Path::new("assertion.sv")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("instance `operand` has its own clocking event"),
+        "{error}"
+    );
+}
