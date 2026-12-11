@@ -663,6 +663,20 @@ pub(super) fn bind_alias(
     // The base type's bounds are those of `const_env`, and the declared
     // type is named before container dimensions hold it as their element.
     freeze_bounds(&mut base, &syntax_tree.functions, const_env);
+    // Container storage needs the element width immediately. Revisit this
+    // typedef once the declaring scope's value parameters have been collected.
+    if defer_class_defaults
+        && !base.packed_ranges.is_empty()
+        && alias.dimensions.iter().any(|dim| {
+            matches!(
+                dim.kind,
+                celox_sv_syntax::DimensionKind::Unsized | celox_sv_syntax::DimensionKind::Queue(_)
+            )
+        })
+        && casts::expr_type_from_type(&syntax_tree.functions, &base, const_env).is_none()
+    {
+        return Ok(None);
+    }
     let scope = declaring_scope(
         classes::enclosing_unit(syntax_tree.declarations(), alias.tokens),
         syntax_tree.declarations(),
