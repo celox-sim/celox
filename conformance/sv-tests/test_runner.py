@@ -188,6 +188,27 @@ sys.exit(code)
         self.assertIn(str(self.root / "third_party/lib"), args)
         self.assertEqual(args[-3:], ["--", str(self.root / "third_party/lib/pkg.sv"), str(self.tests / "extra.sv")])
 
+    def test_ivtest_simulations_get_private_runtime_files(self):
+        ivtest = self.root / "third_party/tools/icarus/ivtest"
+        (ivtest / "ivltests").mkdir(parents=True)
+        (ivtest / "contrib").mkdir()
+        source = ivtest / "ivltests/memory.hex"
+        source.write_text("a5")
+        (ivtest / "contrib/program.ROM").write_bytes(b"program")
+        self.driver.write_text("""#!/usr/bin/env python3
+from pathlib import Path
+data = Path('ivltests/memory.hex')
+assert data.read_text() == 'a5'
+assert Path('contrib/program.ROM').read_bytes() == b'program'
+data.write_text('changed during simulation')
+Path('work/wave.vcd').touch()
+Path('log/results').touch()
+""")
+        for mode in ("2state", "4state"):
+            row = self.case(":tags: ivtest\n:results_group: imported\n:type: simulation\n", mode=mode)
+            self.assertEqual(row["result"], "pass", Path(row["log"]).read_text())
+        self.assertEqual(source.read_text(), "a5")
+
     def test_extended_file_lists_use_one_ordered_compilation_unit(self):
         first = self.tests / "first.sv"
         first.write_text("`define FEATURE\n")
