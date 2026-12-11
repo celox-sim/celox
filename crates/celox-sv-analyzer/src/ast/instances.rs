@@ -532,9 +532,21 @@ pub(super) fn parameter_overrides(
                 "duplicate parameter override `{name}`"
             )));
         }
-        let value = argument
-            .value
-            .ok_or_else(|| unsupported(format!("empty parameter override `{name}`")))?;
+        let Some(value) = argument.value else {
+            if ordered {
+                return Err(unsupported(format!(
+                    "empty ordered parameter override `{name}`"
+                )));
+            }
+            // .P() retains the child's default (23.10.2.2). If the
+            // positional interface confirms the name, no binding is needed.
+            // Otherwise keep the name to check against the target declaration
+            // (e.g. a non-ANSI module in another file).
+            if !interface.is_some_and(|interface| interface.parameters.contains(&name)) {
+                overrides.push(ParameterOverride::new(name, None));
+            }
+            continue;
+        };
         overrides.push(parameter_override(
             name,
             value,
