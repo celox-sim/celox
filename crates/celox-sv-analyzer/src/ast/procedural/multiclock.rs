@@ -135,7 +135,7 @@ fn segments(expr: &SequenceExpr, clock: TimingControlId) -> Converted<Vec<Segmen
                     last.expr = joined;
                 }
                 Some(_) => {
-                    if delay.min != delay.max || delay.min > 1 {
+                    if Some(delay.min) != delay.max || delay.min > 1 {
                         return Err(unsupported(
                             "multiclocked sequence with a cycle delay other than ##0 or ##1 at a clock change (IEEE 1800-2023 16.13.1)",
                         ));

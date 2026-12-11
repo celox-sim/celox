@@ -559,7 +559,7 @@ fn has_alternatives(expr: &celox_sv_syntax::SequenceExpr) -> bool {
     match expr {
         SequenceExpr::Or(..) => true,
         SequenceExpr::Concat { left, delay, right } => {
-            delay.min != delay.max
+            Some(delay.min) != delay.max
                 || left.as_deref().is_some_and(has_alternatives)
                 || has_alternatives(right)
         }
@@ -706,8 +706,11 @@ fn expand_paths(
             };
             let rights = expand_paths(right)?;
             let mut paths = Vec::new();
+            let max = delay
+                .max
+                .ok_or_else(|| unsupported("unbounded cycle delay in this sequence expression"))?;
             for left in &lefts {
-                for ticks in delay.min..=delay.max {
+                for ticks in delay.min..=max {
                     for right in &rights {
                         let mut path = left.clone();
                         let mut right = right.clone();
