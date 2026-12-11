@@ -3,6 +3,7 @@ use super::*;
 use std::sync::Arc;
 mod enter;
 mod finish;
+mod indexed_members;
 mod selected_values;
 mod subroutine_calls;
 use enter::*;
@@ -1440,12 +1441,28 @@ fn path_context(
             &view
         };
         let element_shape = dims.get(&element.name).expect("a bound array element");
-        let (element_guards, ty) =
-            packed_structs::element_guards(&element_shape.members, &element.members, || {
-                bind_value(element.element, native, tree, session, dimensions, None)
+        let (element_guards, mut ty) =
+            packed_structs::element_guards(&element_shape.members, &element.first.members, || {
+                bind_value(
+                    element.first.element,
+                    native,
+                    tree,
+                    session,
+                    dimensions,
+                    None,
+                )
             })?
             .ok_or_else(|| unsupported("structure array member"))?;
         guards.extend(element_guards);
+        for step in &element.nested {
+            let (checks, member) =
+                packed_structs::element_guards(&ty.members, &step.members, || {
+                    bind_value(step.element, native, tree, session, dimensions, None)
+                })?
+                .ok_or_else(|| unsupported("structure array member"))?;
+            guards.extend(checks);
+            ty = member;
+        }
         let ty = if ty.unpacked_ranges.is_empty() {
             selected_type(authored, root, ty, native, tree, session, dimensions)?
         } else {
