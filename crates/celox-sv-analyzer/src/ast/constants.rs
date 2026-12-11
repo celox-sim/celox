@@ -555,7 +555,11 @@ fn substitute_const_expr_constants_impl(
             }) else {
                 return ConstExpr::Ident(name);
             };
-            if preserve_enum_types && const_env.contains_key(&enum_marker(&name)) {
+            // A dimension such as (A == ~B) depends on the width of its
+            // operands even after substituting their constant values.
+            if include_local_parameters
+                || preserve_enum_types && const_env.contains_key(&enum_marker(&name))
+            {
                 let width = const_env
                     .get(&parameter_width_marker(&name))
                     .and_then(|width| usize::try_from(*width).ok());
