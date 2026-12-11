@@ -229,20 +229,8 @@ impl Source {
                     let mut imported =
                         imports::imported_symbols(syntax_tree, packages, packages.unit(path))?;
                     imported.declarations_only = bindings.declarations_only;
-                    let own_types = bindings
-                        .types
-                        .iter()
-                        .filter(|(name, _)| {
-                            !interface_plan.is_some_and(|plan| {
-                                plan.ports
-                                    .iter()
-                                    .any(|port| name.starts_with(&format!("{}$", port.name)))
-                            })
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>();
                     imported.type_parameter_bindings =
-                        type_parameters::bind(syntax_tree, &own_types)?;
+                        type_parameters::bind(syntax_tree, bindings.types, interface_plan)?;
                     imported.pattern_parameter_bindings =
                         type_parameters::bind_patterns(syntax_tree, bindings.patterns)?;
                     // A hierarchical name reads and writes the local signal

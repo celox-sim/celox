@@ -15,8 +15,7 @@ pub(super) fn analyze(
     session: &mut Session,
     path: &Path,
     packages: &packages::Packages,
-    overrides: &HashMap<String, ConstExpr>,
-    types: &[(String, Type)],
+    bindings: interface_binding::Bindings<'_>,
     interfaces: &ModuleInterfaces,
     declarations_only: bool,
     outward: &[HierarchicalSignal],
@@ -28,8 +27,7 @@ pub(super) fn analyze(
         session,
         path,
         packages,
-        overrides,
-        types,
+        bindings,
         interfaces,
         declarations_only,
         outward,
@@ -43,8 +41,7 @@ fn analyze_body(
     session: &mut Session,
     path: &Path,
     packages: &packages::Packages,
-    overrides: &HashMap<String, ConstExpr>,
-    types: &[(String, Type)],
+    bindings: interface_binding::Bindings<'_>,
     interfaces: &ModuleInterfaces,
     declarations_only: bool,
     outward: &[HierarchicalSignal],
@@ -73,8 +70,10 @@ fn analyze_body(
             force_control: None,
         });
     }
-    imported.type_parameter_bindings = type_parameters::bind(tree, types)?;
     let name = tree.root_name()?;
+    let overrides = bindings.values;
+    let types = bindings.types;
+    imported.type_parameter_bindings = type_parameters::bind(tree, types, bindings.plan)?;
     let instance = (
         path.to_path_buf(),
         name.clone(),
@@ -110,12 +109,7 @@ fn analyze_body(
         session,
         path,
         packages,
-        interface_binding::Bindings {
-            values: overrides,
-            types,
-            export_symbols: true,
-            plan: None,
-        },
+        bindings,
         &lookup,
         imported.clone(),
     )?;

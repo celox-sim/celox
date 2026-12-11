@@ -4,7 +4,7 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 
 use fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-pub(super) struct DependencyOrder {
+pub(crate) struct DependencyOrder {
     prerequisites: Vec<usize>,
     dependents: Vec<Vec<usize>>,
     ready: BinaryHeap<Reverse<usize>>,
@@ -26,14 +26,23 @@ impl DependencyOrder {
             .map(|(index, (name, _))| (*name, index))
             .collect();
         debug_assert_eq!(names.len(), declarations.len());
-        let mut prerequisites = vec![0; declarations.len()];
-        let mut dependents = vec![Vec::new(); declarations.len()];
-        for (index, (_, dependencies)) in declarations.iter().enumerate() {
-            for name in *dependencies {
-                if let Some(&dependency) = names.get(name.as_str()) {
-                    prerequisites[index] += 1;
-                    dependents[dependency].push(index);
-                }
+        Self::from_indices(declarations.iter().map(|(_, dependencies)| {
+            dependencies
+                .iter()
+                .filter_map(|name| names.get(name.as_str()).copied())
+        }))
+    }
+
+    pub(crate) fn from_indices(
+        dependencies: impl ExactSizeIterator<Item = impl IntoIterator<Item = usize>>,
+    ) -> Self {
+        let len = dependencies.len();
+        let mut prerequisites = vec![0; len];
+        let mut dependents = vec![Vec::new(); len];
+        for (index, inputs) in dependencies.enumerate() {
+            for input in inputs {
+                prerequisites[index] += 1;
+                dependents[input].push(index);
             }
         }
         let ready = prerequisites
@@ -46,7 +55,7 @@ impl DependencyOrder {
             prerequisites,
             dependents,
             ready,
-            remaining: declarations.len(),
+            remaining: len,
             #[cfg(test)]
             released_edges: 0,
         }
@@ -56,7 +65,7 @@ impl DependencyOrder {
         self.remaining == 0
     }
 
-    pub(super) fn pop_ready(&mut self) -> Option<usize> {
+    pub(crate) fn pop_ready(&mut self) -> Option<usize> {
         self.ready.pop().map(|Reverse(index)| index)
     }
 
@@ -66,7 +75,7 @@ impl DependencyOrder {
 
     /// Release dependencies only after the declaration's metadata was bound.
     /// A failed binding must retain its original diagnostic before cycle errors.
-    pub(super) fn complete(&mut self, index: usize) {
+    pub(crate) fn complete(&mut self, index: usize) {
         self.remaining -= 1;
         for &dependent in &self.dependents[index] {
             #[cfg(test)]

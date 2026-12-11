@@ -1266,6 +1266,7 @@ struct Actual {
 /// An interface known inside a module: an instance or a port.
 #[derive(Clone)]
 struct Handle {
+    declaration: Option<BodyId>,
     interface: String,
     /// The expansion of a port; `None` for an instance, which has every member.
     port: Option<Expansion>,
@@ -1403,12 +1404,15 @@ impl<'a> Design<'a> {
                     } else if unit.kind == native::UnitKind::Interface
                         && unit.port_style == native::PortStyle::Ansi
                         && !unit.ports.is_empty()
-                        && !interfaces.contains_key(&native_name(&unit.name))
                         && let Ok(interface) = ModuleDecl::collect(handle, index, file, &|name| {
                             interfaces.contains_key(name)
                         })
                     {
-                        port_interfaces.insert(interface.name.clone(), interface);
+                        if interface.has_interface_ports() {
+                            modules.insert(interface.name.clone(), interface);
+                        } else if !interfaces.contains_key(&interface.name) {
+                            port_interfaces.insert(interface.name.clone(), interface);
+                        }
                     }
                 }
                 for subroutine in &native.subroutines {
@@ -1919,18 +1923,12 @@ impl<'a> Design<'a> {
             };
             let instantiation = native.instantiation(instance);
             let child_name = native_name(&instantiation.name);
-            if self.interfaces.contains_key(&child_name) {
+            if self.interfaces.contains_key(&child_name) && !self.modules.contains_key(&child_name)
+            {
                 continue;
             }
-            // An interface instance connects to the interface's ports as a
-            // module instance does to a module's; an interface port of it
-            // binds nothing this plan expands.
             let port_interface = self.port_interfaces.get(&child_name);
-            let Some(child) = self
-                .modules
-                .get(&child_name)
-                .or(port_interface.filter(|interface| !interface.has_interface_ports()))
-            else {
+            let Some(child) = self.modules.get(&child_name).or(port_interface) else {
                 for instance in &instantiation.instances {
                     for connection in &instance.connections {
                         let actual = match connection.kind {
@@ -3035,6 +3033,9 @@ impl InterfaceDecl {
                     "non-ANSI ports of interface `{interface_name}`"
                 )));
             };
+            if interface_port_type(port, native, &|name| interfaces.contains(name)).is_some() {
+                continue;
+            }
             interface.add_member(Member {
                 name: native_name(name),
                 data_type: port
@@ -3288,7 +3289,7 @@ impl InterfaceDecl {
             }
             native::BodyItemKind::TypeAlias(id) => {
                 let alias = native.type_alias(*id);
-                if !matches!(alias.target, native::TypeAliasTarget::DataType(_)) {
+                if matches!(alias.target, native::TypeAliasTarget::Forward(_)) {
                     return Err(unsupported(format!(
                         "forward type declaration in interface `{}`",
                         self.name
@@ -3684,6 +3685,34 @@ impl InterfaceDecl {
     }
 }
 
+fn interface_port_type(
+    port: &native::Port,
+    native: &native::Declarations,
+    is_interface: &dyn Fn(&str) -> bool,
+) -> Option<(Option<String>, Option<String>)> {
+    if matches!(port.kind, native::PortKind::Explicit { .. })
+        || port.direction.is_some()
+        || port.net_type.is_some()
+        || port.variable
+    {
+        None
+    } else {
+        port.data_type
+            .and_then(|id| match &native.data_type(id).kind {
+                native::DataTypeKind::Interface { name, modport } => Some((
+                    name.as_ref().map(native_name),
+                    modport.as_ref().map(native_name),
+                )),
+                native::DataTypeKind::Named(path)
+                    if path.len() == 1 && is_interface(&native_name(&path[0].name)) =>
+                {
+                    Some((Some(native_name(&path[0].name)), None))
+                }
+                _ => None,
+            })
+    }
+}
+
 impl ModuleDecl {
     fn collect(
         handle: ScopeHandle,
@@ -3706,27 +3735,7 @@ impl ModuleDecl {
                 }
                 _ => return Err(unsupported("non-ANSI module port")),
             };
-            let interface = if matches!(port.kind, native::PortKind::Explicit { .. })
-                || port.direction.is_some()
-                || port.net_type.is_some()
-                || port.variable
-            {
-                None
-            } else {
-                port.data_type
-                    .and_then(|id| match &native.data_type(id).kind {
-                        native::DataTypeKind::Interface { name, modport } => Some((
-                            name.as_ref().map(native_name),
-                            modport.as_ref().map(native_name),
-                        )),
-                        native::DataTypeKind::Named(path)
-                            if path.len() == 1 && is_interface(&native_name(&path[0].name)) =>
-                        {
-                            Some((Some(native_name(&path[0].name)), None))
-                        }
-                        _ => None,
-                    })
-            };
+            let interface = interface_port_type(port, native, is_interface);
             let interface = interface
                 .map(|(interface, modport)| -> Converted<InterfacePort> {
                     if port.default.is_some() {
@@ -3762,6 +3771,8 @@ impl ModuleDecl {
 /// Declaration bindings and port directions, independent of rewritten source.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeInterfacePlan {
+    /// Local interface instantiations and the declarations of their actual ports.
+    pub(crate) interface_dependencies: HashMap<String, HashMap<BodyId, HashSet<BodyId>>>,
     /// Configured child cells of each path-specific parent specialization.
     pub(crate) configured_children: HashMap<String, HashMap<(BodyId, usize), String>>,
     /// Configuration parameter rules keyed by the authored cell or a bound parent's child.
@@ -3778,6 +3789,15 @@ pub struct NativeModulePlan {
     pub ports: Vec<NativePortPlan>,
     /// Child instance identifier offsets and their bound module names.
     pub children: HashMap<(BodyId, usize), String>,
+}
+
+impl NativeModulePlan {
+    pub(super) fn is_port_parameter(&self, name: &str) -> bool {
+        self.ports.iter().any(|port| {
+            name.strip_prefix(&port.name)
+                .is_some_and(|rest| rest.starts_with('$'))
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3886,6 +3906,7 @@ fn generic_actual_interfaces(
                         native_name(&instance.name),
                         scope,
                         Handle {
+                            declaration: Some(id),
                             interface: child.clone(),
                             port: None,
                             arrayed: !instance.dimensions.is_empty(),
@@ -4007,29 +4028,29 @@ pub(crate) fn plan_interfaces_from_trees(
                         return Err(AnalyzerError::DuplicateModule { name });
                     }
                     module_names.insert(name.clone());
-                    for port in &unit.ports {
-                        if port.direction.is_some() || port.net_type.is_some() || port.variable {
-                            continue;
+                }
+                _ => continue,
+            }
+            for port in &unit.ports {
+                if port.direction.is_some() || port.net_type.is_some() || port.variable {
+                    continue;
+                }
+                if let Some(id) = port.data_type {
+                    match &native.data_type(id).kind {
+                        native::DataTypeKind::Interface {
+                            name: Some(name), ..
+                        } => {
+                            contract_names.insert(native_name(name));
                         }
-                        if let Some(id) = port.data_type {
-                            match &native.data_type(id).kind {
-                                native::DataTypeKind::Interface {
-                                    name: Some(name), ..
-                                } => {
-                                    contract_names.insert(native_name(name));
-                                }
-                                native::DataTypeKind::Interface { name: None, .. } => {
-                                    generic_modules.push((index, handle));
-                                }
-                                native::DataTypeKind::Named(path) if path.len() == 1 => {
-                                    contract_names.insert(native_name(&path[0].name));
-                                }
-                                _ => {}
-                            }
+                        native::DataTypeKind::Interface { name: None, .. } => {
+                            generic_modules.push((index, handle));
                         }
+                        native::DataTypeKind::Named(path) if path.len() == 1 => {
+                            contract_names.insert(native_name(&path[0].name));
+                        }
+                        _ => {}
                     }
                 }
-                _ => {}
             }
         }
     }
@@ -4184,6 +4205,7 @@ pub(crate) fn plan_interfaces_from_trees(
                 port.name.clone(),
                 module.span,
                 Handle {
+                    declaration: None,
                     interface: interface.clone(),
                     port: Some(expansion.clone()),
                     arrayed: !declared.dimensions.is_empty(),
@@ -4266,6 +4288,7 @@ pub(crate) fn plan_interfaces_from_trees(
                     handle,
                     scope,
                     Handle {
+                        declaration: Some(*id),
                         interface: interface.clone(),
                         port: None,
                         arrayed: !instance.dimensions.is_empty(),
@@ -4300,6 +4323,7 @@ pub(crate) fn plan_interfaces_from_trees(
             }
         }
         let mut children = HashMap::default();
+        let mut dependencies = HashMap::<BodyId, HashSet<BodyId>>::default();
         for id in &items {
             let native::BodyItemKind::Instance(instance) = native.body_item(*id).kind else {
                 continue;
@@ -4328,6 +4352,11 @@ pub(crate) fn plan_interfaces_from_trees(
                     let handle = handles.at(&actual.handle, span).ok_or_else(|| {
                         unsupported(format!("unknown interface handle `{}`", actual.handle))
                     })?;
+                    if let Some(actual) = handle.declaration
+                        && design.module_unit(child)?.kind == native::UnitKind::Interface
+                    {
+                        dependencies.entry(*id).or_default().insert(actual);
+                    }
                     if handle.arrayed && actual.selects.is_none() && port.dimensions.is_empty() {
                         return Err(unsupported(format!(
                             "whole interface array `{}` connected to scalar port `{formal}`",
@@ -4425,6 +4454,11 @@ pub(crate) fn plan_interfaces_from_trees(
             }
         }
         reflected_paths.insert(bound_name.clone(), member_paths);
+        if !dependencies.is_empty() {
+            result
+                .interface_dependencies
+                .insert(name.clone(), dependencies);
+        }
         result.modules.insert(
             bound_name,
             NativeModulePlan {
