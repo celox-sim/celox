@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796975693798,
+  "lastUpdate": 1796975892179,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -485484,6 +485484,32 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-veryl-tiered-x86_64/heliodor_suite_71_linux_boot_end_to_end",
             "unit": "ms",
             "value": 282835.554555
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "01ece9725556097705068ec1b6be852d0cd877ae",
+          "message": "feat(sv)!: preserve references to queue elements across updates (#5462)",
+          "timestamp": "2026-12-10T16:07:44Z",
+          "url": "https://github.com/celox-sim/celox/commit/01ece9725556097705068ec1b6be852d0cd877ae"
+        },
+        "date": 1796975892179,
+        "cpu": "Intel Xeon 6975P-C",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-celox-tiered/heliodor_suite_66_smp_linux_boot_4hart_end_to_end",
+            "unit": "ms",
+            "value": 1873328.75841
           }
         ]
       }
