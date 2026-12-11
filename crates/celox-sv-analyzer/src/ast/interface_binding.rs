@@ -221,10 +221,18 @@ pub(super) fn analyze_module(
     };
     let array_scope = binding.array_scope(tree, session)?;
     binding.bind_ports(tree, session, &array_scope)?;
+    let binds_instances = !binding.instantiations.is_empty() || has_generated_interfaces;
+    if !binds_instances && plan.is_none_or(|plan| plan.children.is_empty()) {
+        // All interface members are bound. Only a child or a local instance
+        // needs a preliminary analysis of the caller's declarations.
+        return binding.finish(tree, session);
+    }
     let caller = binding.caller(tree, session)?;
     let tree = &tree.importing(Arc::new(binding.caller_symbols.clone()));
     let tree = &tree.with_functions(caller.constant_functions.clone());
-    binding.bind_instances(tree, session)?;
+    if binds_instances {
+        binding.bind_instances(tree, session)?;
+    }
     binding.bind_children(tree, session)?;
     binding.finish(tree, session)
 }
