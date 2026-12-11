@@ -1124,3 +1124,23 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq dims_ok 1) (assert_eq copy_ok 1)
   (assert_eq select_ok 1) (assert_eq nested_ok 1))
+
+(case container_typedef_element_width_uses_declaring_scope
+ (source "element.sv" #"localparam int W = 9;
+typedef logic bit_t;
+typedef bit_t [W-1:0] samples_t[];
+typedef logic [W-1:0] queue_t[$];
+module Top(output int unsigned dynamic_value, queue_value);
+  localparam int W = 4;
+  samples_t samples;
+  queue_t values;
+  initial begin
+    samples = new[1];
+    samples[0] = '1;
+    values.push_back(9'h1a5);
+    dynamic_value = samples[0];
+    queue_value = values[0];
+  end
+endmodule"#)
+ (top Top) (run_until 1)
+ (assert_eq dynamic_value 511) (assert_eq queue_value 421))
