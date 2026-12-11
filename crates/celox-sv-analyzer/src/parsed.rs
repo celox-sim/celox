@@ -204,6 +204,17 @@ impl ParsedSource {
             .collect()
     }
 
+    /// Whether a named parameter assignment may name `parameter` on this
+    /// module, including a parameter declared in a non-ANSI body (23.10.2.2).
+    pub fn has_overridable_module_parameter(&self, module: &str, parameter: &str) -> bool {
+        self.index.scopes(module).iter().any(|scope| {
+            scope.root_unit().is_ok_and(|unit| {
+                unit.overridable_parameters()
+                    .any(|p| p.name.value() == parameter)
+            })
+        })
+    }
+
     /// Value and type parameters that every instance must bind (IEEE 1800-2023 6.20.1).
     pub fn required_module_parameters(&self, module: &str) -> impl Iterator<Item = &str> {
         use celox_sv_syntax::ParameterKind;

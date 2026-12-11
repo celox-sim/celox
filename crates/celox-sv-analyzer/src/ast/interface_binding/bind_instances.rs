@@ -163,16 +163,24 @@ impl ModuleBinding<'_> {
         for binding in bindings {
             if let Some(ty) = binding.bound_type {
                 types.push((binding.name, ty));
-            } else {
-                let value = binding
-                    .value
-                    .ok_or_else(|| unsupported("interface pattern parameter binding"))?;
+            } else if let Some(value) = binding.value {
                 let value = substitute_typed_parameter_literals(
                     value,
                     &current.const_env,
                     &parameter_types_from_const_env(&current.const_env),
                 );
                 values.insert(binding.name, value);
+            } else if binding.bound_pattern.is_some() {
+                return Err(unsupported("interface pattern parameter binding"));
+            } else if !definition_tree
+                .root_unit()?
+                .overridable_parameters()
+                .any(|p| p.name.value() == binding.name)
+            {
+                return Err(AnalyzerError::UnknownInterfaceParameter {
+                    interface: interface_name.clone(),
+                    name: binding.name,
+                });
             }
         }
         // The specialization the parameter values select, which a virtual
