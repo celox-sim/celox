@@ -2223,6 +2223,36 @@ fn attributes_keep_lists_symbols_strings_and_operator_placement() {
 }
 
 #[test]
+fn attributed_calls_keep_the_callee_and_optional_arguments() {
+    let syntax = parse(
+        "module M; initial x = pkg::f (* first *) (* second=2 *) (1, 2);
+         initial y = obj.f (* flag *) + 1; endmodule",
+    );
+    let calls: Vec<_> = syntax
+        .expressions
+        .iter()
+        .filter_map(|expr| {
+            let ExprKind::Call {
+                expression,
+                arguments,
+            } = &expr.kind
+            else {
+                return None;
+            };
+            Some((
+                syntax.token_text(syntax.expression(*expression).tokens),
+                arguments.len(),
+            ))
+        })
+        .collect();
+    assert_eq!(calls, [("pkg::f".into(), 2), ("obj.f".into(), 0)]);
+    for callee in ["1", "$time", "f()"] {
+        let source = format!("module M; initial x = {callee} (* flag *); endmodule");
+        assert!(Declarations::parse(&source, Path::new("invalid-call.sv")).is_err());
+    }
+}
+
+#[test]
 fn deeply_grouped_attribute_values_use_the_expression_worklist() {
     let value = format!("{}1{}", "(".repeat(10_000), ")".repeat(10_000));
     let syntax = parse(&format!("(* keep={value} *) module M; endmodule"));
