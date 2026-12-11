@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn post_regalloc_folds_two_constant_operands_without_removing_the_register_source() {
+    let mut func = make_func(
+        vec![
+            MInst::LoadImm {
+                dst: VReg(0),
+                value: 0x50000,
+            },
+            MInst::LoadImm {
+                dst: VReg(1),
+                value: 0x600,
+            },
+            MInst::Or {
+                dst: VReg(2),
+                lhs: VReg(0),
+                rhs: VReg(1),
+            },
+            MInst::Return,
+        ],
+        3,
+    );
+    post_regalloc_peephole(&mut func, &AssignmentMap::default());
+    func.verify_result().unwrap();
+    assert!(matches!(
+        &func.blocks[0].insts[..],
+        [MInst::LoadImm { dst, value }, MInst::OrImm { src, imm, .. }, MInst::Return]
+            if dst == src && (*value | *imm) == 0x50600
+    ));
+}
+
+#[test]
 fn post_regalloc_peephole_folds_adjacent_single_use_cmp() {
     let mut func = make_func(
         vec![
