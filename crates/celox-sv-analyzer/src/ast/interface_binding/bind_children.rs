@@ -17,7 +17,6 @@ impl ModuleBinding<'_> {
             let tree = &tree.with_functions(current.constant_functions.clone());
             for item in generate::items(tree, session, &current.const_env, &current.type_aliases)? {
                 let tree = &item.scoped(tree);
-                let active_scope = scope::imported(tree);
                 let celox_sv_syntax::BodyItemKind::Instance(native) =
                     tree.declarations().body_item(item.id).kind
                 else {
@@ -25,125 +24,22 @@ impl ModuleBinding<'_> {
                 };
                 let native = tree.declarations().instantiation(native);
                 let original = instances::normalize_identifier(&native.name.spelling);
+                if self.definitions.contains_key(&original) {
+                    continue;
+                }
                 for (index, authored) in native.instances.iter().enumerate() {
                     let Some(alias) = plan.children.get(&(item.id, index)) else {
                         continue;
                     };
-                    let child = &self.packages.interface_plan.modules[alias];
-                    let mut connections = HashMap::default();
-                    let mut parameters = Vec::new();
-                    let mut interface_actuals = Vec::new();
-                    for port in &child.ports {
-                        let actual = connection_expression(
-                            authored,
-                            &port.name,
-                            self.interfaces.get(&original),
-                        )?;
-                        let env = &item.env;
-                        let actuals = connection_array(
-                            actual,
-                            &port.name,
-                            tree,
-                            session,
-                            env,
-                            &active_scope,
-                        )?;
-                        if actuals.shape.len() != port.array_rank {
-                            return Err(unsupported(format!(
-                                "interface array rank mismatch at `{original}.{}`",
-                                port.name
-                            )));
-                        }
-                        let mut members = Vec::new();
-                        for (ordinal, handle) in actuals.elements.iter().enumerate() {
-                            let prefix = if port.array_rank == 0 {
-                                port.name.clone()
-                            } else {
-                                format!("{}${ordinal}", port.name)
-                            };
-                            for (member, _) in &port.members {
-                                let actual = active_scope
-                                    .interface_members
-                                    .get(&format!("{handle}.{member}"))
-                                    .ok_or_else(|| {
-                                        unsupported(format!(
-                                            "unbound interface member `{handle}.{member}`"
-                                        ))
-                                    })?
-                                    .clone();
-                                members.push(PortConnection::new(
-                                    format!("{prefix}${member}"),
-                                    actual.clone(),
-                                    Some(Expr::Ident(actual)),
-                                ));
-                            }
-                        }
-                        connections.insert(port.name.clone(), members);
-                        // The actual by the module's name for it, resolved
-                        // through the generate scopes around the instance as
-                        // the connection is.
-                        if port.array_rank == 0
-                            && let Some(actual) = item.interface_handle(&actuals.elements[0])
-                        {
-                            interface_actuals.push((port.name.clone(), actual));
-                        }
-                        for (dimension, size) in actuals.shape.iter().enumerate() {
-                            parameters.push(ParameterOverride::new(
-                                format!("{}$$dimension{dimension}", port.name),
-                                Some(ConstExpr::Literal(size.to_string())),
-                            ));
-                        }
-                        let handle = &actuals.elements[0];
-                        for parameter in &port.type_parameters {
-                            let bound = active_scope
-                                .interface_members
-                                .get(&format!("{handle}.{parameter}"))
-                                .ok_or_else(|| {
-                                    unsupported(format!(
-                                        "unbound interface type parameter `{handle}.{parameter}`"
-                                    ))
-                                })?;
-                            let ty = active_scope.type_aliases.get(bound).ok_or_else(|| {
-                                unsupported(format!(
-                                    "interface type parameter `{handle}.{parameter}`"
-                                ))
-                            })?;
-                            parameters.push(ParameterOverride::type_override(
-                                format!("{}${parameter}", port.name),
-                                ty.clone(),
-                            ));
-                        }
-                        for parameter in &port.parameters {
-                            let bound = active_scope
-                                .interface_members
-                                .get(&format!("{handle}.{parameter}"))
-                                .ok_or_else(|| {
-                                    unsupported(format!(
-                                        "unbound interface parameter `{handle}.{parameter}`"
-                                    ))
-                                })?;
-                            let value = active_scope
-                                .parameter_values
-                                .get(bound)
-                                .cloned()
-                                .and_then(|expr| expr_to_const(session, expr))
-                                .ok_or_else(|| {
-                                    unsupported(format!(
-                                        "interface parameter `{handle}.{parameter}`"
-                                    ))
-                                })?;
-                            parameters.push(ParameterOverride::new(
-                                format!("{}${parameter}", port.name),
-                                Some(value),
-                            ));
-                        }
-                    }
-                    let binding = InstanceBinding {
-                        module: alias.clone(),
-                        connections,
-                        parameters,
-                        interface_actuals,
-                    };
+                    let binding = self.child_binding(
+                        alias,
+                        authored,
+                        self.interfaces.get(&original),
+                        tree,
+                        session,
+                        &item.env,
+                        Some(&item),
+                    )?;
                     if item.scope_name().is_empty() {
                         self.imported
                             .interface_instances
@@ -209,5 +105,127 @@ impl ModuleBinding<'_> {
             }
         }
         Ok(Some(module))
+    }
+
+    pub(super) fn child_binding(
+        &self,
+        alias: &str,
+        authored: &celox_sv_syntax::InstanceDeclarator,
+        header: Option<&ModuleInterface>,
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        env: &ConstEnv,
+        item: Option<&generate::Item>,
+    ) -> Converted<InstanceBinding> {
+        let child = &self.packages.interface_plan.modules[alias];
+        let original = &child.original;
+        let active_scope = scope::imported(tree);
+        let mut connections = HashMap::default();
+        let mut parameters = Vec::new();
+        let mut interface_actuals = Vec::new();
+        for port in &child.ports {
+            let actual = connection_expression(authored, &port.name, header)?;
+            let actuals = connection_array(actual, &port.name, tree, session, env, &active_scope)?;
+            if actuals.shape.len() != port.array_rank {
+                return Err(unsupported(format!(
+                    "interface array rank mismatch at `{original}.{}`",
+                    port.name
+                )));
+            }
+            let mut members = Vec::new();
+            for (ordinal, handle) in actuals.elements.iter().enumerate() {
+                let prefix = if port.array_rank == 0 {
+                    port.name.clone()
+                } else {
+                    format!("{}${ordinal}", port.name)
+                };
+                for (member, _) in &port.members {
+                    let actual = active_scope
+                        .interface_members
+                        .get(&format!("{handle}.{member}"))
+                        .ok_or_else(|| {
+                            unsupported(format!("unbound interface member `{handle}.{member}`"))
+                        })?
+                        .clone();
+                    members.push(PortConnection::new(
+                        format!("{prefix}${member}"),
+                        actual.clone(),
+                        Some(Expr::Ident(actual)),
+                    ));
+                }
+            }
+            connections.insert(port.name.clone(), members);
+            // The actual by the module's name for it, resolved
+            // through the generate scopes around the instance as
+            // the connection is.
+            if port.array_rank == 0
+                && let Some(actual) =
+                    item.and_then(|item| item.interface_handle(&actuals.elements[0]))
+            {
+                interface_actuals.push((port.name.clone(), actual));
+            }
+            for (dimension, size) in actuals.shape.iter().enumerate() {
+                parameters.push(ParameterOverride::new(
+                    format!("{}$$dimension{dimension}", port.name),
+                    Some(ConstExpr::Literal(size.to_string())),
+                ));
+            }
+            let handle = &actuals.elements[0];
+            let qualified = item.and_then(|item| item.interface_handle(handle));
+            if let Some(inherited) = active_scope
+                .interface_port_parameters
+                .get(qualified.as_ref().unwrap_or(handle))
+            {
+                parameters.extend(inherited.iter().cloned().map(|mut parameter| {
+                    parameter.name = format!("{}${}", port.name, parameter.name);
+                    parameter
+                }));
+            }
+            for parameter in &port.type_parameters {
+                let bound = active_scope
+                    .interface_members
+                    .get(&format!("{handle}.{parameter}"))
+                    .ok_or_else(|| {
+                        unsupported(format!(
+                            "unbound interface type parameter `{handle}.{parameter}`"
+                        ))
+                    })?;
+                let ty = active_scope.type_aliases.get(bound).ok_or_else(|| {
+                    unsupported(format!("interface type parameter `{handle}.{parameter}`"))
+                })?;
+                parameters.push(ParameterOverride::type_override(
+                    format!("{}${parameter}", port.name),
+                    ty.clone(),
+                ));
+            }
+            for parameter in &port.parameters {
+                let bound = active_scope
+                    .interface_members
+                    .get(&format!("{handle}.{parameter}"))
+                    .ok_or_else(|| {
+                        unsupported(format!(
+                            "unbound interface parameter `{handle}.{parameter}`"
+                        ))
+                    })?;
+                let value = active_scope
+                    .parameter_values
+                    .get(bound)
+                    .cloned()
+                    .and_then(|expr| expr_to_const(session, expr))
+                    .ok_or_else(|| {
+                        unsupported(format!("interface parameter `{handle}.{parameter}`"))
+                    })?;
+                parameters.push(ParameterOverride::new(
+                    format!("{}${parameter}", port.name),
+                    Some(value),
+                ));
+            }
+        }
+        Ok(InstanceBinding {
+            module: alias.to_owned(),
+            connections,
+            parameters,
+            interface_actuals,
+        })
     }
 }

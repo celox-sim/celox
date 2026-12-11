@@ -10,7 +10,7 @@ mod memo;
 pub(super) use memo::{CallSites, memoize, restore};
 
 mod dependency_order;
-use dependency_order::DependencyOrder;
+pub(super) use dependency_order::DependencyOrder;
 mod scope_views;
 pub(super) use scope_views::ScopeViews;
 
@@ -236,6 +236,10 @@ impl Item {
     /// The generate blocks that hold the item, outermost first.
     pub fn blocks(&self) -> &[String] {
         &self.blocks
+    }
+
+    pub(super) fn refresh_imports(&mut self, symbols: Arc<scope::ScopeSymbols>) {
+        self.imported = symbols;
     }
 
     /// `tree` analyzing the item, which sees the interface bindings of the

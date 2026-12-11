@@ -81,6 +81,9 @@ pub(super) struct ScopeSymbols {
     /// other modules force through hierarchical names (IEEE 1800-2023
     /// 10.6.2), which have their force controls here.
     pub external_forces: Vec<String>,
+    /// Parameters inherited from the ports of an interface instance. A consumer
+    /// needs these alongside the instance's own parameters to rebuild its view.
+    pub interface_port_parameters: HashMap<String, Vec<ParameterOverride>>,
     pub interface_types: HashMap<String, String>,
     /// Port handles (including array elements) through which an interface
     /// typedef may be referenced in this scope (IEEE 1800-2023 6.18).
@@ -335,6 +338,10 @@ impl ScopeSymbols {
         extend_missing(
             &mut self.hierarchical_constants,
             &other.hierarchical_constants,
+        );
+        extend_missing(
+            &mut self.interface_port_parameters,
+            &other.interface_port_parameters,
         );
         extend_missing(&mut self.interface_types, &other.interface_types);
         self.interface_port_handles
@@ -598,6 +605,7 @@ impl ScopeSymbols {
             declarations_only: self.declarations_only,
             interface_instances: self.interface_instances.clone(),
             interface_types: self.interface_types.clone(),
+            interface_port_parameters: self.interface_port_parameters.clone(),
             interface_port_handles: self.interface_port_handles.clone(),
             interface_modports: self.interface_modports.clone(),
             interface_arguments: self.interface_arguments.clone(),

@@ -100,9 +100,30 @@ impl ModuleBinding<'_> {
                     .interface_arrays
                     .insert(port.name.clone(), array.clone());
             }
+            let mut inherited = Vec::new();
+            if let Some(plan) = self.packages.interface_plan.modules.get(&port.interface) {
+                let nested = |name: &str| plan.is_port_parameter(name);
+                inherited.extend(values.iter().filter(|(name, _)| nested(name)).map(
+                    |(name, value)| ParameterOverride::new(name.clone(), Some(value.clone())),
+                ));
+                inherited.extend(
+                    types
+                        .iter()
+                        .filter(|(name, _)| nested(name))
+                        .map(|(name, ty)| {
+                            ParameterOverride::type_override(name.clone(), ty.clone())
+                        }),
+                );
+            }
+            inherited.sort_by(|a, b| a.name.cmp(&b.name));
             let arguments =
                 virtual_interfaces::instance_arguments(session, &port.interface, &values)?;
             for (ordinal, handle) in array.elements.iter().enumerate() {
+                if !inherited.is_empty() {
+                    self.imported
+                        .interface_port_parameters
+                        .insert(handle.clone(), inherited.clone());
+                }
                 self.imported.interface_port_handles.insert(handle.clone());
                 self.imported
                     .interface_types
@@ -144,8 +165,12 @@ impl ModuleBinding<'_> {
                         session,
                         definition_path,
                         self.packages,
-                        &values,
-                        &types,
+                        interface_binding::Bindings {
+                            values: &values,
+                            types: &types,
+                            export_symbols: true,
+                            plan: self.packages.interface_plan.modules.get(&port.interface),
+                        },
                         self.interfaces.extra,
                         self.imported.declarations_only,
                         &[],
