@@ -559,3 +559,30 @@ fn shared_select_parts_keep_pruning_a_known_zero_arm() {
         );
     }
 }
+
+#[test]
+fn static_input_slice_across_unpacked_elements_loads_the_requested_bits() {
+    let mut arena = SLTNodeArena::new();
+    let input = arena
+        .alloc(SLTNode::Input {
+            variable: 10,
+            signed: false,
+            index: Vec::new(),
+            access: BitAccess::new(3, 20),
+        })
+        .unwrap();
+    let mut builder = SIRBuilder::new();
+    let widths = crate::HashMap::from_iter([(10, 6)]);
+    SLTToSIRLowerer::new(false)
+        .with_unpacked_input_types(&arena, &widths)
+        .lower(&mut builder, input, &arena, &mut crate::HashMap::default());
+    let eu = finish_lowering(builder);
+    let instructions = &eu.blocks[&eu.entry_block_id].instructions;
+    assert!(matches!(
+        instructions.as_slice(),
+        [SIRInstruction::Load(high, 10, SIROffset::Static(18), 3),
+         SIRInstruction::Load(middle, 10, SIROffset::PackedElements {bit_offset: 6,element_width: 6}, 12),
+         SIRInstruction::Load(low, 10, SIROffset::Static(3), 3),
+         SIRInstruction::Concat(_, words)] if words == &[*high, *middle, *low]
+    ));
+}

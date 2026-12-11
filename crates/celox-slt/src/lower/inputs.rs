@@ -61,21 +61,41 @@ impl SLTToSIRLowerer {
         if index.is_empty()
             && let Some(&element_width) = self.unpacked_input_element_widths.get(&node)
             && element_width != 0
-            && width > element_width
-            && access.lsb.is_multiple_of(element_width)
-            && width.is_multiple_of(element_width)
+            && access.lsb / element_width != access.msb / element_width
         {
-            let destination = builder.alloc_logic(width);
-            builder.emit(SIRInstruction::Load(
-                destination,
-                id.clone(),
-                SIROffset::PackedElements {
-                    bit_offset: access.lsb,
-                    element_width,
-                },
-                width,
-            ));
-            destination
+            // Load any partial end elements individually. The middle is a
+            // single aligned transfer, regardless of the number of elements.
+            let low = (element_width - access.lsb % element_width) % element_width;
+            let high = (access.msb % element_width + 1) % element_width;
+            let middle = width - low - high;
+            let whole_elements = SIROffset::PackedElements {
+                bit_offset: access.lsb + low,
+                element_width,
+            };
+            let mut load = |offset, bits| {
+                let reg = builder.alloc_logic(bits);
+                builder.emit(SIRInstruction::Load(reg, id.clone(), offset, bits));
+                reg
+            };
+            if middle == width {
+                return load(whole_elements, width);
+            }
+            let mut parts = Vec::with_capacity(3);
+            if high > 0 {
+                parts.push(load(
+                    SIROffset::Static(access.msb - access.msb % element_width),
+                    high,
+                ));
+            }
+            if middle > 0 {
+                parts.push(load(whole_elements, middle));
+            }
+            if low > 0 {
+                parts.push(load(SIROffset::Static(access.lsb), low));
+            }
+            let result = builder.alloc_logic(width);
+            builder.emit(SIRInstruction::Concat(result, parts));
+            result
         } else {
             self.lower_input(builder, id, index, access, arena, cache, env)
         }
