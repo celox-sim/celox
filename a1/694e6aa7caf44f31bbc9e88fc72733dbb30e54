@@ -1,0 +1,6 @@
+Revision history for #5481:
+
+rev 2 (content) 2026-12-10 19:43 UTC — Settle driven event expressions at blocking publication. The backdoor has already spilled its caller across the host request, so it can publish before the next statement even in a return expression.
+rev 1 (initial) 2026-12-10 19:43 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5481,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"73fc1a3bd1a33c0bb3279580f6313eb21bcedfa4","timestamp_iso":"2026-12-10T19:43:50Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"73fc1a3bd1a33c0bb3279580f6313eb21bcedfa4","new_sha":"7a7fb54a8f27ee4d28c29202bf214f7ec79aa470","timestamp_iso":"2026-12-10T19:43:50Z","reason":"Settle driven event expressions at blocking publication. The backdoor has already spilled its caller across the host request, so it can publish before the next statement even in a return expression.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/73fc1a3bd1a33c0bb3279580f6313eb21bcedfa4...7a7fb54a8f27ee4d28c29202bf214f7ec79aa470"}]} -->
