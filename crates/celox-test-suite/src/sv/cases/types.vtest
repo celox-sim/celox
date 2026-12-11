@@ -1144,3 +1144,21 @@ module Top(output int unsigned dynamic_value, queue_value);
 endmodule"#)
  (top Top) (run_until 1)
  (assert_eq dynamic_value 511) (assert_eq queue_value 421))
+
+(case typed_constants_in_function_local_array_bounds
+ (source "bounds.sv" #"package widths;
+  parameter int W = 4;
+  typedef enum logic [W-1:0] { A=4'h6, B=4'h9 } code_t;
+  localparam logic [W-1:0] P=4'hc, Q=4'h3;
+  function automatic int count();
+    bit data[(A == ~B) ? 3 : 7];
+    bit flags[(P == ~Q) ? 2 : 5];
+    data[2] = 1;
+    flags[1] = 1;
+    return $size(data) * $size(flags) + int'(data[2] && flags[1]);
+  endfunction
+endpackage
+module Top(output int result);
+  initial result = widths::count();
+endmodule"#)
+ (top Top) (run_until 1) (assert_eq result 7))
