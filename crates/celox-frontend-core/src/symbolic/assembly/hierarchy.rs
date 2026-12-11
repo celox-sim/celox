@@ -44,6 +44,7 @@ pub(super) fn module_variables(
                     path: variable.path.clone(),
                     var_kind: variable.kind,
                     signed: variable.signed,
+                    packed_ranges: variable.packed_ranges.clone(),
                     packed_dims: variable.packed_dims.clone(),
                     unpacked_ranges: variable.unpacked_ranges.clone(),
                     metadata: variable.metadata.clone(),

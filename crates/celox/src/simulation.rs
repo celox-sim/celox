@@ -287,6 +287,7 @@ impl<B: SimBackend> UnitExecutor for Simulator<B> {
             celox_design::HostRequestKind::Vcd => self.run_vcd_request(request, timestamp),
             celox_design::HostRequestKind::Scan => self.run_scan_request(request, timestamp),
             celox_design::HostRequestKind::Format => self.run_format_request(request, timestamp),
+            celox_design::HostRequestKind::HdlRead => self.run_hdl_read_request(request),
             celox_design::HostRequestKind::System => self.run_system_request(request),
             celox_design::HostRequestKind::StochasticQueue => {
                 self.run_stochastic_request(request, timestamp)

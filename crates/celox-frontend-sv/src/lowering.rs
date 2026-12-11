@@ -322,6 +322,7 @@ impl SvVariable {
                 value_kind: self.value_kind,
             },
             unpacked_ranges: self.unpacked_ranges.clone(),
+            packed_ranges: self.packed_ranges.clone(),
             packed_dims: self
                 .packed_ranges
                 .iter()

@@ -100,6 +100,7 @@ pub(super) fn declare_startup_ready(
                 array_dims: Vec::new(),
                 value_kind: Default::default(),
             },
+            packed_ranges: Vec::new(),
             packed_dims: vec![1],
             unpacked_ranges: Vec::new(),
             source: None,

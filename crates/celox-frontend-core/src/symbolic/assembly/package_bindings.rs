@@ -842,6 +842,7 @@ mod tests {
                 array_dims: Vec::new(),
                 value_kind: celox_design::ValueKind::Bits,
             },
+            packed_ranges: Vec::new(),
             packed_dims: vec![width],
             unpacked_ranges: Vec::new(),
             source: None,

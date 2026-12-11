@@ -20,7 +20,8 @@ const TRAILER_MAGIC: &[u8; 8] = b"CELOXNPI";
 // Version 78 records a captured delay slot for nonblocking assignment sites.
 // Version 79 records captured named-event terms in wait and scheduler schemas.
 // Version 80 records the character subscript captured by a string NBA site.
-const CONTAINER_VERSION: u16 = 81;
+// Version 82 retains declared packed ranges for HDL backdoor selections.
+const CONTAINER_VERSION: u16 = 82;
 const TRAILER_SIZE: usize = 32;
 // This optional prefix descriptor does not change the Postcard payload. Older
 // readers ignore framing flags and continue to locate the payload at EOF.

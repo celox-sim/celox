@@ -6,6 +6,7 @@ use super::*;
 /// it shares with the host, the budgets of a run and the nonblocking
 /// updates it queued.
 pub(crate) struct NativeHost {
+    pub(super) hdl_signals: crate::HashMap<String, crate::AbsoluteAddr>,
     pub(super) file_io: Option<Arc<native_io::Metadata>>,
     pub(super) arena: native_arena::Arena,
     pub(crate) service_calls: u64,
@@ -23,6 +24,7 @@ impl NativeHost {
             arena.header.profile = arena.profile.as_mut_ptr();
         }
         Self {
+            hdl_signals: Default::default(),
             file_io: native_io::Metadata::new(backend, program),
             arena,
             service_calls: 0,

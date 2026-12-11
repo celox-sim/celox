@@ -71,6 +71,7 @@ pub(crate) fn lower_retained_comb_process(
                     array_dims: Vec::new(),
                     value_kind: Default::default(),
                 },
+                packed_ranges: Vec::new(),
                 packed_dims: Vec::new(),
                 unpacked_ranges: Vec::new(),
                 source: None,

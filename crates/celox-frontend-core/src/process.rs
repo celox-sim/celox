@@ -247,6 +247,11 @@ impl<A: Copy> ProcessKernelBuilder<A> {
         self.suspend(ProcessStatus::Yield)
     }
 
+    /// Publish a host call's HDL output before executing its continuation.
+    pub fn publish_output(&mut self) -> Result<(), ProcessKernelError> {
+        self.suspend(ProcessStatus::PublishOutput)
+    }
+
     /// Give other runnable work priority before the next statement, without
     /// leaving the current Active/Reactive region (IEEE 1800-2023 4.7).
     pub fn defer_active(&mut self) -> Result<(), ProcessKernelError> {

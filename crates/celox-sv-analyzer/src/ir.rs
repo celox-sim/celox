@@ -3699,6 +3699,7 @@ impl DpiType {
 /// its C library (UVM `src/dpi`). It binds by C name and UVM's prototype.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DpiBuiltin {
+    HdlRead,
     ReComp,
     ReExec,
     ReFree,

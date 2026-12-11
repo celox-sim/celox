@@ -21,6 +21,9 @@ impl Ff<'_, '_> {
         } else {
             arg_order.to_vec()
         };
+        if builtin == DpiBuiltin::HdlRead {
+            return self.hdl_read(import, args, &positions).map(Some);
+        }
         // Inputs in source order, each kept in a temporary before any heap
         // call (see `heap_operand`).
         let mut inputs = vec![None; args.len()];
@@ -52,6 +55,7 @@ impl Ff<'_, '_> {
         let call =
             |this: &mut Self, code: u64, operands: &[RegisterId]| this.heap_call(code, operands);
         let result = match builtin {
+            DpiBuiltin::HdlRead => unreachable!(),
             DpiBuiltin::ReComp | DpiBuiltin::ReExec | DpiBuiltin::ReDeglobbed => {
                 let a = operand(self, 0)?;
                 let b = operand(self, 1)?;
@@ -146,6 +150,90 @@ impl Ff<'_, '_> {
             }
             _ => None,
         })
+    }
+
+    fn hdl_read(
+        &mut self,
+        import: &sv::ir::DpiImport,
+        args: &[Option<sv::ir::Expr>],
+        positions: &[usize],
+    ) -> Result<RegisterId, sv::AnalyzerError> {
+        use celox_design::{HostRequestKind, HostRequestSite, HostRequestValue, ValueKind};
+        use sv::ir::Expr;
+        let width = import.arguments()[1].r#type().width();
+        let (data, data_name) = self.m.temp("hdl_data", width, false, true);
+        let (status, status_name) = self.m.temp("hdl_status", 32, true, false);
+        let mut path = None;
+        let mut target = None;
+        for &position in positions {
+            let arg = args[position]
+                .as_ref()
+                .ok_or_else(|| unsupported("omitted uvm_hdl_read argument"))?;
+            if position == 0 {
+                let string = self.string_argument(arg)?;
+                let (id, _) = self.host_hidden("hdl_path", &string, 32, false, false)?;
+                self.m.variables.get_mut(&id).expect("path").value_kind = ValueKind::StrRef;
+                path = Some(id);
+            } else {
+                let (parts, _, guards) = self.capture_system_actual(arg)?;
+                target = Some((parts, guards));
+            }
+        }
+        let value = |id, width, value_kind| HostRequestValue {
+            id,
+            width,
+            value_kind,
+            signed: false,
+            is_string: value_kind == ValueKind::StrRef,
+            float_precision: None,
+        };
+        let kind = HostRequestKind::HdlRead;
+        let site = self
+            .sites
+            .host_request
+            .iter()
+            .filter(|s| s.kind == kind)
+            .count() as u32;
+        self.sites.host_request.push(HostRequestSite {
+            process: celox_design::SiteProcess::own(0),
+            kind,
+            operation: 0,
+            args: vec![value(path.expect("HDL path"), 32, ValueKind::StrRef)],
+            results: vec![
+                value(status, 32, ValueKind::Bits),
+                value(data, width, ValueKind::Bits),
+            ],
+            strings: Vec::new(),
+            scope: None,
+            home: None,
+        });
+        self.request_host(kind, site)?;
+        let (parts, guards) = target.expect("HDL destination");
+        // A failed lookup leaves even a wider actual untouched.
+        let status = Expr::Ident(status_name);
+        let (success, _) = self.eval_truth(&status)?;
+        let publish = self.b.new_block();
+        let done = self.b.new_block();
+        self.b.seal_block(SIRTerminator::Branch {
+            cond: success,
+            true_block: (publish, Vec::new()),
+            false_block: (done, Vec::new()),
+        });
+        self.b.switch_to_block(publish);
+        self.check_tagged_guards(&guards)?;
+        self.write_system_actual(&parts, &Expr::Ident(data_name))?;
+        // The host call has already spilled the caller's live values, and
+        // the return status stays in its slot across this publication.
+        if self.can_suspend_unit() {
+            let request = self.constant64(0);
+            self.suspend_unit_with(celox_design::ProcessStatus::PublishOutput, request)?;
+        } else {
+            self.with_kernel(ProcessKernelBuilder::publish_output)
+                .map_err(kernel_error)?;
+        }
+        self.jump(done);
+        self.b.switch_to_block(done);
+        self.eval(&status, None)
     }
 
     /// A string argument as a string: a string expression, or the bytes of
