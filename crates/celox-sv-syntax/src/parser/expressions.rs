@@ -15,6 +15,7 @@ pub(super) enum Job {
     AttributeValue,
     AttributeNext,
     DropAttributes,
+    CallArgumentsAfterAttributes,
     AfterOperatorAttributes {
         precedence: u8,
         right: bool,
@@ -864,6 +865,22 @@ impl Parser<'_> {
                             },
                         )?;
                     }
+                    // A user-defined subroutine or method may have attributes
+                    // before its optional argument list (A.8.2).
+                    "(*" if self.timing_operand_start != Some(start)
+                        && matches!(&self.expressions[left.0].kind,
+                            ExprKind::Name(name) | ExprKind::Member { name, .. }
+                                if !name.spelling.starts_with('$')) =>
+                    {
+                        jobs.push(Job::Call {
+                            start,
+                            minimum,
+                            left,
+                            parameterized: false,
+                        });
+                        jobs.push(Job::CallArgumentsAfterAttributes);
+                        jobs.push(Job::Attributes);
+                    }
                     // A delay value or event name takes no call arguments: in
                     // `#1 (a | b)`, `#(1) (a | b)` and `@e (a | b)` the
                     // parentheses begin the controlled expression (IEEE
@@ -1338,6 +1355,14 @@ impl Parser<'_> {
                         minimum,
                         ExprKind::Cast { target, expression },
                     )?;
+                }
+                Job::CallArgumentsAfterAttributes => {
+                    assert!(matches!(values.pop(), Some(Value::Attributes)));
+                    if self.peek() == "(" {
+                        jobs.push(Job::Arguments);
+                    } else {
+                        values.push(Value::Arguments(Vec::new()));
+                    }
                 }
                 Job::Arguments => {
                     self.expect("(")?;
