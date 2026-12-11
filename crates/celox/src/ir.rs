@@ -1148,35 +1148,26 @@ impl OptimizedSir {
         defer_instrumentation: bool,
     ) -> LaidOutProgram {
         let mut program = self;
-        if !program.runtime_schema.comb_observers.is_empty()
-            && !program.layout_requirements.is_empty()
-        {
-            let observed_written: crate::HashSet<AbsoluteAddr> = program
-                .runtime_schema
-                .comb_observers
+        let observers = &program.runtime.runtime_schema.comb_observers;
+        if !observers.is_empty() && !program.layout_requirements.is_empty() {
+            let aliases = program.layout_requirements.state_aliases_mut();
+            for addr in observers
                 .iter()
-                .flat_map(|observer| observer.written_inputs.iter().copied())
-                .collect();
-            program
-                .layout_requirements
-                .state_aliases_mut()
-                .retain(|alias_addr, _| !observed_written.contains(alias_addr));
-            program
-                .layout_requirements
-                .state_aliases_mut()
-                .retain(|alias_addr, _| {
-                    !comb_capture_enable_needs_unaliased_old_value(
-                        program.sir.updates.observe.iter().chain(
-                            program
-                                .sir
-                                .parallel
-                                .iter()
-                                .flat_map(|parallel| parallel.observe.iter())
-                                .map(|unit| &unit.unit),
-                        ),
-                        *alias_addr,
-                    )
-                });
+                .flat_map(|observer| &observer.written_inputs)
+            {
+                aliases.remove(addr);
+            }
+            if !aliases.is_empty() {
+                let observed_units = program.sir.updates.observe.iter().chain(
+                    program
+                        .sir
+                        .parallel
+                        .iter()
+                        .flat_map(|parallel| parallel.observe.iter())
+                        .map(|unit| &unit.unit),
+                );
+                remove_capture_store_aliases(observed_units, aliases);
+            }
         }
         crate::optimizer::sir::retain_final_identity_aliases(&mut program, four_state);
         let mut layout = crate::backend::MemoryLayout::build(&program, four_state, mode);
@@ -2148,10 +2139,10 @@ pub(crate) fn may_raise_fatal_capture(inst: &SIRInstruction<RegionedAbsoluteAddr
     }
 }
 
-fn comb_capture_enable_needs_unaliased_old_value<'a>(
+fn remove_capture_store_aliases<'a>(
     units: impl IntoIterator<Item = &'a ExecutionUnit<RegionedAbsoluteAddr>>,
-    alias_addr: AbsoluteAddr,
-) -> bool {
+    aliases: &mut crate::HashMap<AbsoluteAddr, AbsoluteAddr>,
+) {
     for eu in units {
         for block in eu.blocks.values() {
             let mut last_store = None;
@@ -2159,14 +2150,16 @@ fn comb_capture_enable_needs_unaliased_old_value<'a>(
                 match inst {
                     SIRInstruction::Store(addr, _, _, _, _, comb_capture_sites) => {
                         let abs = addr.absolute_addr();
-                        if abs == alias_addr && !comb_capture_sites.is_empty() {
-                            return true;
+                        if !comb_capture_sites.is_empty() {
+                            aliases.remove(&abs);
                         }
                         last_store = Some(abs);
                     }
                     SIRInstruction::CombCaptureEnableIfChanged { sites, .. } => {
-                        if !sites.is_empty() && last_store == Some(alias_addr) {
-                            return true;
+                        if !sites.is_empty()
+                            && let Some(addr) = last_store
+                        {
+                            aliases.remove(&addr);
                         }
                         last_store = None;
                     }
@@ -2177,7 +2170,6 @@ fn comb_capture_enable_needs_unaliased_old_value<'a>(
             }
         }
     }
-    false
 }
 
 pub(crate) mod verify {
