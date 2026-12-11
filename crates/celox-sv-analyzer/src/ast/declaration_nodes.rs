@@ -55,7 +55,7 @@ impl Parameter {
             functions,
         };
         let mut value = if (self.has_declared_type || self.declared_width.is_some())
-            && typecheck::const_expr_has_real_type(&value)
+            && typecheck::const_expr_has_real_type_with(&value, Some(functions))
         {
             // An explicitly integral parameter, or one with a range, supplies
             // an integer assignment context (IEEE 1800-2023 6.20.2). Untyped
@@ -177,7 +177,13 @@ impl Parameter {
         literals: &HashMap<String, Expr>,
     ) -> Option<Expr> {
         if let Some(kind) = self.floating {
-            return parameters::real_literal(self.value()?, kind, constants, literals);
+            return parameters::real_literal(
+                self.value()?,
+                kind,
+                &tree.functions,
+                constants,
+                literals,
+            );
         }
         #[cfg(test)]
         parameters::LITERAL_RESOLUTIONS.with(|calls| calls.set(calls.get() + 1));

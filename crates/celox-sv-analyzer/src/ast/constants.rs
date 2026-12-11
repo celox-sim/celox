@@ -1174,9 +1174,19 @@ pub(super) fn user_call_value(
     {
         // Effectful runtime named calls keep their source order. Constant calls
         // are folded only when their bodies and actuals evaluate successfully.
-        let literal = const_functions::eval_expression_literal(functions, &expression, constants)?;
         let Expr::Call { callee, args, .. } = &expression else {
             unreachable!()
+        };
+        let integral_type = if callee
+            .subroutine()
+            .is_some_and(|name| functions.returns_real(name))
+        {
+            functions.eval_real_expression(&expression, constants)?;
+            None
+        } else {
+            let literal =
+                const_functions::eval_expression_literal(functions, &expression, constants)?;
+            Some((literal.width, literal.signed))
         };
         let types = parameter_types_from_const_env(constants)
             .into_iter()
@@ -1194,10 +1204,14 @@ pub(super) fn user_call_value(
             .collect::<Option<Vec<_>>>()?;
         // Keep references to parameters for consumers that re-specialize the
         // declaration contract; retain the native function's result type too.
-        return Some(ConstExpr::Resize {
-            expr: Box::new(ConstExpr::call(callee.clone(), args, session)),
-            width: literal.width,
-            signed: literal.signed,
+        let call = ConstExpr::call(callee.clone(), args, session);
+        return Some(match integral_type {
+            Some((width, signed)) => ConstExpr::Resize {
+                expr: Box::new(call),
+                width,
+                signed,
+            },
+            None => call,
         });
     }
     expr_to_const(session, expression.clone()).or_else(|| {

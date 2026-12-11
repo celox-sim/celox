@@ -13,6 +13,7 @@ mod runtime;
 pub(in crate::ast) use runtime::persistent_state_is_unobservable;
 pub use runtime::{RuntimeConstantFunctions, RuntimeConstantTable};
 
+use celox_design::FloatPrecision;
 use num_bigint::BigUint;
 
 use super::*;
@@ -87,6 +88,35 @@ impl ConstantEnvironment for Environment<'_> {
     }
 }
 
+/// Scalar real variables store IEEE bits in the frame. At expression boundaries
+/// they read back as floating-point operands, including signed zero and NaN.
+fn precision(ty: &crate::ir::Type) -> Option<FloatPrecision> {
+    if !ty.unpacked_ranges().is_empty() {
+        return None;
+    }
+    match ty.kind() {
+        crate::ir::TypeKind::Real => Some(FloatPrecision::F64),
+        crate::ir::TypeKind::Shortreal => Some(FloatPrecision::F32),
+        _ => None,
+    }
+}
+
+fn real_operand(value: &Value, precision: FloatPrecision) -> Option<ConstExpr> {
+    let bits = *value.number()?;
+    let (function, bits) = match precision {
+        FloatPrecision::F64 => (SystemFunction::Bitstoreal, format!("64'h{:x}", bits as u64)),
+        FloatPrecision::F32 => (
+            SystemFunction::Bitstoshortreal,
+            format!("32'h{:x}", bits as u32),
+        ),
+    };
+    Some(ConstExpr::Function {
+        callee: Callee::System(function),
+        args: vec![ConstExpr::Literal(bits)],
+        site: None,
+    })
+}
+
 /// The functions of a module and the types of their locals.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ConstantFunctions {
@@ -128,6 +158,22 @@ pub(super) fn argument_names(functions: &ConstantFunctions) -> HashMap<String, V
 }
 
 impl ConstantFunctions {
+    pub(crate) fn returns_real(&self, name: &str) -> bool {
+        self.functions
+            .get(name)
+            .and_then(|f| precision(&f.return_var.as_ref()?.1))
+            .is_some()
+    }
+
+    /// Check a real-valued call before retaining it as a symbolic initializer.
+    pub(super) fn eval_real_expression(&self, expr: &Expr, constants: &ConstEnv) -> Option<f64> {
+        let env = Environment {
+            constants,
+            functions: self,
+        };
+        Frame::new(&env, &mut Budget::default()).eval_real(expr)
+    }
+
     /// Whether `other` is these functions, not only equal ones.
     pub(super) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.functions, &other.functions)
@@ -2166,7 +2212,20 @@ fn eval_ir_call(
     constants: &dyn ConstantEnvironment,
     budget: &mut Budget,
 ) -> Option<Value> {
-    let expr = Expr::Call {
+    Frame::new(constants, budget).eval(&ir_call_expr(name, args))
+}
+
+pub(crate) fn eval_real_call(
+    name: &str,
+    args: &[crate::ir::ConstExpr],
+    constants: &dyn ConstantEnvironment,
+    budget: &mut Budget,
+) -> Option<f64> {
+    Frame::new(constants, budget).eval_real(&ir_call_expr(name, args))
+}
+
+fn ir_call_expr(name: &str, args: &[crate::ir::ConstExpr]) -> Expr {
+    Expr::Call {
         callee: Callee::Subroutine(name.into()),
         args: args
             .iter()
@@ -2174,8 +2233,7 @@ fn eval_ir_call(
             .map(|arg| Some(parameters::const_expr_to_expr(arg.into())))
             .collect(),
         arg_order: Vec::new(),
-    };
-    Frame::new(constants, budget).eval(&expr)
+    }
 }
 
 /// Preserve the declared result type when freezing a caller's function value.
@@ -2278,14 +2336,18 @@ fn call_in_frame(
             Some(value) => value.clone(),
             None => {
                 let width = frame.type_of(name)?.0;
-                frame.assignment_value(function.argument_defaults[position].as_ref()?, width)?
+                frame.assignment_value(
+                    function.argument_defaults[position].as_ref()?,
+                    width,
+                    precision(r#type),
+                )?
             }
         };
         frame.set(name, value)?;
     }
     let (return_name, return_type) = function.return_var.as_ref()?;
     frame.declare(return_name, return_type)?;
-    frame.return_width = Some(frame.type_of(return_name)?.0);
+    frame.return_target = Some((frame.type_of(return_name)?.0, precision(return_type)));
     let initial = frame.initial_value(return_name, return_type)?;
     frame.set(return_name, initial)?;
     match frame.block(&function.body)? {
@@ -2313,7 +2375,7 @@ enum Flow {
 struct Frame<'a> {
     scope: Locals<'a>,
     budget: &'a mut Budget,
-    return_width: Option<usize>,
+    return_target: Option<(usize, Option<FloatPrecision>)>,
     temporaries: usize,
     iterations: usize,
 }
@@ -2328,6 +2390,7 @@ struct Locals<'a> {
     /// dimension, whose selects name declared indices.
     ranges: HashMap<String, (i128, i128)>,
     two_state: HashSet<String>,
+    floating: HashMap<String, FloatPrecision>,
 }
 
 impl Locals<'_> {
@@ -2382,9 +2445,10 @@ impl<'a> Frame<'a> {
                 types: HashMap::default(),
                 ranges: HashMap::default(),
                 two_state: HashSet::default(),
+                floating: HashMap::default(),
             },
             budget,
-            return_width: None,
+            return_target: None,
             temporaries: 0,
             iterations: 0,
         }
@@ -2446,6 +2510,9 @@ impl<'a> Frame<'a> {
         if width > constant_folding::MAX_CONSTANT_CONCAT_BITS {
             return None;
         }
+        if let Some(precision) = precision(r#type) {
+            self.scope.floating.insert(name.into(), precision);
+        }
         if r#type.kind() == crate::ir::TypeKind::Bit {
             self.scope.two_state.insert(name.to_string());
         }
@@ -2495,7 +2562,10 @@ impl<'a> Frame<'a> {
                 value
             });
         }
-        if self.budget.two_state == Some(true) || ty.kind() == crate::ir::TypeKind::Bit {
+        if self.budget.two_state == Some(true)
+            || ty.kind() == crate::ir::TypeKind::Bit
+            || precision(ty).is_some()
+        {
             return Some(Value::integer(0));
         }
         let (width, _) = self.type_of(name)?;
@@ -2524,17 +2594,55 @@ impl<'a> Frame<'a> {
 
     fn eval(&mut self, expr: &Expr) -> Option<Value> {
         let lowered: crate::ir::ConstExpr = self.lower(expr)?.into();
+        self.integral_value(&lowered)
+    }
+
+    fn condition_value(&mut self, expr: &Expr) -> Option<Value> {
+        let lowered = self.lower(expr)?.into();
+        if typecheck::const_expr_has_real_type(&lowered) {
+            let value = self.real_value(lowered)?;
+            return Some(Value::integer(i128::from(value != 0.0)));
+        }
+        self.integral_value(&lowered)
+    }
+
+    fn integral_value(&mut self, lowered: &crate::ir::ConstExpr) -> Option<Value> {
         if let Some(literal) =
-            typecheck::eval_const_integral_literal_in_env(&lowered, &self.scope, &|name| {
+            typecheck::eval_const_integral_literal_in_env(lowered, &self.scope, &|name| {
                 self.type_of(name)
             })
         {
             return Some(Value::from_literal(literal));
         }
-        self.eval_lowered(&lowered).map(Value::integer)
+        self.eval_lowered(lowered).map(Value::integer)
     }
 
-    fn assignment_value(&mut self, expr: &Expr, width: usize) -> Option<Value> {
+    fn eval_real(&mut self, expr: &Expr) -> Option<f64> {
+        let lowered = self.lower(expr)?.into();
+        self.real_value(lowered)
+    }
+
+    fn real_value(&mut self, expr: crate::ir::ConstExpr) -> Option<f64> {
+        let scope = &self.scope;
+        let expr = typecheck::substitute_typed_constants_with_lookup(expr, scope, &|name| {
+            scope.type_of(name)
+        });
+        typecheck::eval_real_const_expr_budgeted(&expr, scope, self.budget)
+    }
+
+    fn assignment_value(
+        &mut self,
+        expr: &Expr,
+        width: usize,
+        precision: Option<FloatPrecision>,
+    ) -> Option<Value> {
+        if let Some(precision) = precision {
+            let value = self.eval_real(expr)?;
+            return Some(Value::integer(match precision {
+                FloatPrecision::F32 => i128::from((value as f32).to_bits()),
+                FloatPrecision::F64 => i128::from(value.to_bits()),
+            }));
+        }
         if width > constant_folding::MAX_CONSTANT_CONCAT_BITS {
             return None;
         }
@@ -2545,6 +2653,12 @@ impl<'a> Frame<'a> {
             return typecheck::parse_integral_literal(&text).map(Value::from_literal);
         }
         let lowered: crate::ir::ConstExpr = self.lower(expr)?.into();
+        if typecheck::const_expr_has_real_type(&lowered) {
+            return self
+                .real_value(lowered)
+                .map(typecheck::round_real_to_i128)
+                .map(Value::integer);
+        }
         if let Some(literal) = typecheck::eval_const_assignment_in_env(
             &lowered,
             &self.scope,
@@ -2573,20 +2687,30 @@ impl<'a> Frame<'a> {
 
     /// Type queries must not execute a case label or select a conditional arm.
     fn expression_type(&mut self, expr: &Expr) -> Option<ExprType> {
+        infer_const_expr_type(&self.type_placeholder(expr)?, &HashMap::default())
+    }
+
+    fn type_placeholder(&mut self, expr: &Expr) -> Option<ConstExpr> {
         let ty = |(width, signed)| ExprType { width, signed };
+        let real = || ConstExpr::Literal("0.0".into());
         let placeholder = |ty: ExprType| ConstExpr::Resize {
             expr: Box::new(ConstExpr::Literal("0".into())),
             width: ty.width,
             signed: ty.signed,
         };
         let expression = match expr {
+            Expr::Ident(name) if self.scope.floating.contains_key(name) => return Some(real()),
             Expr::Ident(name) => {
-                return self.type_of(name).map(ty).or_else(|| {
-                    self.scope
-                        .constants
-                        .literal(name)
-                        .map(|value| ty((value.width, value.signed)))
-                });
+                return self
+                    .type_of(name)
+                    .map(ty)
+                    .or_else(|| {
+                        self.scope
+                            .constants
+                            .literal(name)
+                            .map(|value| ty((value.width, value.signed)))
+                    })
+                    .map(placeholder);
             }
             Expr::Literal(text) => {
                 // An unbased unsized fill is one bit in a self-determined
@@ -2595,12 +2719,18 @@ impl<'a> Frame<'a> {
                     text.trim().to_ascii_lowercase().as_str(),
                     "'0" | "'1" | "'x" | "'z" | "'?"
                 ) {
-                    return Some(ty((1, false)));
+                    return Some(placeholder(ty((1, false))));
                 }
-                return typecheck::integral_literal_type_metadata(text).map(ty);
+                if typecheck::const_expr_has_real_type(&crate::ir::ConstExpr::Literal(text.clone()))
+                {
+                    return Some(real());
+                }
+                return typecheck::integral_literal_type_metadata(text)
+                    .map(ty)
+                    .map(placeholder);
             }
-            Expr::Resize { width, signed, .. } => return Some(ty((*width, *signed))),
-            Expr::Inside { .. } => return Some(ty((1, false))),
+            Expr::Resize { width, signed, .. } => return Some(placeholder(ty((*width, *signed)))),
+            Expr::Inside { .. } => return Some(placeholder(ty((1, false)))),
             Expr::Select {
                 msb, lsb, signed, ..
             } => {
@@ -2616,7 +2746,7 @@ impl<'a> Frame<'a> {
                     let lsb = self.eval_lowered(&lsb.clone().into())?;
                     usize::try_from(msb.abs_diff(lsb)).ok()?.checked_add(1)
                 })?;
-                return Some(ty((width, *signed)));
+                return Some(placeholder(ty((width, *signed))));
             }
             Expr::Concat(parts) | Expr::RepeatConcat { parts, .. } => {
                 let width = parts.iter().try_fold(0usize, |width, part| {
@@ -2627,7 +2757,7 @@ impl<'a> Frame<'a> {
                 } else {
                     1
                 };
-                return Some(ty((width.checked_mul(count)?, false)));
+                return Some(placeholder(ty((width.checked_mul(count)?, false))));
             }
             Expr::Call {
                 callee: Callee::Subroutine(name),
@@ -2635,6 +2765,9 @@ impl<'a> Frame<'a> {
             } => {
                 let functions = self.scope.constants.functions()?;
                 let (_, result) = functions.functions.get(name)?.return_var.as_ref()?;
+                if precision(result).is_some() {
+                    return Some(real());
+                }
                 let width = result.resolved_width().or_else(|| {
                     typecheck::resolve_packed_width_in_env_budgeted(
                         result.packed_ranges(),
@@ -2642,47 +2775,54 @@ impl<'a> Frame<'a> {
                         self.budget,
                     )
                 })?;
-                return Some(ty((width, result.is_signed())));
+                return Some(placeholder(ty((width, result.is_signed()))));
             }
             Expr::Call { callee, args, .. } => ConstExpr::Function {
                 callee: callee.clone(),
                 args: args
                     .iter()
-                    .map(|arg| Some(placeholder(self.expression_type(arg.as_ref()?)?)))
+                    .map(|arg| self.type_placeholder(arg.as_ref()?))
                     .collect::<Option<_>>()?,
                 site: None,
             },
             Expr::Unary { op, expr } => ConstExpr::Unary {
                 op: *op,
-                expr: Box::new(placeholder(self.expression_type(expr)?)),
+                expr: Box::new(self.type_placeholder(expr)?),
             },
             Expr::Binary { left, op, right } => ConstExpr::Binary {
-                left: Box::new(placeholder(self.expression_type(left)?)),
+                left: Box::new(self.type_placeholder(left)?),
                 op: *op,
-                right: Box::new(placeholder(self.expression_type(right)?)),
+                right: Box::new(self.type_placeholder(right)?),
             },
             // The guard of a division by zero has the operation's type.
             Expr::Mux {
                 then_expr,
                 else_expr,
                 ..
-            } if division_guard(then_expr) => return self.expression_type(else_expr),
+            } if division_guard(then_expr) => return self.type_placeholder(else_expr),
             Expr::Mux {
                 then_expr,
                 else_expr,
                 ..
             } => ConstExpr::Mux {
                 condition: Box::new(ConstExpr::Literal("0".into())),
-                then_expr: Box::new(placeholder(self.expression_type(then_expr)?)),
-                else_expr: Box::new(placeholder(self.expression_type(else_expr)?)),
+                then_expr: Box::new(self.type_placeholder(then_expr)?),
+                else_expr: Box::new(self.type_placeholder(else_expr)?),
             },
         };
-        infer_const_expr_type(&expression, &HashMap::default())
+        let typed = expression.clone().into();
+        if typecheck::const_expr_has_real_type(&typed) {
+            return Some(real());
+        }
+        if typecheck::is_real_predicate(&typed, None) {
+            return Some(placeholder(ty((1, false))));
+        }
+        infer_const_expr_type(&expression, &HashMap::default()).map(placeholder)
     }
 
     fn truth(&mut self, expr: &Expr) -> Option<bool> {
         // An unknown procedural condition does not select the then branch.
-        Some(self.eval(expr)?.truth() == Some(true))
+        Some(self.condition_value(expr)?.truth() == Some(true))
     }
 
     fn temporary(&mut self, value: Value) -> Option<ConstExpr> {
@@ -2700,6 +2840,9 @@ impl<'a> Frame<'a> {
     /// evaluator does not model replaced by typed temporaries.
     fn lower(&mut self, expr: &Expr) -> Option<ConstExpr> {
         let lowered = match expr {
+            Expr::Ident(name) if let Some(&precision) = self.scope.floating.get(name) => {
+                real_operand(self.scope.values.get(name)?, precision)?
+            }
             Expr::Ident(name) => ConstExpr::Ident(name.clone()),
             Expr::Literal(value) => ConstExpr::Literal(value.clone()),
             Expr::Unary { op, expr } => ConstExpr::Unary {
@@ -2738,13 +2881,16 @@ impl<'a> Frame<'a> {
                             self.budget,
                         )
                     })?;
-                    values.push(self.assignment_value(arg, width)?);
+                    values.push(self.assignment_value(arg, width, precision(ty))?);
                 }
                 if actuals.len() > function.params.len() {
                     return None;
                 }
                 let value = call_value(name, &values, self.scope.constants, self.budget)?;
-                self.temporary(value)?
+                match precision(&function.return_var.as_ref()?.1) {
+                    Some(precision) => real_operand(&value, precision)?,
+                    None => self.temporary(value)?,
+                }
             }
             Expr::Call { callee, args, .. } => ConstExpr::Function {
                 callee: callee.clone(),
@@ -2809,16 +2955,13 @@ impl<'a> Frame<'a> {
         Some(lowered)
     }
 
-    fn type_placeholder(&mut self, expr: &Expr) -> Option<ConstExpr> {
-        let ty = self.expression_type(expr)?;
-        if ty.width > constant_folding::MAX_CONSTANT_CONCAT_BITS {
+    fn skipped_operand(&mut self, expr: &Expr) -> Option<ConstExpr> {
+        let operand = self.type_placeholder(expr)?;
+        if matches!(&operand, ConstExpr::Resize { width, .. } if *width > constant_folding::MAX_CONSTANT_CONCAT_BITS)
+        {
             return None;
         }
-        Some(ConstExpr::Resize {
-            expr: Box::new(ConstExpr::Literal("0".into())),
-            width: ty.width,
-            signed: ty.signed,
-        })
+        Some(operand)
     }
 
     #[inline(never)]
@@ -2834,7 +2977,7 @@ impl<'a> Frame<'a> {
         // is unknown at the width its context gives it (IEEE 1800-2023
         // 11.4.2, 11.8.2).
         if division_guard(then_expr) {
-            if self.eval(condition)?.truth() == Some(false) {
+            if self.condition_value(condition)?.truth() == Some(false) {
                 return self.lower(else_expr);
             }
             let Expr::Binary { left, op, right } = else_expr else {
@@ -2851,7 +2994,7 @@ impl<'a> Frame<'a> {
                 ))),
             });
         }
-        let condition = self.eval(condition)?;
+        let condition = self.condition_value(condition)?;
         let truth = condition.truth();
         let condition = self.temporary(condition)?;
         // The skipped arm still contributes its type (11.8.1), but its value
@@ -2859,11 +3002,11 @@ impl<'a> Frame<'a> {
         // size context can reach arithmetic inside the selected arm (11.8.2).
         let (then_expr, else_expr) = match truth {
             Some(true) => {
-                let skipped = self.type_placeholder(else_expr)?;
+                let skipped = self.skipped_operand(else_expr)?;
                 (self.lower(then_expr)?, skipped)
             }
             Some(false) => {
-                let skipped = self.type_placeholder(then_expr)?;
+                let skipped = self.skipped_operand(then_expr)?;
                 (skipped, self.lower(else_expr)?)
             }
             None => (self.lower(then_expr)?, self.lower(else_expr)?),
@@ -3106,7 +3249,11 @@ impl<'a> Frame<'a> {
                     .ok()?
                     .checked_add(1)?,
                 };
-                let value = self.assignment_value(rhs, width)?;
+                let floating = match lhs {
+                    LValue::Ident(name) => self.scope.floating.get(name).copied(),
+                    _ => None,
+                };
+                let value = self.assignment_value(rhs, width, floating)?;
                 self.assign(lhs, value)?;
             }
             Stmt::Local { name, init } => {
@@ -3119,7 +3266,9 @@ impl<'a> Frame<'a> {
                     .cloned()?;
                 self.declare(name, &r#type)?;
                 let value = match init {
-                    Some(init) => self.assignment_value(init, self.type_of(name)?.0)?,
+                    Some(init) => {
+                        self.assignment_value(init, self.type_of(name)?.0, precision(&r#type))?
+                    }
                     None => self.initial_value(name, &r#type)?,
                 };
                 self.set(name, value)?;
@@ -3198,8 +3347,8 @@ impl<'a> Frame<'a> {
             Stmt::Return(value) => {
                 let value = match value {
                     Some(value) => {
-                        let width = self.return_width?;
-                        Some(self.assignment_value(value, width)?)
+                        let (width, precision) = self.return_target?;
+                        Some(self.assignment_value(value, width, precision)?)
                     }
                     None => None,
                 };

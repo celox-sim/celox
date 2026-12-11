@@ -218,7 +218,13 @@ pub(in crate::ast) fn member_default(
     if matches!(ty.kind, TypeKind::Real | TypeKind::Shortreal) && ty.unpacked_ranges.is_empty() {
         let constant = constant_binding::bind(root, tree, session, dims)?;
         return Ok(constant.and_then(|value| {
-            parameters::real_literal(&value, ty.kind, &dims.const_env, &dims.parameter_values)
+            parameters::real_literal(
+                &value,
+                ty.kind,
+                &tree.functions,
+                &dims.const_env,
+                &dims.parameter_values,
+            )
         }));
     }
     // A member's type is read while its structure is bound, before the
