@@ -474,7 +474,9 @@ pub(super) fn indexed_range_values(
             dimensions,
         )
     {
-        return Ok((dynamic_bounds_from_shape(shape), true));
+        // Parameters are read from their folded value, whose bits start at zero.
+        let declared = !dimensions.const_env.contains_key(&parameter_marker(name));
+        return Ok((dynamic_bounds_from_shape(shape), declared));
     }
     indexed_select_bounds_values(
         tree,
@@ -888,6 +890,18 @@ fn flatten_packed_select(
         return None;
     }
 
+    if variable_dimensions.unpacked.is_empty()
+        && let ([dimension], [index]) = (dimensions.as_slice(), indices)
+        && packed_dimensions
+            .const_env
+            .contains_key(&parameter_marker(name))
+        && eval_ast_const_expr(functions, index, &packed_dimensions.const_env).is_none()
+    {
+        // No adjacent element can be reached; the final select handles
+        // invalid offsets, including an index below a negative bound.
+        let offset = packed_index_offset(dimension, index.clone());
+        return Some((offset.clone(), offset));
+    }
     let mut offset = ConstExpr::Literal("0".to_string());
     for (idx, index) in indices.iter().enumerate() {
         let dimension = &dimensions[idx];
