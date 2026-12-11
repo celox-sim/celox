@@ -372,6 +372,14 @@ fn validate_body_items(
     Ok(())
 }
 
+/// Generate constructs in these design elements are validated in the lexical
+/// environment of each elaborated item (IEEE 1800-2023 27.3).
+fn elaborates_generate_items(tree: &SyntaxTree) -> bool {
+    tree.root_unit().is_ok_and(|unit| {
+        unit.kind.is_module_like() || unit.kind == celox_sv_syntax::UnitKind::Interface
+    })
+}
+
 pub(super) fn reject_silently_ignored_constructs(
     syntax_tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -387,10 +395,7 @@ pub(super) fn reject_silently_ignored_constructs(
         PackedDimensions::new(parameter_dimensions.clone(), const_env, type_aliases);
     dimensions.parameter_values = parameter_values.clone().into();
     validate_scope(None, syntax_tree, session, &dimensions)?;
-    if syntax_tree
-        .root_unit()
-        .is_ok_and(|unit| unit.kind.is_module_like())
-    {
+    if elaborates_generate_items(syntax_tree) {
         let active = generate::items(syntax_tree, session, const_env, type_aliases)?;
         let mut views = generate::ScopeViews::new(&dimensions);
         for item in &active {
@@ -1146,15 +1151,12 @@ fn validate_scope(
     let spans = syntax_tree.spans();
     let facts = Facts::of(syntax_tree);
     let owner = item.map(|item| item.id);
-    let is_module = owner.is_none()
-        && syntax_tree
-            .root_unit()
-            .is_ok_and(|unit| unit.kind.is_module_like());
+    let defer_generate = owner.is_none() && elaborates_generate_items(syntax_tree);
     let items = owner.map_or_else(|| syntax_tree.body_membership(), |id| Ok(vec![id]))?;
-    validate_body_items(&items, native, !is_module)?;
+    validate_body_items(&items, native, !defer_generate)?;
     parameters::skipped::validate_scope(
         owner,
-        is_module,
+        defer_generate,
         syntax_tree,
         session,
         indexed_dimensions,
@@ -1186,7 +1188,7 @@ fn validate_scope(
     }
     let scope = Ranges::new(ranges.iter().copied());
     let no_controls = Ranges::default();
-    let excluded = if is_module {
+    let excluded = if defer_generate {
         &facts.controls
     } else {
         &no_controls

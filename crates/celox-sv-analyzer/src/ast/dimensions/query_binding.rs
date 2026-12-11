@@ -1513,6 +1513,13 @@ pub(in crate::ast) fn shape(
                         separator,
                         name,
                     } if separator == "." => {
+                        if let Some(bound) = expression_binding::interface_variable(
+                            id, native, tree, session, context,
+                        ) && let Some(shape) = context.get(&bound)
+                        {
+                            values.push(shape.clone());
+                            continue;
+                        }
                         jobs.push(Job::Member(instances::normalize_identifier(&name.spelling)));
                         jobs.push(Job::Enter(*expression));
                     }

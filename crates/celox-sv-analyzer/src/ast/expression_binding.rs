@@ -31,9 +31,9 @@ pub(super) use direct::{
     arguments, array_value, bind_chandle_value, bind_discarded_value, bind_value,
     call_name as native_name, callable_name, cast_target_class, cast_target_native, check_argument,
     check_queue_argument, copied_in_target, formal_arguments, format_arguments,
-    hierarchical_callee, member_context, object_place, place_output, real_value,
-    remove_real_division_guards, scoped_name, string_literal_bytes, string_literal_content,
-    targets_tagged_union, ungroup, writable_system_actual,
+    hierarchical_callee, hierarchical_function_name, member_context, object_place, place_output,
+    real_value, remove_real_division_guards, scoped_name, string_literal_bytes,
+    string_literal_content, targets_tagged_union, ungroup, writable_system_actual,
 };
 pub(super) use enums::{domain as enum_domain, membership as enum_membership};
 pub(in crate::ast) use format_patterns::ScopeName;
