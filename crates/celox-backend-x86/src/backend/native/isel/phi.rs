@@ -49,9 +49,9 @@ pub(super) fn preseed_wide_block_params(
 /// Record the mask registers that hold, at the end of `sir_block`, the
 /// arguments its terminator passes to block parameters.
 pub(super) fn collect_mask_phi_sources(
-    ctx: &ISelContext,
+    ctx: &mut ISelContext,
+    block: &mut MBlock,
     sir_block: &BasicBlock<RegionedAbsoluteAddr>,
-    pred_mir_id: BlockId,
     mask_phi_sources: &mut HashMap<BlockId, Vec<(BlockId, usize, usize, VReg)>>,
 ) {
     let edges: Vec<(crate::BlockId, &[RegisterId])> = match &sir_block.terminator {
@@ -72,23 +72,31 @@ pub(super) fn collect_mask_phi_sources(
             continue;
         }
         let target_mir_id = BlockId(target_sir_id.0 as u32);
+        let sources = mask_phi_sources.entry(target_mir_id).or_default();
         for (i, arg_reg) in args.iter().enumerate() {
-            if let Some(mask_chunks) = ctx.wide_masks.get(arg_reg) {
-                for (chunk_idx, (mask_vreg, _)) in mask_chunks.iter().enumerate() {
-                    mask_phi_sources.entry(target_mir_id).or_default().push((
-                        pred_mir_id,
-                        i,
-                        chunk_idx,
-                        *mask_vreg,
-                    ));
-                }
-            } else if let Some(mask_vreg) = ctx.mask_map.map.get(arg_reg.0).copied().flatten() {
-                mask_phi_sources.entry(target_mir_id).or_default().push((
-                    pred_mir_id,
-                    i,
-                    0,
-                    mask_vreg,
-                ));
+            let supplied = if let Some(chunks) = ctx.wide_masks.get(arg_reg) {
+                sources.extend(
+                    chunks
+                        .iter()
+                        .enumerate()
+                        .map(|(word, &(mask, _))| (block.id, i, word, mask)),
+                );
+                chunks.len()
+            } else {
+                let mask = ctx.get_mask(*arg_reg, block);
+                sources.push((block.id, i, 0, mask));
+                1
+            };
+            // A wide two-state load carries only a scalar zero mask. The mask
+            // phi also needs a known-zero input for every remaining word.
+            let words = ctx.sir_width(arg_reg).div_ceil(64);
+            if supplied < words {
+                let zero = ctx.alloc_vreg(SpillDesc::remat(0));
+                block.push(MInst::LoadImm {
+                    dst: zero,
+                    value: 0,
+                });
+                sources.extend((supplied..words).map(|word| (block.id, i, word, zero)));
             }
         }
     }
