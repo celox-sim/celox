@@ -2795,7 +2795,7 @@ fn parameter_value_env_filtered(
         if let Some(kind) = parameter.floating {
             if let Some(value) = parameter
                 .value()
-                .and_then(|value| real_literal(value, kind, const_env, &values))
+                .and_then(|value| real_literal(value, kind, &tree.functions, const_env, &values))
             {
                 values.insert(parameter.name.clone(), value);
             }
@@ -3498,12 +3498,19 @@ mod tests;
 pub(super) fn real_literal(
     expr: &ConstExpr,
     kind: TypeKind,
+    functions: &const_functions::ConstantFunctions,
     constants: &ConstEnv,
     literals: &HashMap<String, Expr>,
 ) -> Option<Expr> {
     let expanded = substitute_expr_idents(const_expr_to_expr(expr.clone()), literals);
     let expr = expr_to_const(&mut Session::default(), expanded)?;
-    let value = typecheck::eval_real_const_expr(&expr.into(), constants)?;
+    let value = typecheck::eval_real_const_expr(
+        &expr.into(),
+        &const_functions::Environment {
+            constants,
+            functions,
+        },
+    )?;
     let value = if kind == TypeKind::Shortreal {
         f64::from(value as f32)
     } else {

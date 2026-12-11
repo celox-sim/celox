@@ -2,7 +2,18 @@
 use super::*;
 
 pub(crate) fn has_real_type(expr: &ConstExpr) -> bool {
+    has_real_type_with(expr, None)
+}
+
+pub(crate) fn has_real_type_with(
+    expr: &ConstExpr,
+    functions: Option<&crate::ast::const_functions::ConstantFunctions>,
+) -> bool {
     match expr {
+        ConstExpr::Function {
+            callee: Callee::Subroutine(name),
+            ..
+        } => functions.is_some_and(|functions| functions.returns_real(name)),
         ConstExpr::Literal(text) => {
             text.contains(['.', 'e', 'E']) && text.replace('_', "").parse::<f64>().is_ok()
         }
@@ -21,28 +32,31 @@ pub(crate) fn has_real_type(expr: &ConstExpr) -> bool {
         ConstExpr::Unary {
             op: UnaryOp::Plus | UnaryOp::Minus | UnaryOp::ToTwoState,
             expr,
-        } => has_real_type(expr),
+        } => has_real_type_with(expr, functions),
         ConstExpr::Binary {
             left,
             op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pow,
             right,
-        } => has_real_type(left) || has_real_type(right),
+        } => has_real_type_with(left, functions) || has_real_type_with(right, functions),
         ConstExpr::Mux {
             then_expr,
             else_expr,
             ..
-        } => has_real_type(then_expr) || has_real_type(else_expr),
+        } => has_real_type_with(then_expr, functions) || has_real_type_with(else_expr, functions),
         _ => false,
     }
 }
 
-pub(super) fn needs_real_evaluation(expr: &ConstExpr) -> bool {
-    has_real_type(expr)
+pub(super) fn needs_real_evaluation(
+    expr: &ConstExpr,
+    functions: Option<&crate::ast::const_functions::ConstantFunctions>,
+) -> bool {
+    has_real_type_with(expr, functions)
         || match expr {
             ConstExpr::Unary {
                 op: UnaryOp::LogicNot,
                 expr,
-            } => has_real_type(expr),
+            } => has_real_type_with(expr, functions),
             ConstExpr::Binary {
                 left,
                 right,
@@ -55,7 +69,7 @@ pub(super) fn needs_real_evaluation(expr: &ConstExpr) -> bool {
                     | BinaryOp::Ge
                     | BinaryOp::LogicAnd
                     | BinaryOp::LogicOr,
-            } => has_real_type(left) || has_real_type(right),
+            } => has_real_type_with(left, functions) || has_real_type_with(right, functions),
             _ => false,
         }
 }
@@ -84,7 +98,7 @@ pub(crate) fn evaluate_budgeted(
     constants: &dyn ConstantEnvironment,
     budget: &mut Budget,
 ) -> Option<f64> {
-    if !needs_real_evaluation(expr) {
+    if !needs_real_evaluation(expr, constants.functions()) {
         let integral = ConstExpr::Unary {
             op: UnaryOp::ToTwoState,
             expr: Box::new(expr.clone()),
@@ -105,6 +119,11 @@ pub(crate) fn evaluate_budgeted(
             .map(|value| value as f64);
     }
     match expr {
+        ConstExpr::Function {
+            callee: Callee::Subroutine(name),
+            args,
+            ..
+        } => crate::ast::const_functions::eval_real_call(name, args, constants, budget),
         ConstExpr::Literal(text) => text.replace('_', "").parse::<f64>().ok(),
         ConstExpr::Function {
             callee: Callee::System(function),
@@ -123,7 +142,7 @@ pub(crate) fn evaluate_budgeted(
             };
             match function {
                 SystemFunction::Itor => {
-                    let value = if has_real_type(arg) {
+                    let value = if has_real_type_with(arg, constants.functions()) {
                         celox_design::eval_float_unary(
                             celox_design::FloatUnaryOp::ToSigned {
                                 width: 32,

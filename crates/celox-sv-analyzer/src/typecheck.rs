@@ -3,7 +3,8 @@
 mod real;
 pub(crate) use real::round_to_i128 as round_real_to_i128;
 pub(crate) use real::{
-    evaluate as eval_real_const_expr, has_real_type as const_expr_has_real_type,
+    evaluate as eval_real_const_expr, evaluate_budgeted as eval_real_const_expr_budgeted,
+    has_real_type as const_expr_has_real_type, has_real_type_with as const_expr_has_real_type_with,
 };
 
 use fxhash::FxHashMap as HashMap;
@@ -202,10 +203,10 @@ pub(crate) fn eval_const_expr_in_env_budgeted(
     // This evaluator serves integral-only bounds and selectors as well as
     // numeric parameters. A real result is converted only by a caller with
     // an explicit integer destination; truth/comparison results remain valid.
-    if real::has_real_type(expr) {
+    if real::has_real_type_with(expr, constants.functions()) {
         return None;
     }
-    if real::needs_real_evaluation(expr) {
+    if real::needs_real_evaluation(expr, constants.functions()) {
         return real::evaluate_budgeted(expr, constants, budget).map(real::round_to_i128);
     }
     match expr {
@@ -241,7 +242,7 @@ pub(crate) fn eval_const_expr_in_env_budgeted(
             if let Some(literal) = integral_literal_from_const_expr(expr) {
                 return integral_literal_as_i128(&literal, *signed);
             }
-            let value = if real::has_real_type(operand) {
+            let value = if real::has_real_type_with(operand, constants.functions()) {
                 real::round_to_i128(real::evaluate_budgeted(operand, constants, budget)?)
             } else {
                 eval_const_expr_in_env_budgeted(operand, constants, budget)?
@@ -746,7 +747,7 @@ pub fn substitute_typed_constants(
     substitute_typed_constants_with_lookup(expr, constants, &|name| types.get(name).copied())
 }
 
-fn substitute_typed_constants_with_lookup(
+pub(crate) fn substitute_typed_constants_with_lookup(
     expr: ConstExpr,
     constants: &dyn ConstantEnvironment,
     types: &impl Fn(&str) -> Option<(usize, bool)>,
@@ -1190,7 +1191,7 @@ fn eval_const_truth(
     constants: &dyn ConstantEnvironment,
     budget: &mut Budget,
 ) -> Option<Option<bool>> {
-    if real::has_real_type(expr) {
+    if real::has_real_type_with(expr, constants.functions()) {
         return real::evaluate_budgeted(expr, constants, budget).map(|value| Some(value != 0.0));
     }
     if let Some(literal) = integral_literal_from_const_expr(expr) {

@@ -151,7 +151,13 @@ pub(super) fn cast_constant_target(
         };
         return expr_to_const(
             session,
-            parameters::real_literal(&operand, kind, const_env, &HashMap::default())?,
+            parameters::real_literal(
+                &operand,
+                kind,
+                &tree.functions,
+                const_env,
+                &HashMap::default(),
+            )?,
         );
     }
     fn contains_real(expr: &ConstExpr) -> bool {

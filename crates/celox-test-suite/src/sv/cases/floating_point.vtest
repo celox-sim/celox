@@ -530,3 +530,28 @@ endmodule
   (assert_eq pair_bits 0xbff4000000000000)
   (assert_eq comb_bits 0xbff4000000000000)
   (assert_eq short_bits 0x3f000000))
+
+(case real_constant_function_parameters
+  (source "constant.sv" #"
+module Top(output logic [63:0] bits, output int rounded, output bit selected);
+  function automatic real negate(input real x);
+    negate = -x;
+  endfunction
+  function automatic real root(input real x);
+    real squared;
+    squared = x * x;
+    if (x) return x > 0.0 ? negate($sqrt(squared)) : 0.0;
+    return 2.0;
+  endfunction
+  localparam real result = root(0.25) + negate(1.25);
+  localparam int nearest = root(1.5);
+  assign bits = $realtobits(result);
+  assign rounded = nearest;
+  if (result == -1.5) assign selected = 1;
+  else assign selected = 0;
+endmodule
+"#)
+  (top Top)
+  (assert_eq bits 0xbff8000000000000)
+  (assert_eq rounded 0xfffffffe)
+  (assert_eq selected 1))
