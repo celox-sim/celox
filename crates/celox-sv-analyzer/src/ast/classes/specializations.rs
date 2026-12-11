@@ -1895,6 +1895,7 @@ fn value_argument(
             _ => match parameters::real_literal(
                 &expr,
                 TypeKind::Real,
+                &tree.functions,
                 &context.const_env,
                 &HashMap::default(),
             ) {

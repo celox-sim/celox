@@ -198,28 +198,19 @@ fn copied_call(
         functions,
     };
     let mut budget = Budget::default();
+    let mut frame = Frame::new(&context, &mut budget);
+    frame.scope.values = constants
+        .iter()
+        .map(|(name, value)| (name.clone(), Value::integer(*value)))
+        .collect();
+    frame.scope.types = parameter_types_from_const_env(constants)
+        .into_iter()
+        .map(|(name, ty)| (name, (ty.width, ty.signed)))
+        .collect();
     call_in_frame(
         function,
         &args.iter().copied().map(Value::integer).collect::<Vec<_>>(),
-        Frame {
-            scope: Locals {
-                constants: &context,
-                values: constants
-                    .iter()
-                    .map(|(name, value)| (name.clone(), Value::integer(*value)))
-                    .collect(),
-                types: parameter_types_from_const_env(constants)
-                    .into_iter()
-                    .map(|(name, ty)| (name, (ty.width, ty.signed)))
-                    .collect(),
-                ranges: HashMap::default(),
-                two_state: HashSet::default(),
-            },
-            budget: &mut budget,
-            return_width: None,
-            temporaries: 0,
-            iterations: 0,
-        },
+        frame,
     )?
     .number()
     .copied()

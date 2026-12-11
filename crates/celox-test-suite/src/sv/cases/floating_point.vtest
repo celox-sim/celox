@@ -530,3 +530,68 @@ endmodule
   (assert_eq pair_bits 0xbff4000000000000)
   (assert_eq comb_bits 0xbff4000000000000)
   (assert_eq short_bits 0x3f000000))
+
+(case real_constant_function_parameters
+  (source "constant.sv" #"
+module Top(output logic [63:0] bits, output int rounded, output bit selected);
+  function automatic real negate(input real x);
+    negate = -x;
+  endfunction
+  function automatic real root(input real x);
+    real squared;
+    squared = x * x;
+    if (x) return x > 0.0 ? negate($sqrt(squared)) : 0.0;
+    return 2.0;
+  endfunction
+  localparam real result = root(0.25) + negate(1.25);
+  localparam int nearest = root(1.5);
+  assign bits = $realtobits(result);
+  assign rounded = nearest;
+  if (result == -1.5) assign selected = 1;
+  else assign selected = 0;
+endmodule
+"#)
+  (top Top)
+  (assert_eq bits 0xbff8000000000000)
+  (assert_eq rounded 0xfffffffe)
+  (assert_eq selected 1))
+
+(case named_real_constant_calls_and_conditional_arms
+  (source "constant.sv" #"
+module Top(output logic [63:0] bits, output int rounded, branch);
+  function automatic real difference(input real a, b);
+    return a - b;
+  endfunction
+  function automatic int choose(input bit b, input real x);
+    return b ? 7 : (x > 0.0);
+  endfunction
+  localparam real result = difference(.b(1.25), .a(3.75));
+  localparam int nearest = difference(.b(1.25), .a(3.75));
+  localparam int selected = choose(1, 1.0);
+  assign bits = $realtobits(result);
+  assign rounded = nearest;
+  assign branch = selected;
+endmodule
+"#)
+  (top Top)
+  (assert_eq bits 0x4004000000000000)
+  (assert_eq rounded 3)
+  (assert_eq branch 7))
+
+(case infers_real_parameters_from_constant_functions
+  (source "inferred.sv" #"
+module Top(output logic [63:0] bits, output int rounded, output bit selected);
+  function automatic real value(); return 1.75; endfunction
+  localparam inferred = value();
+  localparam forwarded = inferred + 0.5;
+  localparam int whole = int'(value());
+  if (forwarded == 2.25) assign selected = 1;
+  else assign selected = 0;
+  assign bits = $realtobits(inferred);
+  assign rounded = whole;
+endmodule
+"#)
+  (top Top)
+  (assert_eq bits 0x3ffc000000000000)
+  (assert_eq rounded 2)
+  (assert_eq selected 1))
