@@ -1424,3 +1424,29 @@ endmodule
   (top Top) (run_until 40)
   (assert_eq calls0 2) (assert_eq ticks0 3) (assert_eq seen0 3)
   (assert_eq calls1 2) (assert_eq seen1 10))
+
+(case resolves_typedefs_through_interface_ports
+  (source "port_types.sv" #"
+interface Types #(parameter W = 5);
+    typedef struct packed { logic [W-1:0] data; logic flag; } word_t;
+endinterface
+module Read #(parameter I = 3)(Types single_port, Types lanes[4:3],
+                               output logic [15:0] from_scalar, from_array);
+    typedef single_port.word_t scalar_t;
+    typedef lanes[I].word_t lane_t;
+    scalar_t s;
+    lane_t a;
+    assign s = '1;
+    assign a = '1;
+    assign from_scalar = s.data;
+    assign from_array = a.data;
+endmodule
+module Top(output logic [15:0] narrow, wide);
+    Types #(4) scalar_if();
+    Types #(9) array_if[4:3]();
+    Read r(scalar_if, array_if, narrow, wide);
+endmodule
+"#)
+  (top Top)
+  (assert_eq narrow 15)
+  (assert_eq wide 511))

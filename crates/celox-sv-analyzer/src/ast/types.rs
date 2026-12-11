@@ -605,29 +605,38 @@ pub(super) fn bind_alias(
     defer_class_defaults: bool,
     name: impl FnOnce() -> (String, type_names::TypedefName),
 ) -> Converted<Option<Type>> {
-    let id = match alias.target {
-        TypeAliasTarget::DataType(id) => id,
+    let base = match alias.target {
+        TypeAliasTarget::DataType(id) => type_binding::alias_base_type(
+            id,
+            syntax_tree.declarations(),
+            syntax_tree,
+            session,
+            const_env,
+            aliases,
+            declarations,
+            defer_class_defaults,
+        )?,
         TypeAliasTarget::Forward(_) => return Ok(None),
-        // An interface-based typedef (6.18) is not bound, rather than
-        // skipped as if it named nothing.
-        TypeAliasTarget::InterfaceMember(_) => {
-            return Err(unsupported(format!(
-                "interface-based typedef `{}`",
-                alias.name.value()
-            )));
+        TypeAliasTarget::InterfaceMember(id) => {
+            if !alias.dimensions.is_empty() {
+                return Err(unsupported(
+                    "unpacked dimensions after an interface-based typedef name",
+                ));
+            }
+            let base = match interface_alias_type(id, syntax_tree, session, const_env, aliases) {
+                // Parameter values for a constant port index become available
+                // after the initial declaration pass.
+                Err(AnalyzerError::InvalidInterfaceSelection { .. }) if defer_class_defaults => {
+                    return Ok(None);
+                }
+                result => result?,
+            };
+            Some(base.ok_or_else(|| {
+                unsupported(format!("interface-based typedef `{}`", alias.name.value()))
+            })?)
         }
     };
-    let Some(mut base) = type_binding::alias_base_type(
-        id,
-        syntax_tree.declarations(),
-        syntax_tree,
-        session,
-        const_env,
-        aliases,
-        declarations,
-        defer_class_defaults,
-    )?
-    else {
+    let Some(mut base) = base else {
         return Ok(None);
     };
     // The base type's bounds are those of `const_env`, and the declared
@@ -651,6 +660,42 @@ pub(super) fn bind_alias(
         &context.const_env,
     );
     Ok(Some(ty))
+}
+
+/// IEEE 1800-2023 6.18 permits a typedef through an interface port,
+/// including a constant selection from an array of ports.
+fn interface_alias_type(
+    reference: celox_sv_syntax::ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    constants: &ConstEnv,
+    aliases: &TypeAliases,
+) -> Converted<Option<Type>> {
+    use celox_sv_syntax::ExprKind;
+    let native = tree.declarations();
+    let ExprKind::Member {
+        expression,
+        separator,
+        name,
+    } = &native.expression(reference).kind
+    else {
+        return Ok(None);
+    };
+    if separator != "." {
+        return Ok(None);
+    }
+    let handle =
+        interface_binding::actual_handle_key(*expression, tree, session, constants, aliases)?;
+    let imported = scope::imported(tree);
+    if !imported.interface_port_handles.contains(&handle) {
+        return Ok(None);
+    }
+    let member = instances::normalize_identifier(&name.spelling);
+    Ok(imported
+        .interface_members
+        .get(&format!("{handle}.{member}"))
+        .and_then(|bound| imported.type_aliases.get(bound))
+        .cloned())
 }
 
 /// `ty` with the bounds of its ranges evaluated in `const_env`, the
@@ -1351,7 +1396,7 @@ mod tests {
         let error = module_error("module test; typedef type(no_such_name) Alias; endmodule\n")
             .expect("a typedef of a type reference is accepted");
         assert!(error.contains("type reference"), "{error}");
-        // An interface-based typedef is not supported, rather than skipped.
+        // An interface-based typedef must name an interface port in this scope.
         let error = module_error("module test; typedef Missing.word View; endmodule\n")
             .expect("an interface-based typedef is accepted");
         assert!(error.contains("interface-based typedef"), "{error}");
