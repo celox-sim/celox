@@ -2423,3 +2423,30 @@ endmodule
   (assert_eq word (fourstate 0xff 0xff))
   (modify (set row 6) (set column 0))
   (assert_eq word (fourstate 0xff 0xff)))
+
+(case unrolled_read_past_unpacked_array
+  (four_state)
+  (source "unpacked_read.sv" #"
+    module Top(input logic [7:0] value, output logic [7:0] valid, past,
+               output bit [7:0] past_bit);
+      logic [7:0] words[2];
+      bit [7:0] two_state_words[2];
+      assign words[0] = value;
+      assign words[1] = ~value;
+      assign two_state_words[1] = value;
+      always_comb begin
+        for (int i = 1; i <= 2; i++) begin
+          if (i == 1) valid = words[i];
+          else begin
+            past = words[i];
+            past_bit = two_state_words[i];
+          end
+        end
+      end
+    endmodule
+  "#)
+  (top Top)
+  (modify (set value 0x36))
+  (assert_eq valid 0xc9)
+  (assert (== (xmask (get past)) 0xff))
+  (assert_eq past_bit 0))
