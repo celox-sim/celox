@@ -699,7 +699,6 @@ fn sequences_with_several_ways_to_match_name_what_they_do_not_support() {
             long.as_str(),
             "property with more than 1024 Boolean operands",
         ),
-        ("@(posedge clk) a ##[1:$] b", "without an upper bound"),
         (
             "@(posedge clk) (a, note()) or b",
             "match item in a sequence with more than one way to match",

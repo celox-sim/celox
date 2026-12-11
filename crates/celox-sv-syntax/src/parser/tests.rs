@@ -4085,7 +4085,6 @@ fn named_assertion_declarations_outside_the_subset_keep_their_boundary() {
     for declaration in [
         "sequence s; a ##1 b[+]; endsequence",
         "sequence s(x); x; endsequence",
-        "property p; a |-> b ##[0:$] c; endproperty",
         "sequence s; disable iff (r) a; endsequence",
         "sequence s; a |-> b; endsequence",
         "property p; a ##1 b until c; endproperty",
@@ -4143,7 +4142,7 @@ fn sequences_keep_their_operators() {
                     .map(|left| format!("{} ", show(syntax, left)))
                     .unwrap_or_default(),
                 delay.min,
-                delay.max,
+                delay.max.map_or_else(|| "$".to_owned(), |n| n.to_string()),
                 show(syntax, right)
             ),
             SequenceExpr::Or(left, right) => {
@@ -4208,6 +4207,10 @@ fn sequences_keep_their_operators() {
             "module M; sequence s; a ##1 b[0][*2] ##1 c; endsequence assert property (@(posedge c) s); endmodule"
         ),
         "((a ##[1:1] b[0][*2]) ##[1:1] c)"
+    );
+    assert_eq!(
+        shown("module M; assert property (@(posedge clk) a |-> ##[1:$] b); endmodule"),
+        "(##[1:$] b)"
     );
     // Redundant parentheses around a sequence.
     assert_eq!(
@@ -4305,7 +4308,7 @@ fn sequences_over_cycles_keep_steps_and_local_variables() {
             match expr {
                 SequenceExpr::Boolean(boolean) => vec![(0, boolean.clone())],
                 SequenceExpr::Concat { left, delay, right } => {
-                    assert_eq!(delay.min, delay.max, "a fixed delay");
+                    assert_eq!(Some(delay.min), delay.max, "a fixed delay");
                     let mut steps = left.as_deref().map(linear).unwrap_or_default();
                     let mut right = linear(right);
                     right[0].0 += delay.min;
