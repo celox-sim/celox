@@ -83,8 +83,12 @@ impl Parser<'_> {
         if self.nth(offset + 1) != "(" {
             return offset + 2;
         }
+        self.past_parentheses(offset + 1)
+    }
+
+    fn past_parentheses(&self, offset: usize) -> usize {
         let mut depth = 0usize;
-        let mut at = offset + 1;
+        let mut at = offset;
         loop {
             match self.nth(at) {
                 "" => return at,
@@ -147,6 +151,72 @@ impl Parser<'_> {
         } else {
             None
         };
+        let groups = if sequence {
+            0
+        } else {
+            self.implication_groups(0)
+        };
+        self.at += groups;
+        let property = self.property_body(sequence, locals, clock, disable)?;
+        for _ in 0..groups {
+            self.expect(")")?;
+        }
+        Ok(property)
+    }
+
+    /// Count opening parentheses that enclose an implication (16.12).
+    /// Parentheses closed before the operator belong to its antecedent,
+    /// which can also contain sequence match items.
+    fn implication_groups(&self, start: usize) -> usize {
+        let mut at = start;
+        while self.nth(at) == "(" {
+            at += 1;
+        }
+        let mut groups = at - start;
+        let mut depth = groups;
+        let mut implication = None;
+        while depth != 0 {
+            match self.nth(at) {
+                "" | ";" => return 0,
+                ")" => depth -= 1,
+                word => {
+                    groups = groups.min(depth);
+                    if word == "(" {
+                        depth += 1;
+                    } else if matches!(word, "|->" | "|=>") {
+                        implication = Some(depth);
+                    }
+                }
+            }
+            at += 1;
+        }
+        if implication == Some(groups) && matches!(self.nth(at), ")" | ";" | "endproperty") {
+            groups
+        } else {
+            0
+        }
+    }
+
+    /// Depth of the property expression after an optional disabling condition.
+    pub(super) fn wrapped_implication_depth(&self, after_clock: usize) -> usize {
+        let body = if self.nth(after_clock) == "disable"
+            && self.nth(after_clock + 1) == "iff"
+            && self.nth(after_clock + 2) == "("
+        {
+            self.past_parentheses(after_clock + 2)
+        } else {
+            after_clock
+        };
+        self.implication_groups(body)
+    }
+
+    fn property_body(
+        &mut self,
+        sequence: bool,
+        locals: Vec<SequenceLocal>,
+        clock: Option<TimingControlId>,
+        disable: Option<ExprId>,
+    ) -> Result<PropertySpec> {
         if !sequence && self.peek() == "(" && self.group_holds_until() {
             let until = self.parenthesized_until(None, false, &locals)?;
             return Ok(PropertySpec {
@@ -677,6 +747,7 @@ impl Parser<'_> {
             offset += 1;
         }
         let mut offset = self.past_clocking_event(offset);
+        let body_depth = self.wrapped_implication_depth(offset);
         let mut depth = 0usize;
         loop {
             match self.nth(offset) {
@@ -691,7 +762,7 @@ impl Parser<'_> {
                     offset += 1;
                 }
                 // A property's top-level `iff` between Booleans (16.12.8).
-                "iff" if depth == 0 && end == "endproperty" => offset += 1,
+                "iff" if depth == body_depth && end == "endproperty" => offset += 1,
                 // The event expression of the clock of a subsequence (16.13)
                 // may use `or` and `iff`.
                 "@" => offset = self.past_clocking_event(offset),

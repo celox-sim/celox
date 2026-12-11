@@ -146,14 +146,15 @@ impl Parser<'_> {
         Ok(id)
     }
 
-    /// Boolean properties and one top-level, single-cycle overlapped
-    /// implication need no temporal automaton. Keep other sequences opaque.
+    /// Identify headers handled by the property parser, including a single
+    /// implication at the property level inside optional grouping parentheses.
     /// The cursor is at the `(` of the header; the event expression of its
     /// leading clock may use `or` and `iff`.
     fn boolean_property_header(&self) -> bool {
         let mut depth = 1usize;
         let mut implication = false;
         let mut offset = self.past_clocking_event(1);
+        let body_depth = 1 + self.wrapped_implication_depth(offset);
         loop {
             match self.nth(offset) {
                 "" => return false,
@@ -164,7 +165,7 @@ impl Parser<'_> {
                         return true;
                     }
                 }
-                "|->" | "|=>" if depth == 1 && !implication => implication = true,
+                "|->" | "|=>" if depth == body_depth && !implication => implication = true,
                 "|->" | "|=>" => return false,
                 // The event expression of the clock of a subsequence
                 // (16.13) may use `or` and `iff` too.
@@ -173,7 +174,7 @@ impl Parser<'_> {
                     continue;
                 }
                 // A top-level `iff` between Booleans (16.12.8).
-                "iff" if depth == 1 => {}
+                "iff" if depth == body_depth => {}
                 word if self.temporal(word, offset) => return false,
                 _ => {}
             }
