@@ -2347,3 +2347,36 @@ endmodule
   (assert_eq quotient 13)
   (assert_eq remainder 13)
   (assert_eq contents 0x4da))
+
+(case packed_selects_with_negative_bounds
+  (source "negative_packed_bounds.sv" #"
+    module Top(input logic [3:0] data, input logic signed [2:0] idx,
+               output logic descending, ascending, output logic [1:0] field,
+               output logic [3:0] written);
+      logic [0:-3] down;
+      logic [-3:0] up;
+      logic [-1:-4] part, dest;
+      assign down = data;
+      assign up = data;
+      assign part = data;
+      assign descending = down[idx];
+      assign ascending = up[idx];
+      assign field = part[idx+:2];
+      always_comb begin
+        dest = 0;
+        dest[idx+:2] = 3;
+      end
+      assign written = dest;
+    endmodule
+  "#)
+  (top Top)
+  (modify (set data 11) (set idx 5))
+  (assert_eq descending 1)
+  (assert_eq ascending 1)
+  (assert_eq field 1)
+  (assert_eq written 6)
+  (modify (set idx 6))
+  (assert_eq descending 1)
+  (assert_eq ascending 0)
+  (assert_eq field 2)
+  (assert_eq written 12))
