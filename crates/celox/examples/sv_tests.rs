@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state \
-//!     [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--simvariant ARG] [--dpi-source FILE.c] -- FILE...
+//!     [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--simvariant ARG] [--dpi-source FILE.c] -- FILE...
 //! ```
 
 #![allow(clippy::disallowed_methods)] // This binary is the process environment boundary.
@@ -34,6 +34,7 @@ enum Mode {
 struct Options {
     mode: Mode,
     four_state: bool,
+    single_unit: bool,
     top: Option<String>,
     defines: Vec<(String, Option<String>)>,
     includes: Vec<PathBuf>,
@@ -49,6 +50,7 @@ struct Options {
 fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut mode = None;
     let mut four_state = None;
+    let mut single_unit = false;
     let mut top = None;
     let mut defines = Vec::new();
     let mut includes = Vec::new();
@@ -62,6 +64,10 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         if arg == "--" {
             files.extend(args.map(PathBuf::from));
             break;
+        }
+        if arg == "--single-unit" {
+            single_unit = true;
+            continue;
         }
         if !arg.starts_with('-') {
             files.push(arg.into());
@@ -135,6 +141,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         mode: mode.ok_or("--mode is required")?,
         four_state: four_state.ok_or("--state-mode is required")?,
         top,
+        single_unit,
         defines,
         includes,
         simvariants,
@@ -185,26 +192,47 @@ fn run(options: &Options) -> Result<(), String> {
         }
     }
     let includes: Vec<_> = options.includes.iter().map(PathBuf::as_path).collect();
-    let mut texts: Vec<_> = options
-        .files
-        .iter()
-        .map(|path| {
-            let text = options
-                .source_encoding
-                .read(path)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-            let expanded = celox_sv_analyzer::syntax::preprocess_source_with_encoding(
-                &text,
-                path,
+    let unit_size = if options.single_unit {
+        options.files.len()
+    } else {
+        1
+    };
+    let mut texts = Vec::new();
+    for paths in options.files.chunks(unit_size) {
+        let inputs = paths
+            .iter()
+            .map(|path| {
+                options
+                    .source_encoding
+                    .read(path)
+                    .map_err(|error| format!("{}: {error}", path.display()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let expanded = if options.single_unit {
+            let sources: Vec<_> = inputs
+                .iter()
+                .zip(paths)
+                .map(|(text, path)| (text.as_str(), path.as_path()))
+                .collect();
+            celox_sv_analyzer::syntax::preprocess_sources_with_encoding(
+                &sources,
                 &options.defines,
                 &includes,
                 options.source_encoding,
             )
-            .map_err(|error| error.to_string())?;
-            report_preprocessor_warnings(&expanded.warnings);
-            Ok::<_, String>((expanded.text, path.clone()))
-        })
-        .collect::<Result<_, _>>()?;
+        } else {
+            celox_sv_analyzer::syntax::preprocess_source_with_encoding(
+                &inputs[0],
+                &paths[0],
+                &options.defines,
+                &includes,
+                options.source_encoding,
+            )
+        }
+        .map_err(|error| error.to_string())?;
+        report_preprocessor_warnings(&expanded.warnings);
+        texts.push((expanded.text, paths[0].clone()));
+    }
     if options.mode == Mode::Preprocessing {
         for (text, _) in &texts {
             print!("{text}");
@@ -608,7 +636,7 @@ fn main() -> ExitCode {
         Ok(options) => options,
         Err(error) => {
             eprintln!(
-                "{error}\nusage: sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--simvariant ARG] [--dpi-source FILE.c] -- FILE..."
+                "{error}\nusage: sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--simvariant ARG] [--dpi-source FILE.c] -- FILE..."
             );
             return ExitCode::from(2);
         }
@@ -720,6 +748,7 @@ mod tests {
         Options {
             mode,
             four_state: false,
+            single_unit: false,
             top: None,
             defines: Vec::new(),
             includes: Vec::new(),
@@ -729,6 +758,25 @@ mod tests {
             source_encoding: Default::default(),
             max_time: None,
         }
+    }
+
+    #[test]
+    fn ordered_compilation_unit_carries_defines_and_unit_declarations() {
+        let dir = tempfile::tempdir().unwrap();
+        let header = fixture(
+            dir.path(),
+            "first.sv",
+            "`define WIDTH 3\ntypedef logic [2:0] word_t;",
+        );
+        let design = fixture(
+            dir.path(),
+            "second.sv",
+            "module Top; word_t data; initial if ($bits(data) != `WIDTH) $fatal; endmodule",
+        );
+        let mut options = fixture_options(vec![header, design], Mode::Simulation);
+        assert!(run(&options).unwrap_err().contains("WIDTH"));
+        options.single_unit = true;
+        run(&options).unwrap();
     }
 
     #[cfg(unix)]

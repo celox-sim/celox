@@ -188,6 +188,17 @@ sys.exit(code)
         self.assertIn(str(self.root / "third_party/lib"), args)
         self.assertEqual(args[-3:], ["--", str(self.root / "third_party/lib/pkg.sv"), str(self.tests / "extra.sv")])
 
+    def test_extended_file_lists_use_one_ordered_compilation_unit(self):
+        first = self.tests / "first.sv"
+        first.write_text("`define FEATURE\n")
+        for group in ("imported", "cores", "main"):
+            with self.subTest(group=group):
+                row = self.case(f":files: tests/first.sv tests/fixture.sv\n:results_group: {group}\n")
+                log = Path(row["log"]).read_text()
+                args = json.loads(next(line[6:] for line in log.splitlines() if line.startswith("ARGS: ")))
+                self.assertEqual("--single-unit" in args, group != "main")
+                self.assertEqual(args[-3:], ["--", str(first), str(self.tests / "fixture.sv")])
+
     def test_c_source_reaches_the_simulator_with_its_own_option(self):
         c_file = self.tests / "stimulus.c"
         c_file.write_text("int stimulus(void) { return 0; }")

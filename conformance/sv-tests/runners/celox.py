@@ -64,4 +64,6 @@ class celox(BaseRunner):
                     self.cmd += ["--dpi-source", str(path)]
             else:
                 hdl.append(str(path))
+        if len(hdl) > 1 and params.get("results_group") in ("imported", "cores"):
+            self.cmd.append("--single-unit")
         self.cmd += ["--", *hdl]
