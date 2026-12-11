@@ -560,6 +560,7 @@ fn instance_symbols(
     }
     bound.interface_members.clear();
     bound.interface_types.clear();
+    bound.interface_port_handles.clear();
     bound.interface_arrays.clear();
     bound.interface_scopes.clear();
     bound.interface_instances.clear();
