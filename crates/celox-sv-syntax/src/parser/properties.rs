@@ -57,6 +57,21 @@ const MAX_SEQUENCE_OPERANDS: usize = 1024;
 /// The most groups and clocked subsequences one sequence nests.
 const MAX_SEQUENCE_DEPTH: usize = 64;
 
+/// The clock an explicitly clocked nonleading operand needs from its caller.
+#[derive(Clone, Copy)]
+struct ClockRequirement {
+    clock: TimingControlId,
+    declaration: AssertionDeclarationId,
+    tokens: TokenRange,
+    consequent: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ResolvedDeclaration {
+    body: PropertySpec,
+    required: Option<ClockRequirement>,
+}
+
 impl Parser<'_> {
     /// The offset after the clocking event `@(...)` or `@name` that starts at
     /// `offset`, whose event expression may use `or`, `,` and `iff` (IEEE
@@ -763,6 +778,7 @@ impl Parser<'_> {
         &mut self,
         declarations: &[AssertionDeclarationId],
         assertions: &[ProcedureId],
+        items: &[BodyItemId],
     ) -> Result<()> {
         let mut names = HashMap::default();
         for &id in declarations {
@@ -774,6 +790,10 @@ impl Parser<'_> {
                 ));
             }
         }
+        if assertions.is_empty() {
+            return Ok(());
+        }
+        let default_clock = self.default_assertion_clock(items);
         let mut resolved = HashMap::default();
         for &procedure in assertions {
             let statement = self.procedures[procedure.0].body;
@@ -785,7 +805,10 @@ impl Parser<'_> {
                 continue;
             };
             self.resolve_declarations(property, &names, &mut resolved)?;
-            let substituted = self.substitute_instances(property, &names, &resolved)?;
+            let expanded = self.expand_declaration(property, &names, &resolved)?;
+            let mut substituted = expanded.body;
+            substituted.clock = substituted.clock.or(default_clock);
+            self.check_clock_requirement(expanded.required, substituted.clock)?;
             if let StatementKind::Assertion {
                 header: AssertionHeader::Concurrent { property, .. },
                 ..
@@ -898,20 +921,23 @@ impl Parser<'_> {
         tree: &mut SequenceExpr,
         leading: bool,
         names: &HashMap<String, AssertionDeclarationId>,
-        resolved: &HashMap<AssertionDeclarationId, PropertySpec>,
+        resolved: &HashMap<AssertionDeclarationId, ResolvedDeclaration>,
         clock: &mut Option<TimingControlId>,
+        required: &mut Option<ClockRequirement>,
     ) -> Result<bool> {
         let (boolean, condition_leading) = match tree {
             SequenceExpr::Boolean(boolean) => (boolean.clone(), leading),
             SequenceExpr::Repeat { sequence, .. } => {
-                return self
-                    .substitute_sequence_instances(sequence, leading, names, resolved, clock);
+                return self.substitute_sequence_instances(
+                    sequence, leading, names, resolved, clock, required,
+                );
             }
             SequenceExpr::Concat { left, right, .. } => {
                 let mut changed = false;
                 if let Some(left) = left {
-                    changed |=
-                        self.substitute_sequence_instances(left, leading, names, resolved, clock)?;
+                    changed |= self.substitute_sequence_instances(
+                        left, leading, names, resolved, clock, required,
+                    )?;
                 }
                 let right_leading = leading && left.is_none();
                 changed |= self.substitute_sequence_instances(
@@ -920,16 +946,19 @@ impl Parser<'_> {
                     names,
                     resolved,
                     clock,
+                    required,
                 )?;
                 return Ok(changed);
             }
             SequenceExpr::Or(left, right)
             | SequenceExpr::And(left, right)
             | SequenceExpr::Intersect(left, right) => {
-                let left =
-                    self.substitute_sequence_instances(left, leading, names, resolved, clock)?;
-                let right =
-                    self.substitute_sequence_instances(right, leading, names, resolved, clock)?;
+                let left = self.substitute_sequence_instances(
+                    left, leading, names, resolved, clock, required,
+                )?;
+                let right = self.substitute_sequence_instances(
+                    right, leading, names, resolved, clock, required,
+                )?;
                 return Ok(left || right);
             }
             SequenceExpr::Throughout {
@@ -942,8 +971,9 @@ impl Parser<'_> {
                         "instance of a named sequence as the left operand of throughout",
                     ));
                 }
-                return self
-                    .substitute_sequence_instances(sequence, leading, names, resolved, clock);
+                return self.substitute_sequence_instances(
+                    sequence, leading, names, resolved, clock, required,
+                );
             }
             // The instances of a clocked subsequence are clocked as it is.
             SequenceExpr::Clocked {
@@ -951,8 +981,17 @@ impl Parser<'_> {
                 sequence,
             } => {
                 let mut inner = Some(*inner);
-                return self
-                    .substitute_sequence_instances(sequence, true, names, resolved, &mut inner);
+                let mut local_requirement = None;
+                let changed = self.substitute_sequence_instances(
+                    sequence,
+                    true,
+                    names,
+                    resolved,
+                    &mut inner,
+                    &mut local_requirement,
+                )?;
+                self.check_clock_requirement(local_requirement, inner)?;
+                return Ok(changed);
             }
         };
         let Some(id) = self.instance(boolean.expression, names) else {
@@ -973,18 +1012,21 @@ impl Parser<'_> {
             ));
         }
         let inner = resolved[&id];
+        self.merge_clock_requirement(required, inner.required)?;
+        let inner = inner.body;
         if let Some(inner_clock) = inner.clock {
-            match *clock {
-                Some(outer) if self.same_clock(outer, inner_clock) => {}
-                None if condition_leading => *clock = Some(inner_clock),
-                _ => {
-                    return Err(self.unsupported_at(
-                        boolean.tokens,
-                        format!(
-                            "multiclocked sequence: instance `{name}` has its own clocking event"
-                        ),
-                    ));
-                }
+            if clock.is_none() && condition_leading {
+                *clock = Some(inner_clock);
+            } else {
+                self.merge_clock_requirement(
+                    required,
+                    Some(ClockRequirement {
+                        clock: inner_clock,
+                        tokens: boolean.tokens,
+                        declaration: id,
+                        consequent: false,
+                    }),
+                )?;
             }
         }
         *tree = match inner.sequence {
@@ -1015,7 +1057,7 @@ impl Parser<'_> {
         &mut self,
         spec: PropertySpec,
         names: &HashMap<String, AssertionDeclarationId>,
-        resolved: &mut HashMap<AssertionDeclarationId, PropertySpec>,
+        resolved: &mut HashMap<AssertionDeclarationId, ResolvedDeclaration>,
     ) -> Result<()> {
         let mut pending: Vec<_> = self
             .instances(spec, names)
@@ -1049,11 +1091,64 @@ impl Parser<'_> {
                 continue;
             }
             active.remove(&id);
-            let body = self.substitute_instances(body, names, resolved)?;
-            resolved.insert(id, body);
+            let expanded = self.expand_declaration(body, names, resolved)?;
+            resolved.insert(id, expanded);
             pending.pop();
         }
         Ok(())
+    }
+
+    fn check_clock_requirement(
+        &self,
+        required: Option<ClockRequirement>,
+        actual: Option<TimingControlId>,
+    ) -> Result<()> {
+        if let Some(required) = required
+            && actual.is_none_or(|clock| !self.same_clock(clock, required.clock))
+        {
+            let name = self.assertion_declarations[required.declaration.0]
+                .name
+                .value();
+            let site = if required.consequent {
+                "property: consequent"
+            } else {
+                "sequence: instance"
+            };
+            return Err(self.unsupported_at(
+                required.tokens,
+                format!("multiclocked {site} `{name}` has its own clocking event"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn merge_clock_requirement(
+        &self,
+        required: &mut Option<ClockRequirement>,
+        next: Option<ClockRequirement>,
+    ) -> Result<()> {
+        if let Some(previous) = *required {
+            self.check_clock_requirement(next, Some(previous.clock))?;
+        } else {
+            *required = next;
+        }
+        Ok(())
+    }
+
+    /// A leading instance may supply the enclosing clock. Keep requirements
+    /// from nonleading operands until that clock or the caller's is known.
+    fn expand_declaration(
+        &mut self,
+        spec: PropertySpec,
+        names: &HashMap<String, AssertionDeclarationId>,
+        resolved: &HashMap<AssertionDeclarationId, ResolvedDeclaration>,
+    ) -> Result<ResolvedDeclaration> {
+        let mut required = None;
+        let body = self.substitute_instances(spec, names, resolved, &mut required)?;
+        if body.clock.is_some() {
+            self.check_clock_requirement(required.take(), body.clock)?;
+        }
+        Ok(ResolvedDeclaration { body, required })
     }
 
     /// `spec` with the resolved bodies of the declarations it instantiates.
@@ -1061,7 +1156,8 @@ impl Parser<'_> {
         &mut self,
         spec: PropertySpec,
         names: &HashMap<String, AssertionDeclarationId>,
-        resolved: &HashMap<AssertionDeclarationId, PropertySpec>,
+        resolved: &HashMap<AssertionDeclarationId, ResolvedDeclaration>,
+        required: &mut Option<ClockRequirement>,
     ) -> Result<PropertySpec> {
         if let Some(sequence) = spec.sequence {
             let names = &*self.visible_names(spec, names);
@@ -1069,8 +1165,9 @@ impl Parser<'_> {
             let mut clock = spec.clock;
             let mut changed = false;
             if let Some(antecedent) = &mut body.antecedent {
-                changed |= self
-                    .substitute_sequence_instances(antecedent, true, names, resolved, &mut clock)?;
+                changed |= self.substitute_sequence_instances(
+                    antecedent, true, names, resolved, &mut clock, required,
+                )?;
             }
             let leading = body.antecedent.is_none();
             changed |= self.substitute_sequence_instances(
@@ -1079,6 +1176,7 @@ impl Parser<'_> {
                 names,
                 resolved,
                 &mut clock,
+                required,
             )?;
             if !changed {
                 return Ok(spec);
@@ -1133,6 +1231,8 @@ impl Parser<'_> {
                 ));
             }
             let inner = resolved[&id];
+            self.merge_clock_requirement(required, inner.required)?;
+            let inner = inner.body;
             if let Some(sequence) = inner.sequence {
                 // The implication of the sequence's steps and the consequent,
                 // which starts at the tick of the antecedent's match
@@ -1174,6 +1274,8 @@ impl Parser<'_> {
             return Ok(result);
         };
         let inner = resolved[&id];
+        self.merge_clock_requirement(required, inner.required)?;
+        let inner = inner.body;
         let name = self.assertion_declarations[id.0].name.value();
         let tokens = self.expressions[spec.condition.0].tokens;
         // An instance with `disable iff` may stand where a property_spec may,
@@ -1206,15 +1308,16 @@ impl Parser<'_> {
                 format!("implication, sequence over cycles or until property `{name}` as the consequent of an implication"),
             ));
         }
-        if let Some(clock) = inner.clock
-            && result
-                .clock
-                .is_none_or(|leading| !self.same_clock(leading, clock))
-        {
-            return Err(self.unsupported_at(
-                tokens,
-                format!("multiclocked property: consequent `{name}` has its own clocking event"),
-            ));
+        if let Some(clock) = inner.clock {
+            self.merge_clock_requirement(
+                required,
+                Some(ClockRequirement {
+                    clock,
+                    declaration: id,
+                    tokens,
+                    consequent: true,
+                }),
+            )?;
         }
         result.condition = inner.condition;
         result.equivalent = inner.equivalent;
