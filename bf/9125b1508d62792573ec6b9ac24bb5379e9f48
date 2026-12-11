@@ -1,0 +1,1 @@
+Resolve module defaults inside transparent generate regions and check clocks of named consequent instances against their inherited clock.
