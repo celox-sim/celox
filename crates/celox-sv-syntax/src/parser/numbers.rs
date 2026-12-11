@@ -1,6 +1,6 @@
 //! Numeric literal grammar (IEEE 1800-2023 A.8.7) and enumeration range bounds.
 
-fn unsigned(text: &str) -> bool {
+pub(super) fn unsigned(text: &str) -> bool {
     text.as_bytes().first().is_some_and(u8::is_ascii_digit)
         && text
             .bytes()
