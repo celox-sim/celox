@@ -1634,3 +1634,105 @@ fn planes_round_trip_run_time_four_state_values() {
         }
     }
 }
+
+#[test]
+fn wide_phi_preserves_high_mask_on_each_incoming_edge() {
+    let address = AbsoluteAddr {
+        instance_id: InstanceId(0),
+        var_id: VarId::default(),
+    };
+    let state = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, address);
+    let condition = RegisterId(0);
+    let known = RegisterId(1);
+    let unknown = RegisterId(2);
+    let joined = RegisterId(3);
+    let width = 137;
+    let wide = RegisterType::Logic { width };
+    let high_mask = 1u64 << 5;
+    let entry = SirBlockId(0);
+    let alternate = SirBlockId(1);
+    let join = SirBlockId(2);
+    let unit = ExecutionUnit {
+        entry_block_id: entry,
+        register_map: HashMap::from_iter([
+            (
+                condition,
+                RegisterType::Bit {
+                    width: 1,
+                    signed: false,
+                },
+            ),
+            (known, wide.clone()),
+            (unknown, wide.clone()),
+            (joined, wide),
+        ]),
+        blocks: HashMap::from_iter([
+            (
+                entry,
+                BasicBlock {
+                    id: entry,
+                    params: vec![],
+                    instructions: vec![
+                        SIRInstruction::Load(condition, state, SIROffset::Static(0), 1),
+                        SIRInstruction::Load(known, state, SIROffset::Static(21), width),
+                    ],
+                    terminator: SIRTerminator::Branch {
+                        cond: condition,
+                        true_block: (join, vec![known]),
+                        false_block: (alternate, vec![]),
+                    },
+                },
+            ),
+            (
+                alternate,
+                BasicBlock {
+                    id: alternate,
+                    params: vec![],
+                    instructions: vec![SIRInstruction::Imm(
+                        unknown,
+                        SIRValue::new_four_state(0u128, BigUint::from(high_mask) << 128usize),
+                    )],
+                    terminator: SIRTerminator::Jump(join, vec![unknown]),
+                },
+            ),
+            (
+                join,
+                BasicBlock {
+                    id: join,
+                    params: vec![joined],
+                    instructions: vec![SIRInstruction::Store(
+                        state,
+                        SIROffset::Static(21),
+                        width,
+                        joined,
+                        vec![],
+                        vec![],
+                    )],
+                    terminator: SIRTerminator::Return,
+                },
+            ),
+        ]),
+    };
+    unit.verify();
+    let mut layout = empty_layout();
+    layout.four_state = true;
+    layout.offsets.insert(address, 0);
+    layout.widths.insert(address, 198);
+    layout.is_4states.insert(address, false);
+    let function = lower_execution_unit(&unit, &layout, true);
+    crate::native::mir_verify::verify_function(&function).unwrap();
+    let join = function
+        .blocks
+        .iter()
+        .find(|block| block.id == BlockId(2))
+        .unwrap();
+    // Three value words, followed by their three mask words.
+    assert_eq!(join.phis.len(), 6);
+    let high_mask_phi = &join.phis[5];
+    for &(pred, mask) in &high_mask_phi.sources {
+        let expected = if pred == BlockId(0) { 0 } else { high_mask };
+        assert!(
+            matches!(function.spill_desc(mask).unwrap().kind, SpillKind::Remat { value } if value == expected)
+        );
+    }
+}
