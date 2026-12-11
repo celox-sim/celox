@@ -166,7 +166,12 @@ fn select_tops(
     // (IEEE 1800-2023 5.6.1).
     let names: BTreeSet<_> = parsed
         .iter()
-        .flat_map(|source| source.module_names())
+        .flat_map(|source| {
+            source
+                .module_names()
+                .iter()
+                .filter(|name| source.required_module_parameters(name).next().is_none())
+        })
         .map(|name| celox_sv_analyzer::normalize_identifier(name))
         .collect();
     let referenced: BTreeSet<_> = parsed
@@ -738,6 +743,30 @@ mod tests {
                 .contains("none found")
         );
     }
+    #[test]
+    fn required_module_parameters_control_root_selection_and_instance_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let header = "module Child #(parameter type T, parameter int N); endmodule";
+        let source = |body| {
+            fixture(
+                dir.path(),
+                "design.sv",
+                &format!("{header} module Top; {body} endmodule"),
+            )
+        };
+        for (instance, missing) in [("Child c();", "T"), ("Child #(.T(bit)) c();", "N")] {
+            let options = fixture_options(vec![source(instance)], Mode::Elaboration);
+            let error = run(&options).unwrap_err();
+            assert!(error.contains(&format!("parameter `{missing}`")), "{error}");
+        }
+        for body in ["", "Child #(bit, 3) c();", "if (0) begin Child c(); end"] {
+            run(&fixture_options(vec![source(body)], Mode::Elaboration)).unwrap();
+        }
+        let mut options = fixture_options(vec![source("")], Mode::Elaboration);
+        options.top = Some("Child".into());
+        assert!(run(&options).unwrap_err().contains("parameter `T`"));
+    }
+
     fn fixture(dir: &Path, name: &str, code: &str) -> PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, code).unwrap();

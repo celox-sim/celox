@@ -204,6 +204,25 @@ impl ParsedSource {
             .collect()
     }
 
+    /// Value and type parameters that every instance must bind (IEEE 1800-2023 6.20.1).
+    pub fn required_module_parameters(&self, module: &str) -> impl Iterator<Item = &str> {
+        use celox_sv_syntax::ParameterKind;
+        self.index
+            .scopes(module)
+            .iter()
+            .filter_map(|scope| scope.root_unit().ok())
+            .flat_map(|unit| unit.parameters.iter().flatten())
+            .filter(|parameter| {
+                !parameter.local
+                    && matches!(
+                        parameter.kind,
+                        ParameterKind::Type { default: None }
+                            | ParameterKind::Value { default: None, .. }
+                    )
+            })
+            .map(|parameter| parameter.name.value())
+    }
+
     pub fn module_interfaces(&self) -> &ModuleInterfaces {
         &self.index.interfaces
     }
@@ -705,7 +724,7 @@ impl ParsedSource {
         analysis: ModuleAnalysis<'_>,
         design: &mut Design,
     ) -> Result<Ir, AnalyzerError> {
-        let overrides = overrides
+        let overrides: HashMap<_, _> = overrides
             .iter()
             .map(|(name, value)| (name.clone(), value.clone().into()))
             .collect();
@@ -714,6 +733,20 @@ impl ParsedSource {
         let warnings = self.warnings.get(original).cloned().unwrap_or_default();
         let ir = (|| {
             self.validate_module_namespace(original, packages)?;
+            if matches!(analysis, ModuleAnalysis::Full(..))
+                && let Some(name) = self.required_module_parameters(original).find(|name| {
+                    !overrides.contains_key(*name)
+                        && !type_overrides.iter().any(|(key, _)| key.as_str() == *name)
+                        && !pattern_overrides
+                            .iter()
+                            .any(|(key, _)| key.as_str() == *name)
+                })
+            {
+                return Err(AnalyzerError::MissingModuleParameter {
+                    module: original.to_owned(),
+                    name: name.to_owned(),
+                });
+            }
             let source = ast::Source::from_indexed_syntax_module(
                 &self.tree,
                 &self.path,
