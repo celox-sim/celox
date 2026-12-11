@@ -2380,3 +2380,25 @@ endmodule
   (assert_eq ascending 0)
   (assert_eq field 2)
   (assert_eq written 12))
+
+(case runtime_selects_of_parameters_with_declared_ranges
+  (four_state)
+  (source "parameter_bounds.sv" #"
+    module Top(input logic [2:0] idx, output logic selected,
+               output logic [1:0] high, low);
+      parameter logic [0:-3] A = 4'h8;
+      parameter logic [4:1] B = 4'h7;
+      assign selected = A[idx];
+      assign high = A[idx+:2];
+      assign low = B[idx+:2];
+    endmodule
+  "#)
+  (top Top)
+  (modify (set idx 0))
+  (assert_eq selected 1)
+  (assert_eq high (fourstate 3 2))
+  (assert_eq low (fourstate 3 1))
+  (modify (set idx 1))
+  (assert_eq selected (fourstate 1 1))
+  (assert_eq high (fourstate 3 3))
+  (assert_eq low 3))
