@@ -27,8 +27,8 @@ replace the last complete public result. Raw results and logs are retained as
 workflow artifacts for 14 days.
 
 Skipped cases are excluded from the executed denominator. A dash means there
-are no executed cases, not a zero-percent score. Some core fixtures exclude Celox
-through upstream's `compatible-runners` metadata; those remain skipped and visible.
+are no executed cases, not a zero-percent score. Celox runs the generated Ibex sim, VeeR EH1 sim/synth
+and VeeR EL2 sim/synth cases in elaboration mode.
 
 Tags overlap: a case can contribute to several tag rows but counts only once in
 the overall totals. Two-state and four-state results remain separate. Parsing

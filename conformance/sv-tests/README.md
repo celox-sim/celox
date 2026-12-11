@@ -69,8 +69,9 @@ as expected by ivtest’s own runner.
 
 The unmodified upstream generators produce the core wrappers and file lists.
 The preparer initializes required nested RTL/testbench dependencies and rejects
-missing sources or unreviewed missing includes. Upstream compatible-runner restrictions remain
-in force; skipped core tags stay visible without entering the executed denominator.
+missing sources or unreviewed missing includes. The adapter opts into elaboration for Ibex sim, VeeR EH1 sim/synth and
+VeeR EL2 sim/synth, whose generated runner lists omit Celox. The official
+runner judges each invocation with its original files, defines and top module.
 
 Complete imported summaries publish to `verification-data/latest.json`; cores
 publish to `verification-data/cores.json`. The page keeps independent provenance
@@ -93,7 +94,7 @@ parses a case is not demonstrating the same behavior as one that simulates it;
 compare the corpus revision, selected cases, and execution modes alongside
 percentages. This measures test outcomes, not a percentage of the language spec.
 
-The official runner owns metadata parsing, compatible-runner filtering, mode
+The official runner owns metadata parsing, default compatible-runner filtering, mode
 priority, library injection, timeouts, expected failures and simulation
 `:assert:` evaluation. The adapter declares only the driver’s supported
 `preprocessing`, `parsing`, `elaboration` and `simulation` modes. It forwards
