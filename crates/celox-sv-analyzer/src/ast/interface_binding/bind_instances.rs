@@ -17,6 +17,14 @@ impl ModuleBinding<'_> {
             .copied()
             .map(|id| (id, None))
             .collect::<std::collections::VecDeque<_>>();
+        let dependencies = self
+            .packages
+            .interface_plan
+            .interface_dependencies
+            .get(&self.name);
+        if let Some(dependencies) = dependencies {
+            order_connected(pending.make_contiguous(), dependencies, &self.name)?;
+        }
         let mut generated = false;
         loop {
             if pending.is_empty() && !generated {
@@ -57,6 +65,9 @@ impl ModuleBinding<'_> {
                         self.imported.interface_declarations.insert(item.id);
                         pending.push_back((item.id, Some(item)));
                     }
+                }
+                if let Some(dependencies) = dependencies {
+                    order_connected(pending.make_contiguous(), dependencies, &self.name)?;
                 }
             }
             let Some((id, generated_item)) = pending.pop_front() else {
@@ -100,7 +111,7 @@ impl ModuleBinding<'_> {
         tree: &AnalysisContext<'_>,
         session: &mut Session,
         id: celox_sv_syntax::BodyItemId,
-        generated_item: Option<generate::Item>,
+        mut generated_item: Option<generate::Item>,
     ) -> Converted<()> {
         let mut current = self.caller_symbols.clone();
         current.extend(&self.imported);
@@ -109,7 +120,11 @@ impl ModuleBinding<'_> {
                 .const_env
                 .extend(item.env.iter().map(|(name, value)| (name.clone(), *value)));
         }
-        let tree = &tree.importing(Arc::new(current.clone()));
+        let symbols = Arc::new(current.clone());
+        if let Some(item) = &mut generated_item {
+            item.refresh_imports(symbols.clone());
+        }
+        let tree = &tree.importing(symbols);
         let tree = &tree.with_functions(current.constant_functions.clone());
         // Exported scope symbols omit ordinary module ports. Keep the
         // selected caller header available for connection width discovery.
@@ -165,6 +180,42 @@ impl ModuleBinding<'_> {
         let arguments = virtual_interfaces::instance_arguments(session, &interface_name, &values)?;
         for (index, authored) in native.instances.iter().enumerate() {
             let handle = instances::normalize_identifier(&authored.name.spelling);
+            let mut values = Cow::Borrowed(&values);
+            let mut types = Cow::Borrowed(&types);
+            let bound_tree;
+            let mut inherited = Vec::new();
+            let alias = self.plan.and_then(|plan| plan.children.get(&(id, index)));
+            let tree = if let Some(alias) = alias {
+                let scoped = generated_item
+                    .as_ref()
+                    .map_or_else(|| tree.clone(), |item| item.scoped(tree));
+                let active_scope = scope::imported(&scoped);
+                let binding = self.child_binding(
+                    alias,
+                    authored,
+                    Some(&interface),
+                    &scoped,
+                    session,
+                    &current.const_env,
+                    generated_item.as_ref(),
+                )?;
+                for parameter in &binding.parameters {
+                    if let Some(ty) = &parameter.bound_type {
+                        types.to_mut().push((parameter.name.clone(), ty.clone()));
+                    } else if let Some(value) = &parameter.value {
+                        values
+                            .to_mut()
+                            .insert(parameter.name.clone(), value.clone());
+                    }
+                }
+                let mut symbols = active_scope.as_ref().clone();
+                inherited = binding.parameters.clone();
+                symbols.interface_instances.insert((id, index), binding);
+                bound_tree = scoped.importing(Arc::new(symbols));
+                &bound_tree
+            } else {
+                tree
+            };
             let elements = instance_elements(
                 &handle,
                 &authored.dimensions,
@@ -208,6 +259,11 @@ impl ModuleBinding<'_> {
                 self.imported
                     .interface_types
                     .insert(handle.clone(), interface_name.clone());
+                if !inherited.is_empty() {
+                    self.imported
+                        .interface_port_parameters
+                        .insert(handle.clone(), inherited.clone());
+                }
                 if !arguments.is_empty() {
                     self.imported
                         .interface_arguments
@@ -261,8 +317,16 @@ impl ModuleBinding<'_> {
                         session,
                         definition_path,
                         self.packages,
-                        &values,
-                        &types,
+                        interface_binding::Bindings {
+                            values: &values,
+                            types: &types,
+                            export_symbols: true,
+                            plan: self
+                                .packages
+                                .interface_plan
+                                .modules
+                                .get(alias.unwrap_or(&interface_name)),
+                        },
                         self.interfaces.extra,
                         self.imported.declarations_only,
                         &outward,
@@ -601,4 +665,38 @@ fn instance_body_reference(
         },
         error => error,
     }
+}
+
+/// Bind local actuals before their consumers. Elaborated loop iterations of the
+/// same declaration retain their generate order.
+fn order_connected(
+    items: &mut [(celox_sv_syntax::BodyItemId, Option<generate::Item>)],
+    dependencies: &HashMap<celox_sv_syntax::BodyItemId, HashSet<celox_sv_syntax::BodyItemId>>,
+    owner: &str,
+) -> Converted<()> {
+    let mut ids = Vec::new();
+    let mut indices = HashMap::default();
+    for (id, _) in items.iter() {
+        indices.entry(*id).or_insert_with(|| {
+            ids.push(*id);
+            ids.len() - 1
+        });
+    }
+    let mut order = generate::DependencyOrder::from_indices(ids.iter().map(|id| {
+        dependencies
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|actual| indices.get(actual).copied())
+    }));
+    let mut ranks = vec![0; ids.len()];
+    for rank in 0..ids.len() {
+        let index = order.pop_ready().ok_or_else(|| {
+            unsupported(format!("cyclic interface port connections in `{owner}`"))
+        })?;
+        ranks[index] = rank;
+        order.complete(index);
+    }
+    items.sort_by_key(|(id, _)| ranks[indices[id]]);
+    Ok(())
 }

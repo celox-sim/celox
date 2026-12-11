@@ -110,6 +110,7 @@ impl ScopeElaboration<'_> {
             local_aliases: self.imported.local_aliases.clone(),
             external_forces: Vec::new(),
             interface_types: self.imported.interface_types.clone(),
+            interface_port_parameters: self.imported.interface_port_parameters.clone(),
             interface_port_handles: self.imported.interface_port_handles.clone(),
             interface_modports: self.imported.interface_modports.clone(),
             interface_arguments: self.imported.interface_arguments.clone(),

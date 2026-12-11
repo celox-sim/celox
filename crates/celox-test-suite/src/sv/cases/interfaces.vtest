@@ -1450,3 +1450,38 @@ endmodule
   (top Top)
   (assert_eq narrow 15)
   (assert_eq wide 511))
+
+(case connects_specialized_interface_ports_between_interfaces
+  (source "links.sv" #"
+interface Types #(parameter W = 4, parameter type Tag = bit) ();
+    typedef struct packed { logic [W-1:0] payload; Tag tag; } word_t;
+    word_t word;
+endinterface
+interface Link(Types types);
+    typedef types.word_t flit_t;
+    flit_t flit;
+    assign flit = types.word;
+endinterface
+module Read(Link link, output int width, output logic [15:0] data);
+    assign width = $bits(link.flit);
+    assign data = link.flit;
+endmodule
+module Top(input logic [15:0] stimulus, output int narrow_width, wide_width,
+           output logic [15:0] narrow_data, wide_data);
+    Link first(narrow), second(.types(wide));
+    Types #(4) narrow();
+    Types #(12, logic [1:0]) wide();
+    Read a(first, narrow_width, narrow_data), b(second, wide_width, wide_data);
+    assign narrow.word = stimulus;
+    assign wide.word = stimulus;
+endmodule
+"#)
+  (top Top)
+  (modify (set stimulus 65535))
+  (assert_eq narrow_width 5)
+  (assert_eq wide_width 14)
+  (assert_eq narrow_data 31)
+  (assert_eq wide_data 16383)
+  (modify (set stimulus 1024))
+  (assert_eq narrow_data 0)
+  (assert_eq wide_data 1024))

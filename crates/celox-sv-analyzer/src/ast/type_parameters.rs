@@ -7,6 +7,7 @@ use super::*;
 pub(super) fn bind(
     tree: &SyntaxTree,
     overrides: &[(String, Type)],
+    plan: Option<&interfaces::NativeModulePlan>,
 ) -> Result<HashMap<celox_sv_syntax::ParameterId, Type>, AnalyzerError> {
     let mut declarations = HashMap::default();
     let unit = tree.root_unit()?;
@@ -47,6 +48,9 @@ pub(super) fn bind(
     }
     let mut bindings = HashMap::default();
     for (name, ty) in overrides {
+        if plan.is_some_and(|plan| plan.is_port_parameter(name)) {
+            continue;
+        }
         let &(offset, local) = declarations
             .get(name)
             .ok_or_else(|| AnalyzerError::UnknownParameterOverride { name: name.clone() })?;
