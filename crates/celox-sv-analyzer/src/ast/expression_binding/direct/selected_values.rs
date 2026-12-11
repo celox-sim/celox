@@ -466,7 +466,20 @@ pub(super) fn selected_value(
     }
     let (parts, qualified) =
         match element_members::element_member(base, native, tree, session, dimensions) {
-            Some(_) => (Vec::new(), None),
+            Some(element) => {
+                if let Some(step) = element.nested.last() {
+                    let receiver = step.element;
+                    let (_, ty) = member_context(receiver, native, tree, session, dimensions)?
+                        .ok_or_else(|| unsupported("nested array element type"))?;
+                    let value = bind_value(receiver, native, tree, session, dimensions, None)?;
+                    let steps =
+                        value_selects::steps(root, receiver, native).ok_or_else(disagreement)?;
+                    return value_selects::read(
+                        value, &ty, &steps, native, tree, session, dimensions,
+                    );
+                }
+                (Vec::new(), None)
+            }
             None => path(base, native, tree, session, dimensions)?,
         };
     if dimensions.constant_indexed_base && parts.len() == 1 {
@@ -858,27 +871,11 @@ pub(in crate::ast) fn selected_lvalue(
         base = *expression;
     }
     suffix.reverse();
-    let element = match element_members::element_member(base, native, tree, session, dimensions) {
-        Some(element) => {
-            let indices = element
-                .indices
-                .iter()
-                .map(|id| {
-                    Ok(selects::self_determined_index(
-                        tree,
-                        runtime_index_value(*id, native, tree, session, dimensions)?,
-                        dimensions,
-                    ))
-                })
-                .collect::<Converted<Vec<_>>>()?;
-            Some((element, indices))
-        }
-        None => None,
-    };
-    let (parts, qualified) = match element {
-        Some(_) => (Vec::new(), None),
-        None => path(base, native, tree, session, dimensions)?,
-    };
+    if let Some(element) = element_members::element_member(base, native, tree, session, dimensions)
+    {
+        return indexed_members::lvalue(element, &suffix, native, tree, session, dimensions, net);
+    }
+    let (parts, qualified) = path(base, native, tree, session, dimensions)?;
     if suffix.is_empty() && parts.len() > 1 {
         return packed_structs::whole_member(tree, parts, qualified, dimensions);
     }
@@ -887,38 +884,15 @@ pub(in crate::ast) fn selected_lvalue(
             name, &suffix, native, tree, session, context, dimensions, strict, net,
         )
     };
-    let lvalue = if let Some((element, indices)) = element {
-        if element.prefix.is_empty() {
-            packed_structs::select_element_member(
-                tree,
-                element.name,
-                &element.members,
-                indices,
-                dimensions,
-                finish,
-            )?
-        } else {
-            let mut path = vec![element.name.clone()];
-            path.extend(element.prefix.iter().cloned());
-            packed_structs::select_member_element_member(
-                tree,
-                path,
-                &element.members,
-                indices,
-                dimensions,
-                finish,
-            )?
-        }
-    } else if parts.len() > 1 {
-        packed_structs::select_member(tree, parts, qualified, dimensions, finish)?
+    if parts.len() > 1 {
+        packed_structs::select_member(tree, parts, qualified, dimensions, finish)
     } else {
         finish(
             qualified.unwrap_or_else(|| parts[0].clone()),
             dimensions,
             false,
-        )?
-    };
-    Ok(lvalue)
+        )
+    }
 }
 
 /// The selection that `suffix`, the selects of a native expression, make of
