@@ -283,6 +283,39 @@ pub(super) fn selected_value(
         let value = bind_value(base, native, tree, session, dimensions, None)?;
         return value_selects::read(value, &ty, &steps, native, tree, session, dimensions);
     }
+    // Read a packed subarray of a memory word from that word. A runtime
+    // select then has the word's bounds even when the word address varies.
+    if let ExprKind::Name(name) = &native.expression(base).kind
+        && let Some(shape) = dimensions.get(&instances::normalize_identifier(&name.spelling))
+        && !shape.unpacked.is_empty()
+        && suffix.len() > shape.unpacked.len()
+        && suffix.len() < shape.unpacked.len() + shape.packed.len()
+        && suffix.iter().all(|d| matches!(d, DimensionKind::Index(_)))
+        && suffix[shape.unpacked.len()..].iter().any(|dimension| {
+            let DimensionKind::Index(index) = dimension else {
+                return false;
+            };
+            constant_binding::bind_in(*index, native, tree, session, dimensions)
+                .ok()
+                .flatten()
+                .and_then(|i| eval_ast_const_expr(&tree.functions, &i, &dimensions.const_env))
+                .is_none()
+        })
+        && let Some(mut ty) = type_names::declared_type(shape).cloned()
+        && ty.unpacked_ranges().len() == shape.unpacked.len()
+    {
+        let mut word = root;
+        for _ in shape.unpacked.len()..suffix.len() {
+            let ExprKind::Select { expression, .. } = &native.expression(word).kind else {
+                return Err(disagreement());
+            };
+            word = *expression;
+        }
+        ty.unpacked_ranges_mut().clear();
+        let value = bind_value(word, native, tree, session, dimensions, None)?;
+        let steps = value_selects::steps(root, word, native).ok_or_else(disagreement)?;
+        return value_selects::read(value, &ty, &steps, native, tree, session, dimensions);
+    }
     // Index the literal using the dimensions of the parameter in its
     // declaring specialization (IEEE 1800-2023 7.4.5 and 23.6).
     if !suffix.is_empty()
