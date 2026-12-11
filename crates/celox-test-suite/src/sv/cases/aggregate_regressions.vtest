@@ -336,3 +336,28 @@
     (assert (== (xmask (get d)) 0))
     (assert (== (xmask (get e)) 0))
     (assert (== (xmask (get untouched)) 0xfffff))))
+
+(case packed_parameter_member_sizes_typedef
+  (source "word.sv" #"
+package cfg_pkg;
+    typedef struct packed { int width; int depth; } cfg_t;
+    localparam cfg_t DEFAULT = '{16, 32};
+endpackage
+module Word import cfg_pkg::*; #(parameter cfg_t CFG = DEFAULT)
+    (output int width, output int mask);
+    typedef logic [CFG.width-1:0] word_t;
+    localparam word_t ONES = '1;
+    assign width = $bits(word_t);
+    assign mask = ONES;
+endmodule
+module Top(output int w1, w2, m1, m2);
+    localparam cfg_pkg::cfg_t SMALL = '{7, 4};
+    Word a(w1, m1);
+    Word #(SMALL) b(w2, m2);
+endmodule
+"#)
+  (top Top)
+  (assert_eq w1 16)
+  (assert_eq w2 7)
+  (assert_eq m1 65535)
+  (assert_eq m2 127))

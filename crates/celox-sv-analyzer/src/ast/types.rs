@@ -181,6 +181,16 @@ fn type_aliases_in_scope(
                     defer_class_defaults,
                     || declaration_name(syntax_tree, alias, generate_scope),
                 ) {
+                    // A packed parameter member in a range is resolved once its
+                    // declaration and value have been collected (6.20.2, 7.2.1).
+                    Err(AnalyzerError::HierarchicalReference { components, .. })
+                        if defer_class_defaults
+                            && components.first().is_some_and(|name| {
+                                is_scope_value_parameter(syntax_tree, name)
+                            }) =>
+                    {
+                        continue;
+                    }
                     Err(error) if error.is_unsupported() => {
                         unsupported_typedef.get_or_insert(error);
                         continue;
@@ -221,6 +231,17 @@ fn type_aliases_in_scope(
         freeze_bounds(ty, &syntax_tree.functions, const_env);
     }
     Ok(aliases.into_inner())
+}
+
+fn is_scope_value_parameter(tree: &SyntaxTree, name: &str) -> bool {
+    let Some(unit) = tree.scope_handle().unit(tree.declarations()) else {
+        return false;
+    };
+    unit.parameters
+        .iter()
+        .flatten()
+        .chain(&unit.body_parameters)
+        .any(|p| p.name.value() == name && matches!(p.kind, ParameterKind::Value { .. }))
 }
 
 /// Names in a packed dimension must resolve even if the typedef is never

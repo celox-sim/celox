@@ -798,6 +798,15 @@ impl Facts {
 
 /// Unqualified expression and type references in the selected native scope.
 pub(super) fn unqualified_names(tree: &SyntaxTree) -> HashMap<String, Vec<usize>> {
+    referenced_names(tree, true)
+}
+
+/// References used to order dependent declarations include this scope's
+/// own typedefs. Wildcard import lookup excludes those names.
+pub(super) fn referenced_names(
+    tree: &SyntaxTree,
+    exclude_local_aliases: bool,
+) -> HashMap<String, Vec<usize>> {
     use celox_sv_syntax::{DataTypeKind, ExprKind};
     let native = tree.declarations();
     let Ok(ranges) = active_ranges(tree) else {
@@ -806,14 +815,17 @@ pub(super) fn unqualified_names(tree: &SyntaxTree) -> HashMap<String, Vec<usize>
     let mut nested = NameRanges::default();
     nested.extend_scopes(nested_declarations(tree));
     nested.extend_scopes(class_type_parameter_scopes(tree));
-    let aliases = type_alias_scopes(tree, &generate_scopes(tree).unwrap_or_default());
+    let aliases = exclude_local_aliases
+        .then(|| type_alias_scopes(tree, &generate_scopes(tree).unwrap_or_default()));
     let Facts { pattern_keys, .. } = Facts::of(tree);
     let mut names: HashMap<String, Vec<usize>> = HashMap::default();
     let mut add = |name: &str, offset| {
         let name = normalize_identifier(name);
         if in_ranges(offset, &ranges)
             && !nested.covers(&name, offset)
-            && !aliases.covers(&name, offset)
+            && !aliases
+                .as_ref()
+                .is_some_and(|aliases| aliases.covers(&name, offset))
         {
             names.entry(name).or_default().push(offset);
         }

@@ -1485,3 +1485,75 @@ endmodule
   (modify (set stimulus 1024))
   (assert_eq narrow_data 0)
   (assert_eq wide_data 1024))
+
+(case interface_array_port_member_type_in_function
+  (source "interface_function.sv" #"
+    interface Words #(parameter int W = 7);
+      typedef logic [W-1:0] word_t;
+    endinterface
+    module Consumer(Words types, Words lanes[2], input logic [8:0] value, output int result);
+      typedef types.word_t word_t;
+      function automatic int widen(word_t word);
+        return word;
+      endfunction
+      assign result = widen(value);
+    endmodule
+    module Top(input logic [8:0] value, output int result);
+      Words #(5) types();
+      Words lanes[2]();
+      Consumer consumer(types, lanes, value, result);
+    endmodule
+  "#)
+  (top Top)
+  (modify (set value 0x13b))
+  (assert_eq result 0x1b))
+
+(case interface_array_element_struct_assignment_pattern
+  (source "interface_pattern.sv" #"
+    interface Bus;
+      typedef struct packed { logic [2:0] a; logic b; } packet_t;
+      packet_t [1:0] packets;
+    endinterface
+    module Top(input logic [2:0] a, output logic [7:0] result);
+      Bus bus[2]();
+      always_comb begin
+        bus[1].packets[0] = '{a:a, b:1'b0};
+        bus[1].packets[1] = '{b:1'b1, a:3'b101};
+      end
+      assign result = bus[1].packets;
+    endmodule
+  "#)
+  (top Top)
+  (modify (set a 3))
+  (assert_eq result 0xb6)
+  (modify (set a 7))
+  (assert_eq result 0xbe))
+
+(case generated_interface_function_part_select
+  (source "generated_pick.sv" #"
+    interface Pick #(parameter int W = 8);
+      if (W > 4) begin : g
+        localparam int N = W / 2;
+        function automatic logic [3:0] take(input logic [W-1:0] x);
+          return x[N+:N];
+        endfunction
+      end else begin : g
+        function automatic logic [3:0] take(input logic [W-1:0] x);
+          return x;
+        endfunction
+      end
+      function automatic logic [3:0] read(input logic [W-1:0] x);
+        return g.take(x);
+      endfunction
+    endinterface
+    module Top(input logic [7:0] x, output logic [3:0] high, low);
+      Pick #(8) wide();
+      Pick #(4) narrow();
+      assign high = wide.read(x);
+      assign low = narrow.read(x[3:0]);
+    endmodule
+  "#)
+  (top Top)
+  (modify (set x 0xa3))
+  (assert_eq high 10)
+  (assert_eq low 3))
