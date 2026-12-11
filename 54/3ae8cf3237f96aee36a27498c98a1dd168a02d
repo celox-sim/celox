@@ -1,0 +1,1 @@
+Propagate the clock established by a leading sequence instance to later nested instances when expanding dependencies.
