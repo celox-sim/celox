@@ -1,4 +1,4 @@
-//! Boolean sequence endpoints connected by finite delay windows and alternatives.
+//! Boolean sequence endpoints connected by delay windows and alternatives.
 //! A stage matches when some preceding match is in its window (16.7). Within
 //! one assertion attempt only existence at a given endpoint matters (16.12).
 use super::*;
@@ -42,7 +42,7 @@ fn advance(name: &str) -> Stmt {
 enum Stage {
     Test {
         input: usize,
-        delay: (u64, u64),
+        delay: (u64, Option<u64>),
         condition: ExprId,
     },
     Either(usize, usize),
@@ -51,7 +51,7 @@ enum Stage {
 fn windows(
     expr: &SequenceExpr,
     input: usize,
-    initial: (u64, u64),
+    initial: (u64, Option<u64>),
     stages: &mut Vec<Stage>,
 ) -> Option<usize> {
     match expr {
@@ -61,7 +61,7 @@ fn windows(
             right,
         } => {
             let (input, base) = match left {
-                Some(left) => (windows(left, input, initial, stages)?, (0, 0)),
+                Some(left) => (windows(left, input, initial, stages)?, (0, Some(0))),
                 None => (input, initial),
             };
             return windows(
@@ -69,7 +69,10 @@ fn windows(
                 input,
                 (
                     base.0.checked_add(u64::from(*min))?,
-                    base.1.checked_add(u64::from(*max))?,
+                    match (base.1, max) {
+                        (Some(base), Some(max)) => Some(base.checked_add(u64::from(*max))?),
+                        _ => None,
+                    },
                 ),
                 stages,
             );
@@ -107,31 +110,33 @@ impl BodyBuilder<'_, '_, '_> {
         }
         let mut stages = Vec::new();
         if let Some(antecedent) = &sequence.antecedent
-            && (windows(antecedent, 0, (0, 0), &mut stages).is_none()
+            && (windows(antecedent, 0, (0, Some(0)), &mut stages).is_none()
                 || !stages
                     .iter()
-                    .all(|s| matches!(s, Stage::Test { delay: (a, b), .. } if a == b)))
+                    .all(|s| matches!(s, Stage::Test { delay: (a, b), .. } if Some(*a) == *b)))
         {
             return Ok(None);
         }
         let antecedent_end = stages.len();
-        if windows(consequent, antecedent_end, (0, 0), &mut stages).is_none() {
+        if windows(consequent, antecedent_end, (0, Some(0)), &mut stages).is_none() {
             return Ok(None);
         }
         let mut maximum = 0;
         let mut needs_window = throughout.is_some();
+        let mut needs_storage = false;
         for stage in &stages {
             match stage {
                 Stage::Test {
                     delay: (low, high), ..
                 } => {
-                    maximum = maximum.max(*high);
-                    needs_window |= low != high;
+                    maximum = maximum.max(high.unwrap_or(*low));
+                    needs_window |= Some(*low) != *high;
+                    needs_storage |= *high != Some(0);
                 }
                 Stage::Either(..) => needs_window = true,
             }
         }
-        if maximum == 0 || !needs_window {
+        if !needs_storage || !needs_window {
             return Ok(None);
         }
         let throughout = throughout
@@ -141,7 +146,7 @@ impl BodyBuilder<'_, '_, '_> {
                 Ok(procedural_truth_condition(assertions::sampled(value)))
             })
             .transpose()?;
-        let mut stamp_ty = vector_type(maximum.ilog2() as usize + 1, false);
+        let mut stamp_ty = vector_type(maximum.max(1).ilog2() as usize + 1, false);
         stamp_ty.kind = TypeKind::Bit;
         let clock = self.declare("tick@window", stamp_ty.clone());
         let age = self.declare("age@window", stamp_ty.clone());
@@ -243,7 +248,7 @@ impl BodyBuilder<'_, '_, '_> {
                 }
                 body
             };
-            if high == 0 {
+            if high == Some(0) {
                 step.extend(test(input));
                 continue;
             }
@@ -265,30 +270,56 @@ impl BodyBuilder<'_, '_, '_> {
                     rows(ContainerOp::Get, vec![var(&active), var(&index)]),
                 )],
             ));
+            let size = || timers(ContainerOp::Size, vec![var(&q)]);
+            let front = || timers(ContainerOp::Get, vec![var(&q), number(0)]);
+            let (enqueue, initial) = if high.is_some() {
+                (input, var(&clock))
+            } else {
+                // The first predecessor opens this window permanently once the
+                // lower bound elapses. Later predecessors cannot open it sooner.
+                (
+                    bin(
+                        input,
+                        BinaryOp::LogicAnd,
+                        bin(size(), BinaryOp::Eq, number(0)),
+                    ),
+                    number(low),
+                )
+            };
             step.push(when(
-                input,
+                enqueue,
                 vec![Stmt::Eval(timers(
                     ContainerOp::PushBack,
-                    vec![var(&q), var(&clock)],
+                    vec![var(&q), initial],
                 ))],
                 vec![],
             ));
             step.push(assign(&matched, number(0)));
-            let size = || timers(ContainerOp::Size, vec![var(&q)]);
-            let mut live = vec![assign(
-                &age,
-                bin(
-                    var(&clock),
-                    BinaryOp::Sub,
-                    timers(ContainerOp::Get, vec![var(&q), number(0)]),
-                ),
-            )];
-            live.extend(test(bin(var(&age), BinaryOp::Ge, number(low))));
-            live.push(when(
-                bin(var(&age), BinaryOp::Eq, number(high)),
-                vec![Stmt::Eval(timers(ContainerOp::PopFront, vec![var(&q)]))],
-                vec![],
-            ));
+            let mut live = Vec::new();
+            if let Some(high) = high {
+                live.push(assign(&age, bin(var(&clock), BinaryOp::Sub, front())));
+                live.extend(test(bin(var(&age), BinaryOp::Ge, number(low))));
+                live.push(when(
+                    bin(var(&age), BinaryOp::Eq, number(high)),
+                    vec![Stmt::Eval(timers(ContainerOp::PopFront, vec![var(&q)]))],
+                    vec![],
+                ));
+            } else {
+                // A saturating countdown keeps the endpoint eligible even
+                // after an arbitrary number of wraps of the finite-window clock.
+                live.push(assign(&age, front()));
+                live.extend(test(bin(var(&age), BinaryOp::Eq, number(0))));
+                if low != 0 {
+                    live.push(when(
+                        var(&age),
+                        vec![Stmt::Eval(timers(
+                            ContainerOp::Set,
+                            vec![var(&q), number(0), bin(var(&age), BinaryOp::Sub, number(1))],
+                        ))],
+                        vec![],
+                    ));
+                }
+            }
             live.push(assign(
                 &future,
                 bin(var(&future), BinaryOp::LogicOr, size()),

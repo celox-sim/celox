@@ -38,7 +38,10 @@ fn adjacent(expr: &SequenceExpr) -> Option<(&SequenceExpr, &SequenceExpr)> {
     match expr {
         SequenceExpr::Concat {
             left: Some(left),
-            delay: CycleDelay { min: 1, max: 1 },
+            delay: CycleDelay {
+                min: 1,
+                max: Some(1),
+            },
             right,
         } => Some((left, right)),
         _ => None,

@@ -835,3 +835,25 @@ endmodule"#)
  endmodule"#)
  (top Top) (run_until 3) (assert_eq inherited 1) (assert_eq explicit_hits 1) (assert_eq unnamed 0)
  (run_until 5) (assert_eq inherited 2) (assert_eq explicit_hits 1) (assert_eq unnamed 1))
+
+(case unbounded_sequence_delay
+ (source "window.sv" #"module Top(output int granted, immediate_hits, late_hits);
+   bit clk, req, ack, reset, done;
+   cover property (@(posedge clk) disable iff (reset) req ##[2:$] ack) granted++;
+   cover property (@(posedge clk) disable iff (reset) req ##[0:$] ack) immediate_hits++;
+   cover property (@(posedge clk) disable iff (reset) req ##[2:$] ack ##1 done) late_hits++;
+   task tick;
+     #1 clk = 1; #1 clk = 0;
+   endtask
+   initial begin
+     req = 1; ack = 1; tick();
+     ack = 0; tick(); req = 0;
+     repeat (18) tick();
+     ack = 1; tick();
+     tick(); ack = 0; done = 1; tick(); done = 0;
+     req = 1; tick(); req = 0; reset = 1; #1 reset = 0;
+     repeat (3) tick(); ack = 1; tick();
+   end
+ endmodule"#)
+ (top Top) (run_until 2) (assert_eq granted 0) (assert_eq immediate_hits 1)
+ (run_until 70) (assert_eq granted 2) (assert_eq immediate_hits 2) (assert_eq late_hits 2))
