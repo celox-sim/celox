@@ -189,7 +189,7 @@ pub(super) fn plan_same_predicate_region(
     if eu.register_map.get(&condition).map(RegisterType::width) != Some(1) {
         return None;
     }
-    let mut muxes = mux_indices.iter().copied().collect::<HashSet<_>>();
+    let muxes = mux_indices.iter().copied().collect::<HashSet<_>>();
 
     // Forward-cofactor every pure value which depends on a group Mux. This is
     // what turns many scalar Mux outputs which later reconverge in a Concat
@@ -246,15 +246,10 @@ pub(super) fn plan_same_predicate_region(
     let (false_muxes, false_cofactor) = specialize_region_needed(
         eu, condition, &live_outs, false, &muxes, &cofactor, local_defs, block,
     );
-    muxes = true_muxes
-        .union(&false_muxes)
-        .copied()
-        .collect::<HashSet<_>>();
-    cofactor = true_cofactor
-        .union(&false_cofactor)
-        .copied()
-        .collect::<HashSet<_>>();
-    if muxes.len() < 2 {
+    // Remove the entire affected slice from the head. Specializing the arms
+    // may make an instruction unused on both edges even though its original
+    // operands now exist only in an arm or as parameters of the merge.
+    if true_muxes.union(&false_muxes).take(2).count() < 2 {
         return None;
     }
 

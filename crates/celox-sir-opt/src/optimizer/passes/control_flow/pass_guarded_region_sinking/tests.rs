@@ -1143,6 +1143,28 @@ fn same_predicate_region_moves_static_and_dynamic_loads_with_their_arms() {
 }
 
 #[test]
+fn unneeded_cofactor_does_not_read_a_merge_parameter_in_the_branch_head() {
+    let mut eu = repeated_predicate_unit();
+    let unused = RegisterId(12);
+    eu.register_map.insert(unused, bit(8));
+    let block = eu.blocks.get_mut(&BlockId(0)).unwrap();
+    block.instructions.insert(
+        block.instructions.len() - 1,
+        SIRInstruction::Unary(unused, UnaryOp::BitNot, RegisterId(11)),
+    );
+    eu.verify_result().unwrap();
+
+    form_same_predicate_regions(&mut eu);
+
+    assert!(matches!(
+        eu.blocks[&BlockId(0)].terminator,
+        SIRTerminator::Branch { .. }
+    ));
+    eu.verify_result().unwrap();
+    assert!(!eu.register_map.contains_key(&unused));
+}
+
+#[test]
 fn nested_same_predicate_mux_drops_the_unselected_cofactor() {
     let mut eu = repeated_predicate_unit();
     for reg in 12..=14 {
