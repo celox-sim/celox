@@ -306,6 +306,19 @@ impl Parser<'_> {
             .expression_machine(Job::Expression(minimum))?
             .expression())
     }
+    /// A bare decimal after `#` is an unsigned_number (A.2.2.3). In
+    /// `x = #3 'hff` its token ends the delay and the based literal is the RHS.
+    pub(super) fn delay_operand(&mut self) -> Result<ExprId> {
+        if super::numbers::unsigned(self.peek()) {
+            let start = self.at;
+            let literal = self.peek().to_owned();
+            self.at += 1;
+            self.node(start, ExprKind::Literal(literal))
+        } else {
+            self.timing_operand()
+        }
+    }
+
     /// The delay value of a delay control or cycle delay, parenthesized or
     /// not, or the event name of an event control, without the
     /// parenthesized expression that may follow it.

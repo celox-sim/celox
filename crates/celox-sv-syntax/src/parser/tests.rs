@@ -3805,6 +3805,53 @@ fn intra_assignment_delays_have_native_operands() {
 }
 
 #[test]
+fn bare_decimal_delays_leave_based_literals_to_the_assignment_rhs() {
+    let syntax = parse(
+        "module M;
+         initial a = #9_7 'd 3;
+         initial a <= #(5 'd 3) 'h f;
+         initial a = #2 5 'h f;
+         endmodule",
+    );
+    for (procedure, (delay, rhs)) in
+        syntax
+            .procedures
+            .iter()
+            .zip([("9_7", "'d3"), ("(5 'd 3)", "'hf"), ("2", "5'hf")])
+    {
+        let StatementKind::Assignment {
+            timing_control: Some(control),
+            right,
+            ..
+        } = syntax.statement(procedure.body).kind
+        else {
+            panic!()
+        };
+        let TimingControlKind::Delay { value, .. } = syntax.timing_control(control).kind else {
+            panic!()
+        };
+        assert_eq!(syntax.token_text(syntax.expression(value).tokens), delay);
+        assert!(matches!(&syntax.expression(right).kind, ExprKind::Literal(value) if value == rhs));
+    }
+}
+
+#[test]
+fn clocking_drive_cycle_delay_keeps_a_sized_integral_number() {
+    let syntax = parse("module M; initial cb.q <= ##8 'd2 value; endmodule");
+    let StatementKind::Assignment { right, .. } = syntax.statement(syntax.procedures[0].body).kind
+    else {
+        panic!()
+    };
+    assert_eq!(syntax.token_text(syntax.expression(right).tokens), "value");
+    assert!(
+        syntax
+            .expressions
+            .iter()
+            .any(|expr| matches!(&expr.kind, ExprKind::Literal(value) if value == "8'd2"))
+    );
+}
+
+#[test]
 fn identifier_delays_leave_parentheses_to_the_delayed_expression() {
     // `#Tp (c) ? a : b`: the delay value is the identifier, also with a
     // package scope (IEEE 1800-2023 A.2.2.3, A.9.3), the parentheses begin

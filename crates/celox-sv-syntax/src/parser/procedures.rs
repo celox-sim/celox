@@ -617,7 +617,7 @@ impl Parser<'_> {
                         }
                         value
                     } else {
-                        self.timing_operand()?
+                        self.delay_operand()?
                     };
                 TimingControlKind::Delay {
                     value,

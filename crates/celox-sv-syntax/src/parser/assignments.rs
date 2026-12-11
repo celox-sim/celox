@@ -168,7 +168,7 @@ impl Parser<'_> {
                     self.expect(",")?;
                 }
             } else {
-                values.push(self.timing_operand()?);
+                values.push(self.delay_operand()?);
             }
             Some(AssignmentDelay {
                 values,
