@@ -857,3 +857,21 @@ endmodule"#)
  endmodule"#)
  (top Top) (run_until 2) (assert_eq granted 0) (assert_eq immediate_hits 1)
  (run_until 70) (assert_eq granted 2) (assert_eq immediate_hits 2) (assert_eq late_hits 2))
+
+; Parentheses may enclose the implication itself (IEEE 1800-2023 16.12).
+(case parenthesized_implication
+ (source "group.sv" #"module Top(output int passes, failures);
+ bit clk, request, write_en;
+ bit [3:0] mask;
+ for (genvar k=0; k<2; k++) begin : g
+   check_mask: assert property (@(posedge clk)
+     (((request && write_en) |-> mask[2*k +: 2] inside {2'b11, '0})))
+     passes++; else failures++;
+ end
+ initial begin
+   request=1; write_en=1; mask=4'b0111;
+   #1 clk=1;
+ end
+endmodule"#)
+ (top Top) (run_until 2)
+ (assert_eq passes 1) (assert_eq failures 1))

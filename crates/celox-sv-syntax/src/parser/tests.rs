@@ -3891,7 +3891,14 @@ fn clocked_overlapped_implication_retains_both_boolean_operands() {
         })
         .unwrap();
     assert!(syntax.expression(antecedent).tokens.end < syntax.expression(condition).tokens.start);
-    for property in ["a |=> b[*2]", "a |-> b[*2]", "a[->1] ##1 b", "a ##1 b[=2]"] {
+    for property in [
+        "a |=> b[*2]",
+        "a |-> b[*2]",
+        "a[->1] ##1 b",
+        "a ##1 b[=2]",
+        "(a |-> b)",
+        "(((a) |=> b))",
+    ] {
         let syntax = parse(&format!(
             "module M; assert property (@(posedge clk) {property}); endmodule"
         ));
@@ -3906,7 +3913,7 @@ fn clocked_overlapped_implication_retains_both_boolean_operands() {
             "{property}"
         );
     }
-    for property in ["a |-> b |-> c", "a ##1 b[+]", "(a |-> b)"] {
+    for property in ["a |-> b |-> c", "a ##1 b[+]", "(a |-> b) iff c"] {
         let syntax = parse(&format!(
             "module M; assert property (@(posedge clk) {property}); endmodule"
         ));
@@ -3986,6 +3993,12 @@ fn named_sequence_and_property_instances_are_substituted() {
             "module M; property p; @(posedge clk) disable iff (r) a; endproperty assert property (@(posedge clk) p); endmodule"
         ),
         s(["@(posedge clk)", "r", "", "a"])
+    );
+    assert_eq!(
+        substituted(
+            "module M; property p; @(posedge clk) disable iff (r) ((a |-> b)); endproperty assert property (p); endmodule"
+        ),
+        s(["@(posedge clk)", "r", "a", "b"])
     );
     // Event operators in a declaration's clock (IEEE 1800-2023 9.4.2).
     assert_eq!(
