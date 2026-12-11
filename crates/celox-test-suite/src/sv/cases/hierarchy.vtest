@@ -2339,3 +2339,26 @@ module Top(output wire ok);
 endmodule
 "#)
   (four_state) (top Top) (eval) (assert_eq ok 1))
+
+(case empty_named_parameter_assignments_use_child_defaults
+  (source "child.sv" #"
+module Child #(parameter int A=1, B=A+2, C=3, parameter type T=logic[3:0])
+             (output int result);
+  assign result = A * 1000 + B * 100 + C * 10 + $bits(T);
+endmodule
+module Body(y);
+  output [7:0] y;
+  parameter N=9;
+  assign y=N;
+endmodule
+"#)
+  (source "parent.sv" #"
+module Top(output int result, output wire [7:0] from_body);
+  Child #(.C(5), .B(), .A(4), .T()) child(.result(result));
+  Body #(.N()) body(.y(from_body));
+endmodule
+"#)
+  (top Top)
+  (eval)
+  (assert_eq result 4654)
+  (assert_eq from_body 9))

@@ -79,6 +79,7 @@ pub(super) fn validate_sv_module_graph(
 /// Type bindings are already resolved in the caller scope.
 #[allow(clippy::type_complexity)]
 fn specialization_overrides(
+    module: &AnalyzedSvModule,
     key: &LoweredSvModuleKey,
 ) -> Result<
     (
@@ -88,6 +89,23 @@ fn specialization_overrides(
     ),
     sv::AnalyzerError,
 > {
+    for parameter in &key.parameter_overrides {
+        if parameter.value.is_none()
+            && parameter.bound_type.is_none()
+            && parameter.bound_pattern.is_none()
+        {
+            let original = module.packages.authored_module_name(&module.name);
+            if !module
+                .source
+                .has_overridable_module_parameter(original, &parameter.name)
+            {
+                return Err(sv::AnalyzerError::Parse(format!(
+                    "module `{original}` has no overridable parameter `{}`",
+                    parameter.name
+                )));
+            }
+        }
+    }
     let overrides = evaluated_parameter_overrides(&key.parameter_overrides)?;
     let types = key
         .parameter_overrides
@@ -114,7 +132,7 @@ pub(super) fn analyze_specialization(
 ) -> Result<sv::Ir, sv::AnalyzerError> {
     #[cfg(test)]
     tests::record_analysis(key);
-    let (overrides, type_overrides, pattern_overrides) = specialization_overrides(key)?;
+    let (overrides, type_overrides, pattern_overrides) = specialization_overrides(module, key)?;
     let analyzed = module.source.analyze_module_with_hierarchy_and_forces(
         &module.name,
         &overrides,
@@ -564,7 +582,7 @@ pub(super) fn specialize_module_declarations(
     design: &mut sv::Design,
     key: &LoweredSvModuleKey,
 ) -> Result<hierarchy::ElaboratedModule, sv::AnalyzerError> {
-    let (overrides, type_overrides, pattern_overrides) = specialization_overrides(key)?;
+    let (overrides, type_overrides, pattern_overrides) = specialization_overrides(module, key)?;
     let ir = module.source.analyze_module_hierarchy(
         &module.name,
         &overrides,

@@ -5936,7 +5936,7 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
-            "empty parameter override `NO_SUCH`",
+            "parameter `NO_SUCH`",
             r#"
             module Child #(parameter P = 1) (output logic y);
                 assign y = P;
