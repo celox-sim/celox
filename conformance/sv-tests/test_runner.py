@@ -117,9 +117,10 @@ sys.exit(code)
         self.driver.chmod(0o755)
         self.out = Path(self.temp.name) / "out"
 
-    def case(self, metadata="", body="", mode="2state"):
-        (self.tests / "fixture.sv").write_text(f"/*\n:tags: fixture\n:description: fixture\n{metadata}*/\n{body}\n")
-        return runner.run_case(self.root, self.driver, self.out, "fixture.sv", mode)
+    def case(self, metadata="", body="", mode="2state", path="fixture.sv"):
+        (self.tests / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.tests / path).write_text(f"/*\n:tags: fixture\n:description: fixture\n{metadata}*/\n{body}\n")
+        return runner.run_case(self.root, self.driver, self.out, path, mode)
 
     def test_revision_update_measures_only_new_rows_and_drops_deleted_cases(self):
         path = self.root / "expected.tsv"
@@ -170,6 +171,20 @@ sys.exit(code)
         row = self.case(body="// OUTPUT: no module diagnostic\n// EXIT: 1")
         self.assertEqual((row["result"], row["rc"]), ("fail", "1"))
         self.assertIn("no module diagnostic", Path(row["log"]).read_text())
+
+    def test_restricted_core_elaboration(self):
+        path = "generated/fusesoc/ibex-sim.sv"
+        metadata = ":compatible-runners: verilator slang\n:results_group: cores\n"
+        modes = ":type: parsing elaboration simulation_without_run\n"
+        row = self.case(metadata + modes, path=path)
+        self.assertEqual((row["mode"], row["result"], row["rc"]), ("elaboration", "pass", "0"))
+        row = self.case(metadata + modes, "// EXIT: 1", "4state", path)
+        self.assertEqual((row["mode"], row["result"], row["rc"]), ("elaboration", "fail", "1"))
+        self.assertEqual(self.case(metadata + ":type: parsing\n", path=path)["result"], "skip")
+        self.assertEqual(self.case(metadata.replace("cores", "imported") + modes, path=path)["result"], "skip")
+        # If upstream registers Celox, its normal mode priority applies.
+        row = self.case(metadata.replace("slang", "celox") + ":type: elaboration simulation\n", path=path)
+        self.assertEqual(row["mode"], "simulation")
 
     def test_files_defines_includes_top_state_and_library_injection(self):
         (self.tests / "headers").mkdir()

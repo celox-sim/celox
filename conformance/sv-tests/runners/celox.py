@@ -1,6 +1,6 @@
 """Celox command adapter for the pinned sv-tests BaseRunner.
 
-Metadata, mode selection, timeouts and result judgement belong to sv-tests.
+The official runner supplies metadata, timeouts and result judgement.
 """
 
 import json
@@ -10,6 +10,16 @@ import subprocess
 from pathlib import Path
 
 from BaseRunner import BaseRunner
+
+
+# The upstream generators name individual built-in tools for these targets.
+CORE_ELABORATION_CASES = {
+    "generated/fusesoc/ibex-sim.sv",
+    "generated/fusesoc/veer-eh1-sim.sv",
+    "generated/fusesoc/veer-eh1-synth.sv",
+    "generated/veer-config/veer-el2_sim/veer-el2_sim.sv",
+    "generated/veer-config/veer-el2_synth/veer-el2_synth.sv",
+}
 
 
 def known_missing_include(path, params):
@@ -52,6 +62,14 @@ class celox(BaseRunner):
         )
         self.allowed_extensions.append(".c")
         self.url = "https://github.com/celox-sim/celox"
+
+    def get_mode(self, params):
+        mode = super().get_mode(params)
+        if (mode is None and params.get("results_group") == "cores"
+                and os.environ.get("CELOX_SV_TESTS_CASE") in CORE_ELABORATION_CASES
+                and "elaboration" in params["type"].split()):
+            return "elaboration"
+        return mode
 
     def prepare_run_cb(self, tmp_dir, params):
         self.cmd = [
