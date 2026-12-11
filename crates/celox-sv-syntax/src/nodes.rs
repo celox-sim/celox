@@ -1604,7 +1604,8 @@ pub struct SequenceBoolean {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CycleDelay {
     pub min: u32,
-    pub max: u32,
+    /// A missing upper bound denotes `$`.
+    pub max: Option<u32>,
 }
 
 /// A Boolean expression `delay` ticks after the previous step (after the

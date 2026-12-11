@@ -186,7 +186,10 @@ impl Parser<'_> {
             let consequent = if next {
                 SequenceExpr::Concat {
                     left: None,
-                    delay: CycleDelay { min: 1, max: 1 },
+                    delay: CycleDelay {
+                        min: 1,
+                        max: Some(1),
+                    },
                     right: Box::new(consequent),
                 }
             } else {
@@ -527,17 +530,18 @@ impl Parser<'_> {
             let ticks = self.cycle_delay()?;
             return Ok(CycleDelay {
                 min: ticks,
-                max: ticks,
+                max: Some(ticks),
             });
         }
         let min = self.cycle_delay()?;
         self.expect(":")?;
-        if self.peek() == "$" {
-            return Err(self.unsupported("cycle delay range without an upper bound `##[m:$]`"));
-        }
-        let max = self.cycle_delay()?;
+        let max = if self.eat("$") {
+            None
+        } else {
+            Some(self.cycle_delay()?)
+        };
         self.expect("]")?;
-        if max < min {
+        if max.is_some_and(|max| max < min) {
             return Err(self.error_at(
                 self.range(start),
                 "cycle delay range whose upper bound is below its lower bound (IEEE 1800-2023 16.7)".to_string(),
