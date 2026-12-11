@@ -63,6 +63,10 @@ python conformance/sv-tests/run.py ../sv-tests \
   --out-dir work/sv-tests-cores --report work/sv-tests-cores.tsv
 ```
 
+Imported ivtest simulations receive private copies of their runtime data under
+`ivltests/` and `contrib/`, and private `work/` and `log/` output directories,
+as expected by ivtest’s own runner.
+
 The unmodified upstream generators produce the core wrappers and file lists.
 The preparer initializes required nested RTL/testbench dependencies and rejects
 missing sources or unreviewed missing includes. Upstream compatible-runner restrictions remain
