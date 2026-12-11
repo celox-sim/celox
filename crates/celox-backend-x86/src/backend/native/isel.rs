@@ -1510,6 +1510,9 @@ fn lower_execution_unit_for_target(
             }
         }
 
+        if four_state {
+            collect_mask_phi_sources(&mut ctx, &mut mblock, sir_block, &mut mask_phi_sources);
+        }
         // Lower terminator
         if let Some(plan) = branch_table_plan {
             lower_selector_branch_table(&mut ctx, &mut mblock, plan);
@@ -1518,11 +1521,6 @@ fn lower_execution_unit_for_target(
         }
         let pred_mir_id = mblock.id;
         sir_exit_mir_blocks.insert(sir_block_id, pred_mir_id);
-
-        // Capture mask phi sources from this block's terminator (before mask_map changes)
-        if four_state {
-            collect_mask_phi_sources(&ctx, sir_block, pred_mir_id, &mut mask_phi_sources);
-        }
 
         func.blocks.push(mblock);
     }
