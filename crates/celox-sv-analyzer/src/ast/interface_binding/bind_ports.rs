@@ -103,6 +103,7 @@ impl ModuleBinding<'_> {
             let arguments =
                 virtual_interfaces::instance_arguments(session, &port.interface, &values)?;
             for (ordinal, handle) in array.elements.iter().enumerate() {
+                self.imported.interface_port_handles.insert(handle.clone());
                 self.imported
                     .interface_types
                     .insert(handle.clone(), port.interface.clone());

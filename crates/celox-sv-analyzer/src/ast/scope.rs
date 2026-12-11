@@ -82,6 +82,9 @@ pub(super) struct ScopeSymbols {
     /// 10.6.2), which have their force controls here.
     pub external_forces: Vec<String>,
     pub interface_types: HashMap<String, String>,
+    /// Port handles (including array elements) through which an interface
+    /// typedef may be referenced in this scope (IEEE 1800-2023 6.18).
+    pub interface_port_handles: HashSet<String>,
     /// The modport of each interface port handle declared with one.
     pub interface_modports: HashMap<String, String>,
     /// The parameter values of each interface instance or port handle of a
@@ -334,6 +337,8 @@ impl ScopeSymbols {
             &other.hierarchical_constants,
         );
         extend_missing(&mut self.interface_types, &other.interface_types);
+        self.interface_port_handles
+            .extend(other.interface_port_handles.iter().cloned());
         extend_missing(&mut self.interface_arguments, &other.interface_arguments);
         extend_missing(&mut self.interface_blocks, &other.interface_blocks);
         extend_missing(&mut self.interface_arrays, &other.interface_arrays);
@@ -593,6 +598,7 @@ impl ScopeSymbols {
             declarations_only: self.declarations_only,
             interface_instances: self.interface_instances.clone(),
             interface_types: self.interface_types.clone(),
+            interface_port_handles: self.interface_port_handles.clone(),
             interface_modports: self.interface_modports.clone(),
             interface_arguments: self.interface_arguments.clone(),
             interface_blocks: self.interface_blocks.clone(),
