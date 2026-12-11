@@ -1175,9 +1175,6 @@ fn runtime_select_position_in_range(
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Option<RuntimePosition> {
-    if right < 0 {
-        return None;
-    }
     let width = runtime_select_width(msb, lsb, name_to_id, constants, parameter_types)?;
     // Only a bit select (the same position for both bounds) is moved past
     // the whole array when out of range; a part-select, even of one bit,
@@ -1186,18 +1183,33 @@ fn runtime_select_position_in_range(
         return None;
     }
     let index = expr_from_const_expr(&fold_constant_calls(lsb, constants, parameter_types))?;
-    // An index such as `i - 1` wraps when it should be negative. Widen it with
-    // its sign so that "hangs over the bottom" can be tested as a comparison.
-    let index_is_wide =
-        sv_expr_natural_width(&index, variables, name_to_id, constants, parameter_types)
-            .is_some_and(|width| width >= 32);
-    let index = sv::ir::Expr::Resize {
-        expr: Box::new(index),
-        width: 64,
-        signed: index_is_wide,
+    let width_of = |expr: &sv::ir::Expr| {
+        sv_expr_natural_width(expr, variables, name_to_id, constants, parameter_types)
+    };
+    let resize = |expr, width, signed| sv::ir::Expr::Resize {
+        expr: Box::new(expr),
+        width,
+        signed,
     };
     let descending = left >= right;
-    let boundary = || sv::ir::Expr::Literal(right.to_string());
+    let boundary = expr_from_const_expr(&const_expr_from_i128(right))?;
+    let signed = sv_expr_is_signed_with_parameters(&index, variables, name_to_id, parameter_types);
+    let index = if left < 0 || right < 0 || signed {
+        // Compute the coordinate at its own width, then extend it with its
+        // own sign. Both operands of the distance calculation must be signed,
+        // including when the authored index is unsigned. Reserve a sign bit
+        // for that conversion and a carry bit for their difference.
+        let index_width = width_of(&index)?;
+        let width = index_width.max(width_of(&boundary)?).checked_add(2)?;
+        let value = resize(index, index_width, signed);
+        resize(resize(value, width, signed), width, true)
+    } else {
+        // An index such as `i - 1` wraps when it should be negative. Widen it
+        // with its sign to detect a select hanging over the bottom.
+        let wide = width_of(&index).is_some_and(|width| width >= 32);
+        resize(index, 64, wide)
+    };
+    let boundary = || boundary.clone();
     let zero = || sv::ir::Expr::Literal("0".to_string());
     let binary = |left, op, right| sv::ir::Expr::Binary {
         left: Box::new(left),
