@@ -7,6 +7,21 @@ pub(super) type ActiveInstance = (
     HashMap<String, ConstExpr>,
     Vec<(String, Type)>,
 );
+/// The last port view consisting entirely of typedefs. Elements of the same
+/// interface array commonly receive the same such view. Its typedefs and
+/// parameters have no instance-local executable bodies or storage.
+pub(super) struct TypeInterfaceView {
+    tree: SyntaxTree,
+    values: HashMap<String, ConstExpr>,
+    imported: Arc<scope::ScopeSymbols>,
+    functions: const_functions::ConstantFunctions,
+    enclosing: Arc<Vec<ActiveInstance>>,
+    scope: Option<Arc<str>>,
+    declarations_only: bool,
+    sites: usize,
+    module: Module,
+}
+
 /// Analyze the original interface body and retain its symbols for the scope
 /// that instantiates it. The structural view borrows every token's original
 /// source location, including the lexical time scope of processes/functions.
@@ -20,6 +35,38 @@ pub(super) fn analyze(
     declarations_only: bool,
     outward: &[HierarchicalSignal],
 ) -> Converted<Module> {
+    let unit = tree.root_unit()?;
+    let type_view = tree.interface_instance.is_none()
+        && outward.is_empty()
+        && unit.ports.is_empty()
+        && bindings.types.is_empty()
+        && session.virtual_interfaces.is_none()
+        && !session.foreign.has_templates()
+        && session.classes.is_empty()
+        && tree.declarations().classes.is_empty()
+        && unit.items.iter().all(|id| {
+            matches!(
+                tree.declarations().body_item(*id).kind,
+                celox_sv_syntax::BodyItemKind::TypeAlias(_)
+                    | celox_sv_syntax::BodyItemKind::PackageBinding(_)
+            )
+        });
+    if type_view
+        && let Some(view) = &session.type_interface
+        && std::ptr::eq(tree.declarations(), view.tree.declarations())
+        && tree.scope_handle() == view.tree.scope_handle()
+        && *bindings.values == view.values
+        && Arc::ptr_eq(&tree.imported, &view.imported)
+        && tree.functions.same(&view.functions)
+        && tree.active_interfaces == view.enclosing
+        && session.scope == view.scope
+        && declarations_only == view.declarations_only
+    {
+        session.next_call_site += view.sites;
+        return Ok(view.module.clone());
+    }
+    let values = bindings.values;
+    let first_site = session.next_call_site;
     // What the body binds of its covergroup types is of this instance.
     let outer = session.enter_interface_body();
     let module = analyze_body(
@@ -33,6 +80,19 @@ pub(super) fn analyze(
         outward,
     );
     session.leave_interface_body(outer);
+    if type_view && let Ok(module) = &module {
+        session.type_interface = Some(TypeInterfaceView {
+            tree: tree.syntax_tree.clone(),
+            values: values.clone(),
+            imported: tree.imported.clone(),
+            functions: tree.functions.clone(),
+            enclosing: tree.active_interfaces.clone(),
+            scope: session.scope.clone(),
+            declarations_only,
+            sites: session.next_call_site - first_site,
+            module: module.clone(),
+        });
+    }
     module
 }
 

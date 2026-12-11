@@ -42,6 +42,7 @@ pub(crate) struct Session {
     pub(super) next_call_site: usize,
     pub(super) diagnostics: Vec<warnings::AnalyzerWarning>,
     pub(super) generate_items: generate::Memo,
+    pub(super) type_interface: Option<interface_ast::TypeInterfaceView>,
     /// The locals the array locator calls of each body being lowered have
     /// declared, by the id of its [`locators::LocalSink`].
     pub(super) locator_locals: HashMap<u64, Vec<LocalVariable>>,

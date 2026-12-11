@@ -1616,9 +1616,23 @@ fn declares_constant_callee(tree: &AnalysisContext<'_>, session: &Session) -> bo
     if session.foreign.constant_calls_report().is_some() {
         return true;
     }
-    tree.declarations().subroutines.iter().any(|subroutine| {
-        names.contains(&instances::normalize_identifier(&subroutine.name.spelling))
-    })
+    let native = tree.declarations();
+    let called = |subroutine: &celox_sv_syntax::Subroutine| names.contains(subroutine.name.value());
+    if native.classes.is_empty()
+        && session.classes.is_empty()
+        && let Ok(unit) = tree.root_unit()
+    {
+        // A single compilation unit can contain a package's constant
+        // functions and hundreds of unrelated design elements. Only the
+        // declarations of this element could be lowered by the collector.
+        return tree
+            .spans()
+            .subroutines
+            .within(&[unit.tokens])
+            .into_iter()
+            .any(|id| called(&native.subroutines[id]));
+    }
+    native.subroutines.iter().any(called)
 }
 
 /// The constant functions of the scope of `tree`. `constant_types` holds the

@@ -10,7 +10,7 @@ impl ModuleBinding<'_> {
         tree: &AnalysisContext<'_>,
         session: &mut Session,
     ) -> Converted<()> {
-        if let Some(plan) = self.plan {
+        if let Some(plan) = self.plan.filter(|plan| !plan.children.is_empty()) {
             let mut current = self.caller_symbols.clone();
             current.extend(&self.imported);
             let tree = &tree.importing(Arc::new(current.clone()));
