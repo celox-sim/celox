@@ -203,7 +203,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 | 観点 | 未対応 |
 | --- | --- |
-| **指令と配置** | 手続き内の並行アサーション（プロセス内の `assert`/`assume`/`cover property`）。暗黙クロックまたは既定クロック |
+| **指令と配置** | 手続き内の並行アサーション（プロセス内の `assert`/`assume`/`cover property`）。generate ブロック内のアサーションに対する既定クロック |
 | **単一クロック sequence と property** | 非有界サイクル遅延範囲（`##[1:$]`）。正の回数の真偽式と前後の `##1` 真偽式以外を含む繰り返し。sequence 演算子 `within`。1ティックで絶対にマッチしない sequence 同士の `intersect`。含意前件・`expect`・ローカル変数/match 項目付きにおける複数経路 sequence。`expect` または複数クロック sequence 内の `disable iff`。複数サイクルまたは名前付き被演算子を持つ `iff`、連鎖 `a iff b iff c`。 |
 | **until property（16.12.12）** | Boolean 式以外の被演算子（sequence、property、名前付き sequence のインスタンス）。他の property 演算子の被演算子としての until property（`(a until b) until c`、`iff`）。`expect` 内の until property。アサーション制御タスク（20.11）を呼ぶ設計での until property |
 | **複数クロック sequence（16.13）** | 含意内、`disable iff` 付き、またはローカル変数/match 項目付きの複数クロック sequence。クロックとしての named event。クロック切り替えを跨ぐ `##1`/`##0` 以外の演算子。部分 sequence 内の `$past`/`$rose`/`$fell`/`$stable`/`$changed`。64段を超える入れ子 |

@@ -4,6 +4,38 @@
 use super::*;
 
 impl Parser<'_> {
+    /// The default event for module assertions whose property supplies no
+    /// leading clock (16.16). A default specification may name a block
+    /// declared later in the same design element (14.12).
+    pub(super) fn default_assertion_clock(&self, items: &[BodyItemId]) -> Option<TimingControlId> {
+        let mut blocks = Vec::new();
+        let mut pending = items.to_vec();
+        while let Some(item) = pending.pop() {
+            match &self.body_items[item.0].kind {
+                BodyItemKind::Region(items) => pending.extend(items),
+                BodyItemKind::Clocking(id) => blocks.push(&self.clockings[id.0]),
+                _ => {}
+            }
+        }
+        let default = blocks.iter().find(|block| {
+            matches!(
+                block.kind,
+                ClockingKind::Block { default: true } | ClockingKind::DefaultReference
+            )
+        })?;
+        if default.kind == ClockingKind::DefaultReference {
+            let name = default.name.as_ref()?.value();
+            return blocks
+                .iter()
+                .find(|block| {
+                    block.kind == (ClockingKind::Block { default: false })
+                        && block.name.as_ref().is_some_and(|n| n.value() == name)
+                })?
+                .event;
+        }
+        default.event
+    }
+
     /// Whether a clocking declaration or default clocking specification
     /// starts at the cursor. `default disable iff` is not one.
     pub(super) fn clocking_start(&self) -> bool {
