@@ -2091,7 +2091,6 @@ pub(super) fn out_of_range_constant_selects(
             }
             if let Expr::Ident(name) = &**inner
                 && let Some(variable) = name_to_id.get(name).and_then(|id| variables.get(id))
-                && variable.array_dims.is_empty()
                 && let Some(msb) =
                     sv::typecheck::eval_const_expr_with_types(msb, constants, parameter_types)
                 && let Some(lsb) =
@@ -2112,10 +2111,13 @@ pub(super) fn out_of_range_constant_selects(
                     '0'
                 };
                 let fill = |bits: i128| Expr::Literal(format!("{bits}'b{fill}"));
-                // The declared index of bit position `position`.
-                let index = |position: i128| match variable.packed_ranges.as_slice() {
-                    [(left, right)] if left >= right => position + right,
-                    [(_, right)] => right - position,
+                // Unpacked arrays already use flat bit positions here.
+                let index = |position: i128| match (
+                    variable.array_dims.as_slice(),
+                    variable.packed_ranges.as_slice(),
+                ) {
+                    ([], [(left, right)]) if left >= right => position + right,
+                    ([], [(_, right)]) => right - position,
                     _ => position,
                 };
                 let literal = |value: i128| sv::ir::ConstExpr::Literal(value.to_string());
