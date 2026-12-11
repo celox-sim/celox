@@ -823,6 +823,17 @@ fn index_const(
                 signed,
             })
         }
+        // Select positions keep arithmetic in its self-determined type. The
+        // constant evaluator and the runtime ALU both implement division by
+        // zero; the internal marker used for ordinary value expressions is
+        // not an integral literal.
+        Expr::Mux {
+            then_expr,
+            else_expr,
+            ..
+        } if matches!(&*then_expr, Expr::Literal(text) if text == crate::DIV_ZERO_UNKNOWN_LITERAL) => {
+            index_const(tree, session, *else_expr, dimensions, keep_calls)
+        }
         Expr::Mux {
             condition,
             then_expr,
