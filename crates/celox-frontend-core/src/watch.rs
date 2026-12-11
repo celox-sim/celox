@@ -1399,6 +1399,7 @@ fn declare_hidden(
                 value_kind: Default::default(),
             },
             unpacked_ranges: Vec::new(),
+            packed_ranges: Vec::new(),
             packed_dims: vec![width],
             source: None,
             module_affiliated: false,

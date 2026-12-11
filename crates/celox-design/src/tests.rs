@@ -73,6 +73,7 @@ fn host_request_encoding_keeps_families_and_full_site_indices_distinct() {
         HostRequestKind::Format,
         HostRequestKind::System,
         HostRequestKind::StochasticQueue,
+        HostRequestKind::HdlRead,
     ] {
         for site in [0, 1, u32::MAX] {
             assert_eq!(
@@ -81,7 +82,7 @@ fn host_request_encoding_keeps_families_and_full_site_indices_distinct() {
             );
         }
     }
-    for invalid in [0, u32::MAX as u64, 11u64 << 32, 1u64 << 63] {
+    for invalid in [0, u32::MAX as u64, 12u64 << 32, 1u64 << 63] {
         assert_eq!(HostRequestKind::decode(invalid), None);
     }
     assert_eq!(

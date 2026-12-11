@@ -40,6 +40,7 @@ pub(super) fn declare_scheduler_slots(
                     array_dims: Vec::new(),
                     value_kind: Default::default(),
                 },
+                packed_ranges: Vec::new(),
                 packed_dims: vec![width],
                 unpacked_ranges: Vec::new(),
                 source: None,

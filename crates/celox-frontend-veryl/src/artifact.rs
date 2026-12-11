@@ -490,6 +490,7 @@ pub(crate) fn project_module_with_ids(
                             celox_design::ValueKind::Bits
                         },
                     },
+                    packed_ranges: Vec::new(),
                     packed_dims,
                     unpacked_ranges: Vec::new(),
                     source: Some(celox_frontend_core::SourceLocation {

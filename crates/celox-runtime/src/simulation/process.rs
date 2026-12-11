@@ -390,7 +390,13 @@ impl<B: SimBackend> SimulationState<B> {
                     self.process_state.deferred_ready.insert(process);
                     return Ok(false);
                 }
-                Some(ProcessStatus::Yield) => {
+                Some(status @ (ProcessStatus::PublishOutput | ProcessStatus::Yield)) => {
+                    if status == ProcessStatus::PublishOutput
+                        && !self.process_state.waiters.none_driven()
+                    {
+                        executor.eval_comb()?;
+                        self.observe_settled(executor.backend_mut())?;
+                    }
                     *returns += 1;
                     self.charge(*returns, Some(process))?;
                     return Ok(true);

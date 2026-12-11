@@ -53,6 +53,8 @@ pub struct SymbolicVariable {
     pub kind: VariableKind,
     pub signed: bool,
     pub metadata: VariableMetadata,
+    /// Declared packed bounds, most significant dimension first.
+    pub packed_ranges: Vec<(i128, i128)>,
     pub packed_dims: Vec<usize>,
     /// Declared unpacked bounds, in storage order; empty uses zero-based dimensions.
     pub unpacked_ranges: Vec<(i128, i128)>,

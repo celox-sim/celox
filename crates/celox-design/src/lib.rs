@@ -768,6 +768,9 @@ pub enum ProcessStatus {
     DeferActive,
     /// Create an event-controlled NBA observer with the frame layout of a fork.
     Arm,
+    /// A host call has copied its output back to HDL storage. Sample event
+    /// expressions before the caller can overwrite the result.
+    PublishOutput,
 }
 
 impl ProcessStatus {
@@ -795,6 +798,7 @@ impl ProcessStatus {
             Self::AssertionReactive => 18,
             Self::DeferActive => 19,
             Self::Arm => 20,
+            Self::PublishOutput => 21,
         }
     }
 
@@ -820,6 +824,7 @@ impl ProcessStatus {
             18 => Some(Self::AssertionReactive),
             19 => Some(Self::DeferActive),
             20 => Some(Self::Arm),
+            21 => Some(Self::PublishOutput),
             _ => None,
         }
     }
@@ -886,6 +891,7 @@ pub enum HostRequestKind {
     /// Host command execution (`$system`).
     System,
     StochasticQueue,
+    HdlRead,
 }
 
 /// The text after the format of a `$sformatf` or file output request that
@@ -937,6 +943,7 @@ impl HostRequestKind {
             Self::Format => 8,
             Self::System => 9,
             Self::StochasticQueue => 10,
+            Self::HdlRead => 11,
         };
         (family << 32) | site as u64
     }
@@ -954,6 +961,7 @@ impl HostRequestKind {
             8 => Self::Format,
             9 => Self::System,
             10 => Self::StochasticQueue,
+            11 => Self::HdlRead,
             _ => return None,
         };
         Some((family, request as u32))

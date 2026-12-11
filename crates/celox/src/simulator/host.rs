@@ -9,6 +9,7 @@ mod event_drain;
 mod file_io;
 mod format;
 mod fread;
+mod hdl;
 mod init;
 mod memory_files;
 mod monitor;

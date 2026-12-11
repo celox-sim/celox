@@ -370,6 +370,7 @@ mod tests {
             var_kind: VariableKind::Variable,
             signed: false,
             unpacked_ranges: Vec::new(),
+            packed_ranges: Vec::new(),
             packed_dims: vec![8],
             metadata: VariableMetadata {
                 width: 8,
