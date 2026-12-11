@@ -2402,3 +2402,24 @@ endmodule
   (assert_eq selected (fourstate 1 1))
   (assert_eq high (fourstate 3 3))
   (assert_eq low 3))
+
+(case runtime_indices_select_packed_words_from_memory_rows
+  (four_state)
+  (source "memory_words.sv" #"
+    module Top(input logic [2:0] row, input logic [1:0] column,
+               output logic [7:0] word);
+      typedef logic [0:2][7:0] line_t;
+      line_t lines[4:5];
+      assign lines[4] = 24'h112233, lines[5] = 24'h445566;
+      assign word = lines[row][column];
+    endmodule
+  "#)
+  (top Top)
+  (modify (set row 4) (set column 2))
+  (assert_eq word 0x33)
+  (modify (set row 5) (set column 1))
+  (assert_eq word 0x55)
+  (modify (set column 3))
+  (assert_eq word (fourstate 0xff 0xff))
+  (modify (set row 6) (set column 0))
+  (assert_eq word (fourstate 0xff 0xff)))
