@@ -204,7 +204,7 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 
 | Aspect | Not supported |
 | --- | --- |
-| **Directives and placement** | Procedural concurrent assertions (`assert`/`assume`/`cover property` inside procedures); implicit or default clocking |
+| **Directives and placement** | Procedural concurrent assertions (`assert`/`assume`/`cover property` inside procedures); default clocking for assertions inside generate blocks |
 | **Single-clock sequences and properties** | Unbounded cycle-delay ranges (`##[1:$]`); repetition outside a positive Boolean repeat with optional adjacent `##1` Boolean operands; sequence operator `within`; `intersect` of sequences that never match on one tick; multi-path sequences in an implication antecedent, in `expect`, or with local variables/match items; `disable iff` in `expect` or multiclocked sequences; `iff` with multi-cycle or named operands or chained `a iff b iff c`. |
 | **Until properties (16.12.12)** | Operands other than Boolean expressions (sequences, properties, instances of named sequences); an until property as an operand of another property operator (`(a until b) until c`, `iff`); until properties in `expect`; until properties in a design that calls an assertion control task (20.11) |
 | **Multiclocked sequences (16.13)** | Multiclocked sequences inside implications, with `disable iff`, or with local variables/match items; named events as clocks; operators other than `##1`/`##0` across clock changes; `$past`/`$rose`/`$fell`/`$stable`/`$changed` in any subsequence; nesting beyond 64 groups |
