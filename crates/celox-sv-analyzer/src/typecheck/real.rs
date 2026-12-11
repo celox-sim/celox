@@ -51,27 +51,33 @@ pub(super) fn needs_real_evaluation(
     expr: &ConstExpr,
     functions: Option<&crate::ast::const_functions::ConstantFunctions>,
 ) -> bool {
-    has_real_type_with(expr, functions)
-        || match expr {
-            ConstExpr::Unary {
-                op: UnaryOp::LogicNot,
-                expr,
-            } => has_real_type_with(expr, functions),
-            ConstExpr::Binary {
-                left,
-                right,
-                op:
-                    BinaryOp::Eq
-                    | BinaryOp::Ne
-                    | BinaryOp::Lt
-                    | BinaryOp::Le
-                    | BinaryOp::Gt
-                    | BinaryOp::Ge
-                    | BinaryOp::LogicAnd
-                    | BinaryOp::LogicOr,
-            } => has_real_type_with(left, functions) || has_real_type_with(right, functions),
-            _ => false,
-        }
+    has_real_type_with(expr, functions) || is_real_predicate(expr, functions)
+}
+
+pub(crate) fn is_real_predicate(
+    expr: &ConstExpr,
+    functions: Option<&crate::ast::const_functions::ConstantFunctions>,
+) -> bool {
+    match expr {
+        ConstExpr::Unary {
+            op: UnaryOp::LogicNot,
+            expr,
+        } => has_real_type_with(expr, functions),
+        ConstExpr::Binary {
+            left,
+            right,
+            op:
+                BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge
+                | BinaryOp::LogicAnd
+                | BinaryOp::LogicOr,
+        } => has_real_type_with(left, functions) || has_real_type_with(right, functions),
+        _ => false,
+    }
 }
 
 /// Integer assignment/cast conversion, matching the runtime conversion's

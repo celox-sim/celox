@@ -165,6 +165,15 @@ impl ConstantFunctions {
             .is_some()
     }
 
+    /// Check a real-valued call before retaining it as a symbolic initializer.
+    pub(super) fn eval_real_expression(&self, expr: &Expr, constants: &ConstEnv) -> Option<f64> {
+        let env = Environment {
+            constants,
+            functions: self,
+        };
+        Frame::new(&env, &mut Budget::default()).eval_real(expr)
+    }
+
     /// Whether `other` is these functions, not only equal ones.
     pub(super) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.functions, &other.functions)
@@ -2801,8 +2810,12 @@ impl<'a> Frame<'a> {
                 else_expr: Box::new(self.type_placeholder(else_expr)?),
             },
         };
-        if typecheck::const_expr_has_real_type(&expression.clone().into()) {
+        let typed = expression.clone().into();
+        if typecheck::const_expr_has_real_type(&typed) {
             return Some(real());
+        }
+        if typecheck::is_real_predicate(&typed, None) {
+            return Some(placeholder(ty((1, false))));
         }
         infer_const_expr_type(&expression, &HashMap::default()).map(placeholder)
     }

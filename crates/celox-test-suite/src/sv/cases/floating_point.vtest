@@ -555,3 +555,25 @@ endmodule
   (assert_eq bits 0xbff8000000000000)
   (assert_eq rounded 0xfffffffe)
   (assert_eq selected 1))
+
+(case named_real_constant_calls_and_conditional_arms
+  (source "constant.sv" #"
+module Top(output logic [63:0] bits, output int rounded, branch);
+  function automatic real difference(input real a, b);
+    return a - b;
+  endfunction
+  function automatic int choose(input bit b, input real x);
+    return b ? 7 : (x > 0.0);
+  endfunction
+  localparam real result = difference(.b(1.25), .a(3.75));
+  localparam int nearest = difference(.b(1.25), .a(3.75));
+  localparam int selected = choose(1, 1.0);
+  assign bits = $realtobits(result);
+  assign rounded = nearest;
+  assign branch = selected;
+endmodule
+"#)
+  (top Top)
+  (assert_eq bits 0x4004000000000000)
+  (assert_eq rounded 3)
+  (assert_eq branch 7))

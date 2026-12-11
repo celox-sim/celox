@@ -1,11 +1,11 @@
 //! Type and width resolution helpers.
 
 mod real;
-pub(crate) use real::round_to_i128 as round_real_to_i128;
 pub(crate) use real::{
     evaluate as eval_real_const_expr, evaluate_budgeted as eval_real_const_expr_budgeted,
     has_real_type as const_expr_has_real_type, has_real_type_with as const_expr_has_real_type_with,
 };
+pub(crate) use real::{is_real_predicate, round_to_i128 as round_real_to_i128};
 
 use fxhash::FxHashMap as HashMap;
 
