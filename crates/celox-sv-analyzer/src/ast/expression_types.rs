@@ -489,18 +489,13 @@ pub(super) fn select(
                 // packed-array dimension gives that dimension's element:
                 // the outer ranges of a packed array of enums or of packed
                 // structures or unions, whose own ranges come last.
-                let array_dimension = packed.dims.len() > 1
-                    && match &packed.element {
-                        PackedElement::Enum { array, .. } => *array,
-                        PackedElement::Aggregate(_) | PackedElement::Bits => true,
-                    };
-                if !array_dimension {
+                if !packed.has_array_dimension() {
                     return values::integral(&mut session.types, 1, false, packed.four_state);
                 }
-                if let PackedElement::Enum { array, .. } = &mut packed.element {
+                if let PackedElement::Enum { array_dims, .. } = &mut packed.element {
                     // The enum's own range remains once the array's are
                     // selected.
-                    *array = packed.dims.len() > 2;
+                    *array_dims -= 1;
                 }
                 packed.dims = packed.dims[1..].into();
                 packed.signed = packed.signed_element_depth == Some(1);
@@ -578,12 +573,7 @@ pub(super) fn select(
             // integral value is an unsigned vector of the selected width,
             // 4-state iff the value is; a slice of a packed-array dimension
             // keeps its elements.
-            let array_dimension = packed.dims.len() > 1
-                && match &packed.element {
-                    PackedElement::Enum { array, .. } => *array,
-                    PackedElement::Aggregate(_) | PackedElement::Bits => true,
-                };
-            if !array_dimension {
+            if !packed.has_array_dimension() {
                 return values::integral(&mut session.types, count, false, packed.four_state);
             }
             packed.dims[0] = Range {

@@ -88,7 +88,7 @@ fn array_slices_preserve_the_enum_declaration_of_their_elements() {
             TyData::Packed(semantic_types::Packed {
                 element: PackedElement::Enum {
                     decl: Decl::Named(_),
-                    array: false
+                    array_dims: 0
                 },
                 ..
             })
@@ -132,7 +132,7 @@ fn last_queue_elements_keep_the_declared_type() {
         TyData::Packed(semantic_types::Packed {
             element: PackedElement::Enum {
                 decl: Decl::Named(_),
-                array: false
+                array_dims: 0
             },
             ..
         })
@@ -569,7 +569,7 @@ fn locator_selection_keeps_the_original_enum_declaration() {
     };
     assert!(matches!(
         packed.element,
-        PackedElement::Enum { array: false, .. }
+        PackedElement::Enum { array_dims: 0, .. }
     ));
 }
 

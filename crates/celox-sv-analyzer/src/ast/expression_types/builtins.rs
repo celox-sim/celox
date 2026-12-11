@@ -122,7 +122,7 @@ pub(super) fn result(
             }
         }
         TyData::Packed(semantic_types::Packed {
-            element: PackedElement::Enum { array: false, .. },
+            element: PackedElement::Enum { array_dims: 0, .. },
             ..
         }) => {
             match method {
