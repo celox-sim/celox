@@ -1,0 +1,1 @@
+Realign the local stack after #5489 landed. Its original commit is already an ancestor of master, so Git omitted it from the sync drop list.
