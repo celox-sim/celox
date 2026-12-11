@@ -53,7 +53,7 @@ fn declared_casts_keep_target_type_and_nominal_identity() {
         TyData::Packed(semantic_types::Packed {
             element: PackedElement::Enum {
                 decl: Decl::Named(_),
-                array: false
+                array_dims: 0
             },
             ..
         })

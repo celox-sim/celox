@@ -393,7 +393,7 @@ fn nested_generate_imports_replace_enclosing_parameter_types() {
                     panic!("not integral")
                 };
                 assert_eq!(
-                    matches!(packed.element, PackedElement::Enum { array: false, .. }),
+                    matches!(packed.element, PackedElement::Enum { array_dims: 0, .. }),
                     enumeration
                 );
                 assert_eq!(packed.bits(), width);

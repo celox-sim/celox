@@ -439,6 +439,27 @@ fn structure_members_have_their_declared_types_through_any_base() {
 }
 
 #[test]
+fn selecting_each_packed_array_dimension_recovers_the_scalar_enum() {
+    let declarations = "typedef enum logic {A, B} E; E [1:0][3:0] matrix;";
+    for (expression, dimensions) in [
+        ("matrix", 2),
+        ("matrix[0]", 1),
+        ("matrix[1:0][0]", 1),
+        ("matrix[0][2]", 0),
+        ("matrix[0][3:2][0]", 0),
+    ] {
+        let (session, ty) = query(declarations, expression);
+        let TyData::Packed(packed) = session.types.data(ty) else {
+            panic!("{expression} is not integral")
+        };
+        assert!(
+            matches!(packed.element, PackedElement::Enum { array_dims, .. } if array_dims == dimensions),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
 fn selects_of_packed_values_follow_their_packed_dimensions() {
     // 11.5.1, 11.8.1: a bit- or part-select of the bits of any packed
     // integral value is unsigned, of the selected width, 4-state iff the
@@ -474,7 +495,7 @@ fn selects_of_packed_values_follow_their_packed_dimensions() {
     };
     assert!(matches!(
         element.element,
-        PackedElement::Enum { array: false, .. }
+        PackedElement::Enum { array_dims: 0, .. }
     ));
     assert_eq!(element.bits(), 4);
     let (session, ty) = query(declarations, "sa[1]");

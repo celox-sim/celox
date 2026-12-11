@@ -172,8 +172,8 @@ pub(super) enum PackedElement {
     /// Single bits: a simple bit vector or an integer type.
     Bits,
     /// Elements of an enumerated type (6.19): the type itself, or a packed
-    /// array of it if `array`.
-    Enum { decl: Decl, array: bool },
+    /// array of it with `array_dims` leading dimensions.
+    Enum { decl: Decl, array_dims: usize },
     /// Elements of a packed structure or union type (7.2.1, 7.3.1).
     Aggregate(Decl),
 }
@@ -196,6 +196,14 @@ pub(super) struct Packed {
 }
 
 impl Packed {
+    /// Whether the outermost range indexes a packed array of elements.
+    pub(super) fn has_array_dimension(&self) -> bool {
+        match self.element {
+            PackedElement::Enum { array_dims, .. } => array_dims != 0,
+            PackedElement::Aggregate(_) | PackedElement::Bits => self.dims.len() > 1,
+        }
+    }
+
     /// How many bits the type has.
     pub fn bits(&self) -> u128 {
         self.dims.iter().map(|range| range.size()).product()
@@ -491,7 +499,11 @@ impl EnumBinding {
             return None;
         }
         let TyData::Packed(Packed {
-            element: PackedElement::Enum { decl, array: false },
+            element:
+                PackedElement::Enum {
+                    decl,
+                    array_dims: 0,
+                },
             dims,
             ..
         }) = table.data(id)
@@ -558,7 +570,7 @@ impl EnumDeclaration {
     /// is this enumerated type, or a packed array of it if it has more
     /// dimensions than the enumerated type (7.4.1), declared in `table`.
     pub(super) fn element(&self, table: &mut TyTable, dimensions: usize) -> PackedElement {
-        let array = dimensions > self.dims;
+        let array_dims = dimensions.saturating_sub(self.dims);
         let declared = self
             .name
             .as_deref()
@@ -579,7 +591,7 @@ impl EnumDeclaration {
                 domain: self.domain.clone(),
             },
         };
-        PackedElement::Enum { decl, array }
+        PackedElement::Enum { decl, array_dims }
     }
 }
 

@@ -153,9 +153,9 @@ impl TyTable {
     pub fn enumeration(&self, id: TyId) -> Option<bool> {
         match self.data(id) {
             TyData::Packed(Packed {
-                element: PackedElement::Enum { array, .. },
+                element: PackedElement::Enum { array_dims, .. },
                 ..
-            }) => Some(*array),
+            }) => Some(*array_dims != 0),
             _ => None,
         }
     }
@@ -461,5 +461,5 @@ impl TyTable {
 
 /// Whether `packed` is an enumeration, not a packed array of one.
 fn scalar_enum(packed: &Packed) -> bool {
-    matches!(packed.element, PackedElement::Enum { array: false, .. })
+    matches!(packed.element, PackedElement::Enum { array_dims: 0, .. })
 }
