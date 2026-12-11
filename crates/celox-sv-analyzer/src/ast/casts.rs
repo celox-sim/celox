@@ -160,21 +160,32 @@ pub(super) fn cast_constant_target(
             )?,
         );
     }
-    fn contains_real(expr: &ConstExpr) -> bool {
-        if typecheck::const_expr_has_real_type(&expr.clone().into()) {
+    fn contains_real(expr: &ConstExpr, functions: &const_functions::ConstantFunctions) -> bool {
+        if typecheck::const_expr_has_real_type_with(&expr.clone().into(), Some(functions)) {
             return true;
         }
         match expr {
             ConstExpr::Literal(text) => {
                 text.contains(['.', 'e', 'E']) && text.replace('_', "").parse::<f64>().is_ok()
             }
-            ConstExpr::Unary { expr, .. } | ConstExpr::Resize { expr, .. } => contains_real(expr),
-            ConstExpr::Binary { left, right, .. } => contains_real(left) || contains_real(right),
+            ConstExpr::Unary { expr, .. } | ConstExpr::Resize { expr, .. } => {
+                contains_real(expr, functions)
+            }
+            ConstExpr::Binary { left, right, .. } => {
+                contains_real(left, functions) || contains_real(right, functions)
+            }
             _ => false,
         }
     }
-    if contains_real(&operand) {
-        let value = typecheck::eval_real_const_expr(&operand.clone().into(), const_env)?.round();
+    if contains_real(&operand, &tree.functions) {
+        let value = typecheck::eval_real_const_expr(
+            &operand.clone().into(),
+            &const_functions::Environment {
+                constants: const_env,
+                functions: &tree.functions,
+            },
+        )?
+        .round();
         let (width, signed) = match target {
             RuntimeCastTarget::Integral {
                 target,

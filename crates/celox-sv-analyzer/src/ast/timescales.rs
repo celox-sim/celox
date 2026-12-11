@@ -1170,7 +1170,7 @@ pub(super) fn nba_ticks(
         return Ok(None);
     };
     let numeric = expr.clone().into();
-    if typecheck::const_expr_has_real_type(&numeric) {
+    if typecheck::const_expr_has_real_type_with(&numeric, Some(&tree.functions)) {
         let Some(value) = typecheck::eval_real_const_expr(
             &numeric,
             &const_functions::Environment {
@@ -1251,7 +1251,7 @@ fn constant_propagation_ticks(
         None => return Err(invalid()),
     };
     let numeric = expr.clone().into();
-    if typecheck::const_expr_has_real_type(&numeric) {
+    if typecheck::const_expr_has_real_type_with(&numeric, Some(&tree.functions)) {
         let Some(value) = typecheck::eval_real_const_expr(
             &numeric,
             &const_functions::Environment {

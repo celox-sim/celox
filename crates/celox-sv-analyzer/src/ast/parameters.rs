@@ -1602,7 +1602,8 @@ pub(super) fn parameters_from_native_with_environment(
                 &environment.literals,
             );
             let expr = expr_to_const(session, expanded)?;
-            typecheck::const_expr_has_real_type(&expr.into()).then_some(TypeKind::Real)
+            typecheck::const_expr_has_real_type_with(&expr.into(), Some(&syntax_tree.functions))
+                .then_some(TypeKind::Real)
         });
         parameter.packed_ranges = parameter_ranges.clone();
         parameter.members = parameter_members.clone();
@@ -3627,10 +3628,9 @@ pub(super) fn native_constant_type(
         {
             return None;
         }
-        if value
-            .as_ref()
-            .is_some_and(|value| typecheck::const_expr_has_real_type(&value.clone().into()))
-        {
+        if value.as_ref().is_some_and(|value| {
+            typecheck::const_expr_has_real_type_with(&value.clone().into(), Some(&tree.functions))
+        }) {
             ty = type_binding::builtin_type("real", None)?;
         } else {
             let inferred = metadata.or_else(|| {
