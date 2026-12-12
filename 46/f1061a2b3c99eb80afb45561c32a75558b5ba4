@@ -1,0 +1,8 @@
+Revision history for #5578:
+
+rev 2 (content) 2026-12-13 06:58 UTC — Match the interpreter's immediate mask handling in two-state mode and test the event and Mux results in both modes (review r4900970332).
+rev 1 (initial) 2026-12-13 06:58 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5578,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"47fa6efed3258a45d3edf052dfb97ac7fad87d6a","timestamp_iso":"2026-12-13T06:58:01Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"47fa6efed3258a45d3edf052dfb97ac7fad87d6a","new_sha":"52ce62e13b5018419e0e82a6774d172e12a2d1de","timestamp_iso":"2026-12-13T06:58:01Z","reason":"Match the interpreter's immediate mask handling in two-state mode and test the event and Mux results in both modes (review r4900970332).","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/47fa6efed3258a45d3edf052dfb97ac7fad87d6a...52ce62e13b5018419e0e82a6774d172e12a2d1de"}]} -->
+
+Match narrow two-state Load to load_u64 and set_small, including masked input patches, as requested in discussion_r4902876248.
