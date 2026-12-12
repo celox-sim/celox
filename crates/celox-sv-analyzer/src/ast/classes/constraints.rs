@@ -3105,32 +3105,33 @@ pub(in crate::ast) fn bind_inputs(
             }
             _ => Err("disable soft of other than a random property or array size".into()),
         },
-        // An order of random variables (18.5.9) leaves the solutions as
-        // they are, and the search keeps no uniform distribution that it
-        // would shape: each must be a rand variable or the size of a rand
-        // array, and the constraint holds.
+        // The order changes how the solver samples the solutions (18.5.9).
+        // Keep the bound operands so the call can resolve handle members
+        // and array positions in the same way as in its predicates.
         ExprKind::SolveBefore {
             ref before,
             ref after,
         } => {
-            for (position, &variable) in before.iter().chain(after).enumerate() {
+            let mut operands = Vec::with_capacity(before.len() + after.len());
+            for (&variable, member) in before.iter().chain(after).zip(ordered_members) {
                 // The variable it names, a select of one too (Syntax 18-8),
                 // as the constraint's other expressions name it.
+                let operand = bound(variable)?;
                 let mut variables = Vec::new();
-                operand_variables(
-                    &bound(variable)?,
-                    properties,
-                    ordered_members[position],
-                    &mut variables,
-                );
+                operand_variables(&operand, properties, member, &mut variables);
                 if variables != [true] {
                     return Err(
                         "solve before of other than a rand variable, a select of one or the size of a rand array"
                             .into(),
                     );
                 }
+                operands.push(operand);
             }
-            Ok(ConstraintExpr::Literal(1, 1))
+            let after = operands.split_off(before.len());
+            Ok(ConstraintExpr::SolveBefore {
+                before: operands,
+                after,
+            })
         }
         _ => bound(id),
     }

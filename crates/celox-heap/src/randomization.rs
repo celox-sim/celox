@@ -1,5 +1,6 @@
 //! Serializable scalar constraint programs shared by the SV compiler and heap.
 //! The program carries no pointers or persistent solver state.
+mod sampling;
 use crate::{Fault, Handle, Heap};
 use aplite::{
     Env, Limits, Scalar, Sort, Term, Verdict, and, boolv, bv, eq, ite, node, not, solve_seeded, var,
@@ -200,6 +201,13 @@ pub enum Expr {
         width: u32,
         input: Option<usize>,
     },
+    /// Top-level variable ordering (IEEE 1800-2023 18.5.9). Each variable
+    /// in `before` precedes every variable in `after`. Resolve members and
+    /// array positions in the context of the call that applies the order.
+    SolveBefore {
+        before: Vec<Expr>,
+        after: Vec<Expr>,
+    },
 }
 
 /// An item of a distribution, by its membership and its weight: an
@@ -280,6 +288,12 @@ enum Phase {
     Sizes,
 }
 
+enum SolveMode<'a> {
+    SystemVerilog(Phase),
+    /// One standalone scalar solve, with randomness supplied at draw time.
+    Uniform(&'a mut dyn FnMut(&mut Heap, Handle) -> u64),
+}
+
 /// The sizes a solve of sizes gave the arrays of the randomize call of
 /// `object`, by object and array (see [`Phase::Sizes`]): for the solve of
 /// arguments, then the solve of the rest, or for the solve of the rest
@@ -289,6 +303,9 @@ pub(crate) struct Staged {
     object: Handle,
     kept: bool,
     sizes: fxhash::FxHashMap<(Handle, usize), usize>,
+    // A size can be ordered after a field or a select. Save the original
+    // operands because expanding arrays changes solver variable numbers.
+    prior: Vec<(Handle, Expr, u64)>,
 }
 
 /// A dynamic array or queue property of a constraint program.
@@ -312,9 +329,9 @@ pub struct Array {
     pub record_width: u32,
 }
 
-/// The size up to which a random array's size is first sought; only when
-/// the constraints leave no such size is a larger one taken.
-const PREFERRED_ARRAY_SIZE: u64 = 1 << 12;
+/// The implementation bound for a size read only as a function argument,
+/// with no size constraint of its own. Constrained sizes use ARRAY_SIZE_LIMIT.
+const ARGUMENT_SIZE_LIMIT: u64 = 1 << 12;
 /// The largest size a random array is resized to.
 const ARRAY_SIZE_LIMIT: u64 = 1 << 24;
 /// The number of sets of sizes a call tries for the random arrays whose
@@ -389,22 +406,11 @@ fn term_variables(term: &Term) -> std::collections::BTreeSet<String> {
     names
 }
 
-/// The number of values of a randc cycle that a restriction of a solve
-/// samples while it has many values left and has produced many: the size
-/// of the formula does not grow with the cycle. A few values keep each
-/// solve small; a sample whose values the constraints all exclude is drawn
-/// again, and then every value left is listed.
-const SAMPLE: usize = 8;
-
 /// The most values a randc cycle that no constraint relates to another
 /// random variable has produced while the solver draws its value excluding
 /// them, as for one held to a few values (UVM's `select_randc`); past them,
 /// the values left that its constraints allow are listed instead.
 const EXCLUDED: usize = 64;
-
-/// The most values of a randc cycle that an exact restriction of a solve
-/// lists or excludes rather than listing every value left.
-const LISTED: usize = 1024;
 
 /// The number of values in the cycle of randc `field`: the members of an
 /// enumeration, which the cycle holds by their indices, or every value of
@@ -483,36 +489,6 @@ fn shifted(op: &str, a: Term, b: Term, signed: bool) -> Term {
             vec![value],
         )
     }
-}
-
-/// The attempt that decides a call: each of `tiers` in order, first
-/// without and then with the restarts of `restarts`, until one is not
-/// unsatisfiable. The first `weighted` tiers, which add the items picked
-/// from distributions, also give way when the solver cannot decide them,
-/// so that the weights never make a call fail (IEEE 1800-2023 18.5.3).
-fn search<T>(
-    tiers: usize,
-    weighted: usize,
-    restarts: &[bool],
-    mut attempt: impl FnMut(usize, bool) -> T,
-    verdict: impl Fn(&T) -> &Verdict,
-) -> T {
-    let mut found = None;
-    for &restart in restarts {
-        for tier in 0..tiers {
-            let outcome = attempt(tier, restart);
-            let decided = match verdict(&outcome) {
-                Verdict::Unsat => false,
-                Verdict::Unknown => tier >= weighted,
-                Verdict::Sat => true,
-            };
-            if decided {
-                return outcome;
-            }
-            found = Some(outcome);
-        }
-    }
-    found.expect("a solver attempt")
 }
 
 /// The arrays of the objects a call solves, by object and array: the first
@@ -627,6 +603,7 @@ impl Expr {
     /// of the shape of a constraint, which every pass that treats each
     /// subexpression alike goes through, so that none misses a variant.
     pub fn children(&self) -> impl Iterator<Item = &Expr> {
+        let mut ordered = None;
         let (first, second, choices): (Option<&Expr>, Option<&Expr>, &[DistChoice]) = match self {
             Self::Enabled { value, .. }
             | Self::Soft { value, .. }
@@ -650,6 +627,10 @@ impl Expr {
                 membership,
                 choices,
             } => (Some(membership), None, choices),
+            Self::SolveBefore { before, after } => {
+                ordered = Some(before.iter().chain(after));
+                (None, None, &[])
+            }
             Self::Literal(..)
             | Self::Field(_)
             | Self::Handle(_)
@@ -668,11 +649,13 @@ impl Expr {
             .into_iter()
             .chain(second)
             .chain(choices.iter().map(|choice| &choice.predicate))
+            .chain(ordered.into_iter().flatten())
     }
 
     /// The expressions directly under this one, in order, to change (see
     /// [`Expr::children`]).
     pub fn children_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        let mut ordered = None;
         let (first, second, choices): (Option<&mut Expr>, Option<&mut Expr>, &mut [DistChoice]) =
             match self {
                 Self::Enabled { value, .. }
@@ -697,6 +680,10 @@ impl Expr {
                     membership,
                     choices,
                 } => (Some(membership), None, choices),
+                Self::SolveBefore { before, after } => {
+                    ordered = Some(before.iter_mut().chain(after));
+                    (None, None, &mut [])
+                }
                 Self::Literal(..)
                 | Self::Field(_)
                 | Self::Handle(_)
@@ -715,6 +702,7 @@ impl Expr {
             .into_iter()
             .chain(second)
             .chain(choices.iter_mut().map(|choice| &mut choice.predicate))
+            .chain(ordered.into_iter().flatten())
     }
 
     /// Whether this expression or one under it satisfies `test`.
@@ -808,6 +796,11 @@ impl Expr {
                 body.variables(base, size_base, names)
             }
             Self::Dist { membership, .. } => membership.variables(base, size_base, names),
+            Self::SolveBefore { .. } => {
+                for operand in self.children() {
+                    operand.variables(base, size_base, names);
+                }
+            }
             Self::Literal(..)
             | Self::Sum(_)
             | Self::Static(_)
@@ -868,6 +861,7 @@ impl Expr {
         };
         Ok(match self {
             Self::Enabled { .. } => return Err("nested constraint mode predicate".into()),
+            Self::SolveBefore { .. } => return Err("nested solve before constraint".into()),
             Self::Dist { membership, .. } => {
                 membership.four_state(terms, base, sizes, inputs, unknown)?
             }
@@ -1846,7 +1840,7 @@ impl Heap {
                     object, program, value, loops, solved, arrays, check_only, inputs,
                 )?),
             },
-            Expr::DisableSoft { .. } => constraint.clone(),
+            Expr::DisableSoft { .. } | Expr::SolveBefore { .. } => constraint.clone(),
             Expr::Handle(offset) => Expr::Literal(
                 8 * crate::HANDLE_BYTES as u32,
                 self.load(object, *offset as usize, crate::HANDLE_BYTES),
@@ -2137,8 +2131,11 @@ impl Heap {
         self.programs.contains_key(&class)
     }
 
-    /// Evaluate against the state after pre_randomize; commit only a complete
-    /// assignment. A solver failure is a runtime fault, never an UNSAT result.
+    /// Evaluate against the state after pre_randomize and commit only a complete
+    /// assignment. For ordinary constraints all legal joint values are equally
+    /// likely given independent uniform words. Ordered stages, randc and dist
+    /// apply the SystemVerilog distribution policies before each exact draw.
+    /// A solver limit produces a runtime fault without a heuristic fallback.
     pub fn randomize_object(
         &mut self,
         handle: Handle,
@@ -2146,6 +2143,103 @@ impl Heap {
         check_only: bool,
     ) -> bool {
         self.randomize_object_with_inputs(handle, program, check_only, &[])
+    }
+
+    /// Draw one legal tuple of the enabled random fields of a standalone
+    /// scalar program. State fields stay fixed. Once soft preferences have
+    /// been resolved, each distinct tuple has the same probability given
+    /// independent uniform random words (see [`aplite::UniformSampler`]).
+    /// The object's seeded stream supplies reproducible pseudorandom words.
+    /// Use [`Self::randomize_object_uniform_with`] to supply independent entropy.
+    ///
+    /// Returns false for an unsatisfiable program. Unsupported policies
+    /// (including `dist`, `randc`, `solve before` and staged calls) or exhausted sampling
+    /// limits also set [`Fault::ConstraintRandomization`]. Neither failure
+    /// writes any fields or substitutes a heuristic model.
+    pub fn randomize_object_uniform(&mut self, handle: Handle, program: &Program) -> bool {
+        self.solve(
+            handle,
+            program,
+            false,
+            &[],
+            Limits::default(),
+            SolveMode::Uniform(&mut Self::random_object),
+        )
+    }
+
+    /// Like [`Self::randomize_object_uniform`], using caller-supplied words
+    /// without advancing the object's random stream. Given independent
+    /// uniform words, each legal tuple is equally likely conditional on
+    /// success, including when a draw needs more than 64 bits.
+    pub fn randomize_object_uniform_with(
+        &mut self,
+        handle: Handle,
+        program: &Program,
+        mut next: impl FnMut() -> u64,
+    ) -> bool {
+        self.solve(
+            handle,
+            program,
+            false,
+            &[],
+            Limits::default(),
+            SolveMode::Uniform(&mut |_, _| next()),
+        )
+    }
+
+    fn check_uniform_program(&self, handle: Handle, program: &Program) -> Result<(), String> {
+        if !program.arguments.is_empty()
+            || !program.argument_guards.is_empty()
+            || self.arguments.iter().any(|args| args.object == handle)
+            || self.staged.iter().any(|stage| stage.object == handle)
+            || self.prepared.iter().any(|(root, _)| *root == handle)
+            || self.visits.iter().any(|visit| visit.root == handle)
+        {
+            return Err("uniform sampling does not support staged randomization".into());
+        }
+        if !program.arrays.is_empty()
+            || !program.handles.is_empty()
+            || !program.wide_fields.is_empty()
+            || !program.unknown_inputs.is_empty()
+            || program.constraints.iter().any(|constraint| {
+                constraint.any(&mut |expr| {
+                    matches!(
+                        expr,
+                        Expr::Input { .. }
+                            | Expr::Handle(_)
+                            | Expr::Member { .. }
+                            | Expr::ChainedMember { .. }
+                    )
+                })
+            })
+        {
+            return Err("uniform sampling requires scalar fields without external inputs".into());
+        }
+        if program.fields.iter().any(|field| field.cyclic)
+            || program.constraints.iter().any(|constraint| {
+                constraint
+                    .any(&mut |expr| matches!(expr, Expr::Dist { .. } | Expr::SolveBefore { .. }))
+            })
+        {
+            return Err("uniform sampling does not support randc, dist or solve before".into());
+        }
+        // Every coordinate of the sampled tuple must survive writeback.
+        let length = self
+            .object_bytes(handle)
+            .ok_or("invalid uniform object")?
+            .len();
+        let mut fields = program.fields.iter().collect::<Vec<_>>();
+        fields.sort_unstable_by_key(|field| field.offset);
+        let mut end = 0;
+        for field in fields {
+            let start = field.offset as usize;
+            let bytes = field.width.div_ceil(8) as usize * if field.four_state { 2 } else { 1 };
+            if start < end || start > length || bytes > length - start {
+                return Err("uniform sampling requires disjoint fields within the object".into());
+            }
+            end = start + bytes;
+        }
+        Ok(())
     }
 
     /// Solve using call-local, read-only scalar values. Inputs are not retained
@@ -2169,13 +2263,10 @@ impl Heap {
     /// the field's domain is allowed, and `None` when the constraints
     /// cannot be evaluated alone. Random entries are tried first, so that
     /// a cycle its constraints hardly restrict, such as one no constraint
-    /// names, takes each value at once; then, while the cycle has produced
-    /// at most [`EXCLUDED`] values, the solver finds one of the others,
-    /// excluding those; otherwise the entries left that the constraints
-    /// allow are listed, once per cycle and set of constraints, and drawn
-    /// from (see `Heap::draw_allowed`). No call costs more than a pass over
-    /// the cycle, and only the first after a new cycle or other constraints
-    /// costs that.
+    /// names, takes each value at once. After those misses, draw uniformly
+    /// by rank if the cycle has produced at most [`EXCLUDED`] values and
+    /// the remaining values can be counted within budget. Otherwise draw
+    /// uniformly from a list of the legal entries (see `Heap::draw_allowed`).
     #[allow(clippy::type_complexity)]
     fn next_cyclic(
         &mut self,
@@ -2231,7 +2322,7 @@ impl Heap {
             }
             let produced = size as usize - left;
             if produced <= EXCLUDED {
-                // Those it allows but has not produced, by the solver.
+                // A sparse domain can be much cheaper to count than to scan.
                 let term = var(name.to_owned(), Sort::Bv(field.width));
                 let mut formula = own.iter().cloned().fold(boolv(true), and);
                 if !field.domain.is_empty() {
@@ -2248,31 +2339,33 @@ impl Heap {
                     formula = and(formula, not(member(&term, field.width, values)));
                 }
                 let projection = aplite::Env::from([(name.to_owned(), term)]);
-                let seed = self.random_object(object);
-                let outcome = solve_seeded(&formula, &projection, Limits::default(), seed);
-                match outcome.verdict {
-                    Verdict::Sat => {
-                        let Some(Scalar::Bv { value, .. }) = outcome.context_values.get(name)
-                        else {
-                            return None;
-                        };
-                        let target = cycle_index(field, *value)?;
-                        let index = if restart {
-                            target as usize
-                        } else {
-                            self.cycle_position(object, field.offset, size, target)?
-                        };
-                        return Some(Some((*value, index, restart)));
+                if let Ok(sampler) =
+                    aplite::UniformSampler::new(&formula, &projection, Limits::default())
+                {
+                    let outcome = sampler.sample_with(|| self.random_object(object));
+                    match outcome.verdict {
+                        Verdict::Sat => {
+                            let Scalar::Bv { value, .. } = outcome.context_values.get(name)? else {
+                                return None;
+                            };
+                            let target = cycle_index(field, *value)?;
+                            let index = if restart {
+                                target as usize
+                            } else {
+                                self.cycle_position(object, field.offset, size, target)?
+                            };
+                            return Some(Some((*value, index, restart)));
+                        }
+                        Verdict::Unsat => continue,
+                        Verdict::Unknown => {}
                     }
-                    Verdict::Unsat => continue,
-                    Verdict::Unknown => return None,
                 }
             }
             // The entries left that the constraints allow, listed once per
             // cycle and set of constraints (see `Heap::draw_allowed`); a new
             // cycle is listed whole, once.
             if !restart {
-                let key = fxhash::hash64(&format!("{own:?}"));
+                let key = format!("{field:?} {own:?}");
                 let mut allows_entry = |entry: u64| allows(cycle_value(field, entry));
                 match self.draw_allowed(object, field.offset, size, key, &mut allows_entry)? {
                     Some((entry, index)) => {
@@ -2323,7 +2416,7 @@ impl Heap {
             check_only,
             inputs,
             Limits::default(),
-            Phase::Arguments,
+            SolveMode::SystemVerilog(Phase::Arguments),
         )
     }
 
@@ -2344,7 +2437,14 @@ impl Heap {
         inputs: &[u64],
         limits: Limits,
     ) -> bool {
-        self.solve(handle, program, check_only, inputs, limits, Phase::All)
+        self.solve(
+            handle,
+            program,
+            check_only,
+            inputs,
+            limits,
+            SolveMode::SystemVerilog(Phase::All),
+        )
     }
 
     fn solve(
@@ -2354,12 +2454,19 @@ impl Heap {
         check_only: bool,
         inputs: &[u64],
         limits: Limits,
-        phase: Phase,
+        mode: SolveMode<'_>,
     ) -> bool {
         if !self.check_object(handle, 0) {
             return false;
         }
         let result = (|| -> Result<bool, String> {
+            let (phase, uniform) = match mode {
+                SolveMode::SystemVerilog(phase) => (phase, None),
+                SolveMode::Uniform(next) => {
+                    self.check_uniform_program(handle, program)?;
+                    (Phase::All, Some(next))
+                }
+            };
             // The sizes a solve of sizes gave this call's arrays.
             // A solve of arguments takes those of a solve of sizes just
             // before it, the solve of the rest those of either.
@@ -2368,14 +2475,18 @@ impl Heap {
             // between the solves of this call.
             let mine =
                 |staged: &Staged| staged.object == handle && (phase == Phase::All || !staged.kept);
-            let presized = match phase {
+            let Staged {
+                sizes: presized,
+                prior,
+                ..
+            } = match phase {
                 Phase::All | Phase::Arguments => self
                     .staged
                     .iter()
                     .rposition(mine)
-                    .map(|position| self.staged.remove(position).sizes)
+                    .map(|position| self.staged.remove(position))
                     .unwrap_or_default(),
-                Phase::Sizes => fxhash::FxHashMap::default(),
+                Phase::Sizes => Staged::default(),
             };
             // A solve of arguments starts a call: what an earlier call of
             // the object left behind is not its.
@@ -2452,7 +2563,8 @@ impl Heap {
             // solve of the rest, whether one has no size yet (18.5.7.1).
             let mut staged: Vec<(Handle, usize, String)> = Vec::new();
             let mut unsized_arrays = false;
-            let mut preferred = boolv(true);
+            let mut ordering = sampling::Ordering::default();
+            let mut predecessors = Vec::new();
             // The soft constraints, with their ranks and the variables
             // that appear in them, and the variables `disable soft` names,
             // with its ranks (18.5.13).
@@ -2487,7 +2599,7 @@ impl Heap {
                         return Err("invalid constraint field width".into());
                     }
                     let name = terms.len().to_string();
-                    let term = var(name.clone(), Sort::Bv(field.width));
+                    let mut term = var(name.clone(), Sort::Bv(field.width));
                     let enabled =
                         !check_only && self.random_mode(object, field.offset, field.random);
                     if enabled {
@@ -2510,7 +2622,7 @@ impl Heap {
                     } else {
                         // Its known bits, with the mask of its X and Z bits.
                         let (value, bits) = self.field_bits(object, field);
-                        formula = and(formula, eq(term.clone(), bv(field.width, value)));
+                        term = bv(field.width, value);
                         unknown.fields.insert(terms.len(), bits);
                         state.insert(
                             name,
@@ -2535,23 +2647,23 @@ impl Heap {
                         return Err("invalid random array element width".into());
                     }
                     let sized = enabled
-                        && (constraints[position]
-                            .iter()
-                            .any(|constraint| constraint.names_size(index))
-                            || position == 0
-                                && arguments
-                                    .iter()
-                                    .flatten()
-                                    .any(|argument| argument.names_size(index)));
+                        && (constraints[position].iter().any(|constraint| {
+                            !matches!(constraint, Expr::SolveBefore { .. })
+                                && constraint.names_size(index)
+                        }) || position == 0
+                            && arguments
+                                .iter()
+                                .flatten()
+                                .any(|argument| argument.names_size(index)));
                     let named = enabled
-                        && (constraints[position]
-                            .iter()
-                            .any(|constraint| constraint.names_elements(index))
-                            || position == 0
-                                && arguments
-                                    .iter()
-                                    .flatten()
-                                    .any(|argument| argument.names_elements(index)));
+                        && (constraints[position].iter().any(|constraint| {
+                            !matches!(constraint, Expr::SolveBefore { .. })
+                                && constraint.names_elements(index)
+                        }) || position == 0
+                            && arguments
+                                .iter()
+                                .flatten()
+                                .any(|argument| argument.names_elements(index)));
                     // The size of an array whose size and elements
                     // constraints name is solved first, and is then state
                     // to the constraints on the elements (18.5.7.1).
@@ -2580,21 +2692,18 @@ impl Heap {
                                 ),
                             );
                         }
-                        preferred = and(
-                            preferred,
-                            node(
-                                Sort::Bool,
-                                "bvule",
-                                vec![term.clone(), bv(32, PREFERRED_ARRAY_SIZE)],
-                            ),
-                        );
+                        let has_size_constraint = constraints[position].iter().any(|constraint| {
+                            !matches!(constraint, Expr::SolveBefore { .. })
+                                && constraint.names_size(index)
+                        });
+                        let limit = if has_size_constraint {
+                            ARRAY_SIZE_LIMIT
+                        } else {
+                            ARGUMENT_SIZE_LIMIT
+                        };
                         limited = and(
                             limited,
-                            node(
-                                Sort::Bool,
-                                "bvule",
-                                vec![term.clone(), bv(32, ARRAY_SIZE_LIMIT)],
-                            ),
+                            node(Sort::Bool, "bvule", vec![term.clone(), bv(32, limit)]),
                         );
                         bounded = true;
                         Some(name)
@@ -2672,7 +2781,7 @@ impl Heap {
                         check_only,
                         inputs,
                         limits.clone(),
-                        Phase::Sizes,
+                        SolveMode::SystemVerilog(Phase::Sizes),
                     );
                     self.rejected_sizes.clear();
                     if !sized {
@@ -2683,7 +2792,14 @@ impl Heap {
                         .last()
                         .filter(|staged| staged.object == handle && !staged.kept)
                         .map(|staged| staged.sizes.clone());
-                    if self.solve(handle, program, check_only, inputs, limits.clone(), phase) {
+                    if self.solve(
+                        handle,
+                        program,
+                        check_only,
+                        inputs,
+                        limits.clone(),
+                        SolveMode::SystemVerilog(phase),
+                    ) {
                         return Ok(true);
                     }
                     match sizes {
@@ -2804,6 +2920,22 @@ impl Heap {
                 .zip(&constraints)
             {
                 let sizes = &size_terms[size_base..size_base + current.arrays.len()];
+                for (_, operand, value) in prior.iter().filter(|(owner, ..)| owner == object) {
+                    let bound = self.unroll(
+                        *object,
+                        current,
+                        operand,
+                        &mut Vec::new(),
+                        &solved,
+                        &arrays,
+                        check_only,
+                        inputs,
+                    )?;
+                    let term = bound.term(&terms, base, sizes, inputs)?;
+                    let fixed = eq(term.clone(), bv(width_of(&term), *value));
+                    hard.push(fixed.clone());
+                    formula = and(formula, fixed);
+                }
                 // A solve of sizes leaves the constraints on the elements
                 // whose sizes it solves to the solve of the rest (18.5.7.1),
                 // keeping what they imply without them: a conjunct, as the
@@ -2837,6 +2969,35 @@ impl Heap {
                         (path, priority)
                     };
                     match constraint {
+                        Expr::SolveBefore { before, after } => {
+                            let mut operands = |list: &[Expr]| -> Result<Vec<Term>, String> {
+                                list.iter()
+                                    .map(|source| {
+                                        let operand = self.unroll(
+                                            *object,
+                                            current,
+                                            source,
+                                            &mut Vec::new(),
+                                            &solved,
+                                            &arrays,
+                                            check_only,
+                                            inputs,
+                                        )?;
+                                        let term = operand.term(&terms, base, sizes, inputs)?;
+                                        if phase == Phase::Sizes {
+                                            predecessors.push((
+                                                *object,
+                                                source.clone(),
+                                                term.clone(),
+                                            ));
+                                        }
+                                        Ok(ordering.operand(&operand, term))
+                                    })
+                                    .collect()
+                            };
+                            let (before, after) = (operands(before)?, operands(after)?);
+                            ordering.add(before, after);
+                        }
                         Expr::Soft { priority, value } => {
                             let value = self.unroll(
                                 *object,
@@ -2983,6 +3144,59 @@ impl Heap {
                     }
                 }
             }
+            // Only coordinates kept by this phase carry probability mass.
+            // Other variables witness feasibility, including those with
+            // different numbers of completions for each possible size.
+            ordering.resolve_overlaps();
+            match phase {
+                Phase::Arguments => projection.retain(|name, _| ordered.contains(name)),
+                Phase::Sizes => {
+                    projection.retain(|name, _| staged.iter().any(|(_, _, n)| n == name));
+                    let earlier = ordering.before_sizes(&projection);
+                    predecessors.retain(|(_, _, term)| earlier.contains(term));
+                    // A randc field related to a size (even indirectly)
+                    // must take its turn before that size. Other cycles
+                    // wait until the element constraints are available.
+                    if !cyclic.is_empty() {
+                        let mut linked = projection
+                            .keys()
+                            .cloned()
+                            .collect::<std::collections::BTreeSet<_>>();
+                        linked.extend(earlier.iter().flat_map(term_variables));
+                        let relations = hard
+                            .iter()
+                            .chain(soft.iter().map(|s| &s.constraint))
+                            .map(term_variables)
+                            .collect::<Vec<_>>();
+                        loop {
+                            let old = linked.len();
+                            for names in &relations {
+                                if !names.is_disjoint(&linked) {
+                                    linked.extend(names.iter().cloned());
+                                }
+                            }
+                            if old == linked.len() {
+                                break;
+                            }
+                        }
+                        for (object, field, term) in &cyclic {
+                            let name = &term.0.op[1..];
+                            if linked.contains(name) {
+                                let (_, owner) = solved[object];
+                                let index = owner
+                                    .fields
+                                    .iter()
+                                    .position(|f| f.offset == field.offset)
+                                    .expect("randc field belongs to its program");
+                                projection.insert(name.to_owned(), term.clone());
+                                predecessors.push((*object, Expr::Field(index), term.clone()));
+                            }
+                        }
+                    }
+                }
+                Phase::All => {}
+            }
+            cyclic.retain(|(_, _, term)| projection.contains_key(&term.0.op[1..]));
             // The randc variables are solved first (18.4.2). One that no
             // constraint relates to another random variable takes a value of
             // its cycle that its own constraints allow, drawn here (see
@@ -2992,15 +3206,27 @@ impl Heap {
                 .map(|term| (term, term_variables(term)))
                 .collect::<Vec<_>>();
             let mut drawn = Vec::new();
+            let mut independent = Vec::new();
+            let can_project_cycles = phase == Phase::All
+                && soft.is_empty()
+                && distributions.is_empty()
+                && checks.is_empty()
+                && ordering.is_empty();
             for (object, field, term) in std::mem::take(&mut cyclic) {
                 let name = term.0.op.strip_prefix('@').unwrap_or_default().to_owned();
-                let separate = constrained
-                    .iter()
-                    .all(|(_, names)| !names.contains(&name) || names.len() == 1)
-                    && !soft.iter().any(|soft| soft.names.contains(&name));
+                let copies = if can_project_cycles {
+                    sampling::free_copies(&name, &term, &active, &constrained)
+                } else {
+                    None
+                };
+                let separate = copies.is_some()
+                    || constrained
+                        .iter()
+                        .all(|(_, names)| !names.contains(&name) || names.len() == 1)
+                        && !soft.iter().any(|soft| soft.names.contains(&name));
                 let own = constrained
                     .iter()
-                    .filter(|(_, names)| names.contains(&name))
+                    .filter(|(_, names)| names.len() == 1 && names.contains(&name))
                     .map(|(term, _)| (*term).clone())
                     .collect::<Vec<_>>();
                 let next = if separate {
@@ -3010,7 +3236,20 @@ impl Heap {
                 };
                 match next {
                     Some(Some((value, index, restart))) => {
-                        formula = and(formula, eq(term.clone(), bv(field.width, value)));
+                        if let Some(copies) = copies {
+                            for key in std::iter::once(name).chain(copies) {
+                                projection.remove(&key);
+                                independent.push((
+                                    key,
+                                    Scalar::Bv {
+                                        width: field.width,
+                                        value,
+                                    },
+                                ));
+                            }
+                        } else {
+                            formula = and(formula, eq(term.clone(), bv(field.width, value)));
+                        }
                         drawn.push((object, field, index, restart));
                     }
                     // No value of the cycle, nor of a new one, satisfies
@@ -3056,11 +3295,7 @@ impl Heap {
                 }
                 kept.push((soft.rank, soft.constraint, soft.distributions, soft.unknown));
             }
-            let seed = if projection.is_empty() {
-                0
-            } else {
-                self.random_object(handle)
-            };
+            // Only the verdict of each feasibility probe is used.
             kept.sort_by(|a, b| b.0.cmp(&a.0));
             for (_, constraint, weighted, unknown) in kept {
                 let attempt = and(formula.clone(), constraint);
@@ -3072,7 +3307,7 @@ impl Heap {
                 // A trial the solver cannot decide drops no preference: the
                 // call fails with the reason, as a solve that cannot be
                 // decided does.
-                let outcome = solve_seeded(&bound, &projection, limits.clone(), seed);
+                let outcome = solve_seeded(&bound, &projection, limits.clone(), 0);
                 // A discarded one has no effect on the distribution of
                 // the solutions (18.5.13).
                 match outcome.verdict {
@@ -3102,7 +3337,7 @@ impl Heap {
             // A solve of arguments gives the values of the variables in
             // them and of each argument, each in a variable of its own, and
             // changes nothing (18.5.11); it is solved as every phase is,
-            // below, so that the weights, soft constraints, preferred sizes
+            // below, so that the weights, soft constraints, size limits
             // and randc cycles shape it too.
             if phase == Phase::Arguments {
                 for (index, argument) in arguments.iter().enumerate() {
@@ -3129,190 +3364,45 @@ impl Heap {
                     projection.insert(name, value);
                 }
             }
-            // Initial integration uses seeded SAT search, not hash-cell acceptance.
-            // It finds a valid model without claiming uniform sampling (#2187).
-            // A randc property takes a value its cycle has not produced yet
-            // (IEEE 1800-2023 18.4.2). A cycle restarts only when the
-            // constraints leave it no value: first those cycles exhausted on
-            // their own, then, while the remaining values of the others
-            // still exclude every solution, one more cycle at a time.
-            // A restart takes effect only when the call succeeds.
-            // A new cycle allows every value: the field's domain already holds
-            // it to its type's values. Otherwise the values left are listed,
-            // or those produced excluded, while they are few. A cycle with
-            // many of both is held first to a random sample of the values
-            // left, whose size does not grow with the cycle (see `SAMPLE`):
-            // a sample that allows a solution gives a value of the cycle, and
-            // one that allows none proves nothing, so the restriction is
-            // `exact` only when asked, listing every value left.
-            let restriction = |heap: &mut Self,
-                               object: Handle,
-                               field: &Field,
-                               term: &Term,
-                               restart: bool,
-                               exact: bool|
-             -> (Term, bool) {
-                if restart {
-                    return (boolv(true), true);
-                }
-                let size = cycle_size(field);
-                let left = heap.cycle_left(object, field.offset, size);
-                let produced = size as usize - left;
-                let values = |entries: Vec<u64>| {
-                    let mut values = entries
-                        .into_iter()
-                        .map(|entry| cycle_value(field, entry))
-                        .collect::<Vec<_>>();
-                    values.sort_unstable();
-                    values.dedup();
-                    values
-                };
-                let listed = if exact { LISTED } else { SAMPLE };
-                if left <= listed {
-                    let left = values(heap.cycle_entries(object, field.offset, size, true));
-                    return (member(term, field.width, left), true);
-                }
-                if produced <= listed {
-                    let produced = values(heap.cycle_entries(object, field.offset, size, false));
-                    return (not(member(term, field.width, produced)), true);
-                }
-                if exact {
-                    let left = values(heap.cycle_entries(object, field.offset, size, true));
-                    return (member(term, field.width, left), true);
-                }
-                let sample = (0..SAMPLE)
-                    .map(|_| {
-                        let index = heap.random_below(object, left as u64) as usize;
-                        heap.cycle_entry(object, field.offset, size, index)
-                    })
-                    .collect();
-                (member(term, field.width, values(sample)), false)
-            };
-            // A size within the preferred bound is sought first.
-            // Without `restart`, no randc cycle restarts.
-            let run = |heap: &mut Self, formula: &Term, restart: bool| {
-                let mut restarted = vec![false; cyclic.len()];
-                let solve_with = |heap: &mut Self, restarted: &[bool], exact: bool| {
-                    let mut attempt = formula.clone();
-                    let mut sampled = false;
-                    for ((object, field, term), restart) in cyclic.iter().zip(restarted) {
-                        let (restriction, whole) =
-                            restriction(heap, *object, field, term, *restart, exact);
-                        attempt = and(attempt, restriction);
-                        sampled |= !whole;
-                    }
-                    (
-                        solve_seeded(&attempt, &projection, limits.clone(), seed),
-                        sampled,
-                    )
-                };
-                // Other samples are tried before every value left.
-                let mut outcome = solve_with(heap, &restarted, false);
-                for exact in [false, false, false, true] {
-                    if !(outcome.1 && matches!(outcome.0.verdict, Verdict::Unsat)) {
-                        break;
-                    }
-                    outcome = solve_with(heap, &restarted, exact);
-                }
-                let mut outcome = outcome.0;
-                if restart && matches!(outcome.verdict, Verdict::Unsat) && !cyclic.is_empty() {
-                    for (position, (object, field, term)) in cyclic.iter().enumerate() {
-                        let (restriction, _) = restriction(heap, *object, field, term, false, true);
-                        let alone = and(formula.clone(), restriction);
-                        restarted[position] = matches!(
-                            solve_seeded(&alone, &projection, limits.clone(), seed).verdict,
-                            Verdict::Unsat
-                        );
-                    }
-                    let mut next = 0;
-                    loop {
-                        if restarted.iter().any(|restart| *restart) {
-                            outcome = solve_with(heap, &restarted, true).0;
-                            if !matches!(outcome.verdict, Verdict::Unsat) {
-                                break;
-                            }
-                        }
-                        let Some(position) = (next..cyclic.len()).find(|&index| !restarted[index])
-                        else {
-                            break;
-                        };
-                        restarted[position] = true;
-                        next = position + 1;
-                    }
-                }
-                (outcome, restarted)
-            };
-            // Sizes up to the preferred bound are sought first, then any
-            // supported size, each before a randc cycle restarts (18.4.2).
-            let mut tiers = if bounded {
-                vec![
-                    and(formula.clone(), preferred),
-                    and(formula.clone(), limited),
-                ]
-            } else {
-                vec![formula.clone()]
-            };
-            // An item of each distribution, picked by its weight, is tried
-            // first; the weights never make the call fail (18.5.3).
-            let mut weighted = 0;
-            if !distributions.is_empty() {
-                let mut state = seed ^ 0x9e37_79b9_7f4a_7c15;
-                let mut next = || {
-                    // splitmix64
-                    state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-                    let mut z = state;
-                    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-                    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-                    z ^ (z >> 31)
-                };
-                let mut picked = boolv(true);
-                for items in &distributions {
-                    let total = items
-                        .iter()
-                        .map(|(_, weight)| weight)
-                        .sum::<num_bigint::BigUint>();
-                    if total == num_bigint::BigUint::ZERO {
-                        continue;
-                    }
-                    // A point drawn with 64 bits more than the total, so
-                    // that each is as likely as the weights say to 1 part
-                    // in 2^64.
-                    let words = total.bits().div_ceil(64) + 1;
-                    let bytes = (0..words)
-                        .flat_map(|_| next().to_le_bytes())
-                        .collect::<Vec<_>>();
-                    let mut point = num_bigint::BigUint::from_bytes_le(&bytes) % &total;
-                    for (predicate, weight) in items {
-                        if point < *weight {
-                            picked = and(picked, predicate.clone());
-                            break;
-                        }
-                        point -= weight;
-                    }
-                }
-                let preferred: Vec<Term> = tiers
-                    .iter()
-                    .map(|tier| and(tier.clone(), picked.clone()))
-                    .collect();
-                weighted = preferred.len();
-                tiers.splice(0..0, preferred);
+            if uniform.is_some() && !deferred.is_empty() {
+                return Err("uniform sampling requires fully resolved X/Z checks".into());
             }
-            let restarts: &[bool] = if cyclic.is_empty() {
-                &[false]
-            } else {
-                &[false, true]
-            };
-            let (outcome, restarted) = search(
-                tiers.len(),
-                weighted,
-                restarts,
-                |tier, restart| run(self, &tiers[tier], restart),
-                |attempt| &attempt.0.verdict,
+            let unbounded = formula.clone();
+            if bounded {
+                formula = and(formula, limited);
+            }
+            let restarted = self.choose_cycles(handle, &mut formula, &cyclic, &limits)?;
+            let mut next = uniform;
+            let mut cache = std::mem::take(&mut self.random_cache);
+            let outcome = sampling::draw(
+                &mut cache,
+                formula,
+                &projection,
+                ordering,
+                distributions,
+                &limits,
+                || match &mut next {
+                    Some(draw) => draw(self, handle),
+                    None => self.random_object(handle),
+                },
             );
+            self.random_cache = cache;
+            let mut outcome = outcome?;
+            if outcome.verdict == Verdict::Sat {
+                // These components were independently checked and drawn
+                // from their cycles. Replace the hidden witness values.
+                for (name, value) in independent {
+                    outcome.assignments.insert(name.clone(), value.clone());
+                    outcome.context_values.insert(name, value);
+                }
+            }
             // Only sizes above the supported ones satisfy the constraints.
             if bounded
                 && matches!(outcome.verdict, Verdict::Unsat)
-                && matches!(run(self, &formula, true).0.verdict, Verdict::Sat)
+                && matches!(
+                    solve_seeded(&unbounded, &projection, limits.clone(), 0).verdict,
+                    Verdict::Sat
+                )
             {
                 return Err(format!(
                     "random array sizes above the limit of {ARRAY_SIZE_LIMIT}"
@@ -3349,6 +3439,7 @@ impl Heap {
                             object: handle,
                             kept: true,
                             sizes: presized,
+                            prior,
                         });
                     }
                     // The objects whose hooks ran take part in the solve of
@@ -3372,10 +3463,23 @@ impl Heap {
                         }
                         sizes.insert((*object, *array), *value as usize);
                     }
+                    let mut prior = Vec::new();
+                    for (object, source, term) in predecessors {
+                        let value = aplite::finite::evaluate_scalar_terms(
+                            &Env::from([(String::new(), term)]),
+                            &outcome.assignments,
+                            limits.clone(),
+                        )?;
+                        let Scalar::Bv { value, .. } = value[""] else {
+                            return Err("invalid operand preceding an array size".into());
+                        };
+                        prior.push((object, source, value));
+                    }
                     self.staged.push(Staged {
                         object: handle,
                         kept: false,
                         sizes,
+                        prior,
                     });
                     self.prepared.push((handle, participants));
                     Ok(true)
@@ -3472,11 +3576,12 @@ impl Heap {
                                     if array.record_width != 0 {
                                         return self.random_record(object, array.record_width);
                                     }
-                                    let draw = self.random_object(object);
                                     if array.domain.is_empty() {
-                                        draw & mask
+                                        self.random_object(object) & mask
                                     } else {
-                                        array.domain[(draw % array.domain.len() as u64) as usize]
+                                        let index =
+                                            self.random_below(object, array.domain.len() as u64);
+                                        array.domain[index as usize]
                                     }
                                 })
                                 .collect()
@@ -3512,36 +3617,6 @@ impl Heap {
 mod tests {
     use super::*;
 
-    #[test]
-    fn weighted_attempts_give_way_when_undecided() {
-        // Tiers 0 and 1 add the picked items of distributions: one the
-        // solver cannot decide goes on to the next tier, as an
-        // unsatisfiable one does, while an undecided unweighted tier
-        // decides the call (IEEE 1800-2023 18.5.3).
-        let verdicts = [Verdict::Unknown, Verdict::Unsat, Verdict::Sat];
-        let mut tried = Vec::new();
-        let found = search(
-            3,
-            2,
-            &[false],
-            |tier, _| {
-                tried.push(tier);
-                (tier, verdicts[tier])
-            },
-            |attempt| &attempt.1,
-        );
-        assert_eq!((found.0, tried), (2, vec![0, 1, 2]));
-        let verdicts = [Verdict::Unsat, Verdict::Unknown, Verdict::Sat];
-        let found = search(
-            3,
-            1,
-            &[false],
-            |tier, _| (tier, verdicts[tier]),
-            |attempt| &attempt.1,
-        );
-        assert_eq!(found.0, 1);
-    }
-
     fn program() -> Program {
         Program {
             fields: vec![Field {
@@ -3565,6 +3640,181 @@ mod tests {
     /// The random 4-bit field at 0 of [`program`].
     fn program_fields() -> Vec<Field> {
         program().fields
+    }
+
+    #[test]
+    fn uniform_draws_rank_tuples_and_replay_with_fixed_state() {
+        let mut heap = Heap::new();
+        let object = heap.new_object(1, 3);
+        heap.seed_object(object, 17);
+        heap.store(object, 2, 1, 1);
+        heap.set_random_mode(object, 2, false);
+        let le = |a, b| Expr::Binary {
+            op: "<=".into(),
+            left: Box::new(Expr::Field(a)),
+            right: Box::new(Expr::Field(b)),
+            signed: false,
+        };
+        let program = Program {
+            fields: (0..3)
+                .map(|offset| Field {
+                    offset,
+                    width: 2,
+                    random: true,
+                    domain: Vec::new(),
+                    cyclic: false,
+                    four_state: false,
+                })
+                .collect(),
+            // x <= y <= state. x = 0 admits two values of y, x = 1 only one.
+            constraints: vec![
+                le(0, 1),
+                Expr::Soft {
+                    priority: 1,
+                    value: Box::new(le(1, 2)),
+                },
+            ],
+            ..Program::default()
+        };
+        let mut stream = heap.clone();
+        let mut restored: Heap =
+            postcard::from_bytes(&postcard::to_allocvec(&heap).unwrap()).unwrap();
+        let mut ranks = [None; 3];
+        for _ in 0..32 {
+            // A draw from three ranks takes two bits, rejecting rank 3.
+            // Neither soft feasibility nor a heuristic seed consumes a word.
+            let rank = loop {
+                let rank = (stream.random_object(object) & 3) as usize;
+                if rank < 3 {
+                    break rank;
+                }
+            };
+            assert!(heap.randomize_object_uniform(object, &program));
+            assert!(restored.randomize_object_uniform(object, &program));
+            assert_eq!(heap.object_bytes(object), restored.object_bytes(object));
+            assert_eq!(heap.load(object, 2, 1), 1);
+            let tuple = (heap.load(object, 0, 1), heap.load(object, 1, 1));
+            assert_eq!(*ranks[rank].get_or_insert(tuple), tuple);
+        }
+        ranks.sort_unstable();
+        assert_eq!(ranks, [Some((0, 0)), Some((0, 1)), Some((1, 1))]);
+        assert_eq!(heap.random_object(object), stream.random_object(object));
+        assert_eq!(heap.take_fault(), None);
+    }
+
+    #[test]
+    fn uniform_external_entropy_covers_more_than_one_word_without_advancing_the_object() {
+        let mut heap = Heap::new();
+        let object = heap.new_object(1, 16);
+        let mut before = heap.clone();
+        let program = Program {
+            fields: [0, 8]
+                .into_iter()
+                .map(|offset| Field {
+                    offset,
+                    width: 64,
+                    random: true,
+                    cyclic: false,
+                    domain: Vec::new(),
+                    four_state: false,
+                })
+                .collect(),
+            ..Program::default()
+        };
+        let mut words = [u64::MAX; 2].into_iter();
+        assert!(heap.randomize_object_uniform_with(object, &program, || words.next().unwrap()));
+        assert_eq!(words.len(), 0);
+        assert_eq!(heap.load(object, 0, 8), u64::MAX);
+        assert_eq!(heap.load(object, 8, 8), u64::MAX);
+        assert_eq!(heap.random_object(object), before.random_object(object));
+        assert_eq!(heap.take_fault(), None);
+    }
+
+    #[test]
+    fn uniform_failures_do_not_commit_or_fall_back() {
+        let mut heap = Heap::new();
+        let object = heap.new_object(1, 1);
+        heap.store(object, 0, 1, 9);
+        let mut before = heap.clone();
+        let mut program = program();
+        let limits = Limits {
+            max_work: 0,
+            ..Limits::default()
+        };
+        assert!(!heap.solve(
+            object,
+            &program,
+            false,
+            &[],
+            limits,
+            SolveMode::Uniform(&mut Heap::random_object)
+        ));
+        assert!(matches!(
+            heap.take_fault(),
+            Some(Fault::ConstraintRandomization(_))
+        ));
+        program.fields[0].domain = vec![4, 5];
+        assert!(!heap.randomize_object_uniform(object, &program));
+        assert_eq!(heap.take_fault(), None);
+        assert_eq!(heap.load(object, 0, 1), 9);
+        assert_eq!(heap.random_object(object), before.random_object(object));
+    }
+
+    #[test]
+    fn uniform_rejects_other_policies_before_drawing_or_consuming_arguments() {
+        let mut heap = Heap::new();
+        let object = heap.new_object(1, 3);
+        heap.store(object, 0, 1, 9);
+        let mut before = heap.clone();
+        let mut cyclic = program();
+        cyclic.fields[0].cyclic = true;
+        let mut weighted = program();
+        weighted.constraints.push(Expr::Soft {
+            priority: 1,
+            value: Box::new(Expr::Dist {
+                membership: Box::new(Expr::Literal(1, 1)),
+                choices: Vec::new(),
+            }),
+        });
+        let mut staged = program();
+        staged.arguments.push(Expr::Field(0));
+        let mut external = program();
+        external
+            .constraints
+            .push(Expr::Input { index: 0, width: 1 });
+        let mut deferred = program();
+        deferred.fields.push(Field {
+            offset: 1,
+            random: false,
+            four_state: true,
+            ..deferred.fields[0].clone()
+        });
+        // Whether the unknown state matters depends on the random value.
+        deferred.constraints.push(Expr::Binary {
+            op: "||".into(),
+            left: Box::new(Expr::Field(0)),
+            right: Box::new(Expr::Field(1)),
+            signed: false,
+        });
+        for unsupported in [&cyclic, &weighted, &staged, &external, &deferred] {
+            assert!(!heap.randomize_object_uniform(object, unsupported));
+            assert!(matches!(
+                heap.take_fault(),
+                Some(Fault::ConstraintRandomization(reason)) if reason.contains("uniform")
+            ));
+        }
+        assert_eq!(heap.load(object, 0, 1), 9);
+        assert_eq!(heap.random_object(object), before.random_object(object));
+        assert!(heap.solve_arguments(object, &staged, false, &[]));
+        let argument = heap.argument_value(0);
+        assert!(!heap.randomize_object_uniform(object, &program()));
+        assert!(matches!(
+            heap.take_fault(),
+            Some(Fault::ConstraintRandomization(_))
+        ));
+        assert_eq!(heap.load(object, 0, 1), 9);
+        assert!(heap.randomize_object(object, &staged, false));
+        assert_eq!(heap.load(object, 0, 1), argument);
     }
 
     /// Soft constraints are kept from the highest priority down while the
@@ -4417,8 +4667,7 @@ mod tests {
     /// A random array whose size a constraint names is resized to a size
     /// the constraints allow and gets random elements; one without a size
     /// constraint keeps its size, a disabled one is state (IEEE 1800-2023
-    /// 18.4), and a size above the preferred bound is taken only when the
-    /// constraints require it.
+    /// 18.4), and constrained sizes can exceed the default allocation bound.
     #[test]
     fn random_arrays_take_the_sizes_their_constraints_allow() {
         let mut heap = Heap::new();
@@ -4470,7 +4719,7 @@ mod tests {
         assert_eq!(heap.load(object, 8, crate::HANDLE_BYTES), kept);
         assert!(heap.randomize_object(object, &program, true));
         heap.set_random_mode(object, 8, true);
-        // A size the preferred bound excludes.
+        // A larger constrained size.
         program.constraints = vec![size("==", 5000)];
         assert!(heap.randomize_object(object, &program, false));
         assert_eq!(length(&mut heap, 8), 5000);
@@ -4499,7 +4748,7 @@ mod tests {
         ));
         assert_eq!(heap.load(object, 0, 1), 2);
         assert_eq!(heap.load(object, 8, crate::HANDLE_BYTES), contents);
-        // Beyond the preferred bound, only supported sizes are sought.
+        // Only sizes within the supported range are sampled.
         program.fields = Vec::new();
         program.constraints = vec![Expr::Binary {
             op: "&&".into(),
@@ -4519,7 +4768,7 @@ mod tests {
         assert_eq!(heap.take_fault(), None);
     }
 
-    /// A randc value that only a size beyond the preferred bound allows is
+    /// A randc value that only a large array size allows is
     /// taken before its cycle restarts (IEEE 1800-2023 18.4.2).
     #[test]
     fn randc_cycles_restart_after_every_size_is_tried() {
@@ -4896,6 +5145,47 @@ mod tests {
         let ahead = (0..2000).map(|_| draw(&mut heap)).collect::<Vec<_>>();
         let replayed = (0..2000).map(|_| draw(&mut restored)).collect::<Vec<_>>();
         assert_eq!(ahead, replayed);
+    }
+
+    #[test]
+    fn sparse_randc_draws_each_remaining_rank_after_probe_misses() {
+        let mut heap = Heap::new();
+        let object = heap.new_object(1, 3);
+        let program = wide_cycle(Vec::new());
+        let field = &program.fields[0];
+        let own = [node(
+            Sort::Bool,
+            "bvult",
+            vec![var("0".into(), Sort::Bv(16)), bv(16, 4)],
+        )];
+        // Produce 3 first. The exact draw now has three possible ranks
+        // and must reject the fourth two-bit pattern.
+        heap.take_cycle_entry(object, 0, 1 << 16, 3);
+        let mut by_rank = [None; 3];
+        let mut rejected = false;
+        for seed in 0..=8 {
+            heap.seed_object(object, seed);
+            let mut reference = heap.clone();
+            for _ in 0..64 {
+                assert!(reference.random_below(object, (1 << 16) - 1) >= 4);
+            }
+            let rank = loop {
+                let rank = (reference.random_object(object) & 3) as usize;
+                if rank < 3 {
+                    break rank;
+                }
+                rejected = true;
+            };
+            let (value, index, restart) =
+                heap.next_cyclic(object, field, "0", &own).unwrap().unwrap();
+            assert!(!restart);
+            assert_eq!(index, value as usize);
+            assert_eq!(*by_rank[rank].get_or_insert(value), value);
+            assert_eq!(heap.random_object(object), reference.random_object(object));
+        }
+        assert!(rejected);
+        by_rank.sort_unstable();
+        assert_eq!(by_rank, [Some(0), Some(1), Some(2)]);
     }
 
     #[test]

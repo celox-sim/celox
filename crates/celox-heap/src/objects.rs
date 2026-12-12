@@ -379,13 +379,7 @@ impl Heap {
             return 0;
         };
         let left = cycle(object, offset, count, false).left();
-        let threshold = left.wrapping_neg() % left;
-        let index = loop {
-            let draw = object.random();
-            if draw >= threshold {
-                break (draw % left) as usize;
-            }
-        };
+        let index = random_below(object, left) as usize;
         u64::from(cycle(object, offset, count, false).take(index))
     }
 
@@ -472,16 +466,8 @@ impl Heap {
     /// A random number below `count` from the RNG of `handle`, each as
     /// likely.
     pub(crate) fn random_below(&mut self, handle: Handle, count: u64) -> u64 {
-        if self.object_mut(handle).is_none() {
-            return 0;
-        }
-        let threshold = count.wrapping_neg() % count;
-        loop {
-            let draw = self.random_object(handle);
-            if draw >= threshold {
-                return draw % count;
-            }
-        }
+        self.object_mut(handle)
+            .map_or(0, |object| random_below(object, count))
     }
 
     /// An entry of those the current cycle of the randc property at
@@ -490,30 +476,32 @@ impl Heap {
     /// there is none, and `None` when `allows` cannot tell. The entries
     /// `allows` accepts are listed once per cycle and constraints `key`:
     /// later draws take from that list, dropping the entries the cycle
-    /// produced since, so a cycle costs one pass over its entries for each
-    /// set of constraints, whatever share of them the constraints allow.
+    /// produced since. A restored checkpoint rechecks the list on first use.
     pub(crate) fn draw_allowed(
         &mut self,
         handle: Handle,
         offset: u32,
         count: u64,
-        key: u64,
+        key: String,
         allows: &mut dyn FnMut(u64) -> Option<bool>,
     ) -> Option<Option<(u64, usize)>> {
         let object = self.object_mut(handle)?;
         let current = cycle(object, offset, count, false);
-        if current
-            .allowed
-            .as_ref()
-            .is_none_or(|(known, _)| *known != key)
-        {
+        if current.verified.as_ref() != Some(&key) {
             let mut found = Vec::new();
             for &entry in current.remaining() {
                 if allows(u64::from(entry))? {
                     found.push(entry);
                 }
             }
-            current.allowed = Some((key, found));
+            // A checkpoint records the draw order but only a digest of
+            // the constraints. Verify the exact set before reusing that
+            // order, even if two different keys have the same digest.
+            let digest = fxhash::hash64(&key);
+            if !current.same_allowed(digest, &found) {
+                current.allowed = Some((digest, found));
+            }
+            current.verified = Some(key);
         }
         loop {
             let found = cycle_allowed(object, offset, count).len() as u64;
@@ -766,6 +754,7 @@ fn cycle(object: &mut Object, offset: u32, count: u64, restart: bool) -> &mut Cy
         cycle.positions = cycle.entries.clone();
         cycle.left = count as u32;
         cycle.allowed = None;
+        cycle.verified = None;
     }
     cycle
 }
@@ -781,6 +770,8 @@ fn cycle_allowed(object: &mut Object, offset: u32, count: u64) -> &mut Vec<u16> 
 
 /// A random number below `count` from the RNG of `object`, each as likely.
 fn random_below(object: &mut Object, count: u64) -> u64 {
+    // Remove the incomplete residue class block so every result occurs
+    // exactly floor(2^64 / count) times among accepted words.
     let threshold = count.wrapping_neg() % count;
     loop {
         let draw = object.random();
@@ -795,7 +786,7 @@ fn random_below(object: &mut Object, count: u64) -> u64 {
 /// is among them. Taking an entry, finding one, and listing those left or
 /// those produced cost no more than the entries they touch, whatever the
 /// size of the cycle.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Cycle {
     entries: Vec<u16>,
     /// The position of each entry in `entries`.
@@ -810,9 +801,40 @@ struct Cycle {
     /// values. A comparison counts them, as it counts all the state a
     /// checkpoint keeps.
     allowed: Option<(u64, Vec<u16>)>,
+    /// The complete field and constraints that validated `allowed`.
+    /// Recomputed after a restore without consuming randomness.
+    #[serde(skip)]
+    verified: Option<String>,
 }
 
+impl PartialEq for Cycle {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+            && self.positions == other.positions
+            && self.left == other.left
+            && self.allowed == other.allowed
+    }
+}
+
+impl Eq for Cycle {}
+
 impl Cycle {
+    fn same_allowed(&self, digest: u64, found: &[u16]) -> bool {
+        let Some((known, entries)) = &self.allowed else {
+            return false;
+        };
+        if *known != digest {
+            return false;
+        }
+        let mut remaining = entries
+            .iter()
+            .copied()
+            .filter(|&entry| self.position(u64::from(entry)).is_some())
+            .collect::<Vec<_>>();
+        remaining.sort_unstable_by_key(|&entry| self.positions[usize::from(entry)]);
+        remaining == found
+    }
+
     fn left(&self) -> u64 {
         u64::from(self.left)
     }
@@ -1000,16 +1022,32 @@ mod random_tests {
     }
 
     #[test]
+    fn cycle_cache_revalidates_a_matching_digest_after_restore() {
+        let mut heap = Heap::new();
+        let object = heap.new_object(1, 1);
+        let draw = |heap: &mut Heap, value: u64| {
+            heap.draw_allowed(object, 0, 4, "key".into(), &mut |entry| {
+                Some(entry == value)
+            })
+        };
+        assert_eq!(draw(&mut heap, 0), Some(Some((0, 0))));
+        let mut restored: Heap =
+            postcard::from_bytes(&postcard::to_allocvec(&heap).unwrap()).unwrap();
+        assert!(heap.same_contents(&restored));
+        // Simulate a different predicate with the same saved digest.
+        assert_eq!(draw(&mut restored, 2), Some(Some((2, 2))));
+    }
+
+    #[test]
     fn heaps_that_differ_only_in_the_entries_a_cycle_allowed_differ() {
         // The entries the constraints of a randc property last allowed
         // decide the draws that follow (see `Heap::draw_allowed`), so two
         // heaps that list them otherwise hold different states.
         let mut heap = Heap::new();
         let object = heap.new_object(1, 2);
-        assert!(matches!(
-            heap.draw_allowed(object, 0, 1 << 16, 1, &mut |entry| Some(entry < 2000)),
-            Some(Some(_))
-        ));
+        let mut allows = |entry| Some(entry < 2000);
+        let drawn = heap.draw_allowed(object, 0, 1 << 16, "key".into(), &mut allows);
+        assert!(matches!(drawn, Some(Some(_))));
         let mut other = heap.clone();
         assert!(heap.same_contents(&other));
         let allowed = &mut other
