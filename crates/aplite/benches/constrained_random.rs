@@ -1,8 +1,9 @@
-//! Paired, cold scalar solves. Build terms outside the timed section.
+//! Paired cold solves, or exact sampler setup and draws with `--uniform`.
 use aplite::{
-    Env, Limits, Outcome, Sort, Term, Verdict, and, boolv, bv, eq, ite, node, not, solve_seeded,
-    solve_seeded_cdcl, var,
+    Env, Limits, Outcome, Sort, Term, UniformSampler, Verdict, and, boolv, bv, eq, ite, node, not,
+    solve_seeded, solve_seeded_cdcl, var,
 };
+use num_bigint::BigUint;
 use std::{collections::BTreeSet, hint::black_box, time::Instant};
 
 struct Case {
@@ -237,18 +238,25 @@ impl Results {
         self.work += result.stats.work;
     }
 
-    fn report(&mut self, case: &Case, solver: &str) {
+    fn latencies(&mut self) -> (u128, u128, u128) {
         self.ns.sort_unstable();
         let n = self.ns.len();
         let percentile = |p: usize| self.ns[(n * p).div_ceil(100) - 1];
-        println!(
-            "{},{},{},{n},{},{},{},{},{},{}",
-            case.name,
-            solver,
-            case.expected.as_str(),
+        (
             self.ns.iter().sum::<u128>() / n as u128,
             percentile(50),
             percentile(95),
+        )
+    }
+
+    fn report(&mut self, case: &Case, solver: &str) {
+        let n = self.ns.len();
+        let (mean, p50, p95) = self.latencies();
+        println!(
+            "{},{},{},{n},{mean},{p50},{p95},{},{},{}",
+            case.name,
+            solver,
+            case.expected.as_str(),
             self.work / n as u64,
             self.word_hits,
             self.models.len()
@@ -256,19 +264,116 @@ impl Results {
     }
 }
 
+fn uniform_cases() -> Vec<(Case, BigUint)> {
+    let mut cases: Vec<_> = corpus()
+        .into_iter()
+        .map(|case| {
+            let count = match case.name {
+                "packet" => BigUint::from(2u32),
+                "packet_impossible" | "conflicting_bits" => BigUint::ZERO,
+                "enum_1024" => BigUint::from(1024u32),
+                "randc_exclusions" => BigUint::from((1u32 << 16) - 64),
+                "array_size" => BigUint::from(16u32),
+                "region" => BigUint::from(0xf000u32 - (0x2000 + 63)),
+                "aligned_64" => BigUint::from(1u64 << 36),
+                "checksum_32" => BigUint::from(1u64 << 32),
+                "shift_8" | "inverse_32" => BigUint::from(1u8),
+                "foreach_32" => BigUint::from(11u8).pow(32),
+                "product_32" => BigUint::from(1u8) << 64usize,
+                "permutation_16" => BigUint::from((1..=16u64).product::<u64>()),
+                "packed_selects" => BigUint::from(1u64 << 54),
+                "free_32" => BigUint::from(1u32) << 1024usize,
+                name => panic!("missing exact count for {name}"),
+            };
+            (case, count)
+        })
+        .collect();
+    // With the gate clear, all data values are legal. With it set, only zero is.
+    let gate = var("gate".into(), Sort::Bool);
+    let data = word("data", 32);
+    let formula = compare("=>", gate.clone(), eq(data.clone(), bv(32, 0)));
+    for (name, context, count) in [
+        (
+            "gate_data",
+            Env::from([("gate".into(), gate.clone()), ("data".into(), data)]),
+            (1u64 << 32) + 1,
+        ),
+        ("gate_projected", Env::from([("gate".into(), gate)]), 2),
+    ] {
+        cases.push((
+            Case {
+                name,
+                context,
+                formula: formula.clone(),
+                expected: Verdict::Sat,
+            },
+            BigUint::from(count),
+        ));
+    }
+    cases
+}
+
+fn uniform(samples: usize, filter: &str) {
+    let mut matched = false;
+    println!(
+        "case,expected,samples,models,preparation_ns,preparation_work,mean_ns,p50_ns,p95_ns,distinct"
+    );
+    for (case, count) in uniform_cases() {
+        if !case.name.contains(filter) {
+            continue;
+        }
+        matched = true;
+        let start = Instant::now();
+        let sampler = UniformSampler::new(&case.formula, &case.context, Limits::default())
+            .unwrap_or_else(|reason| panic!("{}: {reason}", case.name));
+        let preparation_ns = start.elapsed().as_nanos();
+        assert_eq!(sampler.count(), &count, "{}", case.name);
+        let mut results = Results::default();
+        // A reproducible SplitMix64 stream shared by consecutive draws.
+        let mut state = 0u64;
+        let mut next = || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        for index in 0..samples {
+            let start = Instant::now();
+            let result = black_box(sampler.sample_with(&mut next));
+            results.record(&case, index as u64, result, start.elapsed().as_nanos());
+        }
+        let (mean, p50, p95) = results.latencies();
+        println!(
+            "{},{},{samples},{count},{preparation_ns},{},{mean},{p50},{p95},{}",
+            case.name,
+            case.expected.as_str(),
+            sampler.preparation_work(),
+            results.models.len()
+        );
+    }
+    assert!(matched, "no matching benchmarks");
+}
+
 fn main() {
     let mut samples = if cfg!(debug_assertions) { 1usize } else { 64 };
     let mut filter = String::new();
+    let mut exact = false;
     for arg in std::env::args().skip(1) {
         if let Some(value) = arg.strip_prefix("--samples=") {
             samples = value.parse().expect("positive sample count");
         } else if arg == "--test" {
             samples = 1;
+        } else if arg == "--uniform" {
+            exact = true;
         } else if arg != "--bench" {
             filter = arg;
         }
     }
     assert!(samples > 0);
+    if exact {
+        return uniform(samples, &filter);
+    }
     let cases: Vec<_> = corpus()
         .into_iter()
         .filter(|case| case.name.contains(&filter))

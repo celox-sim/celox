@@ -16,15 +16,17 @@ mod control;
 mod lookup;
 mod prepared;
 mod readonly;
+mod uniform;
 mod word;
 pub use prepared::{Assumption, Cell, CellStatus, HashCells, PreparedQuery, SampleBatch, Sampler};
 pub use readonly::ArrayModel;
+pub use uniform::{UniformCache, UniformSampler};
 
 type Lit = i32;
 const TRUE: Lit = 1;
 const FALSE: Lit = -1;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub timeout_ms: u64,
     pub max_terms: usize,
@@ -82,6 +84,7 @@ pub enum SearchStrategy {
     ControlCofactors,
     SingleSearch,
     WordSearch,
+    UniformSampling,
     ProofDecomposition,
     CounterexampleProbeFair,
 }
@@ -92,6 +95,7 @@ impl SearchStrategy {
             Self::ControlCofactors => "control_cofactors",
             Self::SingleSearch => "single_search",
             Self::WordSearch => "word_search",
+            Self::UniformSampling => "uniform_sampling",
             Self::ProofDecomposition => "proof_decomposition",
             Self::CounterexampleProbeFair => "counterexample_probe_fair",
         }
@@ -182,9 +186,16 @@ pub struct Outcome {
 }
 impl Outcome {
     pub fn diagnostics(&self) -> Value {
+        let kind = match self.search_strategy {
+            SearchStrategy::WordSearch => "bounded word search with original-formula replay",
+            SearchStrategy::UniformSampling => "exact projected sampling by model count",
+            _ => {
+                "bounded bit-blast/CDCL diagnostics; not an independently checkable proof certificate"
+            }
+        };
         let mut result = json!({"solver_result":self.verdict.as_str(),"reason":self.reason,
             "control_variables":self.stats.control_variables,"control_cases":self.stats.control_cases,"control_cases_closed":self.stats.control_cases_closed,"control_cache_hits":self.stats.control_cache_hits,"control_case_work":self.stats.control_case_work,"control_preprocess_work":self.stats.control_preprocess_work,"search_hint":self.search_hint.as_str(),"search_strategy":self.search_strategy.as_str(),
-            "kind":if self.search_strategy == SearchStrategy::WordSearch { "bounded word search with original-formula replay" } else { "bounded bit-blast/CDCL diagnostics; not an independently checkable proof certificate" },
+            "kind":kind,
             "trusted":"Rust scalar encoding, SAT search, and original-formula evaluation; not a Lean certificate",
             "original_formula_validated":self.original_formula_validated,
             "assignments":self.assignments.iter().map(|(k,v)|(k.clone(),v.json())).collect::<BTreeMap<_,_>>(),
@@ -241,6 +252,17 @@ fn splitmix64(state: &mut u64) -> u64 {
     value = (value ^ (value >> 27)).wrapping_mul(0x94d049bb133111eb);
     value ^ (value >> 31)
 }
+// Newton iteration doubles the number of correct low bits of the
+// multiplicative inverse modulo 2^64 on each step, starting with one.
+fn inverse_odd(k: u64) -> u64 {
+    debug_assert_eq!(k & 1, 1);
+    let mut inverse = 1u64;
+    for _ in 0..6 {
+        inverse = inverse.wrapping_mul(2u64.wrapping_sub(k.wrapping_mul(inverse)));
+    }
+    inverse
+}
+
 fn mask(w: u32) -> u64 {
     if w == 64 { u64::MAX } else { (1u64 << w) - 1 }
 }

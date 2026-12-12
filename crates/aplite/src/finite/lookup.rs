@@ -12,8 +12,14 @@ pub(super) fn inspect_source(
     context: &Env,
     b: &mut Budget,
 ) -> Res<(usize, HashMap<String, Sort>)> {
-    let mut todo = vec![(formula, 0usize)];
-    todo.extend(context.values().map(|t| (t, 0)));
+    // Match replay_source and evaluate: formula first, then context, with
+    // operands visited left to right. Only the first visit to a shared term
+    // descends into its children, so this order determines replay depth.
+    let mut todo = std::iter::once(formula)
+        .chain(context.values())
+        .rev()
+        .map(|t| (t, 0usize))
+        .collect::<Vec<_>>();
     let mut seen = HashSet::new();
     let mut variables = HashMap::new();
     while let Some((t, depth)) = todo.pop() {
@@ -34,7 +40,7 @@ pub(super) fn inspect_source(
                 }
             }
         }
-        todo.extend(t.0.args.iter().map(|arg| (arg, depth + 1)));
+        todo.extend(t.0.args.iter().rev().map(|arg| (arg, depth + 1)));
     }
     Ok((seen.len(), variables))
 }
