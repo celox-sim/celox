@@ -200,6 +200,8 @@ pub const UVM_TOOL_VERSION: u64 = 138;
 /// zeroed 64-bit words and no C strings (see the `dpi` module).
 pub const DPI_AREA: u64 = 144;
 /// `dpi_store(index, value)`: set word `index` of the call area.
+/// For C arrays a nonzero parameter gives the byte count (1..=8), and
+/// the index is then a byte offset. The same applies to DPI_LOAD.
 pub const DPI_STORE: u64 = 145;
 /// `dpi_pointer()`: the address of the words of the call area, which the
 /// C function reads and writes until the area is started again.
@@ -212,6 +214,29 @@ pub const DPI_C_STRING: u64 = 148;
 /// `dpi_from_c_string(pointer)`: the string holding the NUL-terminated C
 /// string at `pointer`, or `""` for a null pointer.
 pub const DPI_FROM_C_STRING: u64 = 149;
+/// Append a sequence as a one-dimensional open array. Store its byte
+/// offset in word a of the call area. The sequence handle is b.
+pub const DPI_SEQUENCE: u64 = 186;
+/// Copy a sequence back into a new container of the original layout.
+pub const DPI_COPY_BACK: u64 = 187;
+
+/// C representation of a dynamic array element. Width zero inherits the
+/// actual packed width. The four-state flag selects aval/bval encoding.
+pub const fn dpi_element(
+    width: usize,
+    vector: bool,
+    logic: bool,
+    string: bool,
+    record_logic: bool,
+    four_state: bool,
+) -> u64 {
+    width as u64
+        | (vector as u64) << 32
+        | (logic as u64) << 33
+        | (string as u64) << 34
+        | (record_logic as u64) << 35
+        | (four_state as u64) << 36
+}
 /// `get_randstate(object)`: the string holding the state of the object's
 /// RNG (IEEE 1800-2023 18.13.4).
 pub const OBJECT_GET_RANDSTATE: u64 = 150;
@@ -306,7 +331,9 @@ impl Heap {
             | UVM_DPI_REGCOMP
             | UVM_REPORT_FIELD
             | UVM_DUMP_RE_CACHE) => self.uvm_call(op, a, b, c),
-            op @ DPI_AREA..=DPI_FROM_C_STRING => self.dpi_call(op, a, b),
+            op @ (DPI_AREA..=DPI_FROM_C_STRING | DPI_SEQUENCE | DPI_COPY_BACK) => {
+                self.dpi_call(op, parameter, a, b)
+            }
             op @ MEMORY_FILE_RANGE..=MEMORY_FILE_MESSAGE => {
                 self.memory_file_call(op, parameter, a, b, c)
             }

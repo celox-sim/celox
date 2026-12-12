@@ -664,7 +664,7 @@ fn dpi_linkage_and_prototype_grammar_rejects_invalid_forms_in_every_scope() {
         r#"export "DPI-C" function f();"#,
         r#"export "DPI-C" task t(input int x);"#,
         r#"import "DPI-C" c$name = function int f();"#,
-        r#"import "DPI-C" \c_name = function int f();"#,
+        r#"import "DPI-C" \c-name = function int f();"#,
         r#"import "DPI-C" function int f(input int = 1);"#,
         r#"import "DPI-C" function int f(input int []);"#,
         r#"import "DPI-C" function int [3:0] f();"#,
@@ -690,6 +690,7 @@ fn dpi_valid_but_semantically_unsupported_forms_remain_native_syntax() {
     for declaration in [
         r#"import "DPI" function int f;"#,
         r#"import "DPI-C" context function int f();"#,
+        r#"import "DPI-C" \begin = function int f();"#,
         r#"import "DPI-C" context task t(input int x);"#,
         r#"export "DPI-C" c_name = function \local.name ;"#,
         r#"export "DPI-C" task t;"#,

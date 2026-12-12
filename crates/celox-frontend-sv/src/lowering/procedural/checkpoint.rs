@@ -85,6 +85,7 @@ impl ProcModule<'_> {
             // Filled before any lowering.
             fixed_memories: _,
             queue_events: _,
+            dpi_sequence_layouts: _,
             warnings,
             calls,
             // Facts of subroutines, the same whatever was lowered.

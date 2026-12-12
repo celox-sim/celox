@@ -8,6 +8,9 @@ mod tests;
 
 #[derive(Debug)]
 pub(super) struct VariableDimensions {
+    /// The type of a DPI open array formal describes only its element.
+    /// The actual supplies its shape (IEEE 1800-2023 35.5.6.1).
+    pub(super) dpi_open: Option<dpi::OpenArray>,
     shape: VariableShape,
     /// The semantic type the declaration was bound to where it is declared
     /// (see [`Self::bind_type`]).
@@ -41,6 +44,7 @@ impl VariableDimensions {
 
     pub(super) fn new(shape: VariableShape) -> Self {
         Self {
+            dpi_open: None,
             shape,
             binding: None,
             element: None,
@@ -54,6 +58,7 @@ impl VariableDimensions {
     /// elements, as `ty` is.
     pub(super) fn bound_to(shape: VariableShape, ty: &Type) -> Self {
         let mut bound = Self {
+            dpi_open: None,
             shape,
             binding: ty.binding.retained(),
             element: ty.element.retained(),
@@ -442,7 +447,8 @@ impl PartialEq for VariableDimensions {
         // same_declaration when a newly resolved binding must be published.
         // A virtual interface is told by its element type, and an
         // enumerated type by its declaration (see `Type`).
-        self.shape == other.shape
+        self.dpi_open == other.dpi_open
+            && self.shape == other.shape
             && self.element.as_ref().and_then(|element| element.identity())
                 == other
                     .element

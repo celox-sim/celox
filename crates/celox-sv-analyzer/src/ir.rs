@@ -3646,7 +3646,7 @@ impl From<BinaryOp> for ast::BinaryOp {
 
 /// The type of an argument or result of a DPI-C import, which decides the
 /// C type it is passed as (IEEE 1800-2023 35.5.6, H.7.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DpiType {
     /// `bit`, passed as `svBit`.
     Bit,
@@ -3655,6 +3655,10 @@ pub enum DpiType {
     /// `byte`, `shortint`, `int` or `longint`, passed as the C integer of
     /// that width.
     Integer { width: usize, signed: bool },
+    /// `real` or `realtime`, passed as C `double`.
+    Real,
+    /// `shortreal`, passed as C `float`.
+    Shortreal,
     /// `string`, passed as `const char *`: a heap handle in the design.
     String,
     /// `chandle`, passed as a C pointer (IEEE 1800-2023 6.14).
@@ -3668,6 +3672,25 @@ pub enum DpiType {
 }
 
 impl DpiType {
+    /// Bytes occupied by one value in a C array or structure, including
+    /// all the words of a canonical packed vector (IEEE 1800-2023 H.7).
+    pub fn c_bytes(self) -> usize {
+        match self {
+            Self::String => 8,
+            Self::BitVector { width, .. } => 4 * width.div_ceil(32),
+            Self::LogicVector { width, .. } => 8 * width.div_ceil(32),
+            _ => self.width().div_ceil(8),
+        }
+    }
+
+    pub fn float_precision(self) -> Option<celox_design::FloatPrecision> {
+        match self {
+            Self::Real => Some(celox_design::FloatPrecision::F64),
+            Self::Shortreal => Some(celox_design::FloatPrecision::F32),
+            _ => None,
+        }
+    }
+
     pub fn width(&self) -> usize {
         match self {
             DpiType::Bit | DpiType::Logic => 1,
@@ -3675,14 +3698,17 @@ impl DpiType {
             | DpiType::BitVector { width, .. }
             | DpiType::LogicVector { width, .. } => *width,
             DpiType::String => celox_design::HANDLE_WIDTH,
-            DpiType::Chandle => 64,
+            DpiType::Chandle | DpiType::Real => 64,
+            DpiType::Shortreal => 32,
         }
     }
 
     pub fn is_signed(&self) -> bool {
         matches!(
             self,
-            DpiType::Integer { signed: true, .. }
+            DpiType::Real
+                | DpiType::Shortreal
+                | DpiType::Integer { signed: true, .. }
                 | DpiType::BitVector { signed: true, .. }
                 | DpiType::LogicVector { signed: true, .. }
         )
@@ -3749,12 +3775,35 @@ pub enum DpiDirection {
     Inout,
 }
 
+/// One leaf member in both the flat SV value and the C representation
+/// of an unpacked structure (IEEE 1800-2023 H.7.8).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DpiField {
+    pub bit_offset: usize,
+    pub byte_offset: usize,
+    pub ty: DpiType,
+    pub bounds: Vec<(i32, i32)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DpiStructure {
+    /// Size including tail padding, also the stride of a C array.
+    pub bytes: usize,
+    pub fields: Vec<DpiField>,
+}
+
 /// An argument of a DPI-C import.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DpiArgument {
     name: String,
     r#type: DpiType,
+    pub(crate) has_default: bool,
+    /// The SV element type, before conversion to the C representation.
+    pub(crate) element: Option<Box<ast::Type>>,
+    pub(crate) structure: Option<std::sync::Arc<DpiStructure>>,
     direction: DpiDirection,
+    dimensions: Vec<Option<(i32, i32)>>,
+    open_packed: bool,
 }
 
 impl DpiArgument {
@@ -3770,8 +3819,45 @@ impl DpiArgument {
         Self {
             name,
             r#type,
+            has_default: false,
+            element: None,
+            structure: None,
             direction,
+            dimensions: Vec::new(),
+            open_packed: false,
         }
+    }
+
+    pub(crate) fn with_dimensions(
+        mut self,
+        dimensions: Vec<Option<(i32, i32)>>,
+        open_packed: bool,
+    ) -> Self {
+        self.dimensions = dimensions;
+        self.open_packed = open_packed;
+        self
+    }
+
+    /// Unpacked bounds in declaration order. An open dimension takes its
+    /// bounds from the actual at the call site (IEEE 1800-2023 H.7.6).
+    pub fn dimensions(&self) -> &[Option<(i32, i32)>] {
+        &self.dimensions
+    }
+
+    pub fn structure(&self) -> Option<&DpiStructure> {
+        self.structure.as_deref()
+    }
+
+    pub fn open_packed(&self) -> bool {
+        self.open_packed
+    }
+
+    pub fn is_array(&self) -> bool {
+        self.open_packed || !self.dimensions.is_empty()
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open_packed || self.dimensions.iter().any(Option::is_none)
     }
 
     /// Whether the call writes the actual: an `output` or `inout`.
@@ -3890,6 +3976,7 @@ impl DpiImport {
         self.return_type == Some(DpiType::String)
             || self.arguments.iter().any(|argument| {
                 argument.is_output()
+                    || argument.is_array()
                     || argument.r#type().is_vector()
                     || argument.r#type() == DpiType::String
             })

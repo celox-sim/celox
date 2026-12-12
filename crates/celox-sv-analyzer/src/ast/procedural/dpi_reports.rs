@@ -1,3 +1,6 @@
+//! DPI imports that need a SystemVerilog wrapper: those with argument
+//! defaults and those that report through UVM.
+//!
 //! Reports of UVM's C library functions that Celox provides (UVM 1.2's
 //! `src/dpi`). Where the C code reports an error or a message, it calls
 //! `m_uvm_report_dpi`, which calls the function the UVM package exports for
@@ -33,6 +36,73 @@ fn reports(builtin: DpiBuiltin) -> bool {
 }
 
 use super::super::dpi::argument_type;
+
+/// Name of the hidden import reached by the default-argument wrapper.
+pub(in crate::ast) fn default_target(import: &DpiImport) -> Option<String> {
+    import
+        .arguments()
+        .iter()
+        .any(|arg| arg.has_default)
+        .then(|| format!("{}%celox", import.name()))
+}
+
+/// Bind defaults in the import's scope. An ordinary SV function with the
+/// same signature calls the C symbol with explicit actuals, so the regular
+/// argument machinery evaluates a default only on calls that omit it and
+/// handles output/inout copyback (IEEE 1800-2023 13.5.3, 35.5.4).
+pub(in crate::ast) fn wrap_defaults(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    state: &mut BodyState<'_>,
+    dimensions: &PackedDimensions,
+    items: &[generate::Item],
+    imports: &mut [DpiImport],
+    subroutines: &mut Vec<Subroutine>,
+) -> Converted<()> {
+    if !imports
+        .iter()
+        .any(|import| import.arguments().iter().any(|arg| arg.has_default))
+    {
+        return Ok(());
+    }
+    let syntax = tree.declarations();
+    let declarations = items.iter().filter_map(|item| {
+        let celox_sv_syntax::BodyItemKind::Dpi(id) = syntax.body_item(item.id).kind else {
+            return None;
+        };
+        let declaration = syntax.dpi_declaration(id);
+        declaration.import.then_some((item, declaration))
+    });
+    for (import, (item, declaration)) in imports.iter_mut().zip(declarations) {
+        let Some(hidden) = default_target(import) else {
+            continue;
+        };
+        let tree = &item.scoped(tree);
+        let dimensions = &item.dimensions(dimensions);
+        let mut subroutine = wrapper(tree, session, state, dimensions, import, &hidden)?;
+        for (position, (param, port)) in subroutine
+            .params
+            .iter_mut()
+            .zip(&declaration.ports)
+            .enumerate()
+        {
+            if let Some(root) = port.default {
+                let shape = dimensions
+                    .subroutine_param_shapes
+                    .get(import.name())
+                    .and_then(|shapes| shapes.get(position))
+                    .filter(|shape| shape.dpi_open.is_none());
+                let mut value =
+                    expression_binding::bind_value(root, syntax, tree, session, dimensions, shape)?;
+                item.expr(&mut value);
+                param.default = Some(value);
+            }
+        }
+        subroutines.push(subroutine);
+        *import = import.renamed(hidden);
+    }
+    Ok(())
+}
 
 /// Call the imports of `imports` whose functions report through the UVM
 /// package's `m__uvm_report_dpi` when `subroutines` has it (see the module
@@ -89,15 +159,14 @@ pub(in crate::ast) fn report_through_uvm(
                 *known = known.renamed(hidden.clone());
             }
         }
-        subroutines.push(wrapper(
-            tree, session, state, dimensions, &import, &hidden, &report,
-        )?);
+        let mut subroutine = wrapper(tree, session, state, dimensions, &import, &hidden)?;
+        subroutine.body.push(pass_report(&report));
+        subroutines.push(subroutine);
     }
     Ok(())
 }
 
-/// The subroutine named as `import` that calls it as `hidden` and passes
-/// its report on to `report`.
+/// The subroutine named as `import` that calls it as `hidden`.
 fn wrapper(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -105,18 +174,17 @@ fn wrapper(
     dimensions: &PackedDimensions,
     import: &DpiImport,
     hidden: &str,
-    report: &str,
 ) -> Converted<Subroutine> {
     let mut types = Vec::new();
     for argument in import.arguments() {
-        let r#type = argument_type(session, argument.r#type())
-            .ok_or_else(|| unsupported("argument type of a UVM DPI-C function"))?;
+        let r#type = dpi::formal_type(session, argument)
+            .ok_or_else(|| unsupported("argument type of a DPI-C function"))?;
         types.push(r#type);
     }
     let result = match import.return_type() {
         Some(r#type) => Some(
             argument_type(session, r#type)
-                .ok_or_else(|| unsupported("result type of a UVM DPI-C function"))?,
+                .ok_or_else(|| unsupported("result type of a DPI-C function"))?,
         ),
         None => None,
     };
@@ -157,17 +225,22 @@ fn wrapper(
         .map(|((argument, r#type), name)| SubroutineParam {
             name: name.clone(),
             source_name: argument.name().to_owned(),
-            direction: ParamDirection::Input,
+            // No fixed formal can hold an open array. Pass the actual
+            // through to the hidden import, which performs the copy.
+            direction: if argument.is_open() {
+                if argument.is_output() {
+                    ParamDirection::Ref
+                } else {
+                    ParamDirection::ConstRef
+                }
+            } else {
+                dpi_direction(argument.direction())
+            },
             r#type: ir(session, r#type),
             default: None,
             leaves: Vec::new(),
         })
         .collect();
-    let field = |name: &str, field: u32| Expr::Call {
-        callee: Callee::Subroutine(name.to_owned()),
-        args: vec![Some(Expr::Literal(format!("32'sd{field}")))],
-        arg_order: Vec::new(),
-    };
     let actuals = formals
         .iter()
         .map(|name| Some(Expr::Ident(name.clone())))
@@ -188,7 +261,29 @@ fn wrapper(
             arg_order: Vec::new(),
         },
     };
-    let pass_on = Stmt::If {
+    Ok(Subroutine {
+        name: import.name().to_owned(),
+        is_task: false,
+        automatic: true,
+        automatic_locals,
+        result_leaves: Vec::new(),
+        persistent_locals: Vec::new(),
+        return_type: result.map(|r#type| ir(session, r#type)),
+        params,
+        return_var,
+        body: vec![call],
+        sensitivity_body: Vec::new(),
+        class_member: false,
+    })
+}
+
+fn pass_report(report: &str) -> Stmt {
+    let field = |name: &str, field: u32| Expr::Call {
+        callee: Callee::Subroutine(name.to_owned()),
+        args: vec![Some(Expr::Literal(format!("32'sd{field}")))],
+        arg_order: Vec::new(),
+    };
+    Stmt::If {
         condition: Expr::Binary {
             left: Box::new(field(REPORT_INT, 0)),
             op: BinaryOp::Ne,
@@ -207,19 +302,5 @@ fn wrapper(
             arg_order: Vec::new(),
         }],
         else_body: Vec::new(),
-    };
-    Ok(Subroutine {
-        name: import.name().to_owned(),
-        is_task: false,
-        automatic: true,
-        automatic_locals,
-        result_leaves: Vec::new(),
-        persistent_locals: Vec::new(),
-        return_type: result.map(|r#type| ir(session, r#type)),
-        params,
-        return_var,
-        body: vec![call, pass_on],
-        sensitivity_body: Vec::new(),
-        class_member: false,
-    })
+    }
 }

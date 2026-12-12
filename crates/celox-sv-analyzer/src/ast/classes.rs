@@ -2304,8 +2304,18 @@ pub(super) fn prototype_formal_name(
     if port.name.is_some() {
         return None;
     }
+    prototype_type_as_name(port.data_type, tree, session, context)
+}
+
+/// Resolve the same prototype ambiguity for methods and DPI imports.
+pub(super) fn prototype_type_as_name(
+    data_type: celox_sv_syntax::TypeId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
+) -> Option<String> {
     let native = tree.declarations();
-    let data = native.data_type(port.data_type);
+    let data = native.data_type(data_type);
     let celox_sv_syntax::DataTypeKind::Named(segments) = &data.kind else {
         return None;
     };
@@ -2315,7 +2325,7 @@ pub(super) fn prototype_formal_name(
     if segment.arguments.is_some() || data.signed.is_some() || !data.packed_dimensions.is_empty() {
         return None;
     }
-    match type_binding::binding::bind_in(port.data_type, native, tree, session, context) {
+    match type_binding::binding::bind_in(data_type, native, tree, session, context) {
         Ok(Some(_)) => None,
         _ => Some(instances::normalize_identifier(&segment.name.spelling)),
     }

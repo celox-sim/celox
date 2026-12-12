@@ -625,7 +625,9 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
     ///
     /// Libraries are searched in the order they are added, after the
     /// functions registered with [`Self::dpi_function`]. A library stays
-    /// loaded for the rest of the process.
+    /// loaded for the rest of the process. Signatures with floating-point
+    /// parameters or results, or more than 16 parameters, use the host C
+    /// compiler (`cc` or MSVC `cl`) to build ABI adapters at link time.
     ///
     /// # Safety
     ///
@@ -639,7 +641,8 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
 
     /// Link the DPI-C import whose C name is `name` to `function`.
     ///
-    /// Registering `name` again replaces the earlier function.
+    /// Registering `name` again replaces the earlier function. The host C
+    /// compiler requirements of [`Self::dpi_library`] apply here too.
     ///
     /// # Safety
     ///

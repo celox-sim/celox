@@ -34,13 +34,14 @@ impl Parser<'_> {
             return Err(self.error("DPI export cannot have an import property"));
         }
         let c_name = if self.nth(1) == "=" {
-            // C linkage identifiers exclude SV escaped identifiers and `$`.
-            if !self.peek().bytes().enumerate().all(|(index, byte)| {
+            // A linkage name that is an SV keyword is escaped. Check the
+            // C spelling after stripping the escape (IEEE 1800-2023 35.4).
+            let name = self.name()?;
+            if !name.value().bytes().enumerate().all(|(index, byte)| {
                 byte.is_ascii_alphabetic() || byte == b'_' || (index > 0 && byte.is_ascii_digit())
             }) {
                 return Err(self.error("expected a C linkage identifier"));
             }
-            let name = self.name()?;
             self.expect("=")?;
             Some(name)
         } else {

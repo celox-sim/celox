@@ -1,28 +1,26 @@
 //! DPI-C imports and exports (IEEE 1800-2023 clause 35).
 //!
-//! An imported function is called through the C ABI, its arguments and
-//! result as the C types of IEEE 1800-2023 35.5.6 and H.7.4; other argument
-//! types and tasks are rejected.
-//!
-//! A `context` import is called as any other (35.5.3): what sets it apart is
-//! what its C code may do, namely query and set the calling scope and call
-//! exported subroutines, which Celox does not provide to C code. A library
-//! that uses them does not load. An export only lets foreign code in a DPI
-//! call chain call the subroutine and does not change it (35.7), so an
-//! accepted export is checked and has no further effect.
+//! The analyzer binds function imports to the C ABI and validates exports.
+//! On the native source path, the CLI also generates SV adapters for context
+//! calls and tasks before analysis. Such adapters call the C runtime through
+//! ordinary imports.
 //!
 //! The functions of UVM's C library (UVM `src/dpi`) are provided by Celox
 //! instead: an import with one of their C names and UVM's prototype binds to
 //! a [`DpiBuiltin`], so UVM runs without `UVM_NO_DPI` or a C library.
 
 use super::*;
-use crate::ir::{DpiArgument, DpiBuiltin, DpiDirection, DpiImport, DpiType};
+use crate::ir::{
+    DpiArgument, DpiBuiltin, DpiDirection, DpiField, DpiImport, DpiStructure, DpiType,
+};
 
 /// The SystemVerilog type of an argument or result of C type `r#type`.
 pub(super) fn argument_type(session: &mut Session, r#type: DpiType) -> Option<Type> {
     match r#type {
         DpiType::Bit => type_binding::builtin_type("bit", None),
         DpiType::Logic => type_binding::builtin_type("logic", None),
+        DpiType::Real => type_binding::builtin_type("real", None),
+        DpiType::Shortreal => type_binding::builtin_type("shortreal", None),
         DpiType::String => type_binding::builtin_type("string", None),
         DpiType::Chandle => {
             session.types.declare_chandle();
@@ -53,9 +51,190 @@ pub(super) fn argument_type(session: &mut Session, r#type: DpiType) -> Option<Ty
     }
 }
 
-/// The largest number of arguments an imported function may take; the
-/// limit of `celox_sir::MAX_EXTERN_CALL_ARGUMENTS`.
-const MAX_DPI_ARGUMENTS: usize = 16;
+/// The type used by SV assignment and copy-out checks. Keep enum and
+/// aggregate identity even when the C representation is a flat vector.
+pub(super) fn formal_type(session: &mut Session, argument: &DpiArgument) -> Option<Type> {
+    let mut ty = argument
+        .element
+        .as_deref()
+        .cloned()
+        .or_else(|| argument_type(session, argument.r#type()))?;
+    if argument.is_array() && !argument.is_open() {
+        for &(left, right) in argument.dimensions().iter().flatten() {
+            ty.unpacked_ranges_mut().push(UnpackedRange::new(
+                ConstExpr::Literal(left.to_string()),
+                ConstExpr::Literal(right.to_string()),
+            ));
+        }
+    }
+    Some(ty)
+}
+
+/// The open dimensions are not part of the formal's element type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct OpenArray {
+    rank: usize,
+    open_packed: bool,
+    output_only: bool,
+}
+
+impl OpenArray {
+    pub(super) fn new(argument: &DpiArgument) -> Option<Self> {
+        argument.is_open().then_some(Self {
+            rank: argument.dimensions().len(),
+            open_packed: argument.open_packed(),
+            output_only: !argument.is_input(),
+        })
+    }
+
+    /// The native-source bridge forwards an open array to its get/set
+    /// imports. An ordinary SV [] argument would be a dynamic array whose
+    /// left bound is zero, losing the actual's dimensions (35.5.6.1).
+    pub(super) fn forwarded(
+        port: &celox_sv_syntax::SubroutinePort,
+        syntax: &celox_sv_syntax::Declarations,
+    ) -> Option<Self> {
+        use celox_sv_syntax::{DimensionKind, Direction};
+        let direction = port.direction?;
+        if direction == Direction::Ref || syntax.tokens.get(port.tokens.start)?.text != "(*" {
+            return None;
+        }
+        let mut tokens = syntax.tokens[port.tokens.range()]
+            .iter()
+            .filter(|token| !token.is_trivia())
+            .map(|token| token.text.as_str());
+        if !tokens
+            .by_ref()
+            .take(3)
+            .eq(["(*", "celox_dpi_open_array", "*)"])
+        {
+            return None;
+        }
+        let unsized_dim =
+            |dim: &celox_sv_syntax::Dimension| matches!(dim.kind, DimensionKind::Unsized);
+        let packed = &syntax.data_type(port.data_type).packed_dimensions;
+        let open_packed = packed.len() == 1 && unsized_dim(&packed[0]);
+        (open_packed || port.dimensions.iter().any(unsized_dim)).then_some(Self {
+            rank: port.dimensions.len(),
+            open_packed,
+            output_only: direction == Direction::Output,
+        })
+    }
+
+    pub(super) fn element(
+        self,
+        id: celox_sv_syntax::TypeId,
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        context: &PackedDimensions,
+    ) -> Converted<Type> {
+        let ty = native_dpi_type(id, tree, session, context, "argument")?;
+        if !ty.dimensions.is_empty() || ty.open_packed != self.open_packed {
+            return Err(unsupported("DPI-C forwarded array element type"));
+        }
+        ty.element
+            .map(|ty| *ty)
+            .or_else(|| argument_type(session, ty.abi))
+            .ok_or_else(|| unsupported("DPI-C forwarded array element type"))
+    }
+
+    /// Only the open ranges vary (IEEE 1800-2023 35.5.6.1, 7.7). Lowering
+    /// checks the extents of the remaining fixed dimensions.
+    pub(super) fn check(
+        self,
+        formal: &VariableDimensions,
+        id: celox_sv_syntax::ExprId,
+        native: &celox_sv_syntax::Declarations,
+        tree: &AnalysisContext<'_>,
+        session: &mut Session,
+        dims: &PackedDimensions,
+    ) -> Converted<()> {
+        use semantic_types::{ArrayKind, TyData};
+        let mismatch = || {
+            let name = native.token_text(native.expression(id).tokens);
+            unsupported(format!(
+                "DPI-C open array shape mismatch for `{}`",
+                name.trim()
+            ))
+        };
+        let mut ty =
+            expression_types::type_of(tree, session, id, native, dims).map_err(|_| mismatch())?;
+        // A generated wrapper's formal already has its element type. The
+        // caller supplies its dimensions and the underlying storage.
+        let rank = if let Some(name) = expression_binding::native_name(tree, id, native)
+            && let Some(actual) = dims.get(&name).and_then(|shape| shape.dpi_open)
+        {
+            if actual.rank != self.rank || actual.open_packed != self.open_packed {
+                return Err(mismatch());
+            }
+            0
+        } else {
+            self.rank
+        };
+        for _ in 0..rank {
+            let TyData::Array { kind, element } = session.types.data(ty) else {
+                return Err(mismatch());
+            };
+            match kind {
+                ArrayKind::Fixed(_) => {}
+                ArrayKind::Associative { .. } => return Err(mismatch()),
+                ArrayKind::Dynamic | ArrayKind::Queue { .. } => {
+                    if self.output_only {
+                        return Err(unsupported(
+                            "dynamic array or queue passed to an output DPI-C open array",
+                        ));
+                    }
+                    // The heap can unpack wide vectors stored in records,
+                    // but not arbitrary nested containers or structures.
+                    let simple = matches!(
+                        session.types.data(*element),
+                        TyData::Packed(_)
+                            | TyData::String
+                            | TyData::Chandle
+                            | TyData::Real
+                            | TyData::Shortreal
+                    );
+                    if self.rank != 1 || !simple {
+                        return Err(mismatch());
+                    }
+                }
+            }
+            ty = *element;
+        }
+        let matched = if self.open_packed {
+            matches!(session.types.data(ty), TyData::Packed(_))
+        } else {
+            formal
+                .type_id(&mut session.types, &tree.functions, &dims.const_env)
+                .is_some_and(|element| session.types.equivalent(element, ty))
+        };
+        matched.then_some(()).ok_or_else(mismatch)
+    }
+}
+
+/// A linkage name, whether explicit or the SV subroutine's own name, must
+/// be a C identifier (35.5.4). The deprecated specifier requires a diagnostic.
+fn linkage(declaration: &celox_sv_syntax::DpiDeclaration) -> Result<String, AnalyzerError> {
+    if declaration.specifier == "\"DPI\"" {
+        return Err(unsupported(
+            "\"DPI\" is deprecated, replace it with \"DPI-C\". The C code may need changes",
+        ));
+    }
+    let name = declaration
+        .c_name
+        .as_ref()
+        .unwrap_or(&declaration.name)
+        .value();
+    if name.is_empty()
+        || !name
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| b.is_ascii_alphabetic() || b == b'_' || i != 0 && b.is_ascii_digit())
+    {
+        return Err(unsupported(format!("invalid DPI-C linkage name `{name}`")));
+    }
+    Ok(name.to_owned())
+}
 
 /// Every DPI-C import of the already elaborated native body items. Scope
 /// selection is shared with the other collectors, not rediscovered from a CST.
@@ -67,6 +246,7 @@ pub(super) fn imports(
 ) -> Result<Vec<DpiImport>, AnalyzerError> {
     let syntax = tree.declarations();
     let mut imports = Vec::new();
+    let mut names = HashSet::default();
     let mut exports = HashMap::<(String, String), String>::default();
     for item in items {
         let tree = &item.scoped(tree);
@@ -76,7 +256,14 @@ pub(super) fn imports(
                 // Types are bound in the scope of the declaration.
                 let aliases = item.type_aliases(type_aliases);
                 let context = PackedDimensions::new(HashMap::default(), &item.env, &*aliases);
-                imports.push(import(id, tree, session, &context)?);
+                let import = import(id, tree, session, &context)?;
+                if !names.insert((item.scope_name(), import.name().to_owned())) {
+                    return Err(unsupported(format!(
+                        "duplicate DPI-C import `{}` in the same scope",
+                        import.name()
+                    )));
+                }
+                imports.push(import);
             } else {
                 export(
                     declaration,
@@ -107,9 +294,7 @@ fn export(
 ) -> Result<(), AnalyzerError> {
     let syntax = tree.declarations();
     use celox_sv_syntax::{BodyItemKind, Direction, DpiKind, SubroutineKind};
-    if declaration.specifier == "\"DPI\"" {
-        return Err(unsupported("\"DPI\" export (only \"DPI-C\" is supported)"));
-    }
+    let c_name = linkage(declaration)?;
     let name = instances::normalize_identifier(&declaration.name.spelling);
     let invalid = |detail: String| AnalyzerError::InvalidDpiExport {
         name: name.clone(),
@@ -118,6 +303,7 @@ fn export(
     let scope = item.scope_name();
     let subroutine = items
         .iter()
+        .filter(|candidate| candidate.scope_name() == scope)
         .find_map(|candidate| match syntax.body_item(candidate.id).kind {
             BodyItemKind::Subroutine(id) => {
                 let subroutine = syntax.subroutine(id);
@@ -138,15 +324,10 @@ fn export(
             if task { "task" } else { "function" }
         )));
     }
-    // An exported subroutine takes the argument types of an import (35.7):
-    // no class handles and no `ref` formals (35.5.6). Types are bound in the
-    // scope of the export, as its subroutine's are.
+    // Exports have the type restrictions of imports, and no open arrays
+    // (35.7, 35.5.6). Bind types in the subroutine's scope.
     let aliases = item.type_aliases(type_aliases);
     let context = PackedDimensions::new(HashMap::default(), &item.env, &*aliases);
-    let mut class_handle = |id| -> Result<bool, AnalyzerError> {
-        Ok(type_binding::bind(id, tree, session, &context)?
-            .is_some_and(|ty| ty.class_in(&session.types).is_some()))
-    };
     let ports = subroutine.ports.iter().flatten().chain(
         subroutine
             .port_declarations
@@ -157,23 +338,56 @@ fn export(
         if port.direction == Some(Direction::Ref) {
             return Err(invalid("a `ref` formal cannot be exported".to_owned()));
         }
-        if class_handle(port.data_type)? {
+        let ty = port.declared_type.unwrap_or(port.data_type);
+        if port
+            .dimensions
+            .iter()
+            .chain(&syntax.data_type(ty).packed_dimensions)
+            .any(|dim| {
+                !matches!(
+                    dim.kind,
+                    celox_sv_syntax::DimensionKind::Index(_)
+                        | celox_sv_syntax::DimensionKind::Range { .. }
+                )
+            })
+        {
             return Err(invalid(
-                "a class handle formal cannot be exported".to_owned(),
+                "an exported array must have fixed dimensions".to_owned(),
             ));
         }
+        if let Some(ty) = type_binding::bind(ty, tree, session, &context)? {
+            if ty.class_in(&session.types).is_some() {
+                return Err(invalid(
+                    "a class handle formal cannot be exported".to_owned(),
+                ));
+            }
+            if ty.container().is_some() {
+                return Err(invalid(
+                    "an exported array must have fixed dimensions".to_owned(),
+                ));
+            }
+            if ty.is_unpacked_union() || basic_type(&ty, 1).is_none() {
+                return Err(invalid("invalid DPI-C formal type".to_owned()));
+            }
+        }
     }
-    if let Some(ty) = subroutine.return_type
-        && class_handle(ty)?
+    if let Some(id) = subroutine.return_type
+        && let Some(ty) = type_binding::bind(id, tree, session, &context)?
     {
-        return Err(invalid(
-            "a class handle result cannot be exported".to_owned(),
-        ));
+        if ty.class_in(&session.types).is_some() {
+            return Err(invalid(
+                "a class handle result cannot be exported".to_owned(),
+            ));
+        }
+        if ty.container().is_some()
+            || !ty.unpacked_ranges.is_empty()
+            || ty.unpacked_struct().is_some()
+            || ty.is_unpacked_union()
+            || basic_type(&ty, 1).is_none_or(|abi| abi.is_vector())
+        {
+            return Err(invalid("invalid DPI-C result type".to_owned()));
+        }
     }
-    let c_name = declaration.c_name.as_ref().map_or_else(
-        || declaration.name.spelling.clone(),
-        |name| name.spelling.clone(),
-    );
     if exports
         .iter()
         .any(|((exported_scope, _), exported)| exported_scope == scope && *exported == name)
@@ -186,21 +400,6 @@ fn export(
         )));
     }
     Ok(())
-}
-
-/// The import that declaration `id` of `tree` makes, with the packed
-/// dimensions of its argument types evaluated in `context`.
-pub(super) fn import(
-    id: celox_sv_syntax::DpiId,
-    tree: &AnalysisContext<'_>,
-    session: &mut Session,
-    context: &PackedDimensions,
-) -> Result<DpiImport, AnalyzerError> {
-    let syntax = tree.declarations();
-    lower_native_dpi(syntax.dpi_declaration(id), syntax, &mut |id| {
-        let bound = type_binding::bind(id, tree, session, context).ok()??;
-        Some(expr_type_from_type(&tree.functions, &bound, &context.const_env)?.width)
-    })
 }
 
 /// A type in the prototype of a UVM DPI-C function.
@@ -454,52 +653,51 @@ fn builtin(
     )
 }
 
-/// Bind an owned native body declaration to the C ABI/IR contract. `width`
-/// gives the number of bits of a packed type.
-fn lower_native_dpi(
-    declaration: &celox_sv_syntax::DpiDeclaration,
-    syntax: &celox_sv_syntax::Declarations,
-    width: &mut dyn FnMut(celox_sv_syntax::TypeId) -> Option<usize>,
+/// The import that declaration `id` of `tree` makes, with the packed
+/// dimensions of its argument types evaluated in `context`.
+pub(super) fn import(
+    id: celox_sv_syntax::DpiId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
 ) -> Result<DpiImport, AnalyzerError> {
+    let syntax = tree.declarations();
+    let declaration = syntax.dpi_declaration(id);
     use celox_sv_syntax::{DataTypeKind, Direction, DpiKind, DpiProperty};
-    {
-        let name = &declaration.name.spelling;
-        let c_name = declaration
-            .c_name
-            .as_ref()
-            .map_or(name, |name| &name.spelling);
-        if let Some(import) = builtin(declaration, c_name, syntax, width) {
-            return Ok(import);
-        }
-    }
     if !declaration.import {
         return Err(unsupported("DPI-C export"));
     }
     if declaration.kind == DpiKind::Task {
         return Err(unsupported("DPI-C task import"));
     }
-    if declaration.specifier == "\"DPI\"" {
-        return Err(unsupported("\"DPI\" import (only \"DPI-C\" is supported)"));
+    let c_name = linkage(declaration)?;
+    let name = instances::normalize_identifier(&declaration.name.spelling);
+    let pure = declaration.property == Some(DpiProperty::Pure);
+    if let Some(import) = builtin(declaration, &c_name, syntax, &mut |id| {
+        let bound = type_binding::bind(id, tree, session, context).ok()??;
+        Some(expr_type_from_type(&tree.functions, &bound, &context.const_env)?.width)
+    }) {
+        if pure
+            && (import.return_type().is_none()
+                || import.arguments().iter().any(DpiArgument::is_output))
+        {
+            return Err(unsupported(
+                "DPI-C pure import must be nonvoid with input arguments only",
+            ));
+        }
+        return Ok(import);
     }
-    let pure = match declaration.property {
-        // A context import has side effects through the scope it is called
-        // from (35.5.3), as a non-pure import may.
-        Some(DpiProperty::Context) | None => false,
-        Some(DpiProperty::Pure) => true,
-    };
-    let name = declaration.name.spelling.clone();
-    let c_name = declaration
-        .c_name
-        .as_ref()
-        .map_or_else(|| name.clone(), |name| name.spelling.clone());
     let result = declaration
         .return_type
         .ok_or_else(|| unsupported("DPI-C import without a result type"))?;
     let return_type = if matches!(&syntax.data_type(result).kind,DataTypeKind::Builtin(name) if name=="void")
     {
+        if pure {
+            return Err(unsupported("DPI-C pure import with void result"));
+        }
         None
     } else {
-        let r#type = native_dpi_type(result, syntax, "result", width)?;
+        let r#type = native_dpi_type(result, tree, session, context, "result")?.abi;
         // Results are small values (IEEE 1800-2023 35.5.5).
         if r#type.is_vector() {
             return Err(unsupported("DPI-C packed array result"));
@@ -508,6 +706,8 @@ fn lower_native_dpi(
     };
     let mut direction = DpiDirection::Input;
     let mut arguments = Vec::new();
+    let mut previous = NativeType::new(DpiType::Logic);
+    let mut formal_names = HashSet::default();
     for port in &declaration.ports {
         if port.constant {
             return Err(unsupported("DPI-C const ref argument"));
@@ -520,106 +720,307 @@ fn lower_native_dpi(
             Some(_) => return Err(unsupported("DPI-C ref argument")),
             None => {}
         }
+        // A bare identifier is an unnamed type if that type is visible,
+        // otherwise a name with the preceding formal's type (13.3, 35.5.4).
+        let renamed = port
+            .name
+            .is_none()
+            .then(|| classes::prototype_type_as_name(port.data_type, tree, session, context))
+            .flatten();
+        let data = syntax.data_type(port.data_type);
+        let omitted = renamed.is_some()
+            || matches!(data.kind, DataTypeKind::Implicit)
+                && data.signed.is_none()
+                && data.packed_dimensions.is_empty();
         let name = port
             .name
             .as_ref()
-            .ok_or_else(|| unsupported("DPI-C argument without a name"))?;
-        if !port.dimensions.is_empty() {
-            return Err(unsupported("DPI-C unpacked array argument"));
+            .map(|name| instances::normalize_identifier(&name.spelling))
+            .or(renamed)
+            .unwrap_or_default();
+        if !name.is_empty() && !formal_names.insert(name.clone()) {
+            return Err(unsupported(format!("duplicate DPI-C formal `{name}`")));
         }
-        if port.default.is_some() {
-            return Err(unsupported("DPI-C argument default value"));
+        let mut dimensions = dpi_dimensions(&port.dimensions, tree, session, context)?;
+        if !omitted {
+            previous = native_dpi_type(port.data_type, tree, session, context, "argument")?;
+        } else if port.direction.is_some() {
+            previous = NativeType::new(DpiType::Logic);
         }
-        let r#type = native_dpi_type(port.data_type, syntax, "argument", width)?;
+        dimensions.extend_from_slice(&previous.dimensions);
         // A pure function has only input arguments (35.5.2).
         if pure && direction != DpiDirection::Input {
             return Err(unsupported(
                 "DPI-C pure import with an output or inout argument",
             ));
         }
-        arguments.push(DpiArgument::with_direction(
-            name.spelling.clone(),
-            r#type,
-            direction,
-        ));
-    }
-    if arguments.len() > MAX_DPI_ARGUMENTS {
-        return Err(unsupported(format!(
-            "DPI-C import with more than {MAX_DPI_ARGUMENTS} arguments"
-        )));
+        let mut argument = DpiArgument::with_direction(name, previous.abi, direction)
+            .with_dimensions(dimensions, previous.open_packed);
+        argument.element = previous.element.clone();
+        argument.structure = previous.structure.clone();
+        argument.has_default = port.default.is_some();
+        arguments.push(argument);
     }
     Ok(DpiImport::new(name, c_name, pure, return_type, arguments)
         .with_context(declaration.property == Some(DpiProperty::Context)))
 }
 
+fn dpi_dimensions(
+    dimensions: &[celox_sv_syntax::Dimension],
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
+) -> Result<Vec<Option<(i32, i32)>>, AnalyzerError> {
+    use celox_sv_syntax::DimensionKind;
+    let mut bound = |id| {
+        constant_binding::expression(
+            id,
+            tree.declarations(),
+            tree,
+            session,
+            &context.const_env,
+            &context.type_aliases,
+        )?
+        .and_then(|expr| eval_ast_const_expr(&tree.functions, &expr, &context.const_env))
+        .and_then(|n| i32::try_from(n).ok())
+        .ok_or_else(|| unsupported("DPI-C array bound"))
+    };
+    dimensions
+        .iter()
+        .map(|dim| match dim.kind {
+            DimensionKind::Range { left, right } => Ok(Some((bound(left)?, bound(right)?))),
+            DimensionKind::Index(id) => {
+                let n = bound(id)?;
+                if n <= 0 {
+                    return Err(unsupported("nonpositive DPI-C array size"));
+                }
+                Ok(Some((0, n - 1)))
+            }
+            DimensionKind::Unsized => Ok(None),
+            _ => Err(unsupported("DPI-C array dimension")),
+        })
+        .collect()
+}
+
+/// The type shared by consecutive formals whose type is implicit. Only
+/// unpacked dimensions from the type itself (a typedef) are inherited.
+struct NativeType {
+    abi: DpiType,
+    element: Option<Box<Type>>,
+    structure: Option<Arc<DpiStructure>>,
+    dimensions: Vec<Option<(i32, i32)>>,
+    open_packed: bool,
+}
+
+impl NativeType {
+    fn new(abi: DpiType) -> Self {
+        Self {
+            abi,
+            element: None,
+            structure: None,
+            dimensions: Vec::new(),
+            open_packed: false,
+        }
+    }
+}
+
 fn native_dpi_type(
     id: celox_sv_syntax::TypeId,
-    syntax: &celox_sv_syntax::Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: &PackedDimensions,
     role: &str,
-    width: &mut dyn FnMut(celox_sv_syntax::TypeId) -> Option<usize>,
-) -> Result<DpiType, AnalyzerError> {
+) -> Result<NativeType, AnalyzerError> {
     use celox_sv_syntax::DataTypeKind;
+    let syntax = tree.declarations();
     let data_type = syntax.data_type(id);
-    // A packed array is passed in its canonical representation, as one
-    // dimension of all its bits (IEEE 1800-2023 35.5.6, H.7.7).
-    let mut vector = |four_state: bool| -> Result<DpiType, AnalyzerError> {
-        let width = width(id)
-            .filter(|width| *width > 0)
-            .ok_or_else(|| unsupported(format!("DPI-C packed array {role} of unknown size")))?;
-        let signed = data_type.signed.unwrap_or(false);
-        Ok(if four_state {
-            DpiType::LogicVector { width, signed }
-        } else {
-            DpiType::BitVector { width, signed }
-        })
-    };
-    match &data_type.kind {
-        DataTypeKind::Builtin(name)
-            if matches!(name.as_str(), "byte" | "shortint" | "int" | "longint") =>
-        {
-            let width = match name.as_str() {
-                "byte" => 8,
-                "shortint" => 16,
-                "int" => 32,
-                _ => 64,
-            };
-            Ok(DpiType::Integer {
-                width,
-                signed: data_type.signed.unwrap_or(true),
-            })
-        }
-        // A C pointer (`void *`), a 64-bit integer on the supported hosts
-        // (IEEE 1800-2023 6.14, H.7.4).
-        DataTypeKind::Builtin(name) if name == "chandle" => Ok(DpiType::Chandle),
-        DataTypeKind::Builtin(name) if name == "string" => Ok(DpiType::String),
-        // Four-state vectors of 32 and 64 bits (6.11, H.7.4).
-        DataTypeKind::Builtin(name) if matches!(name.as_str(), "integer" | "time") => {
-            Ok(DpiType::LogicVector {
-                width: if name == "integer" { 32 } else { 64 },
-                signed: data_type.signed.unwrap_or(name == "integer"),
-            })
-        }
-        DataTypeKind::Implicit => {
-            if !data_type.packed_dimensions.is_empty() {
-                return vector(true);
-            }
-            Ok(DpiType::Logic)
-        }
-        DataTypeKind::Builtin(name) if matches!(name.as_str(), "bit" | "logic" | "reg") => {
-            if !data_type.packed_dimensions.is_empty() {
-                return vector(name != "bit");
-            }
-            Ok(if name == "bit" {
-                DpiType::Bit
-            } else {
-                DpiType::Logic
-            })
-        }
-        _ => Err(unsupported(format!(
+    let invalid = || {
+        unsupported(format!(
             "DPI-C {role} of type `{}`",
             syntax.token_text(data_type.tokens).trim()
-        ))),
+        ))
+    };
+    // The actual determines the width of an unsized packed formal.
+    if role == "argument"
+        && matches!(
+            data_type.packed_dimensions.as_slice(),
+            [celox_sv_syntax::Dimension {
+                kind: celox_sv_syntax::DimensionKind::Unsized,
+                ..
+            }]
+        )
+    {
+        let signed = data_type.signed.unwrap_or(false);
+        let abi = match &data_type.kind {
+            DataTypeKind::Builtin(name) if name == "bit" => {
+                Ok(DpiType::BitVector { width: 1, signed })
+            }
+            DataTypeKind::Builtin(name) if matches!(name.as_str(), "logic" | "reg") => {
+                Ok(DpiType::LogicVector { width: 1, signed })
+            }
+            DataTypeKind::Implicit => Ok(DpiType::LogicVector { width: 1, signed }),
+            _ => Err(invalid()),
+        }?;
+        return Ok(NativeType {
+            open_packed: true,
+            ..NativeType::new(abi)
+        });
     }
+    // Classify the bound type, including typedefs and enum base types.
+    // A byte is passed as a C char while a bit[7:0] is passed through a
+    // pointer. Keep the original integer keyword to tell these apart (H.7.4).
+    let mut ty = type_binding::bind(id, tree, session, context)?.ok_or_else(invalid)?;
+    if ty.container().is_some()
+        || role == "result" && !ty.unpacked_ranges.is_empty()
+        || ty.is_unpacked_union()
+        || virtual_interfaces::holds_virtual_interface(
+            &procedural::dimensions_from_type(&ty),
+            tree,
+            session,
+            context,
+        )
+    {
+        return Err(invalid());
+    }
+    let mut dimensions = Vec::new();
+    if !ty.unpacked_ranges.is_empty() {
+        let bound = |expr: &ConstExpr| {
+            eval_ast_const_expr(&tree.functions, expr, &context.const_env)
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(invalid)
+        };
+        for range in ty.unpacked_ranges_mut().drain(..) {
+            dimensions.push(Some((bound(range.left())?, bound(range.right())?)));
+        }
+    }
+    let (abi, structure) = if let Some(record) = ty.unpacked_struct() {
+        if role == "result" {
+            return Err(invalid());
+        }
+        let (layout, fields) = structure_layout(record, tree, context).ok_or_else(invalid)?;
+        let width = record.width();
+        // The SV value remains a concatenation of ordinary leaf variables.
+        let flat = if fields.iter().any(|f| f.ty.is_4state()) {
+            DpiType::LogicVector {
+                width,
+                signed: false,
+            }
+        } else {
+            DpiType::BitVector {
+                width,
+                signed: false,
+            }
+        };
+        (
+            flat,
+            Some(Arc::new(DpiStructure {
+                bytes: layout.size(),
+                fields,
+            })),
+        )
+    } else {
+        let width = expr_type_from_type(&tree.functions, &ty, &context.const_env)
+            .ok_or_else(invalid)?
+            .width;
+        (basic_type(&ty, width).ok_or_else(invalid)?, None)
+    };
+    Ok(NativeType {
+        abi,
+        element: Some(Box::new(procedural::scoped_type(ty, &context.const_env))),
+        structure,
+        dimensions,
+        open_packed: false,
+    })
+}
+
+fn basic_type(ty: &Type, width: usize) -> Option<DpiType> {
+    let signed = ty.is_signed();
+    match ty.kind() {
+        TypeKind::Chandle => Some(DpiType::Chandle),
+        TypeKind::String => Some(DpiType::String),
+        TypeKind::Real => Some(DpiType::Real),
+        TypeKind::Shortreal => Some(DpiType::Shortreal),
+        TypeKind::Bit if ty.packed_ranges.is_empty() => Some(DpiType::Bit),
+        TypeKind::Bit
+            if ty.packed_ranges.len() == 1
+                && matches!(
+                    ty.keyword.get(),
+                    Some("byte" | "shortint" | "int" | "longint")
+                ) =>
+        {
+            Some(DpiType::Integer { width, signed })
+        }
+        TypeKind::Bit => Some(DpiType::BitVector { width, signed }),
+        TypeKind::Logic | TypeKind::Reg | TypeKind::Implicit => {
+            if ty.packed_ranges.is_empty() {
+                Some(DpiType::Logic)
+            } else {
+                Some(DpiType::LogicVector { width, signed })
+            }
+        }
+        TypeKind::Object | TypeKind::Process | TypeKind::Event => None,
+    }
+}
+
+/// Compute the C offsets once per declaration. Nested structures use their
+/// own alignment and tail padding. In Celox's flat SV value the first member
+/// occupies the most significant bits (see unpacked_structs::UnpackedStruct).
+fn structure_layout(
+    record: &unpacked_structs::UnpackedStruct,
+    tree: &AnalysisContext<'_>,
+    context: &PackedDimensions,
+) -> Option<(std::alloc::Layout, Vec<DpiField>)> {
+    use std::alloc::Layout;
+    let mut layout = Layout::new::<()>();
+    let mut fields = Vec::new();
+    let mut bit_offset = record.width();
+    for member in record.members() {
+        bit_offset -= member.width;
+        let ty = &member.r#type;
+        if ty.container().is_some() || ty.is_unpacked_union() {
+            return None;
+        }
+        let (field, start) = if let Some(nested) = ty.unpacked_struct() {
+            let (inner, children) = structure_layout(nested, tree, context)?;
+            let start = fields.len();
+            fields.extend(children);
+            (inner, start)
+        } else {
+            let mut bounds = Vec::new();
+            let mut count = 1usize;
+            let bound = |expr| {
+                i32::try_from(eval_ast_const_expr(
+                    &tree.functions,
+                    expr,
+                    &context.const_env,
+                )?)
+                .ok()
+            };
+            for range in ty.unpacked_ranges() {
+                let (l, r) = (bound(range.left())?, bound(range.right())?);
+                bounds.push((l, r));
+                count = count.checked_mul(l.abs_diff(r) as usize + 1)?;
+            }
+            let ty = basic_type(ty, member.width / count)?;
+            let align = if ty.is_vector() { 4 } else { ty.c_bytes() };
+            let field = Layout::from_size_align(ty.c_bytes().checked_mul(count)?, align).ok()?;
+            let start = fields.len();
+            fields.push(DpiField {
+                bit_offset: 0,
+                byte_offset: 0,
+                ty,
+                bounds,
+            });
+            (field, start)
+        };
+        let (next, byte_offset) = layout.extend(field).ok()?;
+        for leaf in &mut fields[start..] {
+            leaf.bit_offset += bit_offset;
+            leaf.byte_offset += byte_offset;
+        }
+        layout = next;
+    }
+    Some((layout.pad_to_align(), fields))
 }
 
 #[cfg(test)]
@@ -754,15 +1155,23 @@ mod tests {
             ("import \"DPI-C\" task f();", "DPI-C task import"),
             (
                 "export \"DPI\" function f; function int f(); return 1; endfunction",
-                "\"DPI\" export (only \"DPI-C\" is supported)",
+                "\"DPI\" is deprecated, replace it with \"DPI-C\". The C code may need changes",
             ),
             (
-                "import \"DPI-C\" function int f(input int);",
-                "DPI-C argument without a name",
+                "import \"DPI-C\" function int f(); import \"DPI-C\" function int f();",
+                "duplicate DPI-C import `f` in the same scope",
             ),
             (
-                "import \"DPI-C\" function int f(input value);",
-                "DPI-C argument without a name",
+                "import \"DPI-C\" function int f(input int a, input int a);",
+                "duplicate DPI-C formal `a`",
+            ),
+            (
+                "import \"DPI-C\" function int f$bad();",
+                "invalid DPI-C linkage name `f$bad`",
+            ),
+            (
+                "import \"DPI-C\" pure function void f(input int x);",
+                "DPI-C pure import with void result",
             ),
             (
                 "import \"DPI-C\" function int f(ref int x);",
@@ -771,18 +1180,6 @@ mod tests {
             (
                 "import \"DPI-C\" pure function int f(output int x);",
                 "DPI-C pure import with an output or inout argument",
-            ),
-            (
-                "import \"DPI-C\" function int f(input real x);",
-                "DPI-C argument of type `real`",
-            ),
-            (
-                "import \"DPI-C\" function int f(input int x[]);",
-                "DPI-C unpacked array argument",
-            ),
-            (
-                "import \"DPI-C\" function int f(input int x=1);",
-                "DPI-C argument default value",
             ),
             (
                 "import \"DPI-C\" function logic[3:0] f();",
@@ -853,6 +1250,14 @@ mod tests {
             (
                 "export \"DPI-C\" function f; function int f(ref int a); return a; endfunction",
                 "a `ref` formal cannot be exported",
+            ),
+            (
+                "export \"DPI-C\" function f; function int f(int a[]); return 1; endfunction",
+                "an exported array must have fixed dimensions",
+            ),
+            (
+                "export \"DPI-C\" function f; function bit [7:0] f(); return 1; endfunction",
+                "invalid DPI-C result type",
             ),
             (
                 "class C; endclass export \"DPI-C\" function f; \

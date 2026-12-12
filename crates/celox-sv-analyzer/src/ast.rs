@@ -1165,7 +1165,7 @@ fn dpi_argument_metadata(import: &crate::ir::DpiImport) -> Arc<[FunctionArgument
         .map(|argument| FunctionArgumentMetadata {
             name: argument.name().to_string(),
             direction: dpi_direction(argument.direction()),
-            has_default: false,
+            has_default: argument.has_default,
         })
         .collect()
 }
