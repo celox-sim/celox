@@ -1,5 +1,71 @@
 # Optimizer rule proofs and translation validation
 
+## Proofs over arbitrary programs
+
+Run `python3 -B conformance/optimizer/check.py` from the repository root
+with Lean 4.30.0 and Std. Use `--lean /path/to/lean` to select a binary.
+This checks the following theorems once for **all programs in the models**.
+There is no per-compilation solver or fallback.
+
+| Theorem | Domain and guarantee |
+| --- | --- |
+| [Sir.pipeline_sound](SirPipeline.lean) | Any finite sequence of the three modeled passes, any choice of sites, any initial state. Events and final state agree after every number of region steps. |
+| [Mir.pipeline_sound](MirPipeline.lean) | Immediate identities followed by target-specific scalar dead code elimination. All block prefixes have the same control and external state. Dead virtual registers may differ. |
+
+[Program.lean](Program.lean) lifts local equality to programs by induction
+on the number of steps. A PC can revisit any instruction. The proof has
+no unrolling limit. The state can include an entire input stream, scheduler
+choices and an absorbing stopped state with exit status. Instructions outside
+the transformation have an arbitrary shared transition.
+
+The SIR model covers these rules.
+
+* [Equal-arm Mux](SirMux.lean) preserves both value planes at any width,
+  including unknown control bits and Z data. Both arms have the result width.
+* [Shift and mask](SirExtract.lean) captures a two-state load, intervening
+  actions and its use in one region. The proof derives stability of the
+  original object from each action's write summary. It allows arbitrary
+  extension bits above the intermediate width.
+* [XOR chains](SirParity.lean) covers arbitrary binary trees of one-bit
+  slices from a shared source. Induction on the tree and source width proves
+  the mask reduction and the four-state population-count guard.
+
+[MirIdentity.lean](MirIdentity.lean) handles eight AArch64 immediate
+identities and six shared by x86-64. [MirDce.lean](MirDce.lean) models
+AArch64's repeated use scans and a batched version of x86-64's dependency
+marking before allocation. The former terminates at a fixed point and the
+latter computes the least closed set of demanded registers. Both preserve
+traces on arbitrary finite CFGs, including loops and parallel phi reads.
+Effects can record memory changes, calls, events and status. Pure operations
+must be total, and all register reads must be listed.
+
+### Connection to the Rust implementation
+
+[project_rules.py](project_rules.py) reads the AArch64 identity matcher,
+selected x86-64 immediate arms and move construction, the SIR equal-arm Mux
+case and the final extraction and parity guards. It generates Lean obligations
+for agreement with the modeled rules. [check.py](check.py) compiles the
+proofs, checks the reported axioms against `propext`, `Classical.choice` and
+`Quot.sound`, and requires Lean to reject five mutations in temporary copies
+of the Rust sources. Generated files stay in a fresh directory under `work/`.
+
+The source reader is a trusted, narrow parser for these Rust fragments.
+The proof assumes correct IR semantics, types, valid addresses, representable
+offsets, sound effect summaries and correct identification of expression
+regions with private temporaries. SSA matching, construction of fresh
+registers, the Rust dependency graph and its worklist implementation are
+outside the correspondence check. The x86-64 marking model assumes unique
+scalar definitions and observable roots without scalar destinations.
+
+These results leave open the other optimizer passes, the full Rust pass
+dispatch and the correspondence of the models with the executable IR.
+In particular, transformations that change scheduling, block boundaries
+or loop structure need a relation between executions with different step
+counts and a progress argument. The Z3 tests below exercise the Rust
+implementation on selected programs.
+
+## Z3 checks
+
 Run the solver tests from the repository root in the development shell with
 `z3` on `PATH`.
 
@@ -16,7 +82,7 @@ cargo test --locked --lib -p celox-sir-opt -p celox-backend-x86 -p celox-backend
   --no-fail-fast formal_ -- --ignored --nocapture
 ```
 
-## Rule proofs
+### Rule proofs
 
 The standalone formulas check mathematical rules independently of the Rust
 implementation. They assume the matcher established the stated preconditions.
@@ -32,7 +98,7 @@ implementation. They assume the matcher established the stated preconditions.
   addition, logical shifts and bounds used by signed and unsigned comparisons.
   Multiplication and propagation through the CFG are outside this proof.
 
-## Translation validation
+### Translation validation
 
 The Rust tests are compiled into the owning crates so they can invoke private
 passes. Ordinary unit tests exercise regression guards without requiring Z3.
@@ -60,7 +126,7 @@ For SIR, `state_I_V_W` denotes word W of variable V in instance I.
 instruction or cycle fails the test. Negative controls require satisfiable
 queries for deliberately different programs.
 
-### Scope of the Rust tests
+#### Scope of the Rust tests
 
 * [SIR](sir.rs) checks changed passes in the combinational and fused FF
   execution-unit pipelines, plus individual rewrites. Cases cover two-state
