@@ -173,6 +173,23 @@ jobs:
             node scripts/veryl-vendor.mjs check
           fi
 
+      - name: Check optimizer proofs against rustc MIR
+        if: >-
+          needs.changes.outputs.rust == 'true' &&
+          (needs.changes.outputs.rust_full != 'false' ||
+           contains(needs.changes.outputs.rust_packages, 'celox-sir-opt') ||
+           contains(needs.changes.outputs.rust_packages, 'celox-backend-arm64') ||
+           contains(needs.changes.outputs.rust_packages, 'celox-backend-x86'))
+        shell: bash
+        run: |
+          python3 -B -m unittest discover -s conformance/optimizer
+          archive="$RUNNER_TEMP/lean.tar.zst"
+          curl --retry 3 -fsSL https://github.com/leanprover/lean4/releases/download/v4.30.0/lean-4.30.0-linux.tar.zst -o "$archive"
+          echo "4dad74141c2c119ca1aa626656be83b8e14238afba97271fd7bf1eb3f081b319  $archive" | sha256sum --check -
+          mkdir "$RUNNER_TEMP/lean"
+          tar --zstd -xf "$archive" --strip-components=1 -C "$RUNNER_TEMP/lean" --exclude='*.a' --exclude='*.ilean' --exclude='*.c' --exclude='*.h'
+          python3 -B conformance/optimizer/check.py --lean "$RUNNER_TEMP/lean/bin/lean"
+
       - name: cargo clippy
         if: needs.changes.outputs.fast_queue != 'true' && ((needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') && needs.changes.outputs.rust_full != 'false')
         run: cargo clippy --locked --workspace --exclude lydite-celox --all-targets --features celox/cranelift,celox/wasm-runtime,celox/wasm-component,celox-bench/cranelift,celox-test-suite/verilator,celox-test-suite/icarus,celox-test-suite/xezim --no-deps
