@@ -3,7 +3,8 @@
 ## Proofs over arbitrary programs
 
 Run `python3 -B conformance/optimizer/check.py` from the repository root
-with Lean 4.30.0 and Std. Use `--lean /path/to/lean` to select a binary.
+with the repository's Rust toolchain, Lean 4.30.0 and Std. Use
+`--lean /path/to/lean` to select a binary.
 This checks the following theorems once for **all programs in the models**.
 There is no per-compilation solver or fallback.
 
@@ -41,15 +42,39 @@ must be total, and all register reads must be listed.
 
 ### Connection to the Rust implementation
 
-[project_rules.py](project_rules.py) reads the AArch64 identity matcher,
-selected x86-64 immediate arms and move construction, the SIR equal-arm Mux
-case and the final extraction and parity guards. It generates Lean obligations
-for agreement with the modeled rules. [check.py](check.py) compiles the
-proofs, checks the reported axioms against `propext`, `Classical.choice` and
-`Quot.sound`, and requires Lean to reject five mutations in temporary copies
-of the Rust sources. Generated files stay in a fresh directory under `work/`.
+[check.py](check.py) invokes `cargo rustc --locked --lib` for the SIR optimizer
+and both native backends with their default features in the dev profile.
+It asks rustc to emit its type-checked mid-level IR. This compiler IR
+describes the Rust functions that transform Celox SIR and MIR.
 
-The source reader is a trusted, narrow parser for these Rust fragments.
+[typed_rules.py](typed_rules.py) reads selected basic blocks and follows
+their operands and successors. It extracts the following decisions.
+
+* AArch64 and x86-64 immediate identities, including immediate types,
+  register operands, move construction and writeback.
+* The equal-arm Mux comparison and replacement when SCCP reaches that case.
+* The final bounds and width comparisons for bit extraction and the
+  leaf-count, collision and nonempty-mask checks for XOR folding.
+
+[project_rules.py](project_rules.py) emits Lean definitions and equivalence
+proofs against the modeled rules. A second reader checks the surrounding
+Rust source patterns and must produce the same obligations. The runner
+checks the reported axioms against `propext`, `Classical.choice` and
+`Quot.sound`. For each of five negative tests it independently edits a
+temporary source copy and the corresponding rustc output in memory. The
+projections must agree and Lean must reject the resulting proof. Temporary
+MIR and Lean files stay in a fresh directory under `work/`.
+
+The CI lint job runs these checks for full Rust coverage and for changes
+whose test scope includes any of the three crates. Run the reader tests with
+`python3 -B -m unittest discover -s conformance/optimizer`.
+
+Both readers and rustc are trusted. The printed MIR format, closure names
+and debug bindings depend on the pinned compiler. An unsupported block
+shape in the selected fragments can require a reader update even if a
+refactor preserves behavior. Review such changes against fresh compiler
+output. The translation covers normal returns and assumes the surrounding
+control flow reaches the matched regions with the indicated inputs.
 The proof assumes correct IR semantics, types, valid addresses, representable
 offsets, sound effect summaries and correct identification of expression
 regions with private temporaries. SSA matching, construction of fresh

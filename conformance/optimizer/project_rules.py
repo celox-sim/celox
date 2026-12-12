@@ -1,4 +1,4 @@
-"""Project narrow Rust rewrite forms to Lean. The reader is trusted.
+"""Emit Lean obligations and cross-check the typed projection against Rust source.
 
 Assume valid, rustfmt-formatted Rust and the opcode and field types modeled in
 Lean. Check the entire AArch64 identity loop. On x86 project only the immediate
@@ -9,6 +9,8 @@ expressions. Other alternatives and analysis are outside the proof.
 
 import re
 from pathlib import Path
+
+import typed_rules
 
 
 def _one(pattern, text):
@@ -80,11 +82,13 @@ def _x86(path):
 
 def _mir(target, rules):
     cases = []
-    for op, value, move in rules:
+    for op, value, move in sorted(rules):
         if maximum := re.fullmatch(r"u(32|64)::MAX", value):
-            value = hex((1 << int(maximum[1])) - 1)
+            value = str((1 << int(maximum[1])) - 1)
         elif not re.fullmatch(r"[0-9]+", value):
             raise ValueError(f"unsupported literal {value}")
+        if move not in ("Mov", "Mov32"):
+            raise ValueError(f"unsupported replacement {move}")
         name = op[0].lower() + op[1:]
         cases.append(f"  | .{name} k => if k = {value} then .{move.lower()} else .{name} k")
     body = "\n".join(cases)
@@ -112,7 +116,11 @@ def _sir(path):
         r"if let Some\(replacement\) = replacement \{ \*instruction = replacement; changed = true; \}",
         text,
     )
-    relation = "=" if cmp == "==" else "≠"
+    return left, cmp, right, dst, src
+
+
+def _emit_mux(left, cmp, right, dst, src):
+    relation = {"==": "=", "!=": "≠"}[cmp]
     regs = {"dst": "dst", "condition": "cond", "then_value": "yes", "else_value": "no"}
     if not {left, right, dst, src} <= regs.keys():
         raise ValueError("unsupported SIR operand")
@@ -148,7 +156,8 @@ def _guards(dataflow):
         r"let Some\(result_width\) = register_map\.get\(r_result\)\.map\(RegisterType::width\)"
         r"else \{ continue; \};"
         r"if register_map\.get\(r_shifted\)\.is_none_or\(\|ty\| ty\.width\(\)"
-        + comparison + r" w\.min\(result_width\)\) \{ continue; \}",
+        + comparison
+        + r" w\.min\(result_width\)\) \{ continue; \}",
         extract,
     )
 
@@ -157,11 +166,17 @@ def _guards(dataflow):
         r"if register_map\.get\(dst\)\.is_none_or\(\|ty\| ty\.width\(\) != 1 \|\| ty\.is_signed\(\)\)"
         r"\{ continue; \} .*? && bits\.len\(\) " + comparison + r" (\d+) && let Some\(src\) = source"
         r".*? mask \^= bit; \} if four_state && mask\.count_ones\(\) "
-        + comparison + r" bits\.len\(\) as u64 \{ continue; \} if mask "
-        + comparison + r" BigUint::ZERO \{ replacements\.push\(",
+        + comparison
+        + r" bits\.len\(\) as u64 \{ continue; \} if mask "
+        + comparison
+        + r" BigUint::ZERO \{ replacements\.push\(",
         xor,
     )
 
+    return bounds, width, size, minimum, collision, nonempty
+
+
+def _emit_guards(bounds, width, size, minimum, collision, nonempty):
     def op(symbol):
         return {"<=": "≤", ">=": "≥", "==": "=", "!=": "≠"}.get(symbol, symbol)
 
@@ -189,16 +204,30 @@ end Optimizer
 """
 
 
-def project(root: Path) -> str:
+def from_source(root: Path) -> str:
     crates = root / "crates"
     arm = crates / "celox-backend-arm64/src/mir_opt.rs"
     x86 = crates / "celox-backend-x86/src/backend/native/mir_opt/algebraic.rs"
     sir = crates / "celox-sir-opt/src/optimizer/passes/control_flow/pass_control_flow_simplify.rs"
+    return emit(_arm64(arm), _x86(x86), _sir(sir), _guards(sir.parent.parent / "dataflow"))
+
+
+def project(mir):
+    sir = mir["celox-sir-opt"]
+    return emit(
+        typed_rules.identities(mir["celox-backend-arm64"], x86=False),
+        typed_rules.identities(mir["celox-backend-x86"], x86=True),
+        typed_rules.mux(sir),
+        typed_rules.extract(sir) + typed_rules.parity(sir),
+    )
+
+
+def emit(arm, x86, mux, guards):
     return (
         "import MirIdentity\nimport SirPipeline\n\nnamespace Optimizer.Mir\n"
-        + _mir("arm64", _arm64(arm))
-        + _mir("x86", _x86(x86))
+        + _mir("arm64", arm)
+        + _mir("x86", x86)
         + "end Optimizer.Mir\n"
-        + _sir(sir)
-        + _guards(sir.parent.parent / "dataflow")
+        + _emit_mux(*mux)
+        + _emit_guards(*guards)
     )
