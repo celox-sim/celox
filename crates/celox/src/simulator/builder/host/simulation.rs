@@ -404,6 +404,11 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         if !injected_components.definitions.is_empty() {
             return Ok(Some(Err("the design has external components")));
         }
+        // Cloning the options would share the C globals and suspended
+        // workers. Mirroring the SV memory image cannot rewind either.
+        if options.dpi.has_prepared_instance() {
+            return Ok(Some(Err("the design has a prepared DPI-C runtime")));
+        }
         let mut shadow_options = options.clone();
         shadow_options.trace = Default::default();
         shadow_options.scheduler = crate::SchedulerMode::Reference;

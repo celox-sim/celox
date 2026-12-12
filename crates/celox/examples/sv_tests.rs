@@ -10,9 +10,6 @@
 
 #![allow(clippy::disallowed_methods)] // This binary is the process environment boundary.
 
-#[path = "../src/bin/celox/dpi_tasks.rs"]
-mod dpi_tasks;
-
 // The allocator of the `celox` CLI, which this driver stands in for.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -245,13 +242,10 @@ fn run(options: &Options) -> Result<(), String> {
         return Ok(());
     }
     let native = if options.mode == Mode::Simulation && !options.native.is_empty() {
-        Some(dpi_tasks::NativeSources::build(
-            &mut texts,
-            &options.native,
-            &options.includes,
-        )?)
+        celox::DpiSources::prepare(&mut texts, &options.native, &options.includes, &[])
+            .map_err(|error| error.to_string())?
     } else {
-        None
+        celox::DpiSources::default()
     };
     let sources: Vec<_> = texts
         .iter()
@@ -328,14 +322,11 @@ fn run(options: &Options) -> Result<(), String> {
                     .collect()
             };
             if let [plusargs] = variants.as_slice() {
-                let instance = native
-                    .as_ref()
-                    .map(dpi_tasks::NativeSources::instance)
-                    .transpose()?;
-                let sim = dpi_tasks::Instance::link(
-                    instance.as_ref(),
-                    celox::Simulation::from_sv_sources(sources, top),
-                )
+                // SAFETY: the native test sources implement the prepared design.
+                let sim = unsafe {
+                    celox::Simulation::from_sv_sources(sources, top).dpi_sources(&native)
+                }
+                .map_err(|error| error.to_string())?
                 .tops(tops.clone())
                 .four_state(options.four_state)
                 .diagnostics_from_env()
@@ -349,7 +340,7 @@ fn run(options: &Options) -> Result<(), String> {
                 &tops,
                 options.four_state,
                 &variants,
-                native.as_ref(),
+                &native,
                 options.max_time,
             )
         }
@@ -379,30 +370,27 @@ fn simulate_variants(
     tops: &[String],
     four_state: bool,
     variants: &[Vec<String>],
-    native: Option<&dpi_tasks::NativeSources>,
+    native: &celox::DpiSources,
     max_time: Option<u64>,
 ) -> Result<(), String> {
-    let linking = native.map(dpi_tasks::NativeSources::instance).transpose()?;
-    let image = dpi_tasks::Instance::link(
-        linking.as_ref(),
-        celox::Simulation::from_sv_sources(sources, &tops[0]),
-    )
-    .tops(tops.to_vec())
-    .four_state(four_state)
-    .diagnostics_from_env()
-    .compile_native()
-    .map_err(|error| error.to_string())?
-    .into_program_image();
+    // SAFETY: the native test sources implement the prepared design.
+    let image =
+        unsafe { celox::Simulation::from_sv_sources(sources, &tops[0]).dpi_sources(native) }
+            .map_err(|error| error.to_string())?
+            .tops(tops.to_vec())
+            .four_state(four_state)
+            .diagnostics_from_env()
+            .compile_native()
+            .map_err(|error| error.to_string())?
+            .into_program_image();
     for plusargs in variants {
-        let instance = native.map(dpi_tasks::NativeSources::instance).transpose()?;
-        let sim = dpi_tasks::Instance::link(
-            instance.as_ref(),
-            celox::Simulation::from_sv_sources(Vec::new(), ""),
-        )
-        .diagnostics_from_env()
-        .plusargs(plusargs.clone())
-        .build_native_from_image(image.clone())
-        .map_err(|error| error.to_string())?;
+        // SAFETY: the native test sources implement the prepared design.
+        let sim = unsafe { celox::Simulation::from_sv_sources(Vec::new(), "").dpi_sources(native) }
+            .map_err(|error| error.to_string())?
+            .diagnostics_from_env()
+            .plusargs(plusargs.clone())
+            .build_native_from_image(image.clone())
+            .map_err(|error| error.to_string())?;
         simulate(sim, max_time)?;
     }
     Ok(())
@@ -425,15 +413,15 @@ fn simulate_variants(
     tops: &[String],
     four_state: bool,
     variants: &[Vec<String>],
-    native: Option<&dpi_tasks::NativeSources>,
+    native: &celox::DpiSources,
     max_time: Option<u64>,
 ) -> Result<(), String> {
     for plusargs in variants {
-        let instance = native.map(dpi_tasks::NativeSources::instance).transpose()?;
-        let sim = dpi_tasks::Instance::link(
-            instance.as_ref(),
-            celox::Simulation::from_sv_sources(sources.clone(), &tops[0]),
-        )
+        // SAFETY: the native test sources implement the prepared design.
+        let sim = unsafe {
+            celox::Simulation::from_sv_sources(sources.clone(), &tops[0]).dpi_sources(native)
+        }
+        .map_err(|error| error.to_string())?
         .tops(tops.to_vec())
         .four_state(four_state)
         .diagnostics_from_env()
@@ -859,6 +847,451 @@ int exercise(int v, int *out) {
             options.four_state = four_state;
             run(&options).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    fn run_dpi(sv: &str, c: &str, four_state: bool) -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut options =
+            fixture_options(vec![fixture(dir.path(), "top.sv", sv)], Mode::Simulation);
+        options.native.push(fixture(dir.path(), "stimulus.c", c));
+        options.four_state = four_state;
+        run(&options)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn context_dpi_functions_have_instance_scopes_time_and_user_data() {
+        let sv = r#"timeunit 1ns / 1ps;
+module Leaf #(parameter int ID = 0);
+    int count;
+    import "DPI-C" context function int visit(input string name, input int id);
+    function automatic int add(input int x, output int value);
+        count += x;
+        value = count;
+        return count + ID;
+    endfunction
+    export "DPI-C" c_add = function add;
+    initial begin
+        count = 0;
+        #2.5;
+        if (visit($sformatf("%m"), ID) != ID * 2) $fatal(1, "first visit %m");
+        if (visit($sformatf("%m"), ID) != ID * 3) $fatal(1, "second visit %m");
+        if (count != 2 * ID) $fatal(1, "wrong scope %m");
+    end
+endmodule
+module top;
+    Leaf #(3) a();
+    Leaf #(7) b();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+static int key;
+static int counters[8];
+int visit(const char *name, int id) {
+    svScope scope = svGetScope();
+    int32_t unit, precision;
+    if (!scope || svGetScopeFromName(name) != scope ||
+        strcmp(svGetNameFromScope(scope), name) || svGetScopeFromName("missing")) return -1;
+    if (svGetTimeUnit(scope, &unit) || unit != -9 ||
+        svGetTimePrecision(scope, &precision) || precision != -12 ||
+        svGetTimeUnit(NULL, &unit) || unit != -12) return -2;
+    svTimeVal t = { .type = sv_scaled_real_time };
+    if (svGetTime(scope, &t) || t.real != 2.5) return -3;
+    t.type = sv_sim_time;
+    if (svGetTime(NULL, &t) || t.high || t.low != 2500) return -4;
+    int *n = svGetUserData(scope, &key);
+    if (!n) {
+        n = &counters[id];
+        if (svPutUserData(scope, &key, n)) return -5;
+    }
+    if (n != &counters[id] || svIsDisabledState()) return -6;
+    int out;
+    int result = c_add(id, &out);
+    *n += id;
+    return out == *n ? result : -7;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callbacks_copy_strings_real_and_packed_words_across_nested_calls() {
+        let sv = r#"package pkg;
+    function automatic string describe(input string label, input real x, inout logic [39:0] v);
+        if (x != 2.5 || v !== 40'hax_01234567) $fatal(1, "callback arguments");
+        v = ~v;
+        return {label, "!"};
+    endfunction
+    export "DPI-C" function describe;
+endpackage
+module top;
+    import "DPI-C" context function string check(input string label, inout logic [39:0] v);
+    logic [39:0] data;
+    string result;
+    initial begin
+        data = 40'hax_01234567;
+        result = check("ok", data);
+        if (data !== 40'h5x_fedcba98 || result != "ok!") $fatal(1, "callback return");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+const char *check(const char *label, svLogicVecVal *v) {
+    svScope saved = svSetScope(svGetScopeFromName("pkg"));
+    const char *result = describe(label, 2.5, v);
+    svSetScope(saved);
+    return result;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callbacks_keep_packed_dimensions_on_intermediate_typedefs() {
+        let sv = r#"module top;
+    typedef bit bit_t;
+    typedef bit_t [31:0] word_t;
+    typedef logic logic_t;
+    typedef logic_t [39:0] data_t;
+    import "DPI-C" context function int check(input word_t word, inout data_t data);
+    data_t data;
+    initial begin
+        data = 40'hax_01234567;
+        if (check(32'h12345678, data) != 1 || data !== 40'hax_fedcba98)
+            $fatal(1, "packed typedef");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check(const svBitVecVal *word, svLogicVecVal *data) {
+    data[0].aval = ~data[0].aval;
+    return *word == 0x12345678 && data[1].bval == 0xf;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_packed_enum_arrays_use_vector_arguments() {
+        let sv = r#"module top;
+    typedef enum int { A = 1, B = 2 } e_t;
+    typedef e_t [1:0] pair_t;
+    typedef enum { C = 3, D = 4 } default_t;
+    typedef default_t [1:0] default_pair_t;
+    typedef enum logic { LOW = 0, HIGH = 1, UNKNOWN = 1'bx } state_t;
+    typedef state_t [1:0] states_t;
+    import "DPI-C" context function int check(inout pair_t pair, input default_pair_t other, input states_t states);
+    pair_t pair;
+    default_pair_t other;
+    states_t states;
+    initial begin
+        pair = {A, B};
+        other = {C, D};
+        states = {UNKNOWN, HIGH};
+        if (check(pair, other, states) != 1 || pair !== {B, A}) $fatal(1, "enum vectors");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int check(svBitVecVal *pair, const svBitVecVal *other, const svLogicVecVal *states) {
+    if (pair[0] != 2 || pair[1] != 1 || other[0] != 4 || other[1] != 3) return 0;
+    pair[0] = 1;
+    pair[1] = 2;
+    return (states->aval & 3) == 3 && (states->bval & 3) == 2;
+}"#;
+        run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nested_dpi_calls_preserve_outer_arguments_and_defaults() {
+        let sv = r#"module top;
+    import "DPI-C" context function int outer(input int x, input string name = "outer");
+    import "DPI-C" context function int inner(input int x);
+    function automatic int incr(input int x);
+        return inner(x) + 1;
+    endfunction
+    export "DPI-C" function incr;
+    initial if (outer(10) != 23) $fatal(1, "nested call");
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+int outer(int x, const char *name) {
+    int result = incr(x);
+    return strcmp(name, "outer") == 0 ? result + 2 : -1;
+}
+int inner(int x) { return x * 2; }"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callbacks_use_the_declared_record_and_enum_layout() {
+        let sv = r#"module top;
+    typedef struct {byte unsigned tag; int value; real scale;} sample_t;
+    typedef struct packed {bit [3:0] hi; bit [3:0] lo;} flags_t;
+    typedef enum int {A = 1, B = 2} mode_t;
+    import "DPI-C" context function void edit(inout sample_t data, input flags_t f);
+    function automatic int adjust(inout sample_t data, input mode_t mode);
+        data.value += mode == B ? 9 : 0;
+        return data.tag;
+    endfunction
+    export "DPI-C" function adjust;
+    sample_t s;
+    flags_t flags;
+    initial begin
+        s.tag = 5;
+        s.value = 4;
+        s.scale = 2.5;
+        flags.hi = 3;
+        flags.lo = 2;
+        edit(s, flags);
+        if (s.value != 13 || s.scale != 5.0) $fatal(1, "callback record");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(sample_t *data, const svBitVecVal *flags) {
+    if ((*flags & 255) == 0x32 && adjust(data, 2) == 5) data->scale *= 2.0;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callbacks_keep_string_array_elements_alive() {
+        let sv = r#"module top;
+    import "DPI-C" context function void edit(inout string values[2], input string tag);
+    function automatic void update(inout string values[2]);
+        values[1] = {values[0], "-sv"};
+    endfunction
+    export "DPI-C" function update;
+    string labels[2];
+    initial begin
+        labels[0] = "before";
+        labels[1] = "after";
+        edit(labels, "tag");
+        if (labels[0] != "after" || labels[1] != "before-sv")
+            $fatal(1, "DPI string array");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+void edit(const char **values, const char *tag) {
+    if (strcmp(tag, "tag") || strcmp(values[0], "before")) return;
+    const char *last = values[1];
+    update(values);
+    values[0] = last;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_open_array_wrappers_preserve_fixed_actual_bounds() {
+        let sv = r#"module top;
+    import "DPI-C" context function int inspect(input int values[][], inout bit [] state);
+    import "DPI-C" context task edit(inout int values[][]);
+    task automatic pause_one(); #1; endtask
+    export "DPI-C" task pause_one;
+    int x[4:2][-3:-1];
+    bit [40:0] state;
+    initial begin
+        x[3][-2] = 17;
+        state = 0;
+        if (inspect(x, state) != 17 || !state[37]) $fatal(1, "open array function");
+        edit(x);
+        if (x[3][-2] != 42 || $time != 1) $fatal(1, "open array task");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int inspect(svOpenArrayHandle values, svOpenArrayHandle state) {
+    if (svDimensions(values) != 2 || svLeft(values, 1) != 4 || svRight(values, 1) != 2 ||
+        svLeft(values, 2) != -3 || svRight(values, 2) != -1 || svSize(state, 0) != 41) return -1;
+    svPutBitselBit(svGetArrayPtr(state), 37, 1);
+    int *p = svGetArrElemPtr2(values, 3, -2);
+    return p ? *p : -2;
+}
+int edit(svOpenArrayHandle values) {
+    int *p = svGetArrElemPtr2(values, 3, -2);
+    if (!p || pause_one()) return 1;
+    *p += 25;
+    return 0;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_open_array_wrappers_check_rank_and_element_type() {
+        let c = r#"#include "sv_dpi.h"
+void inspect(svOpenArrayHandle values) { (void)values; }"#;
+        // Both actuals have 32-bit elements. The second differs only in
+        // state representation, which must be checked before lowering.
+        for declaration in ["int x[2][3]", "logic signed [31:0] x[2]"] {
+            let sv = format!(
+                r#"module top;
+    import "DPI-C" context function void inspect(input int values[]);
+    {declaration};
+    initial inspect(x);
+endmodule"#
+            );
+            let error = run_dpi(&sv, c, true).unwrap_err();
+            assert!(
+                error.contains("open array shape mismatch"),
+                "{declaration}: {error}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_tasks_copy_fixed_and_dynamic_arrays() {
+        let sv = r#"module top;
+    typedef int word_t;
+    import "DPI-C" context task edit(inout word_t values[2:1], inout int seq[]);
+    task automatic reverse(inout word_t values[2:1]);
+        word_t temp;
+        #1;
+        temp = values[1];
+        values[1] = values[2];
+        values[2] = temp;
+    endtask
+    export "DPI-C" task reverse;
+    word_t x[2:1];
+    int y[];
+    initial begin
+        x[2] = 20;
+        x[1] = 10;
+        y = new[2];
+        y[0] = 1;
+        y[1] = 2;
+        edit(x, y);
+        if (x[2] != 10 || x[1] != 20 || y[0] != 21 || y[1] != 12 || $time != 1)
+            $fatal(1, "array copyback");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int edit(int *values, svOpenArrayHandle seq) {
+    if (values[0] != 10 || values[1] != 20 || svSize(seq, 1) != 2) return 1;
+    if (reverse(values)) return 1;
+    int *p = svGetArrayPtr(seq);
+    p[0] += values[0];
+    p[1] += values[1];
+    return 0;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callbacks_follow_scope_changes_across_module_instances() {
+        let sv = r#"module Leaf #(parameter int ID = 0);
+    import "DPI-C" context function void switch_and_call();
+    int count;
+    function automatic int target(int x);
+        count += x;
+        return count + ID;
+    endfunction
+    export "DPI-C" function target;
+    initial if (ID == 1) switch_and_call();
+endmodule
+module top;
+    Leaf #(1) a();
+    Leaf #(2) b();
+    Leaf #(2) c();
+    initial #1 if (a.count != 7 || b.count != 4 || c.count != 9)
+        $fatal(1, "wrong target %d %d %d", a.count, b.count, c.count);
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void switch_and_call(void) {
+    svScope saved = svSetScope(svGetScopeFromName("top.b"));
+    if (target(4) != 6) return;
+    svSetScope(svGetScopeFromName("top.c"));
+    if (target(9) != 11) return;
+    svSetScope(saved);
+    target(7);
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_task_in_package_calls_a_module_export_with_timing_and_state() {
+        let sv = r#"package entry;
+    import "DPI-C" context task exercise(output int y);
+endpackage
+module Leaf;
+    int count;
+    function automatic int add(int x); count += x; return count; endfunction
+    task automatic update(input int x, output int y); #2; y = add(x); endtask
+    export "DPI-C" task update;
+endmodule
+module top;
+    Leaf a();
+    Leaf b();
+    int result;
+    initial begin
+        entry::exercise(result);
+        if ($time != 6 || result != 12 || a.count != 12 || b.count != 5)
+            $fatal(1, "wrong result %0d %0d %0d", result, a.count, b.count);
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int exercise(int *y) {
+    svSetScope(svGetScopeFromName("top.a"));
+    if (update(7, y) || *y != 7) return 1;
+    svSetScope(svGetScopeFromName("top.b"));
+    if (update(5, y) || *y != 5) return 1;
+    svSetScope(svGetScopeFromName("top.a"));
+    return update(*y, y);
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disable_fork_releases_a_suspended_dpi_task_and_checks_acknowledgement() {
+        let sv = r#"module top;
+    task automatic delay(); #100; $fatal(1, "callback not disabled"); endtask
+    export "DPI-C" task delay;
+    import "DPI-C" context task work();
+    import "DPI-C" function int status();
+    initial begin
+        fork work(); join_none
+        #1;
+        disable fork;
+        #1;
+        if (status() != 1) $fatal(1, "worker not notified");
+        $finish;
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int observed;
+int work(void) {
+    observed = delay() && svIsDisabledState();
+    return observed;
+}
+int status(void) { return observed; }"#;
+        run_dpi(sv, c, false).unwrap();
+        let error = run_dpi(sv, &c.replace("return observed;", "return 0;"), false).unwrap_err();
+        assert!(error.contains("did not acknowledge disable"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_context_function_cannot_call_exported_task() {
+        let sv = r#"module top;
+    task automatic delay(); #1; endtask
+    export "DPI-C" task delay;
+    import "DPI-C" context function void illegal();
+    initial illegal();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void illegal(void) { delay(); }"#;
+        let error = run_dpi(sv, c, false).unwrap_err();
+        assert!(error.contains("DPI-C import illegal failed"), "{error}");
     }
 
     #[test]

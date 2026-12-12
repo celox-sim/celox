@@ -18,6 +18,7 @@ host-runtime = [
     "dep:veryl-component-sys",
     "dep:libloading",
     "dep:tempfile",
+    "dep:celox-sv-syntax",
     "rand/thread_rng",
     "celox-sir-opt/timing",
 ]
@@ -26,7 +27,6 @@ cli = [
     "host-runtime",
     "dep:blake3",
     "dep:celox-sv-analyzer",
-    "dep:celox-sv-syntax",
     "dep:data-encoding",
     "dep:mimalloc",
     "dep:pathdiff",

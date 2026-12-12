@@ -250,3 +250,154 @@ fn defaults_preserve_an_open_arrays_actual_shape() {
     sim.run_until(0).unwrap();
     assert_eq!(sim.get(sim.signal("y")), BigUint::from(19u32));
 }
+
+#[cfg(unix)]
+#[test]
+fn empty_dpi_sources_keep_differential_checks_enabled() {
+    let model = celox::DpiSources::default();
+    let builder = design("module Top(output int value); initial #1 value = 1; endmodule")
+        .scheduler_mode(celox::SchedulerMode::Differential);
+    // SAFETY: the empty model loads no native code.
+    let mut sim = unsafe { builder.dpi_sources(&model) }
+        .unwrap()
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(1).unwrap();
+    let stats = sim.scheduler_stats();
+    assert_eq!(stats.unchecked, None);
+    assert!(stats.checked_steps > 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn prepared_dpi_state_is_not_shared_with_differential_shadows() {
+    use celox::SchedulerMode;
+
+    let dir = tempfile::tempdir().unwrap();
+    let native = dir.path().join("counter.c");
+    std::fs::write(
+        &native,
+        "int next_count(void) { static int n; return ++n; }",
+    )
+    .unwrap();
+    let mut sources = vec![(
+        String::from(
+            r#"`timescale 1ns/1ns
+            module Top(output int value);
+                import "DPI-C" context function int next_count();
+                initial begin
+                    #1 value = next_count();
+                    #1 value = next_count();
+                end
+            endmodule"#,
+        ),
+        dir.path().join("counter.sv"),
+    )];
+    let model = celox::DpiSources::prepare(&mut sources, &[native], &[], &[]).unwrap();
+    for mode in [SchedulerMode::Differential, SchedulerMode::DifferentialRuns] {
+        let (sv, path) = &sources[0];
+        let builder = Simulation::from_sv_sources(vec![(sv, path)], "Top").scheduler_mode(mode);
+        // SAFETY: counter.c implements the prepared next_count prototype.
+        let mut sim = unsafe { builder.dpi_sources(&model) }
+            .unwrap()
+            .build_interpreter()
+            .unwrap();
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("value")), BigUint::from(2u32));
+        let stats = sim.scheduler_stats();
+        assert_eq!(stats.checked_steps, 0);
+        assert!(
+            stats
+                .unchecked
+                .is_some_and(|reason| reason.contains("DPI-C"))
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn prepared_c_sources_give_each_simulation_its_own_callbacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let native = dir.path().join("model.c");
+    std::fs::write(
+        &native,
+        r#"#include "sv_dpi.h"
+static int count;
+int visit(void) {
+    ++count;
+    return add(count);
+}"#,
+    )
+    .unwrap();
+    check_callback_isolation(&[native], &[]);
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn prepared_dpi_library_gives_each_simulation_its_own_callbacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("model.c");
+    let library = dir.path().join("model.so");
+    std::fs::write(
+        &source,
+        r#"
+void *svGetScope(void);
+int add(int);
+static int count;
+int visit(void) {
+    return svGetScope() ? add(++count) : -1;
+}"#,
+    )
+    .unwrap();
+    let output = std::process::Command::new("cc")
+        .args(["-fPIC", "-shared", "-Wl,-soname,model.so", "-o"])
+        .arg(&library)
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    check_callback_isolation(&[], &[library]);
+}
+
+#[cfg(unix)]
+fn check_callback_isolation(native: &[std::path::PathBuf], libraries: &[std::path::PathBuf]) {
+    let mut sources = vec![(
+        String::from(
+            r#"`timescale 1ns/1ns
+            module Top(output int value);
+                import "DPI-C" context function int visit();
+                function automatic int add(input int x); return x + 40; endfunction
+                export "DPI-C" function add;
+                initial begin
+                    #1 value = visit();
+                    #1 value = visit();
+                end
+            endmodule"#,
+        ),
+        "model.sv".into(),
+    )];
+    let model = celox::DpiSources::prepare(&mut sources, native, &[], libraries).unwrap();
+    let build = || {
+        let (sv, path) = &sources[0];
+        let builder = Simulation::from_sv_sources(vec![(sv, path)], "Top");
+        // SAFETY: model.c implements visit and only calls the declared add.
+        unsafe { builder.dpi_sources(&model) }
+            .unwrap()
+            .build_interpreter()
+            .unwrap()
+    };
+    let mut first = build();
+    let mut second = build();
+    drop(model);
+    first.run_until(1).unwrap();
+    second.run_until(1).unwrap();
+    assert_eq!(first.get(first.signal("value")), BigUint::from(41u32));
+    assert_eq!(second.get(second.signal("value")), BigUint::from(41u32));
+    drop(first);
+    second.run_until(2).unwrap();
+    assert_eq!(second.get(second.signal("value")), BigUint::from(42u32));
+}

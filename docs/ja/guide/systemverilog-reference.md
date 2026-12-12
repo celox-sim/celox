@@ -1061,20 +1061,69 @@ let mut sim = unsafe {
 C 本体なしで elaboration されたことを示す実行時エラーになります。
 明示的に要求しない限り無効で、シミュレーションや他の構築ではエラーのままです。
 
-POSIX 環境では、C ソースごとに `celox run --dpi-source FILE.c` を指定します。
-Celox は `sv_dpi.h` を生成し、`cc` で各ソースをリンクします。パッケージの task では
-`byte`・`shortint`・`int`・`longint` を input、output、inout で渡せます。
-context task から export 済みのパッケージ task を呼ぶと、シミュレーション時間の経過を待って C に戻れます。
-パッケージの取得と切り替えには `svGetScope`、`svSetScope`、`svGetScopeFromName` を使えます。
-実行中の C task の disable と、そのネイティブスタックのチェックポイント保存は未対応です。
+POSIX 環境では、C ソースごとに `celox run --dpi-source FILE.c` を指定できます。
+Celox は標準の型と API 用に `svdpi.h`、設計固有のコールバック宣言用に
+`sv_dpi.h` を用意し、`cc` でコンパイルします。Linux の `celox run` では
+`--dpi-lib` で指定した共有ライブラリもコールバックを利用できます。
+glibc を使う Linux では、シミュレーションごとにコールバック用の共有ライブラリと
+その依存先を別々のローダー名前空間に読み込みます。ほかの Linux 環境では、
+同じコールバック用ライブラリを使うシミュレーションを別プロセスで実行してください。
 
-| 観点 | 対応 | 未対応 |
-| --- | --- | --- |
-| **宣言と呼び出し位置** | モジュール・package・`$unit` スコープで宣言した `import "DPI-C"` 関数（`context` import を含む、35.5.3）。`initial`、`always`（`always @*` を含む）、`always_ff`、およびそれらが呼ぶサブルーチンからの呼び出し | 継続代入および `always_comb` からの呼び出し。import した関数からのスコープ API とコールバック |
-| **引数と戻り値型** | 最大16個の `input` / `output` / `inout` 引数。`bit`、`logic`（`svBit` / `svLogic`）、`byte`、`shortint`、`int`、`longint`（符号有無可）、`chandle`、`string`（`const char *`）、`bit`/`logic`/`reg` の packed 配列、`integer`、`time`（`svBitVecVal` / `svLogicVecVal` のワード列）。結果型は packed 配列より前の各型と `void`（35.5.5） | 17個以上の引数。`real`、`shortreal`、名前付きの型（`typedef`・列挙型・構造体）、unpacked 配列および open array |
-| **`export "DPI-C"`（35.7）** | 宣言の検証。`--dpi-source` でのパッケージ task のコールバック | C コードからの export 済み SV 関数呼び出し |
+| 観点 | 対応範囲 |
+| --- | --- |
+| 宣言と呼び出し位置 | モジュール・package・`$unit` の関数 import。手続き文、継続代入、`always_comb`、サブルーチンからの呼び出し。名前付き・位置指定の引数とデフォルト値 |
+| 関数の型 | `bit`、`logic`、整数型、`real`、`shortreal`、`chandle`、`string`、packed 配列、typedef、列挙型、packed 構造体・共用体、固定レイアウトの unpacked 構造体。戻り値は 35.5.5 の小さい型または `void` |
+| 配列引数 | 固定長の unpacked 配列と open array（35.5.6.1）。配列変数を渡せます。1 次元の動的配列やキューでは 64 ビットを超える packed ベクターも扱えます |
+| コールバック | `context` import から export された関数・task を呼び出せます。関数からの呼び出し先は関数に限ります。task は SV 側で時間の経過を待って C に戻れます |
 
-`output`・`inout` 引数はその C 型へのポインタ（`string` では `const char *` へのポインタ）です。
+Rust でタスクやコールバックを使うには、プリプロセス済みの SV ソースを
+`DpiSources::prepare` に渡します。このメソッドは SV ソースにラッパーを追加し、
+C ソースをコンパイルします。変換後の同じソースでビルダーを作成してください。
+
+```rust
+let model = celox::DpiSources::prepare(&mut sources, &[model_c], &[], &[])?;
+let files = sources.iter().map(|(sv, path)| (sv.as_str(), path.as_path())).collect();
+let builder = celox::Simulation::from_sv_sources(files, "Top");
+// SAFETY: model_c は変換対象の SV 宣言と一致する信頼済みの C ソースです。
+let mut sim = unsafe { builder.dpi_sources(&model)? }.build()?;
+```
+
+ビルダーごとにコールバック用のスコープを作成します。`svGetScopeFromName`
+と `svSetScope` でパッケージやモジュールインスタンスを選べます。C からは
+`svGetTime` で時刻を取得し、`svPutUserData` と `svGetUserData` で
+スコープごとにデータを保存できます。`disable fork` で呼び出し元プロセスが
+終了した場合、待機中の C タスクには無効化が通知されます。
+
+コールバックでは組み込み型、単純なローカル typedef、列挙型、packed 構造体・共用体、
+固定長の配列を使えます。unpacked 構造体には string 以外のスカラーをメンバーに持つ
+ローカル typedef を使ってください。対応する C の型は `sv_dpi.h` に生成されます。
+open array は import で使えます。動的配列とキューは `input` と `inout` に対応します。
+入れ子のコンテナや unpacked 構造体の動的配列には対応していません。
+
+export の呼び出しはスコープ登録後に行います。例えば `initial` ブロックから呼び出せます。
+モジュール内の export からは、そのモジュールの変数を参照できます。
+コールバック中のモジュールのサブルーチンからの階層参照には対応していません。
+`svGetCallerInfo` は呼び出し元の位置を取得できないため 0 を返します。
+C タスクの中断中は同じホストスレッドでシミュレーションを実行・終了してください。
+中断中の C スタックのチェックポイント保存には対応していません。
+ネイティブの DPI-C インスタンスを組み込むと、`Differential` と `DifferentialRuns`
+では本体のシミュレーションだけが動作します。比較用のシミュレーションでは C の
+グローバル変数や中断中のコールバックを復元できないためです。比較を省略した理由は
+`scheduler_stats().unchecked` で確認できます。
+
+浮動小数点や 17 個以上の引数を使う関数の呼び出しでは、シミュレータの構築時に
+ホストの C コンパイラ（MSVC では `cl`、その他では `cc`）を使います。
+Linux の共有ライブラリが標準の配列操作 API を参照する場合も `cc` が必要です。
+
+固定長の unpacked 配列は各次元の添字が小さい順に C 配列に並びます。
+open array は方向にかかわらず `svOpenArrayHandle` で渡します。
+`svLeft`、`svRight`、`svSize` などの次元番号は、packed 部分が 0、
+最も外側の unpacked 次元が 1 です。例えば `int a[3:1]` を
+`input int a[]` に渡すと、`svLeft(a, 1)` は 3、`svRight(a, 1)` は 1 です。
+`svGetArrElemPtr1(a, 1)` は先頭の要素を指します。
+
+スカラーの `output`・`inout` 引数はその C 型へのポインタ（`string` では
+`const char *` へのポインタ）です。
 関数に渡した string と packed 配列は関数が戻るまで有効で、関数が返す、または `output` に書く string は戻った時点でコピーします。
 2値シミュレーションでは、関数が `logic` 引数に書いた不定ビットは 0 として読みます。
 import を呼ぶ `always @*` ブロックは読み取り対象の変化時にのみ実行し（9.4.2.2）、
