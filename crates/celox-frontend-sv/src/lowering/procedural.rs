@@ -104,6 +104,8 @@ pub(super) struct ProcModule<'a> {
     /// expressions the module's processes wait on, by target.
     pub event_assignments: Vec<(SourceVarId, Vec<sv::ir::Stmt>)>,
     pub(super) queue_events: HashSet<SourceVarId>,
+    /// Declared element layout for empty arrays and wide packed values.
+    pub(super) dpi_sequence_layouts: HashMap<SourceVarId, (usize, bool)>,
     fixed_memories: HashMap<SourceVarId, FixedMemory<'a>>,
     /// Where the warnings found while lowering go. A process lowered more
     /// than once repeats its warnings; the frontend reports each once.
@@ -441,6 +443,13 @@ impl<'a> ProcModule<'a> {
                     .map(|local| (local.name.as_str(), &local.r#type)),
             );
         let mut queue_events = HashSet::default();
+        let mut dpi_sequence_layouts = HashMap::default();
+        let open_arrays = module.dpi_imports().iter().any(|import| {
+            import
+                .arguments()
+                .iter()
+                .any(|arg| arg.dimensions() == [None])
+        });
         let mut fixed_memories = HashMap::default();
         for (name, r#type) in declarations {
             let Some(&id) = name_to_id.get(name) else {
@@ -450,6 +459,13 @@ impl<'a> ProcModule<'a> {
                 && r#type.container().is_some_and(|ty| ty.contains_queue())
             {
                 queue_events.insert(id);
+            }
+            if open_arrays
+                && let Some(layout) = r#type
+                    .container()
+                    .and_then(|ty| ty.sequence_element_layout())
+            {
+                dpi_sequence_layouts.insert(id, layout);
             }
             let bounds: Option<Vec<_>> = r#type
                 .unpacked_ranges()
@@ -529,6 +545,7 @@ impl<'a> ProcModule<'a> {
             event_assignments: Vec::new(),
             fixed_memories,
             queue_events,
+            dpi_sequence_layouts,
             warnings,
             calls: None,
             requesting_subroutines: Default::default(),
@@ -625,14 +642,12 @@ impl<'a> ProcModule<'a> {
             sv::ir::DpiType::Bit => ExternType::Bit,
             sv::ir::DpiType::Logic => ExternType::Logic,
             sv::ir::DpiType::Integer { width, signed } => ExternType::Integer { width, signed },
+            sv::ir::DpiType::Real => ExternType::Real,
+            sv::ir::DpiType::Shortreal => ExternType::Shortreal,
             sv::ir::DpiType::String => ExternType::String,
             sv::ir::DpiType::BitVector { width, .. } => ExternType::BitVector { width },
             sv::ir::DpiType::LogicVector { width, .. } => ExternType::LogicVector { width },
-            // A pointer, 64 bits on the supported hosts.
-            sv::ir::DpiType::Chandle => ExternType::Integer {
-                width: 64,
-                signed: false,
-            },
+            sv::ir::DpiType::Chandle => ExternType::Chandle,
         };
         let function = ExternFunction {
             name: import.c_name().to_string(),
@@ -642,7 +657,27 @@ impl<'a> ProcModule<'a> {
                 arguments: import
                     .arguments()
                     .iter()
-                    .map(|argument| extern_type(argument.r#type()))
+                    .map(|argument| {
+                        if argument.is_array() || argument.structure().is_some() {
+                            ExternType::Aggregate {
+                                open: argument.is_open(),
+                                dimensions: argument.dimensions().len(),
+                                width: if argument.open_packed() {
+                                    0
+                                } else {
+                                    argument.r#type().width()
+                                },
+                                structure: argument.structure().is_some(),
+                                layout: fxhash::hash64(&(
+                                    argument.r#type(),
+                                    argument.dimensions(),
+                                    argument.structure(),
+                                )),
+                            }
+                        } else {
+                            extern_type(argument.r#type())
+                        }
+                    })
                     .collect(),
                 directions: import
                     .arguments()
@@ -660,10 +695,13 @@ impl<'a> ProcModule<'a> {
             isolated: !import.is_context()
                 && import.builtin().is_none()
                 && import.arguments().iter().all(|argument| {
-                    argument.direction() == sv::ir::DpiDirection::Input
+                    !argument.is_array()
+                        && argument.direction() == sv::ir::DpiDirection::Input
                         && match argument.r#type() {
                             sv::ir::DpiType::Bit
                             | sv::ir::DpiType::Logic
+                            | sv::ir::DpiType::Real
+                            | sv::ir::DpiType::Shortreal
                             | sv::ir::DpiType::Integer { .. }
                             | sv::ir::DpiType::Chandle => true,
                             sv::ir::DpiType::String

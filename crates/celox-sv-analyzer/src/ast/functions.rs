@@ -206,7 +206,9 @@ fn native_signature(
         let omitted = matches!(data.kind, celox_sv_syntax::DataTypeKind::Implicit)
             && data.signed.is_none()
             && data.packed_dimensions.is_empty();
-        let ty = if port.direction.is_none() && omitted {
+        let ty = if let Some(open) = dpi::OpenArray::forwarded(port, tree.declarations()) {
+            Some(open.element(port.data_type, tree, session, context)?)
+        } else if port.direction.is_none() && omitted {
             previous
                 .clone()
                 .or(type_binding::bind(port.data_type, tree, session, context)?)

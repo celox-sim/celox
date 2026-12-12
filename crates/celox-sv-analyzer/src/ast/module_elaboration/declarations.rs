@@ -374,8 +374,10 @@ impl ScopeElaboration<'_> {
                         .arguments()
                         .iter()
                         .filter_map(|argument| {
-                            let r#type = dpi::argument_type(session, argument.r#type())?;
-                            Some(procedural::dimensions_from_type(&r#type))
+                            let ty = dpi::formal_type(session, argument)?;
+                            let mut shape = procedural::dimensions_from_type(&ty);
+                            shape.dpi_open = dpi::OpenArray::new(argument);
+                            Some(shape)
                         })
                         .collect(),
                 ),
@@ -388,14 +390,17 @@ impl ScopeElaboration<'_> {
                     .map(|arg| arg.name().to_string())
                     .collect(),
             );
-            directions.insert(
-                import.name().to_string(),
-                import
-                    .arguments()
-                    .iter()
-                    .map(|argument| dpi_direction(argument.direction()))
-                    .collect(),
-            );
+            let formal_directions = import
+                .arguments()
+                .iter()
+                .map(|argument| dpi_direction(argument.direction()))
+                .collect::<Vec<_>>();
+            // A wrapper forwards open arrays. Keep the hidden callee's
+            // directions visible to the const-ref write check.
+            if let Some(hidden) = procedural::dpi_reports::default_target(import) {
+                directions.insert(hidden, formal_directions.clone());
+            }
+            directions.insert(import.name().to_string(), formal_directions);
         }
         // The symbols export these, the directions of the subroutines the
         // scope declares and those of the packages it uses.

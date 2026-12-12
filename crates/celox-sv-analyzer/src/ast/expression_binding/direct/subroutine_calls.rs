@@ -576,6 +576,17 @@ fn enter_subroutine_call(
             if dimensions.type_query {
                 dimensions::validate_query_actual(*id, tree, session, dimensions)?;
             }
+            // An open array accepts the actual's bounds. Check its element
+            // type before lowering erases container types to heap handles.
+            if let Some(shape) = dimensions
+                .subroutine_param_shapes
+                .get(&name)
+                .and_then(|shapes| shapes.get(position))
+                && let Some(open) = shape.dpi_open
+            {
+                open.check(shape, *id, native, tree, session, dimensions)?;
+                continue;
+            }
             references::check_actual(&name, position, *id, native, tree, session, dimensions)?;
             check_argument(
                 &name,
@@ -626,6 +637,7 @@ fn enter_subroutine_call(
                         .subroutine_param_shapes
                         .get(&name)
                         .and_then(|shapes| shapes.get(position))
+                        .filter(|shape| shape.dpi_open.is_none())
                         .filter(|shape| {
                             !containers::holds_container(shape, tree, session, dimensions)
                                 || copied_in(dimensions, &name, position)

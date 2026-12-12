@@ -19,6 +19,9 @@ use std::sync::atomic::Ordering;
 use celox_design::ExternFunction;
 use thiserror::Error;
 
+#[cfg(feature = "host-runtime")]
+mod adapters;
+
 /// Where the C functions of DPI-C imports are found.
 ///
 /// A function registered by name is found first; otherwise each shared
@@ -62,6 +65,9 @@ pub enum DpiError {
     /// A shared library could not be loaded.
     #[error("cannot load DPI-C library `{}`: {reason}", path.display())]
     LibraryLoad { path: PathBuf, reason: String },
+    /// An imported prototype requires a typed C calling convention.
+    #[error("cannot build DPI-C call adapter: {0}")]
+    Adapter(String),
     /// Shared libraries cannot be loaded on this target.
     #[error("DPI-C libraries cannot be loaded on this target")]
     LibrariesUnsupported,
@@ -121,7 +127,16 @@ impl DpiSymbols {
                 })
                 .collect::<Result<Vec<_>, _>>()?,
         );
-        Ok(ExternFunctionTable::from_addresses(addresses))
+        #[cfg(feature = "host-runtime")]
+        let adapters = adapters::bind(functions, &mut addresses[INTERNAL_HELPERS..])
+            .map_err(DpiError::Adapter)?;
+        let table = ExternFunctionTable::from_addresses(addresses);
+        #[cfg(feature = "host-runtime")]
+        let table = ExternFunctionTable {
+            _adapters: adapters.map(Arc::new),
+            ..table
+        };
+        Ok(table)
     }
 
     /// The indices of `functions` that nothing provides, when the design may
@@ -193,6 +208,41 @@ unsafe fn open_library(path: &std::path::Path) -> Result<libloading::Library, li
     }
 }
 
+/// Bind the stateless svdpi.h utilities in the same local loader group
+/// as a precompiled ELF model. Opening the wrapper with RTLD_LOCAL keeps
+/// the symbols private to this model, even in a host with another simulator.
+#[cfg(all(feature = "host-runtime", target_os = "linux"))]
+fn with_array_api(path: &std::path::Path) -> Result<libloading::Library, String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let output = dir.path().join("model.so");
+    let source = dir.path().join("svdpi.c");
+    std::fs::write(&source, include_str!("dpi/sources/svdpi.c")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        dir.path().join("svdpi.h"),
+        include_str!("dpi/sources/svdpi.h"),
+    )
+    .map_err(|e| e.to_string())?;
+    let path = path.canonicalize().map_err(|e| e.to_string())?;
+    let result = std::process::Command::new("cc")
+        .args(["-std=c11", "-shared", "-fPIC", "-o"])
+        .arg(&output)
+        .arg(source)
+        .arg("-Wl,--no-as-needed")
+        .arg(&path)
+        .arg("-Xlinker")
+        .arg("-rpath")
+        .arg("-Xlinker")
+        .arg(path.parent().unwrap())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !result.status.success() {
+        return Err(String::from_utf8_lossy(&result.stderr).into_owned());
+    }
+    // SAFETY: the caller opted into loading this native library and its
+    // initializers. The wrapper provides only the built-in array functions.
+    unsafe { open_library(&output) }.map_err(|e| e.to_string())
+}
+
 /// The address of `name` in the shared library at `path`, if it defines it.
 ///
 /// Libraries stay loaded for the life of the process: simulators may outlive
@@ -230,10 +280,19 @@ fn library_symbol(path: &std::path::Path, name: &str) -> Result<Option<usize>, D
                         reason.push_str(&format!(": {cause}"));
                         source = cause.source();
                     }
-                    DpiError::LibraryLoad {
-                        path: path.to_path_buf(),
-                        reason,
+                    reason
+                });
+                #[cfg(target_os = "linux")]
+                let library = library.or_else(|reason| {
+                    if path.is_file() && reason.contains("undefined symbol: sv") {
+                        with_array_api(path).map_err(|error| format!("{reason} ({error})"))
+                    } else {
+                        Err(reason)
                     }
+                });
+                let library = library.map_err(|reason| DpiError::LibraryLoad {
+                    path: path.to_path_buf(),
+                    reason,
                 })?;
                 let library: &'static libloading::Library = Box::leak(Box::new(library));
                 libraries.insert(path.to_path_buf(), library);
@@ -264,6 +323,9 @@ fn library_symbol(_path: &std::path::Path, _name: &str) -> Result<Option<usize>,
 )]
 pub(crate) struct ExternFunctionTable {
     addresses: Arc<[AtomicUsize]>,
+    // Keep generated wrappers loaded until the last user of any slot exits.
+    #[cfg(feature = "host-runtime")]
+    _adapters: Option<Arc<adapters::Library>>,
 }
 
 impl Default for ExternFunctionTable {
@@ -280,18 +342,21 @@ impl ExternFunctionTable {
     fn from_addresses(addresses: impl IntoIterator<Item = usize>) -> Self {
         Self {
             addresses: addresses.into_iter().map(AtomicUsize::new).collect(),
+            #[cfg(feature = "host-runtime")]
+            _adapters: None,
         }
     }
 
     /// Append image-local compiled callees after the DPI imports.
     pub(crate) fn append_native_kernels(&mut self, addresses: impl IntoIterator<Item = usize>) {
-        *self = Self::from_addresses(
+        self.addresses = Self::from_addresses(
             self.addresses
                 .iter()
                 .map(|address| address.load(Ordering::Relaxed))
                 .chain(addresses)
                 .collect::<Vec<_>>(),
-        );
+        )
+        .addresses;
     }
 
     /// The user table's address, which the state header holds. The internal

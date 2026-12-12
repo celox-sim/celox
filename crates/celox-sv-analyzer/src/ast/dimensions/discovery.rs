@@ -518,7 +518,10 @@ fn formal_types(
                 || matches!(data.kind, DataTypeKind::Implicit)
                     && data.signed.is_none()
                     && data.packed_dimensions.is_empty();
-            let mut base = if port.direction.is_none() && omitted && previous.is_some() {
+            let forwarded = dpi::OpenArray::forwarded(port, tree.declarations());
+            let mut base = if let Some(open) = forwarded {
+                open.element(port.data_type, tree, session, &local)?
+            } else if port.direction.is_none() && omitted && previous.is_some() {
                 previous.clone().unwrap()
             } else if renamed.is_some() {
                 Type::new(TypeKind::Logic)
@@ -533,7 +536,9 @@ fn formal_types(
                 ty
             };
             previous = Some(base.clone());
-            base = type_with_dimensions(base, &port.dimensions, tree, session, &local)?;
+            if forwarded.is_none() {
+                base = type_with_dimensions(base, &port.dimensions, tree, session, &local)?;
+            }
             let n = port
                 .name
                 .as_ref()

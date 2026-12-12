@@ -1,0 +1,335 @@
+//! DPI-C array arguments (IEEE 1800-2023 H.7.6, H.12). A sized array
+//! points directly at its C representation. An open one has an additional
+//! header used by the query and element functions in dpi/sources/svdpi.c.
+use super::*;
+use celox_heap::ops;
+use sv::ir::{ConstExpr, DpiArgument, DpiStructure, DpiType, Expr, LValue};
+
+// Celox numbers slots from the left bound. C places the lowest
+// numerical index first, including in descending dimensions.
+fn array_offset(bounds: &[(i32, i32)], mut stride: usize, mut slot: usize) -> usize {
+    let mut offset = 0;
+    for &(left, right) in bounds.iter().rev() {
+        let n = left.abs_diff(right) as usize + 1;
+        let index = slot % n;
+        offset += stride * if left > right { n - 1 - index } else { index };
+        slot /= n;
+        stride *= n;
+    }
+    offset
+}
+
+pub(super) struct Array<'a> {
+    structure: Option<&'a DpiStructure>,
+    pub(super) target: LValue,
+    element: DpiType,
+    bounds: Vec<(i32, i32)>,
+    open: bool,
+    count: usize,
+    inputs: Vec<Expr>,
+    sequence: Option<(Expr, u64)>,
+}
+
+impl Array<'_> {
+    fn stride(&self) -> usize {
+        self.structure
+            .map_or_else(|| self.element.c_bytes(), |s| s.bytes)
+    }
+
+    pub(super) fn dynamic(&self) -> bool {
+        self.sequence.is_some()
+    }
+
+    fn header(&self) -> usize {
+        if self.open {
+            4 + 2 * self.bounds.len()
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn words(&self) -> usize {
+        if self.dynamic() {
+            return 1;
+        }
+        self.header() + (self.count * self.stride()).div_ceil(8)
+    }
+
+    fn byte_offset(&self, word: usize, slot: usize) -> usize {
+        8 * (word + self.header()) + array_offset(&self.bounds, self.stride(), slot)
+    }
+}
+
+/// Relate bit ranges in the flat SV structure to the C offsets of its
+/// fields, including fixed arrays of scalars or packed elements.
+fn fields(layout: &DpiStructure) -> impl Iterator<Item = (DpiType, usize, usize)> + '_ {
+    layout.fields.iter().flat_map(|field| {
+        let count = field
+            .bounds
+            .iter()
+            .map(|(l, r)| l.abs_diff(*r) as usize + 1)
+            .product::<usize>();
+        (0..count).map(move |slot| {
+            let bit = field.bit_offset + slot * field.ty.width();
+            let byte = field.byte_offset + array_offset(&field.bounds, field.ty.c_bytes(), slot);
+            (field.ty, bit, byte)
+        })
+    })
+}
+
+impl Ff<'_, '_> {
+    pub(super) fn store_dpi_element(
+        &mut self,
+        offset: usize,
+        ty: DpiType,
+        structure: Option<&DpiStructure>,
+        input: &Expr,
+    ) -> Result<(), sv::AnalyzerError> {
+        let Some(layout) = structure else {
+            return self.store_area(offset, ty, input);
+        };
+        for (member, bit, byte) in fields(layout) {
+            let slice = Expr::Select {
+                expr: Box::new(input.clone()),
+                msb: ConstExpr::Literal((bit + member.width() - 1).to_string()),
+                lsb: ConstExpr::Literal(bit.to_string()),
+                signed: member.is_signed(),
+            };
+            self.store_area(offset + byte, member, &slice)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn load_dpi_element(
+        &mut self,
+        offset: usize,
+        ty: DpiType,
+        structure: Option<&DpiStructure>,
+    ) -> Result<String, sv::AnalyzerError> {
+        let Some(layout) = structure else {
+            return Ok(self.load_area(offset, ty));
+        };
+        // A single scalar member has a scalar assignment target. Keep its
+        // type so assignment preserves real payloads and string handles.
+        if let [field] = layout.fields.as_slice()
+            && field.bounds.is_empty()
+        {
+            return Ok(self.load_area(offset, field.ty));
+        }
+        let (temp, name) = self.m.temp(
+            "dpi_structure",
+            ty.width(),
+            false,
+            ty.is_4state() && self.m.four_state,
+        );
+        for (member, bit, byte) in fields(layout) {
+            let value = self.load_area(offset + byte, member);
+            let value = self.eval(&Expr::Ident(value), Some((member.width(), false)))?;
+            self.store(temp, SIROffset::Static(bit), member.width(), value);
+        }
+        Ok(name)
+    }
+
+    pub(super) fn capture_dpi_array<'a>(
+        &mut self,
+        formal: &'a DpiArgument,
+        actual: &Expr,
+    ) -> Result<Array<'a>, sv::AnalyzerError> {
+        // An unsized packed input can be any integral expression. Materialize
+        // it once in its own width before constructing the normalized range.
+        let packed;
+        let actual = if formal.open_packed()
+            && formal.dimensions().is_empty()
+            && !formal.is_output()
+            && !matches!(actual, Expr::Ident(name) if self.m.id(name).is_some())
+        {
+            packed = self.heap_operand(actual, None, None)?;
+            &packed
+        } else {
+            actual
+        };
+        let Expr::Ident(name) = actual else {
+            return Err(unsupported("DPI-C array requires an array variable"));
+        };
+        let id = self
+            .m
+            .id(name)
+            .ok_or_else(|| unsupported("unknown DPI-C array"))?;
+        let var = self.m.var(id);
+        let mismatch = || unsupported(format!("DPI-C array shape mismatch for `{name}`"));
+        if var.unpacked_ranges.is_empty()
+            && var.value_kind == celox_design::ValueKind::ObjRef
+            && formal.dimensions() == [None]
+        {
+            let element = formal.r#type();
+            if formal.structure().is_some() {
+                return Err(mismatch());
+            }
+            // An unallocated array has a null heap handle. The declaration
+            // supplies the packed width even when there is no container.
+            let declared = self.m.dpi_sequence_layouts.get(&id).copied();
+            let width = if formal.open_packed() {
+                declared.map_or(0, |(width, _)| width)
+            } else {
+                element.width()
+            };
+            let format = ops::dpi_element(
+                width,
+                element.is_vector(),
+                element.is_4state(),
+                element == DpiType::String,
+                declared.map_or(element.is_4state(), |(_, logic)| logic),
+                self.m.four_state,
+            );
+            let snapshot =
+                self.heap_operand(actual, None, Some(celox_design::ValueKind::ObjRef))?;
+            return Ok(Array {
+                structure: None,
+                target: LValue::Ident(name.clone()),
+                element,
+                bounds: Vec::new(),
+                open: true,
+                count: 0,
+                inputs: Vec::new(),
+                sequence: Some((snapshot, format)),
+            });
+        }
+        if var.value_kind == celox_design::ValueKind::ObjRef
+            || var.unpacked_ranges.len() != formal.dimensions().len()
+        {
+            return Err(mismatch());
+        }
+        let mut bounds = Vec::new();
+        let mut count = 1usize;
+        for (&(left, right), &range) in var.unpacked_ranges.iter().zip(formal.dimensions()) {
+            let left = i32::try_from(left).map_err(|_| mismatch())?;
+            let right = i32::try_from(right).map_err(|_| mismatch())?;
+            let (l, r) = range.unwrap_or((left, right));
+            if l.abs_diff(r) != left.abs_diff(right) {
+                return Err(mismatch());
+            }
+            bounds.push((l, r));
+            count = count
+                .checked_mul(l.abs_diff(r) as usize + 1)
+                .ok_or_else(mismatch)?;
+        }
+        let width = var.width / count;
+        let element = match formal.r#type() {
+            DpiType::BitVector { signed, .. } if formal.open_packed() => {
+                DpiType::BitVector { width, signed }
+            }
+            DpiType::LogicVector { signed, .. } if formal.open_packed() => {
+                DpiType::LogicVector { width, signed }
+            }
+            ty => ty,
+        };
+        if element.width() != width
+            || width == 0
+            || width > i32::MAX as usize
+            || (element == DpiType::String) != (var.value_kind == celox_design::ValueKind::StrRef)
+        {
+            return Err(mismatch());
+        }
+        let mut inputs = Vec::new();
+        if formal.is_input() {
+            for slot in 0..count {
+                let item = Expr::Select {
+                    expr: Box::new(actual.clone()),
+                    msb: ConstExpr::Literal(((slot + 1) * width - 1).to_string()),
+                    lsb: ConstExpr::Literal((slot * width).to_string()),
+                    signed: element.is_signed(),
+                };
+                // The elements already have the formal element type. Take
+                // their bits directly, including the handle for a string.
+                // Applying a scalar string cast to a slice would stringify
+                // the bytes of the handle itself.
+                inputs.push(self.heap_operand(&item, Some((width, element.is_signed())), None)?);
+            }
+        }
+        Ok(Array {
+            structure: formal.structure(),
+            target: LValue::Ident(name.clone()),
+            element,
+            bounds,
+            open: formal.is_open(),
+            count,
+            inputs,
+            sequence: None,
+        })
+    }
+
+    pub(super) fn store_dpi_array(
+        &mut self,
+        offset: usize,
+        array: &Array<'_>,
+    ) -> Result<(), sv::AnalyzerError> {
+        if let Some((sequence, format)) = &array.sequence {
+            let slot = self.constant64(offset as u64);
+            let handle = self.handle(sequence)?;
+            self.heap_call(ops::encode(ops::DPI_SEQUENCE, *format), &[slot, handle]);
+            return Ok(());
+        }
+        if array.open {
+            let header = [
+                array.bounds.len() as u64,
+                array.stride() as u64,
+                array.element.width() as u64 - 1,
+                0,
+            ];
+            let bounds = array.bounds.iter().flat_map(|&(l, r)| [l as u64, r as u64]);
+            for (i, value) in header.into_iter().chain(bounds).enumerate() {
+                let index = self.constant64((offset + i) as u64);
+                let word = self.constant64(value);
+                self.heap_call(ops::DPI_STORE, &[index, word]);
+            }
+        }
+        for (slot, value) in array.inputs.iter().enumerate() {
+            self.store_dpi_element(
+                array.byte_offset(offset, slot),
+                array.element,
+                array.structure,
+                value,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn load_dpi_array(
+        &mut self,
+        offset: usize,
+        array: &Array<'_>,
+    ) -> Result<String, sv::AnalyzerError> {
+        if let Some((sequence, format)) = &array.sequence {
+            let slot = self.constant64(offset as u64);
+            let handle = self.handle(sequence)?;
+            let result = self.heap_call(ops::encode(ops::DPI_COPY_BACK, *format), &[slot, handle]);
+            let width = celox_design::HANDLE_WIDTH;
+            let (temp, name) = self.m.temp("dpi_sequence", width, false, false);
+            self.m.variables.get_mut(&temp).unwrap().value_kind = celox_design::ValueKind::ObjRef;
+            let narrow = self.b.alloc_bit(width, false);
+            self.b.emit(SIRInstruction::Slice(narrow, result, 0, width));
+            self.store(temp, SIROffset::Static(0), width, narrow);
+            return Ok(name);
+        }
+        let width = array.element.width();
+        let (temp, name) = self.m.temp(
+            "dpi_array",
+            width * array.count,
+            false,
+            array.element.is_4state() && self.m.four_state,
+        );
+        if array.element == DpiType::String {
+            self.m.variables.get_mut(&temp).unwrap().value_kind = celox_design::ValueKind::StrRef;
+        }
+        for slot in 0..array.count {
+            let value = self.load_dpi_element(
+                array.byte_offset(offset, slot),
+                array.element,
+                array.structure,
+            )?;
+            let value = self.eval(&Expr::Ident(value), Some((width, false)))?;
+            self.store(temp, SIROffset::Static(slot * width), width, value);
+        }
+        Ok(name)
+    }
+}

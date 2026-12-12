@@ -336,13 +336,62 @@ pub enum ExternType {
     BitVector { width: usize },
     /// A packed array of `logic`, passed as `svLogicVecVal *`.
     LogicVector { width: usize },
+    /// `real` or `realtime`, passed as C `double`.
+    Real,
+    /// `shortreal`, passed as C `float`.
+    Shortreal,
+    /// `chandle`, passed as a C pointer.
+    Chandle,
+    /// Direct C array pointer, svOpenArrayHandle or unpacked structure pointer.
+    /// The layout fingerprint distinguishes element types, member layouts
+    /// and bounds without retaining the complete front-end declarations.
+    Aggregate {
+        open: bool,
+        dimensions: usize,
+        width: usize,
+        structure: bool,
+        layout: u64,
+    },
+}
+
+impl ExternSignature {
+    /// The direct SIR ABI passes a bounded number of integer registers.
+    /// More arguments and floating-point register types require a C adapter
+    /// that unpacks the argument words in the heap's call area.
+    pub fn needs_adapter(&self, register_limit: usize) -> bool {
+        self.arguments.len() > register_limit
+            || self
+                .result
+                .iter()
+                .chain(&self.arguments)
+                .any(|ty| matches!(ty, ExternType::Real | ExternType::Shortreal))
+    }
 }
 
 impl fmt::Display for ExternType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (name, signed) = match *self {
+            ExternType::Aggregate {
+                open,
+                dimensions,
+                width,
+                structure,
+                ..
+            } => {
+                if structure && dimensions == 0 {
+                    return write!(f, "unpacked struct ({width} bits)");
+                }
+                let kind = if open { "open" } else { "fixed" };
+                return write!(
+                    f,
+                    "{kind} array ({dimensions} dimensions, {width}-bit element)"
+                );
+            }
             ExternType::Bit => return f.write_str("bit"),
             ExternType::Logic => return f.write_str("logic"),
+            ExternType::Chandle => return f.write_str("chandle"),
+            ExternType::Real => return f.write_str("real"),
+            ExternType::Shortreal => return f.write_str("shortreal"),
             ExternType::String => return f.write_str("string"),
             ExternType::BitVector { width } => return write!(f, "bit [{}:0]", width - 1),
             ExternType::LogicVector { width } => return write!(f, "logic [{}:0]", width - 1),

@@ -147,6 +147,8 @@ fn dpi_return_ids_are_available_during_discovery_and_final_publication() {
         ("int unsigned", "f", 32, false, false),
         ("longint", "f", 64, true, false),
         ("chandle", "f", 64, false, false),
+        ("real", "f", 64, true, false),
+        ("shortreal", "f", 32, true, false),
         ("string", "uvm_dpi_get_tool_name_c", 0, false, false),
         ("string", "f", 0, false, false),
     ] {
@@ -175,6 +177,15 @@ fn dpi_return_ids_are_available_during_discovery_and_final_publication() {
                 session.types.data(expected),
                 &semantic_types::TyData::String
             );
+        } else if matches!(declaration, "real" | "shortreal") {
+            let ty = if declaration == "real" {
+                semantic_types::TyData::Real
+            } else {
+                semantic_types::TyData::Shortreal
+            };
+            assert_eq!(session.types.data(expected), &ty);
+            assert_eq!(late.dimensions, Some(0));
+            assert_eq!(late.width.unwrap() as u128, width);
         } else if declaration == "chandle" {
             // A chandle is its own type, of no packed bits (6.14).
             assert_eq!(

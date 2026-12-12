@@ -686,6 +686,7 @@ impl Ff<'_, '_> {
                     r#type.is_signed(),
                     r#type.is_4state(),
                 );
+                self.m.variables.get_mut(&temp).unwrap().float = r#type.float_precision();
                 if r#type == sv::ir::DpiType::String {
                     self.m.variables.get_mut(&temp).unwrap().value_kind =
                         celox_design::ValueKind::StrRef;
