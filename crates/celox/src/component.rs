@@ -93,6 +93,8 @@ pub(crate) struct ComponentWrite {
     pub(crate) target: TestbenchTarget<SignalRef, CompiledExpr>,
     pub(crate) value: num_bigint::BigUint,
     pub(crate) mask_xz: num_bigint::BigUint,
+    /// Bits written within the port. None means a whole-port write.
+    write_mask: Option<num_bigint::BigUint>,
 }
 
 fn width_mask(width: usize) -> num_bigint::BigUint {
@@ -105,22 +107,35 @@ fn width_mask(width: usize) -> num_bigint::BigUint {
 
 impl ComponentWrite {
     pub(crate) fn apply<B: SimBackend>(self, backend: &mut B) {
-        let Some(selection) = &self.target.selection else {
+        let (value, mask_xz, written) = if let Some(selection) = &self.target.selection {
+            let window = selection.window(
+                &eval_backend_expr(backend, &selection.offset),
+                self.target.signal.width,
+            );
+            if window.width == 0 {
+                return;
+            }
+            let place = |bits| window.merge(num_bigint::BigUint::ZERO, bits);
+            let written = self
+                .write_mask
+                .map_or_else(|| width_mask(window.width) << window.offset, place);
+            (place(self.value), place(self.mask_xz), written)
+        } else if let Some(written) = self.write_mask {
+            (self.value, self.mask_xz, written)
+        } else {
             backend.set_four_state(self.target.signal, self.value, self.mask_xz);
             return;
         };
-        let window = selection.window(
-            &eval_backend_expr(backend, &selection.offset),
-            self.target.signal.width,
-        );
-        if window.width == 0 {
-            return;
-        }
+        // The port buffer need not reflect assignments to the target between
+        // callbacks. Preserve both planes of every bit this callback left alone.
+        let merge = |old: num_bigint::BigUint, new: num_bigint::BigUint| {
+            (&old ^ (&old & &written)) | (new & &written)
+        };
         let (root, root_mask) = backend.get_four_state(self.target.signal);
         backend.set_four_state(
             self.target.signal,
-            window.merge(root, self.value),
-            window.merge(root_mask, self.mask_xz),
+            merge(root, value),
+            merge(root_mask, mask_xz),
         );
     }
 }
@@ -293,6 +308,7 @@ fn take_output_writes(component: &mut LiveComponent) -> Vec<ComponentWrite> {
                 target: output.target.clone(),
                 value: words_to_biguint(component.host.output_words(&output.name)),
                 mask_xz: words_to_biguint(component.host.output_mask_xz(&output.name)),
+                write_mask: component.host.output_write_mask(output.port),
             });
         }
     }
@@ -1087,6 +1103,27 @@ pub(crate) fn host_bits(value: &HostValue) -> Option<(num_bigint::BigUint, u32)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_write_mask_tracks_only_the_current_callback() {
+        let mut host = HostContext::new();
+        let port = host.add_port("out", PortDir::Output, 80);
+        assert_eq!(host.write_output_bits(port, 62, 4, &[0xf], None), 0);
+        assert_eq!(host.write_output_bits(port, 0, 2, &[0], None), 0);
+        assert_eq!(
+            host.output_write_mask(port),
+            Some(((0xfu128 << 62) | 3).into())
+        );
+        host.clear_output_dirty();
+        assert!(!host.output_dirty_idx(port));
+        assert_eq!(host.write_output_bits(port, 4, 4, &[0xa], None), 0);
+        assert_eq!(host.output_write_mask(port), Some(0xf0u8.into()));
+
+        host.svc_write_output(port, &[0, 0], None);
+        assert_eq!(host.write_output_bits(port, 0, 1, &[1], None), 0);
+        assert!(host.output_dirty_idx(port));
+        assert_eq!(host.output_write_mask(port), None);
+    }
 
     #[test]
     fn source_vcd_filters_injected_component_trace_descriptors_and_values() {

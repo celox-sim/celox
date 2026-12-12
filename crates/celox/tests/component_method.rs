@@ -2261,12 +2261,14 @@ fn veryl_023_component_reference_arguments() {
             var src: logic<8>;
             var dst: logic<8>;
             initial {
-                src=8'h15;
-                component.copy_ref(src,dst);
-                $assert(dst == 8'h50);
-                src=8'h2a;
-                component.copy_ref(src,dst);
-                $assert(dst == 8'ha0);
+                dst = 8'h0f;
+                src = 8'h15;
+                component.copy_ref(src, dst);
+                $assert(dst == 8'h5f);
+                dst = 8'h03;
+                src = 8'h2a;
+                component.copy_ref(src, dst);
+                $assert(dst == 8'ha3);
                 $finish();
             }
         }
@@ -2279,6 +2281,45 @@ fn veryl_023_component_reference_arguments() {
             .unwrap(),
         TestResult::Pass
     );
+}
+
+#[test]
+fn partial_reference_writes_preserve_four_state_bits_on_all_backends() {
+    fn check<B: celox::SimBackend>(mut sim: Simulator<B>) {
+        let src = sim.signal("src");
+        let dst = sim.signal("dst");
+        sim.set_four_state(src, 0x05u8.into(), 0x03u8.into());
+        sim.set_four_state(dst, 0xcau8.into(), 0xfcu8.into());
+        let tb = celox::testbench::compile_initial_testbench(&sim).unwrap();
+        assert_eq!(
+            celox::testbench::run_compiled_testbench(&mut sim, &tb),
+            TestResult::Pass
+        );
+        assert_eq!(sim.get_four_state(dst), (0x5au8.into(), 0x3cu8.into()));
+    }
+
+    register_component();
+    let code = r#"
+        #[test(t)] module t {
+            var component: $comp::celox_counter;
+            var src: logic<8>;
+            var dst: logic<8>;
+            initial {
+                component.copy_ref(src, dst);
+                $finish();
+            }
+        }
+    "#;
+    let (_dir, metadata) = component_metadata();
+    let builder = || {
+        Simulator::builder(code, "t")
+            .with_metadata(metadata.clone())
+            .four_state(true)
+            .plusargs(["+N=42"])
+    };
+    check(builder().build().unwrap());
+    check(builder().build_cranelift().unwrap());
+    check(builder().build_wasm().unwrap());
 }
 
 #[test]

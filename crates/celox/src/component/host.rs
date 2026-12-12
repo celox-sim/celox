@@ -47,8 +47,11 @@ struct HostPort {
     /// Four-state mask parallel to `words` (a set bit is X or Z). All-zero
     /// under a two-state simulation.
     mask_xz: Vec<u64>,
-    // The direct ABI keeps this address while reference calls add ports.
+    // Direct and whole-port writes set this flag. The direct ABI keeps its
+    // address while reference calls add ports.
     dirty: Box<bool>,
+    // Union of write_output_bits ranges since the last publication.
+    written_bits: num_bigint::BigUint,
     descriptor: Option<String>,
     event: u32,
 }
@@ -170,6 +173,7 @@ impl HostContext {
             words: vec![0; words_for(width)],
             mask_xz: vec![0; words_for(width)],
             dirty: Box::new(false),
+            written_bits: num_bigint::BigUint::ZERO,
             descriptor: None,
             event: self.ports.len() as u32,
         });
@@ -234,7 +238,7 @@ impl HostContext {
                     0
                 };
         }
-        *port.dirty = true;
+        port.written_bits |= super::width_mask(width as usize) << lsb;
         0
     }
 
@@ -249,7 +253,13 @@ impl HostContext {
     }
 
     pub fn output_dirty_idx(&self, idx: u32) -> bool {
-        *self.ports[idx as usize].dirty
+        let port = &self.ports[idx as usize];
+        *port.dirty || port.written_bits != num_bigint::BigUint::ZERO
+    }
+
+    pub(super) fn output_write_mask(&self, idx: u32) -> Option<num_bigint::BigUint> {
+        let port = &self.ports[idx as usize];
+        (!*port.dirty).then(|| port.written_bits.clone())
     }
 
     fn decorate(&self, msg: &str) -> String {
@@ -298,6 +308,7 @@ impl HostContext {
     pub fn clear_output_dirty(&mut self) {
         for port in &mut self.ports {
             *port.dirty = false;
+            port.written_bits = num_bigint::BigUint::ZERO;
         }
     }
 
