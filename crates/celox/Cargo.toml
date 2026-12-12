@@ -96,6 +96,9 @@ pathdiff              = { version = "0.2", optional = true }
 tempfile              = { workspace = true, optional = true }
 tracing-subscriber    = { version = "0.3", default-features = false, features = ["fmt", "env-filter"], optional = true }
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+stacker = "0.1.25"
+
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
 celox-backend-x86     = { workspace = true, optional = true }
 
