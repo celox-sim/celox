@@ -185,18 +185,25 @@ namespace Optimizer
 
 -- A successful checked_add has its natural value. An overflow exceeds
 -- every representable load width and is explicitly rejected by Rust.
+def extractRule (a : Extract.Shape) (limit : Nat) (four written : Bool) : Bool :=
+  decide (four = false ∧ written = false ∧ a.k + a.w ≤ limit ∧
+     ¬(a.k + a.w {op(bounds)} a.n) ∧ ¬(a.t {op(width)} min a.w a.r))
+
 theorem extract_guard (a : Extract.Shape) (limit : Nat) (fits : a.n ≤ limit)
     (four written : Bool) :
-    (four = false ∧ written = false ∧ a.k + a.w ≤ limit ∧
-     ¬(a.k + a.w {op(bounds)} a.n) ∧ ¬(a.t {op(width)} min a.w a.r)) ↔
+    extractRule a limit four written = true ↔
     (four = false ∧ Extract.canExtract a written = true) := by
-  simp only [Extract.canExtract, decide_eq_true_eq]
+  simp only [extractRule, Extract.canExtract, decide_eq_true_eq]
   cases four <;> cases written <;> simp <;> omega
 
+def parityRule (four : Bool) (count weight : Nat) : Bool :=
+  decide (count {op(size)} {minimum} ∧ ¬(four = true ∧ weight {op(collision)} count) ∧
+      weight {op(nonempty)} 0)
+
 theorem parity_guard (four : Bool) (count weight : Nat) :
-    (count {op(size)} {minimum} ∧ ¬(four = true ∧ weight {op(collision)} count) ∧
-      weight {op(nonempty)} 0) ↔ Sir.canFold four count weight = true := by
-  cases four <;> simp [Sir.canFold] <;> omega
+    parityRule four count weight = Sir.canFold four count weight := by
+  apply Bool.eq_iff_iff.mpr
+  cases four <;> simp [parityRule, Sir.canFold] <;> omega
 
 #print axioms extract_guard
 #print axioms parity_guard
