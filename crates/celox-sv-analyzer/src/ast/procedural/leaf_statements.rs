@@ -454,6 +454,9 @@ impl BodyBuilder<'_, '_, '_> {
                     self.session,
                     &self.dims,
                 )?;
+                // Bind the target first so hierarchy discovery can resolve
+                // a name in another instance before we check its type.
+                let event = self.native_value(*target)?;
                 if !events::is_handle(
                     &self.tree,
                     self.session,
@@ -465,7 +468,6 @@ impl BodyBuilder<'_, '_, '_> {
                         "event trigger of a value that is not a named event",
                     ));
                 }
-                let event = self.native_value(*target)?;
                 if let Some(control) = control {
                     return self.controlled_event_trigger(event, *control, *repeat_count);
                 }
