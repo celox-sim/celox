@@ -111,3 +111,74 @@ endmodule"#)
  (top Top) (run_until 2) (assert_eq early 0) (assert_eq late 0)
  (run_until 4) (assert_eq early 1) (assert_eq late 1) (assert_eq seen 1)
  (run_until 6) (assert_eq early 2) (assert_eq late 1))
+
+; A hierarchical event control waits for the same synchronization object
+; as a local reference in the declaring instance (IEEE 1800-2023 15.5.2).
+(case hierarchical_event_controls
+ (source "hierarchical_events.sv" #"
+module Child;
+ event ack;
+ initial begin
+   @Top.start;
+   #1 -> ack;
+   @(Top.start);
+   #1 -> ack;
+ end
+endmodule
+module Top;
+ event start;
+ Child child();
+ initial begin
+   #1 -> start;
+   @(child.ack);
+   $display("first %0d", $time);
+   #1 -> start;
+   @child.ack;
+   $display("second %0d", $time);
+ end
+ initial #5 $finish;
+endmodule
+"#)
+ (top Top) (run_to_finish)
+ (expect_output "first 2\nsecond 4\n"))
+
+(case hierarchical_event_triggers
+ (source "trigger_across_instances.sv" #"
+interface Monitor;
+ initial begin
+   @Top.done;
+   $display("done %0d", $time);
+ end
+endinterface
+module Child;
+ event request;
+ initial begin
+   @request;
+   #1 -> Top.done;
+ end
+endmodule
+module Top;
+ event done;
+ Monitor observer();
+ Child child();
+ initial #3 -> child.request;
+ initial #5 $finish;
+endmodule
+"#)
+ (top Top) (run_to_finish)
+ (expect_output "done 4\n"))
+
+(case hierarchical_event_wait_order
+ (source "order_across_instances.sv" #"
+module Child;
+ event a, b;
+ initial begin #1 -> a; #1 -> b; end
+endmodule
+module Top;
+ Child child();
+ initial wait_order(child.a, child.b) $display("in order %0d", $time);
+ initial #3 $finish;
+endmodule
+"#)
+ (top Top) (run_to_finish)
+ (expect_output "in order 2\n"))

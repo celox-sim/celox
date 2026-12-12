@@ -120,7 +120,7 @@ fn analyze_body(
         imported.state_signals.push(Signal {
             is_const: false,
             name: signal.name.clone(),
-            r#type: signal.r#type.clone(),
+            r#type: signal.bound_type(&mut session.types),
             is_net: signal.is_net,
             unresolved_net: false,
             net_resolution: NetResolution::Wire,

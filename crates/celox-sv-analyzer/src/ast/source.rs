@@ -2,6 +2,19 @@
 
 use super::*;
 
+impl HierarchicalSignal {
+    /// Bind event handles in the referencing scope's type table so that an
+    /// event control waits for a trigger (IEEE 1800-2023 15.5.2). Watching
+    /// the handle bits would wake the process on handle initialization.
+    pub(super) fn bound_type(&self, table: &mut semantic_types::TyTable) -> Type {
+        if events::is_event(&self.r#type) {
+            classes::handle(table, events::CLASS)
+        } else {
+            self.r#type.clone()
+        }
+    }
+}
+
 impl Source {
     pub(crate) fn from_syntax(syntax_tree: &SyntaxTree) -> Result<Self, AnalyzerError> {
         Self::from_syntax_with_module_parameter_overrides(syntax_tree, "", &ConstEnv::default())
@@ -260,7 +273,7 @@ impl Source {
                                 imported.state_signals.push(Signal {
                                     is_const: false,
                                     name: signal.name.clone(),
-                                    r#type: signal.r#type.clone(),
+                                    r#type: signal.bound_type(&mut session.types),
                                     is_net: signal.is_net,
                                     unresolved_net: false,
                                     net_resolution: NetResolution::Wire,
@@ -287,7 +300,7 @@ impl Source {
                         imported.state_signals.push(Signal {
                             is_const: false,
                             name: signal.name.clone(),
-                            r#type: signal.r#type.clone(),
+                            r#type: signal.bound_type(&mut session.types),
                             is_net: signal.is_net,
                             unresolved_net: false,
                             net_resolution: NetResolution::Wire,
