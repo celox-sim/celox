@@ -122,7 +122,11 @@ fn signals(module: &sv::ir::Module) -> Vec<(String, sv::ir::Type, bool)> {
             module
                 .signals()
                 .iter()
-                .filter(|signal| signal.hierarchical().is_none())
+                // Imported variables have storage in the module's IR, but
+                // their declarations belong to the package (IEEE 1800-2023 26.3).
+                .filter(|signal| {
+                    signal.hierarchical().is_none() && signal.package_variable().is_none()
+                })
                 .map(|signal| {
                     (
                         signal.name().to_string(),
