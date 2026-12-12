@@ -59,7 +59,8 @@ impl PreparedQuery {
             compile_context.insert(key, term.clone());
         }
         let mut blast = Blast::new();
-        compile_scalar(&mut blast, formula, &compile_context, &mut budget, true)?;
+        validate_scalar(&mut blast, formula, &compile_context, &mut budget, true)?;
+        encode_scalar(&mut blast, formula, &compile_context, &mut budget)?;
         let mut literals = Vec::with_capacity(predicates.len());
         for term in predicates {
             literals.push(blast.term(term, &mut budget, 0)?.bits[0]);

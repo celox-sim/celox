@@ -16,6 +16,7 @@ mod control;
 mod lookup;
 mod prepared;
 mod readonly;
+mod word;
 pub use prepared::{Assumption, Cell, CellStatus, HashCells, PreparedQuery, SampleBatch, Sampler};
 pub use readonly::ArrayModel;
 
@@ -80,6 +81,7 @@ pub enum SearchStrategy {
     NotStarted,
     ControlCofactors,
     SingleSearch,
+    WordSearch,
     ProofDecomposition,
     CounterexampleProbeFair,
 }
@@ -89,6 +91,7 @@ impl SearchStrategy {
             Self::NotStarted => "not_started",
             Self::ControlCofactors => "control_cofactors",
             Self::SingleSearch => "single_search",
+            Self::WordSearch => "word_search",
             Self::ProofDecomposition => "proof_decomposition",
             Self::CounterexampleProbeFair => "counterexample_probe_fair",
         }
@@ -181,7 +184,7 @@ impl Outcome {
     pub fn diagnostics(&self) -> Value {
         let mut result = json!({"solver_result":self.verdict.as_str(),"reason":self.reason,
             "control_variables":self.stats.control_variables,"control_cases":self.stats.control_cases,"control_cases_closed":self.stats.control_cases_closed,"control_cache_hits":self.stats.control_cache_hits,"control_case_work":self.stats.control_case_work,"control_preprocess_work":self.stats.control_preprocess_work,"search_hint":self.search_hint.as_str(),"search_strategy":self.search_strategy.as_str(),
-            "kind":"bounded bit-blast/CDCL diagnostics; not an independently checkable proof certificate",
+            "kind":if self.search_strategy == SearchStrategy::WordSearch { "bounded word search with original-formula replay" } else { "bounded bit-blast/CDCL diagnostics; not an independently checkable proof certificate" },
             "trusted":"Rust scalar encoding, SAT search, and original-formula evaluation; not a Lean certificate",
             "original_formula_validated":self.original_formula_validated,
             "assignments":self.assignments.iter().map(|(k,v)|(k.clone(),v.json())).collect::<BTreeMap<_,_>>(),
@@ -230,6 +233,13 @@ impl Budget {
         }
         Ok(())
     }
+}
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e3779b97f4a7c15);
+    let mut value = *state;
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d049bb133111eb);
+    value ^ (value >> 31)
 }
 fn mask(w: u32) -> u64 {
     if w == 64 { u64::MAX } else { (1u64 << w) - 1 }
@@ -1400,11 +1410,7 @@ impl Sat {
         // SplitMix64 is local and deterministic, including seed zero.
         for phase in self.phase.iter_mut().skip(1) {
             budget.tick(1)?;
-            state = state.wrapping_add(0x9e3779b97f4a7c15);
-            let mut value = state;
-            value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-            value = (value ^ (value >> 27)).wrapping_mul(0x94d049bb133111eb);
-            *phase = (value ^ (value >> 31)) >> 63 != 0;
+            *phase = splitmix64(&mut state) >> 63 != 0;
         }
         Ok(())
     }
@@ -1797,7 +1803,7 @@ fn solve_scalar(formula: &Term, context: &Env, limits: Limits, search_hint: Sear
         solve_plain(formula, context, limits, search_hint)
     }
 }
-/// Find a scalar satisfying assignment using seed-selected initial SAT phases.
+/// Try seeded word-level construction, then seeded CDCL on the unchanged query.
 ///
 /// The seed changes search preferences, never the formula. This is a reproducible
 /// search heuristic, not uniform model sampling. Reproducibility requires the
@@ -1805,11 +1811,16 @@ fn solve_scalar(formula: &Term, context: &Env, limits: Limits, search_hint: Sear
 /// interrupt different prefixes. Arrays are unsupported by this entry point and
 /// return `Unknown`. Existing proof-oriented entry points are unchanged.
 pub fn solve_seeded(formula: &Term, context: &Env, limits: Limits, seed: u64) -> Outcome {
-    solve_plain_with_seed(formula, context, limits, SearchHint::Sat, Some(seed))
+    solve_plain_with_seed(formula, context, limits, SearchHint::Sat, Some(seed), true)
+}
+
+/// Use only seeded CDCL, for comparing the cost and models of the two searches.
+pub fn solve_seeded_cdcl(formula: &Term, context: &Env, limits: Limits, seed: u64) -> Outcome {
+    solve_plain_with_seed(formula, context, limits, SearchHint::Sat, Some(seed), false)
 }
 
 fn solve_plain(formula: &Term, context: &Env, limits: Limits, search_hint: SearchHint) -> Outcome {
-    solve_plain_with_seed(formula, context, limits, search_hint, None)
+    solve_plain_with_seed(formula, context, limits, search_hint, None, false)
 }
 
 fn replay_model(
@@ -1840,28 +1851,39 @@ fn replay_model(
         };
         assignments.insert(n.clone(), value);
     }
+    let values = replay_source(formula, context, &assignments, budget)?
+        .ok_or("finite SAT assignment failed original-formula validation")?;
+    Ok((assignments, values))
+}
+
+fn replay_source(
+    formula: &Term,
+    context: &Env,
+    assignments: &BTreeMap<String, Scalar>,
+    budget: &mut Budget,
+) -> Res<Option<BTreeMap<String, Scalar>>> {
     let mut memo = HashMap::new();
-    if evaluate(formula, &assignments, &mut memo, budget, 0)? != Scalar::Bool(true) {
-        return Err("finite SAT assignment failed original-formula validation".into());
+    if evaluate(formula, assignments, &mut memo, budget, 0)? != Scalar::Bool(true) {
+        return Ok(None);
     }
     let mut values = BTreeMap::new();
     for (label, term) in context {
         values.insert(
             label.clone(),
-            evaluate(term, &assignments, &mut memo, budget, 0)?,
+            evaluate(term, assignments, &mut memo, budget, 0)?,
         );
     }
     budget.check_time()?;
-    Ok((assignments, values))
+    Ok(Some(values))
 }
 
-fn compile_scalar(
+fn validate_scalar(
     blast: &mut Blast,
     formula: &Term,
     context: &Env,
     budget: &mut Budget,
     scalar_only: bool,
-) -> Res<()> {
+) -> Res<HashMap<String, Sort>> {
     budget.tick(1)?;
     if scalar_only && (formula.contains_memory() || context.values().any(Term::contains_memory)) {
         return Err("scalar search supports scalar formulas and contexts only".into());
@@ -1874,7 +1896,12 @@ fn compile_scalar(
     }
     // Rewriting can bypass source nodes. Validate every original formula
     // and context signature first, including dead branches and Sat hints.
-    blast.lookup.source_nodes = lookup::validate_source(formula, context, budget)?;
+    let (count, variables) = lookup::inspect_source(formula, context, budget)?;
+    blast.lookup.source_nodes = count;
+    Ok(variables)
+}
+
+fn encode_scalar(blast: &mut Blast, formula: &Term, context: &Env, budget: &mut Budget) -> Res<()> {
     blast.aliases.collect(formula, budget)?;
     let root = blast.term(formula, budget, 0)?;
     for term in context.values() {
@@ -1912,6 +1939,7 @@ fn solve_plain_with_seed(
     limits: Limits,
     search_hint: SearchHint,
     seed: Option<u64>,
+    hybrid: bool,
 ) -> Outcome {
     let mut outcome = Outcome {
         search_hint,
@@ -1932,7 +1960,30 @@ fn solve_plain_with_seed(
         time_check_in: 0,
     };
     let mut blast = Blast::new();
-    let compile = compile_scalar(&mut blast, formula, context, &mut budget, seed.is_some());
+    let compile = (|| -> Res<()> {
+        let variables = validate_scalar(&mut blast, formula, context, &mut budget, seed.is_some())?;
+        if let Some(seed) = seed.filter(|_| hybrid) {
+            let start = budget.work;
+            let probe = word::search(formula, context, variables, seed, &mut budget);
+            outcome.stats.probe_work = budget.work - start;
+            if let Some((assignments, values)) = probe? {
+                outcome.search_strategy = SearchStrategy::WordSearch;
+                outcome.stats.terms = blast.lookup.source_nodes;
+                outcome.stats.probe_result = Some(Verdict::Sat);
+                outcome.assignments = assignments;
+                outcome.context_values = values;
+                outcome.original_formula_validated = true;
+                outcome.verdict = Verdict::Sat;
+                return Ok(());
+            }
+            outcome.stats.probe_result = Some(Verdict::Unknown);
+        }
+        encode_scalar(&mut blast, formula, context, &mut budget)
+    })();
+    if outcome.verdict == Verdict::Sat {
+        outcome.stats.work = budget.work;
+        return outcome;
+    }
     outcome.stats.asserted_definitions = blast.aliases.definitions.len();
     outcome.stats.guarded_equalities = blast.aliases.guarded.len();
     outcome.stats.guarded_rewrites = blast.guarded_rewrites;
