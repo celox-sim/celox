@@ -1,0 +1,280 @@
+//! C layout and query functions for sized and open array arguments.
+use super::*;
+
+unsafe extern "C" fn transpose(x: *const i32, y: *mut u8) -> i32 {
+    // SAFETY: the sized formals contain six ints and six bytes respectively.
+    let x = unsafe { std::slice::from_raw_parts(x, 6) };
+    let y = unsafe { std::slice::from_raw_parts_mut(y, 6) };
+    for i in 0..2 {
+        for j in 0..3 {
+            y[2 * j + i] = x[3 * i + j] as u8;
+        }
+    }
+    x[0].wrapping_sub(x[5])
+}
+
+dpi_backends! {
+    fn fixed_multidimensional(sim) {
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    import "DPI-C" function int transpose(
+                        input int src[2:1][-1:1], output byte unsigned dst[3][2]);
+                    int a[2:1][-1:1];
+                    byte unsigned b[3][2];
+                    always_ff @(posedge clk) begin
+                        a[1][-1] = 20; a[1][0] = 3; a[1][1] = 5;
+                        a[2][-1] = 6; a[2][0] = 7; a[2][1] = 8;
+                        result = transpose(a,b);
+                        result += 100*b[0][0] + 10*b[1][1] + b[2][0];
+                    end
+                endmodule
+            "#).dpi_function("transpose", transpose as *const ())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(2087u32));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn open_arrays(dynamic: bool) -> SimulatorBuilder<'static> {
+    use std::sync::LazyLock;
+    static LIB: LazyLock<tempfile::TempDir> = LazyLock::new(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("array.c");
+        std::fs::write(
+            &source,
+            r#"
+            #include "svdpi.h"
+            #include <string.h>
+            int packed_value(svOpenArrayHandle bits) {
+                if (svDimensions(bits) || svLeft(bits,0)!=40 || svSizeOfArray(bits)!=8) return 0;
+                svBitVecVal part;
+                svGetPartselBit(&part,svGetArrayPtr(bits),28,12);
+                return part;
+            }
+            int shape(svOpenArrayHandle bits, int count) {
+                return svSize(bits,0)==39 && svSize(bits,1)==count &&
+                    svSizeOfArray(bits)==8*count;
+            }
+            int wide(svOpenArrayHandle bits, svOpenArrayHandle logic) {
+                if (svSize(bits,0)!=257 || svSizeOfArray(bits)!=36 ||
+                    svSize(logic,0)!=69 || svSizeOfArray(logic)!=24) return 0;
+                svBitVecVal *b = svGetArrElemPtr1(bits,0);
+                svLogicVecVal *v = svGetArrElemPtr1(logic,0);
+                if (!b || !v || b[8]!=1 || b[1]!=67 || svGetBitselLogic(v,64)!=sv_x ||
+                    svGetBitselLogic(v,51)!=sv_z || svGetBitselLogic(v,1)!=sv_1) return 0;
+                b[8]=0;
+                b[4]=17;
+                svPutBitselLogic(v,64,sv_1);
+                svPutBitselLogic(v,6,sv_x);
+                return 1;
+            }
+            int fill(svOpenArrayHandle h, svOpenArrayHandle q) {
+                int n = svSize(h,1);
+                if (n != svSize(q,1)) return -1;
+                if (!n) return svGetArrayPtr(h) || svSizeOfArray(q) ? -2 : 0;
+                if (svSizeOfArray(h)!=n*4 || svLeft(q,1)!=0 || svRight(q,1)!=n-1) return -3;
+                int *p = svGetArrayPtr(h);
+                for (int i=0; i<n; ++i) {
+                    p[i] += 3;
+                    svPutLogicArrElem1(q, i ? sv_z : sv_x, i);
+                }
+                return n;
+            }
+            int inspect(svOpenArrayHandle a, svOpenArrayHandle b) {
+                if (svDimensions(a)!=2 || svLeft(a,1)!=2 || svRight(a,1)!=1 ||
+                    svLow(a,2)!=-2 || svHigh(a,2)!=0 || svIncrement(a,2)!=-1 ||
+                    svSize(a,0)!=32 || svSize(a,2)!=3 || svSizeOfArray(a)!=24 ||
+                    svGetArrElemPtr2(a,0,0) || svGetArrElemPtr1(a,1)) return 0;
+                int *p = svGetArrElemPtr(a, 1, -1);
+                if (!p || p != (int *)svGetArrayPtr(a)+1 || *p!=19) return 1;
+                if (svDimensions(b)!=1 || svLeft(b,0)!=68 || svSizeOfArray(b)!=48) return 2;
+                svLogicVecVal v[3];
+                svGetLogicArrElem1VecVal(v,b,7);
+                if (svGetBitselLogic(v,36)!=sv_z || svGetBitselLogic(v,33)!=sv_x) return 3;
+                svLogicVecVal part;
+                svGetPartselLogic(&part,v,29,8);
+                if (part.aval!=16 || part.bval!=144) return 4;
+                svPutPartselLogic(v, (svLogicVecVal){0xa3,0},29,8);
+                svPutLogicArrElemVecVal(b,v,7);
+                *p = 42;
+                return 5;
+            }
+        "#,
+        )
+        .unwrap();
+        let output = std::process::Command::new("cc")
+            .args(["-std=c11", "-Wall", "-Werror", "-fPIC", "-shared", "-I"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/dpi/sources"))
+            .arg(source)
+            .arg("-o")
+            .arg(dir.path().join("test.so"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        dir
+    });
+    // SAFETY: inspect takes two svOpenArrayHandles and returns an int.
+    unsafe {
+        builder(if dynamic {
+            r#"
+            module Top(input bit clk, output int result);
+                import "DPI-C" function int fill(inout int a[], inout logic b[]);
+                import "DPI-C" function int shape(input bit [] bits[], input int count);
+                import "DPI-C" function int wide(inout bit [] bits[], inout logic [68:0] data[]);
+                int dyn[];
+                logic q[$];
+                bit [38:0] words[];
+                bit [256:0] large_words[];
+                logic [68:0] samples[$];
+                always_ff @(posedge clk) begin
+                    result = fill(dyn,q) + shape(words,0);
+                    words = new[1];
+                    result += shape(words,1);
+                    large_words = new[1];
+                    large_words[0] = {1'b1, 192'b0, 32'd67, 32'b0};
+                    samples.push_back({4'b0,1'bx,12'b0,1'bz,51'd2});
+                    result += wide(large_words, samples);
+                    if (large_words[0] == {97'b0,32'd17,64'b0,32'd67,32'b0} &&
+                        samples[0] === {4'b0,1'b1,12'b0,1'bz,44'b0,1'bx,6'd2})
+                        result += 100;
+                    dyn = new[2];
+                    dyn[0] = 1;
+                    dyn[1] = 9;
+                    q.push_back(0);
+                    q.push_back(1);
+                    result += fill(dyn,q);
+                    if (q[0] === 1'bx && q[1] === 1'bz)
+                        result += dyn[0]*10 + dyn[1];
+                end
+            endmodule
+        "#
+        } else {
+            r#"
+            module Top(input bit clk, output int result);
+                import "DPI-C" function int packed_value(input bit [] bits);
+                import "DPI-C" function int inspect(inout int a[][], inout logic [] b[]);
+                int x[2:1][-2:0];
+                logic [68:0] y[7:8];
+                always_ff @(posedge clk) begin
+                    x[1][-1] = 19;
+                    y[7] = 0;
+                    y[7][36] = 1'bz;
+                    y[7][33] = 1'bx;
+                    result = inspect(x,y);
+                    if (result == 5) result = x[1][-1] + y[7][36:29] +
+                        packed_value({1'b0,12'habc,28'd0});
+                end
+            endmodule
+        "#
+        })
+        .dpi_library(LIB.path().join("test.so"))
+        .four_state(true)
+    }
+}
+
+#[cfg(target_os = "linux")]
+dpi_backends! {
+    fn open_array_access(sim) {
+        @build open_arrays(false);
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(205u32 + 0xabc));
+    }
+
+    fn dynamic_array_access(sim) {
+        @build open_arrays(true);
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(157u32));
+    }
+}
+
+unsafe extern "C" fn update_packed(values: *mut u32) {
+    // SAFETY: two packed bit[68:0] elements each occupy three adjacent u32s.
+    let values = unsafe { std::slice::from_raw_parts_mut(values, 6) };
+    if values[0] == 1 && values[2] & 31 == 17 && values[3] == 2 && values[5] & 31 == 19 {
+        values[2] = 9;
+        values[3] = 123;
+        values[4] = 456;
+    }
+}
+
+dpi_backends! {
+    fn unaligned_packed_elements(sim) {
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    import "DPI-C" function void update_packed(inout bit [68:0] x[2]);
+                    bit [68:0] data[2];
+                    always_ff @(posedge clk) begin
+                        data[0] = {5'd17, 64'd1};
+                        data[1] = {5'd19, 64'd2};
+                        update_packed(data);
+                        result = data[0][68:64] + data[1][31:0] + data[1][63:32] + data[1][68:64];
+                    end
+                endmodule
+            "#).dpi_function("update_packed", update_packed as *const ())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(607u32));
+    }
+}
+
+#[test]
+fn mismatched_array_rank_is_rejected_before_calling_c() {
+    let Err(error) = unsafe {
+        builder(
+            r#"
+            module Top(input bit clk, output int result);
+                import "DPI-C" function void update_packed(inout bit [68:0] arg[][]);
+                bit [68:0] a[2];
+                always_ff @(posedge clk) begin
+                    update_packed(a);
+                    result = a[1][31:0];
+                end
+            endmodule
+        "#,
+        )
+        .dpi_function("update_packed", update_packed as *const ())
+    }
+    .build_interpreter() else {
+        panic!("wrong array rank")
+    };
+    assert!(error.to_string().contains("array"), "{error}");
+}
+
+unsafe extern "C" fn swap_strings(values: *mut *const std::ffi::c_char) -> i32 {
+    // SAFETY: the formal contains two valid NUL-terminated C strings.
+    unsafe {
+        let p = std::slice::from_raw_parts_mut(values, 2);
+        let ok =
+            std::ffi::CStr::from_ptr(p[0]) == c"green" && std::ffi::CStr::from_ptr(p[1]) == c"blue";
+        p.swap(0, 1);
+        i32::from(ok)
+    }
+}
+
+dpi_backends! {
+    fn string_elements(sim) {
+        @build unsafe {
+            builder(r#"
+                module Top(input bit clk, output int result);
+                    import "DPI-C" function int swap_strings(inout string values[2]);
+                    string data[2];
+                    always_ff @(posedge clk) begin
+                        data[0] = "green";
+                        data[1] = "blue";
+                        result = swap_strings(data);
+                        if (data[0] == "blue" && data[1] == "green") result += 2;
+                    end
+                endmodule
+            "#).dpi_function("swap_strings", swap_strings as *const ())
+        };
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(3u32));
+    }
+}

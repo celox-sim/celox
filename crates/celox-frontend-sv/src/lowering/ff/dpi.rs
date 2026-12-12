@@ -29,8 +29,12 @@ impl Ff<'_, '_> {
             self.m.externs.calls += 1;
             return self.builtin_dpi_call(import, builtin, args, arg_order);
         }
-        if import.uses_call_area() {
-            return self.area_dpi_call(import, args, arg_order);
+        let func = self.m.extern_function(import);
+        let adapter = self.m.externs.functions[func as usize]
+            .signature
+            .needs_adapter(celox_sir::MAX_EXTERN_CALL_ARGUMENTS);
+        if adapter || import.uses_call_area() {
+            return self.area_dpi_call(import, args, arg_order, func, adapter);
         }
         let mut registers = vec![None; args.len()];
         let positions: Vec<_> = if arg_order.is_empty() {
@@ -59,7 +63,11 @@ impl Ff<'_, '_> {
                 )));
             };
             let r#type = argument.r#type();
-            let arg = self.hoist(arg)?;
+            let arg = if self.m.expr_float_precision(arg).is_some() {
+                self.dpi_input(arg, r#type)?
+            } else {
+                self.hoist(arg)?
+            };
             let value = self.eval(&arg, Some((r#type.width(), r#type.is_signed())))?;
             let register = self.dpi_register(value, r#type);
             if last_request.is_some_and(|last| index < last) {
@@ -85,7 +93,6 @@ impl Ff<'_, '_> {
             .into_iter()
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| unsupported(format!("missing argument of DPI-C function `{name}`")))?;
-        let func = self.m.extern_function(import);
         let dst = import
             .return_type()
             .map(|r#type| self.dpi_result_register(r#type));

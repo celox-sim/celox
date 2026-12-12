@@ -17,6 +17,7 @@ host-runtime = [
     "dep:celox-macros",
     "dep:veryl-component-sys",
     "dep:libloading",
+    "dep:tempfile",
     "rand/thread_rng",
     "celox-sir-opt/timing",
 ]
@@ -29,7 +30,6 @@ cli = [
     "dep:data-encoding",
     "dep:mimalloc",
     "dep:pathdiff",
-    "dep:tempfile",
     "dep:tracing-subscriber",
 ]
 cranelift = ["host-runtime", "dep:celox-backend-cranelift"]

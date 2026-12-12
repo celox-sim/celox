@@ -106,6 +106,8 @@ impl FunctionReturnMetadata {
             DpiType::Integer { width: 16, .. } => Some("shortint"),
             DpiType::Integer { width: 32, .. } => Some("int"),
             DpiType::Integer { width: 64, .. } => Some("longint"),
+            DpiType::Real => Some("real"),
+            DpiType::Shortreal => Some("shortreal"),
             DpiType::String => Some("string"),
             DpiType::Chandle => Some("chandle"),
             // Not a result type (IEEE 1800-2023 35.5.5).
@@ -128,7 +130,9 @@ impl FunctionReturnMetadata {
             arguments: Some(dpi_argument_metadata(import)),
             width: Some(ty.width()),
             first_packed_dimension_width: (ty.width() > 1).then_some(ty.width()),
-            dimensions: Some(usize::from(ty.width() > 1 && ty != DpiType::Chandle)),
+            dimensions: Some(usize::from(
+                ty.width() > 1 && ty != DpiType::Chandle && ty.float_precision().is_none(),
+            )),
             signed: ty.is_signed(),
             is_2state: !ty.is_4state(),
             string: ty == DpiType::String,
