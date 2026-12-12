@@ -484,6 +484,8 @@ pub(crate) fn resolved_type(r#type: &crate::ir::Type, constants: &ConstEnv) -> O
         return super::type_binding::builtin_type("string", None).map(MemberType::Value);
     }
     let kind = match r#type.kind() {
+        crate::ir::TypeKind::Real => TypeKind::Real,
+        crate::ir::TypeKind::Shortreal => TypeKind::Shortreal,
         crate::ir::TypeKind::Bit => TypeKind::Bit,
         crate::ir::TypeKind::Logic => TypeKind::Logic,
         crate::ir::TypeKind::Reg => TypeKind::Reg,
