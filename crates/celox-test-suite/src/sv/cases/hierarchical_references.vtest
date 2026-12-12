@@ -844,3 +844,55 @@ endmodule
   (top Top)
   (run_to_finish)
   (expect_output "111\n000\n"))
+
+; An import makes a variable accessible by its simple name inside the
+; importing scope. Only the child's own declarations are visible through
+; that instance (IEEE 1800-2023 26.3).
+(case package_import_explicit_is_private
+  (source "explicit_import.sv" #"
+    package P; int value; endpackage
+    module Child;
+      import P::value;
+      wire [31:0] copy = value;
+    endmodule
+    module Top(output wire [31:0] result);
+      Child child();
+      assign result = child.value;
+    endmodule
+  "#)
+  (top Top)
+  (expect reject))
+
+(case package_import_wildcard_is_private
+  (source "wildcard_import.sv" #"
+    package P; int value; endpackage
+    module Child;
+      import P::*;
+      wire [31:0] copy = value;
+    endmodule
+    module Top;
+      Child child();
+      initial child.value = 42;
+    endmodule
+  "#)
+  (top Top)
+  (expect reject))
+
+(case package_import_keeps_child_declarations_visible
+  (source "visible_copy.sv" #"
+    package P; int value = 42; endpackage
+    module Child;
+      import P::*;
+      wire [31:0] copy = value;
+    endmodule
+    module Top;
+      Child child();
+      initial begin
+        #1 $display("copy=%0d", child.copy);
+        $finish;
+      end
+    endmodule
+  "#)
+  (top Top)
+  (run_to_finish)
+  (expect_output "copy=42\n"))
