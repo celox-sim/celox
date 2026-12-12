@@ -45,6 +45,8 @@ pub struct ExportedOverride {
     pub arms: Vec<OverrideArm>,
     /// The subroutines it calls, directly or not, which a scope may lack.
     pub callees: Vec<Subroutine>,
+    /// DPI declarations reached by the override or its callees.
+    pub dpi_imports: Vec<DpiImport>,
     /// The names of those of `callees` that its module declares, which
     /// merging gives names of their own (see [`merge_overrides`]).
     pub helpers: Vec<String>,
@@ -94,6 +96,10 @@ impl ExportedOverride {
                 .arms
                 .iter()
                 .any(|arm| makes_sites(&arm.body) || makes_sites(&arm.sensitivity_body))
+            || self.callees.iter().any(|callee| {
+                self.helpers.contains(&callee.name)
+                    && (makes_sites(&callee.body) || makes_sites(&callee.sensitivity_body))
+            })
     }
 
     /// The subroutine that the dispatchers call. The override of one
@@ -209,6 +215,23 @@ fn walk(
         &mut |mut lvalue: LValue| {
             let (LValue::Ident(ident) | LValue::Select { name: ident, .. }) = &mut lvalue;
             name(ident, rename, &mut lvalues);
+            if let LValue::Select {
+                msb,
+                lsb,
+                array_slice_width,
+                window,
+                ..
+            } = &mut lvalue
+            {
+                walk_bound(msb, rename, &mut lvalues);
+                walk_bound(lsb, rename, &mut lvalues);
+                if let Some(width) = array_slice_width {
+                    walk_bound(width, rename, &mut lvalues);
+                }
+                if let Some(at) = window.as_mut().and_then(|window| window.at.as_mut()) {
+                    walk_bound(at, rename, &mut lvalues);
+                }
+            }
             lvalue
         },
         &mut |ty| ty,
@@ -247,31 +270,43 @@ fn walk(
     subroutine
 }
 
+/// A run-time index in `data[index]` is a ConstExpr in the IR. Resolve
+/// the index in the same instance as the selected value.
+fn walk_bound(
+    bound: &mut ConstExpr,
+    rename: &dyn Fn(&str) -> Option<String>,
+    seen: &mut HashSet<String>,
+) {
+    *bound = std::mem::replace(bound, ConstExpr::Literal(String::new())).map_idents(&mut |name| {
+        seen.insert(name.clone());
+        ConstExpr::Ident(rename(&name).unwrap_or(name))
+    });
+}
+
 /// [`walk`] of one expression, for the operands of another.
 fn walk_expr(
-    expr: Expr,
+    mut expr: Expr,
     rename: &dyn Fn(&str) -> Option<String>,
     seen: &mut HashSet<String>,
 ) -> Expr {
-    let expr = match expr {
-        Expr::Ident(ident) => {
-            seen.insert(ident.clone());
-            return Expr::Ident(rename(&ident).unwrap_or(ident));
-        }
-        Expr::Call {
-            callee: Callee::Subroutine(callee),
-            args,
-            arg_order,
+    match &mut expr {
+        Expr::Ident(ident)
+        | Expr::Call {
+            callee: Callee::Subroutine(ident),
+            ..
         } => {
-            seen.insert(callee.clone());
-            Expr::Call {
-                callee: Callee::Subroutine(rename(&callee).unwrap_or(callee)),
-                args,
-                arg_order,
+            seen.insert(ident.clone());
+            if let Some(renamed) = rename(ident) {
+                *ident = renamed;
             }
         }
-        expr => expr,
-    };
+        Expr::Select { msb, lsb, .. } => {
+            walk_bound(msb, rename, seen);
+            walk_bound(lsb, rename, seen);
+        }
+        Expr::RepeatConcat { count, .. } => walk_bound(count, rename, seen),
+        _ => {}
+    }
     map_operands(expr, &mut |child| walk_expr(child, rename, seen))
 }
 
@@ -461,31 +496,29 @@ impl Module {
                 }
             }
             for callee in &callees {
-                // A static variable of a helper is the module's, which the
-                // copies that receiving scopes make of the helper would each
-                // hold apart.
-                if local(&callee.name) && !callee.persistent_locals.is_empty() {
+                // A static variable of a helper is the module's. Bind it
+                // to its signal there just like any other module item.
+                if local(&callee.name)
+                    && callee
+                        .persistent_locals
+                        .iter()
+                        .any(|name| !items.contains_key(name.as_str()))
+                {
                     return Err(crate::AnalyzerError::Unsupported(format!(
                         "override `{target}` of a class of module `{}` that calls `{}`, which has static variables",
                         self.name, callee.name
                     )));
                 }
-                if local(&callee.name)
-                    && subroutine_names(callee)
-                        .iter()
-                        .any(|name| items.contains_key(name.as_str()))
-                {
-                    return Err(crate::AnalyzerError::Unsupported(format!(
-                        "override `{target}` of a class of module `{}` that calls `{}`, which reads the module's items",
-                        self.name, callee.name
-                    )));
-                }
             }
             let names = subroutine_names(subroutine);
+            let mut helper_names: HashSet<String> = HashSet::default();
+            for callee in callees.iter().filter(|callee| local(&callee.name)) {
+                helper_names.extend(subroutine_names(callee));
+            }
             let read: HashSet<&str> = items
                 .keys()
                 .copied()
-                .filter(|item| names.contains(*item))
+                .filter(|item| names.contains(*item) || helper_names.contains(*item))
                 .collect();
             let class = owner(target).unwrap_or_default();
             let instance = classes
@@ -527,10 +560,6 @@ impl Module {
                 .collect();
             // So do the locals of its helpers, the module's own subroutines,
             // which another definition may declare alike.
-            let mut helper_names: HashSet<String> = HashSet::default();
-            for callee in callees.iter().filter(|callee| local(&callee.name)) {
-                helper_names.extend(subroutine_names(callee));
-            }
             let mut renamed: HashMap<String, String> = self
                 .locals
                 .iter()
@@ -572,16 +601,29 @@ impl Module {
                     .iter()
                     .map(|(name, qualified)| (name.clone(), qualified.clone())),
             );
+            // Keep a module-local DPI declaration apart from one in the
+            // receiving scope with the same SV name and another C binding.
+            let dpi_imports = self
+                .dpi_imports
+                .iter()
+                .filter(|import| reached.contains(import.name()))
+                .map(|import| {
+                    if local(import.name()) {
+                        let name = format!("{}${}", import.name(), classes.key);
+                        renamed.insert(import.name().to_owned(), name.clone());
+                        import.renamed(name)
+                    } else {
+                        import.clone()
+                    }
+                })
+                .collect();
+            for &name in &read {
+                renamed.insert(name.to_owned(), placeholder(&classes.key, name));
+            }
             // The arm: the override with the module's items as placeholders,
             // its locals renamed for the definition and package variables
             // named by their packages, in every part (see `walk`).
-            let rename = |name: &str| {
-                if read.contains(name) {
-                    Some(placeholder(&classes.key, name))
-                } else {
-                    renamed.get(name).cloned()
-                }
-            };
+            let rename = |name: &str| renamed.get(name).cloned();
             let rewritten = walk(subroutine.clone(), &rename, &mut HashSet::default());
             let arm = OverrideArm {
                 module: classes.key.clone(),
@@ -652,11 +694,7 @@ impl Module {
                 .into_iter()
                 .map(|callee| {
                     if local(&callee.name) {
-                        walk(
-                            callee.clone(),
-                            &|name| renamed.get(name).cloned(),
-                            &mut HashSet::default(),
-                        )
+                        walk(callee.clone(), &rename, &mut HashSet::default())
                     } else {
                         callee.clone()
                     }
@@ -668,6 +706,7 @@ impl Module {
                 instance,
                 arms: vec![arm],
                 callees,
+                dpi_imports,
                 helpers,
                 locals,
                 signals,
@@ -703,7 +742,7 @@ impl Module {
     /// Add `overrides` to the dispatchers of the module that call them,
     /// with what they need: the subroutines, locals and placeholders the
     /// module lacks.
-    pub(crate) fn inject_overrides(&mut self, overrides: &[ExportedOverride]) {
+    pub(crate) fn inject_overrides(&mut self, expansion: &InstanceExpansion<'_>) {
         let mut subroutines: HashSet<String> = self
             .subroutines
             .iter()
@@ -716,7 +755,12 @@ impl Module {
             .iter()
             .map(|signal| signal.name.clone())
             .collect();
-        for export in overrides {
+        let mut imports: HashSet<String> = self
+            .dpi_imports
+            .iter()
+            .map(|import| import.name().to_owned())
+            .collect();
+        for export in expansion.overrides {
             let exported = export.subroutine();
             let mut called = false;
             for (dispatcher, ids) in &export.dispatchers {
@@ -762,8 +806,42 @@ impl Module {
                 continue;
             }
             for subroutine in std::iter::once(&exported).chain(&export.callees) {
+                // An arm that selects an instance calls its helpers on
+                // that same instance, including in nested calls, formal
+                // defaults and %m. Bind their placeholders as the arm's
+                // own statements are bound by virtual_instances.
+                if let Some(VirtualInterfaceSignal::Placeholder { definition, member }) =
+                    VirtualInterfaceSignal::of(&subroutine.name)
+                {
+                    for &id in expansion.ids.get(&definition).into_iter().flatten() {
+                        let name = VirtualInterfaceSignal::Member {
+                            id,
+                            member: member.clone(),
+                        }
+                        .name();
+                        if !subroutines.insert(name.clone()) {
+                            continue;
+                        }
+                        let mut helper = walk(
+                            subroutine.clone(),
+                            &|name| virtual_instances::member_name(name, definition, id),
+                            &mut HashSet::default(),
+                        );
+                        helper.name = name;
+                        let home = celox_design::SiteHome::Instance(id);
+                        crate::procedural::set_site_home(&mut helper.body, &home);
+                        crate::procedural::set_site_home(&mut helper.sensitivity_body, &home);
+                        self.subroutines.push(Arc::new(helper));
+                    }
+                    continue;
+                }
                 if subroutines.insert(subroutine.name.clone()) {
                     self.subroutines.push(Arc::new(subroutine.clone()));
+                }
+            }
+            for import in &export.dpi_imports {
+                if imports.insert(import.name().to_owned()) {
+                    self.dpi_imports.push(import.clone());
                 }
             }
             for local in &export.locals {
@@ -812,14 +890,18 @@ pub fn merge_overrides(
         // The module's helpers of each export are subroutines of their own:
         // another module, or definition, may declare a helper of the name.
         if !export.helpers.is_empty() {
+            let per_instance = export.selects_instance();
             let helpers: HashMap<String, String> = export
                 .helpers
                 .iter()
                 .map(|helper| {
-                    (
-                        helper.clone(),
-                        fresh(format!("{helper}$helper"), &mut named),
-                    )
+                    let name = fresh(format!("{helper}$helper"), &mut named);
+                    let name = if per_instance {
+                        placeholder(&export.arms[0].module, &name)
+                    } else {
+                        name
+                    };
+                    (helper.clone(), name)
                 })
                 .collect();
             let rename = |name: &str| helpers.get(name).cloned();
@@ -911,6 +993,11 @@ pub fn merge_overrides(
                 }
                 Some(_) => {}
                 None => known.callees.push(callee),
+            }
+        }
+        for import in export.dpi_imports {
+            if !known.dpi_imports.contains(&import) {
+                known.dpi_imports.push(import);
             }
         }
         for local in export.locals {

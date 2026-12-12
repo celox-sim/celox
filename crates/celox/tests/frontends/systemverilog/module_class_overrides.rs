@@ -292,7 +292,7 @@ module top; m u(); initial begin #1 $display("get %0d", agent::h.get()); end end
 }
 
 #[test]
-fn overrides_whose_helpers_default_to_module_variables_are_rejected() {
+fn override_helpers_default_to_their_own_module_variables() {
     // `helper`'s default reads the module's `value`, which the caller's
     // scope would otherwise bind to its own `value`.
     let source = r#"`timescale 1ns/1ns
@@ -306,14 +306,107 @@ module m;
 endmodule
 module top; int value = 3; m u(); initial begin #1 $display("get %0d", agent::h.get()); end endmodule
 "#;
-    let Err(error) =
-        celox::Simulation::from_sv_sources(vec![(source, Path::new("overrides.sv"))], "top")
-            .build()
-    else {
-        panic!("the override is rejected");
-    };
-    let error = error.to_string();
-    assert!(error.contains("which reads the module's items"), "{error}");
+    for displays in run(source, "top", 2) {
+        assert_eq!(displays, ["get 9"]);
+    }
+}
+
+#[test]
+fn override_helpers_use_the_module_index_on_both_sides_of_a_select() {
+    let source = r#"`timescale 1ns/1ns
+package agent;
+  virtual class device; pure virtual function int flip(); endclass
+  device h;
+endpackage
+module m;
+  import agent::*;
+  int idx = 3;
+  bit [7:0] data = 8'h08;
+  function automatic int toggle();
+    int prev = data[idx];
+    data[idx] = ~data[idx];
+    return prev;
+  endfunction
+  class c extends device; function int flip(); return toggle(); endfunction endclass
+  initial begin c obj = new; h = obj; end
+endmodule
+module top;
+  int idx = 7;
+  m u();
+  initial begin
+    #1 $display("previous %0d", agent::h.flip());
+    $display("data %0d", u.data);
+  end
+endmodule
+"#;
+    for displays in run(source, "top", 2) {
+        assert_eq!(displays, ["previous 1", "data 0"]);
+    }
+}
+
+#[test]
+fn override_helpers_preserve_real_and_shortreal_module_variables() {
+    let source = r#"`timescale 1ns/1ns
+package agent;
+  virtual class receiver; pure virtual function real add(real x); endclass
+  receiver h;
+endpackage
+module m;
+  import agent::*;
+  real total;
+  shortreal adjust = 0.25;
+  function automatic real accumulate(real x);
+    total += x + adjust;
+    return total;
+  endfunction
+  class c extends receiver;
+    function real add(real x); return accumulate(x); endfunction
+  endclass
+  initial begin c obj = new; h = obj; #2 $display("%.2f", total); end
+endmodule
+module top;
+  m u();
+  initial #1 $display("%.2f", agent::h.add(1.5));
+endmodule
+"#;
+    for displays in run(source, "top", 2) {
+        assert_eq!(displays, ["1.75", "1.75"]);
+    }
+}
+
+#[test]
+fn nested_helpers_of_overrides_select_the_instance_of_the_object() {
+    let source = r#"`timescale 1ns/1ns
+package agent;
+  virtual class drv; pure virtual task drive(int x); endclass
+  drv d[2];
+  int n;
+  function void register(drv x); d[n] = x; n++; endfunction
+endpackage
+module m;
+  import agent::*;
+  int value;
+  function automatic int add(int x); value += x; return value; endfunction
+  task automatic update(int x); #2; $display("%m %0d", add(x)); endtask
+  class c extends drv; task drive(int x); update(x); endtask endclass
+  initial begin c h = new; register(h); end
+endmodule
+module top;
+  m a(); m b();
+  initial begin
+    #1 agent::d[0].drive(3);
+    agent::d[1].drive(7);
+    agent::d[0].drive(1);
+    $display("%0d %0d", a.value, b.value);
+  end
+endmodule
+"#;
+    for displays in run(source, "top", 8) {
+        assert_eq!(
+            displays,
+            ["top.b.update 3", "top.a.update 7", "top.b.update 4", "7 4"]
+        );
+    }
 }
 
 #[test]
@@ -481,22 +574,22 @@ module top; function int helper(); return 9; endfunction m1 a(); m2 b(); initial
 }
 
 #[test]
-fn helpers_with_static_variables_are_rejected() {
-    // `helper`'s static variable is the module's, which every copy of
-    // the override would hold apart.
+fn helpers_with_static_variables_share_storage_with_their_module() {
+    // Calls from the declaring module and calls through an override
+    // from another scope use the same static storage.
     let source = r#"`timescale 1ns/1ns
 package agent; class base; virtual function int get(); return -1; endfunction endclass base h; endpackage
-module m; import agent::*; function int helper(); static int calls = 0; calls++; return calls; endfunction class c extends base; function int get(); return helper(); endfunction endclass initial begin c x = new; h = x; end endmodule
-module top; m u(); initial begin #1 $display("get %0d %0d", agent::h.get(), agent::h.get()); end endmodule
+module m;
+  import agent::*;
+  function int helper(); static int calls = 0; calls++; return calls; endfunction
+  class c extends base; function int get(); return helper(); endfunction endclass
+  initial begin c x = new; h = x; $display("first %0d", helper()); #2 $display("last %0d", helper()); end
+endmodule
+module top; m u(); initial begin #1 $display("get %0d", agent::h.get()); end endmodule
 "#;
-    let Err(error) =
-        celox::Simulation::from_sv_sources(vec![(source, Path::new("overrides.sv"))], "top")
-            .build()
-    else {
-        panic!("the override is rejected");
-    };
-    let error = error.to_string();
-    assert!(error.contains("which has static variables"), "{error}");
+    for displays in run(source, "top", 3) {
+        assert_eq!(displays, ["first 1", "get 2", "last 3"]);
+    }
 }
 
 #[test]

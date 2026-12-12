@@ -2882,6 +2882,7 @@ impl ConstExpr {
     }
 
     /// The expression with each identifier `name` replaced by `f(name)`.
+    /// For a subroutine name only an identifier can replace it.
     pub(crate) fn map_idents(self, f: &mut impl FnMut(String) -> ConstExpr) -> ConstExpr {
         let mut boxed = |expr: Box<ConstExpr>| Box::new(expr.map_idents(&mut *f));
         match self {
@@ -2903,7 +2904,13 @@ impl ConstExpr {
                 bit: boxed(bit),
             },
             ConstExpr::Function { callee, args, site } => ConstExpr::Function {
-                callee,
+                callee: match callee {
+                    Callee::Subroutine(name) => Callee::Subroutine(match f(name.clone()) {
+                        ConstExpr::Ident(renamed) => renamed,
+                        _ => name,
+                    }),
+                    other => other,
+                },
                 args: args
                     .into_iter()
                     .map(|arg| arg.map_idents(&mut *f))
@@ -4028,7 +4035,7 @@ mod virtual_instances {
 
     /// `name` with the member placeholder of interface `interface` replaced
     /// by the signal of the member of its instance `id`.
-    fn member_name(name: &str, interface: DefinitionId, id: u32) -> Option<String> {
+    pub(super) fn member_name(name: &str, interface: DefinitionId, id: u32) -> Option<String> {
         match VirtualInterfaceSignal::of(name)? {
             VirtualInterfaceSignal::Placeholder {
                 definition: of,
@@ -4094,6 +4101,18 @@ mod virtual_instances {
     /// `expr` for instance `id` of interface `interface`.
     pub(super) fn for_instance(expr: Expr, interface: DefinitionId, id: u32) -> Expr {
         match expr {
+            Expr::Call {
+                callee: Callee::Subroutine(name),
+                args,
+                arg_order,
+            } => Expr::Call {
+                callee: Callee::Subroutine(member_name(&name, interface, id).unwrap_or(name)),
+                args: args
+                    .into_iter()
+                    .map(|arg| arg.map(|expr| for_instance(expr, interface, id)))
+                    .collect(),
+                arg_order,
+            },
             Expr::Ident(name) => {
                 if instance(&Expr::Ident(name.clone())).is_some_and(|of| of == interface) {
                     return id_literal(id);
@@ -4137,6 +4156,7 @@ mod virtual_instances {
             msb,
             lsb,
             array_slice_width,
+            window,
             ..
         } = lvalue
         {
@@ -4152,6 +4172,9 @@ mod virtual_instances {
             if let Some(width) = array_slice_width {
                 rename(width);
             }
+            if let Some(at) = window.as_mut().and_then(|window| window.at.as_mut()) {
+                rename(at);
+            }
         }
     }
 
@@ -4165,7 +4188,11 @@ mod virtual_instances {
                 );
             },
             &mut |lvalue| lvalue_for_instance(lvalue, interface, id),
-            &mut |_| {},
+            &mut |name| {
+                if let Some(renamed) = member_name(name, interface, id) {
+                    *name = renamed;
+                }
+            },
         );
         stmt
     }
@@ -4367,7 +4394,7 @@ impl Module {
     /// repeated for each instance alike.
     pub fn expand_instances(&mut self, expansion: &InstanceExpansion<'_>) {
         use virtual_instances::{expand_expr, expand_stmts};
-        self.inject_overrides(expansion.overrides);
+        self.inject_overrides(expansion);
         let ids = expansion.ids;
         let expand = |expr: &mut Expr| {
             *expr = expand_expr(std::mem::replace(expr, Expr::Literal(String::new())), ids);
