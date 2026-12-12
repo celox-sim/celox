@@ -1,0 +1,1 @@
+Address review on #5561: allocate solver variables for rand array elements referenced only by solve before while retaining unconstrained lengths. Sync with merged #5559 and #5560.
