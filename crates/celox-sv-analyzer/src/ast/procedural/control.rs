@@ -796,6 +796,7 @@ impl BodyBuilder<'_, '_, '_> {
                         self.allow_timing("wait order statement")?;
                         let mut handles = Vec::with_capacity(names.len());
                         for &name in names {
+                            let event = self.native_value(name)?;
                             if !events::is_handle(
                                 &self.tree,
                                 self.session,
@@ -805,7 +806,7 @@ impl BodyBuilder<'_, '_, '_> {
                             ) {
                                 return Err(unsupported("wait_order operand must name an event"));
                             }
-                            handles.push(self.native_value(name)?);
+                            handles.push(event);
                         }
                         output.push(Stmt::Eval(events::call(
                             celox_design::ProcessOp::WaitOrder,
