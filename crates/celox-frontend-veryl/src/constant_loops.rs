@@ -227,6 +227,7 @@ fn system_call(call: &mut SystemFunctionCall, map: &HashMap<VarId, VarId>, conte
         SystemFunctionKind::Bits(x)
         | SystemFunctionKind::Clog2(x)
         | SystemFunctionKind::Onehot(x)
+        | SystemFunctionKind::IsUnknown(x)
         | SystemFunctionKind::Signed(x)
         | SystemFunctionKind::Unsigned(x) => expression(&mut x.0, map, context),
         SystemFunctionKind::Size(x, y) => {

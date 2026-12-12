@@ -3,6 +3,7 @@
 ; After reset, FIFO should be empty
 (case test_fifo_initial_empty
   (source "test.veryl"
+    (std "pkg/utils.veryl")
     (std "ram/ram.veryl")
     (std "fifo/fifo_controller.veryl")
     (std "fifo/fifo.veryl")
@@ -55,6 +56,7 @@ module Top (
 ; Push one item, verify not empty, pop it back
 (case test_fifo_push_pop_single
   (source "test.veryl"
+    (std "pkg/utils.veryl")
     (std "ram/ram.veryl")
     (std "fifo/fifo_controller.veryl")
     (std "fifo/fifo.veryl")
@@ -122,6 +124,7 @@ module Top (
 ; Push until full (DEPTH=4), verify full flag
 (case test_fifo_full
   (source "test.veryl"
+    (std "pkg/utils.veryl")
     (std "ram/ram.veryl")
     (std "fifo/fifo_controller.veryl")
     (std "fifo/fifo.veryl")
@@ -181,6 +184,7 @@ module Top (
 ; Push 4 items then pop all, verify FIFO ordering
 (case test_fifo_ordering
   (source "test.veryl"
+    (std "pkg/utils.veryl")
     (std "ram/ram.veryl")
     (std "fifo/fifo_controller.veryl")
     (std "fifo/fifo.veryl")
@@ -247,6 +251,7 @@ module Top (
 ; Clear resets the FIFO to empty
 (case test_fifo_clear
   (source "test.veryl"
+    (std "pkg/utils.veryl")
     (std "ram/ram.veryl")
     (std "fifo/fifo_controller.veryl")
     (std "fifo/fifo.veryl")

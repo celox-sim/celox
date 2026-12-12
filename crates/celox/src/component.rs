@@ -1,7 +1,7 @@
 use crate::{HashMap, HashSet};
 
 use celox_testbench::{
-    CompiledExpr, ComponentLibrary, ComponentParameterValue, ExecutableComponentBinding,
+    CompiledExpr, ComponentLibrary, ComponentParameterValue, ExecutableTestbench,
     TestbenchComponent, TestbenchTarget, TestbenchValue,
 };
 use veryl_metadata::component_manifest::{ConnectionFacts, ConnectionTarget, ConnectionViolation};
@@ -340,18 +340,43 @@ fn stage_component_inputs<B: SimBackend>(component: &mut LiveComponent, backend:
     }
 }
 
+// A clock supplied by a method becomes active only at the call. Check for
+// such a binding before requiring a clock to be resolved during creation.
+fn passes_clock<Event>(
+    body: &[celox_testbench::ExecutableStatement<Event, SignalRef>],
+    name: &str,
+) -> bool {
+    use celox_testbench::TestbenchStatement as Statement;
+    body.iter().any(|stmt| match stmt {
+        Statement::ComponentMethod {
+            instance,
+            references,
+            ..
+        } => instance == name && references.iter().flat_map(|r| &r.members).any(|m| m.clock),
+        Statement::If {
+            then_block,
+            else_block,
+            ..
+        } => passes_clock(then_block, name) || passes_clock(else_block, name),
+        Statement::For { body, .. } => passes_clock(body, name),
+        _ => false,
+    })
+}
+
 impl ComponentRuntime {
     pub(crate) fn initialize<B: SimBackend>(
         &mut self,
-        descriptors: &[TestbenchComponent],
-        bindings: &[ExecutableComponentBinding<impl EventHandle, SignalRef>],
-        libraries: &[ComponentLibrary],
-        file_base: Option<&std::path::Path>,
+        testbench: &ExecutableTestbench<B::Event, SignalRef>,
         seed_base: u64,
+        runtime_args: &[String],
         test_name: &str,
         use_4state: bool,
         simulator_backend: &mut B,
     ) -> Result<Vec<ComponentWrite>, String> {
+        let descriptors = testbench.components();
+        let bindings = testbench.component_bindings();
+        let libraries = testbench.component_libraries();
+        let file_base = testbench.component_file_base();
         self.components.clear();
         self.last_trace_values.clear();
         self.active_reset_events.clear();
@@ -420,6 +445,7 @@ impl ComponentRuntime {
             }
 
             let mut host = HostContext::new();
+            host.runtime_args = runtime_args.to_owned();
             host.label = descriptor.instance.clone();
             host.use_4state = use_4state;
             host.seed = instance_seed(seed_base, test_name, &descriptor.instance);
@@ -665,6 +691,7 @@ impl ComponentRuntime {
             }
             if kind == veryl_component_sys::VRL_KIND_CLOCKED
                 && !events.iter().any(|event| !event.reset)
+                && !passes_clock(testbench.statements(), &descriptor.instance)
             {
                 return Err(format!(
                     "component `{}`: clocked component `{type_name}` resolved no clock port",
@@ -855,6 +882,106 @@ impl ComponentRuntime {
         } else {
             Err(failures.join("\n"))
         }
+    }
+
+    /// Bind on the first executed call. A skipped call must not activate a clock
+    /// hook, and later calls can reuse the same port indices.
+    pub(crate) fn bind_reference<B: SimBackend>(
+        &mut self,
+        instance: &str,
+        reference: &celox_testbench::ComponentReference<
+            B::Event,
+            CompiledExpr,
+            TestbenchTarget<SignalRef, CompiledExpr>,
+        >,
+    ) -> Result<HostValue, String> {
+        use veryl_component_sys::{PortDesc, PortDescDir, VRL_REF_MODPORT, VRL_REF_SIGNAL};
+        let component = self
+            .components
+            .iter_mut()
+            .find(|c| c.name == instance)
+            .ok_or_else(|| format!("unknown component instance `{instance}`"))?;
+        let mut ports = Vec::new();
+        for member in &reference.members {
+            let (interface, modport) = reference.modport.clone().unwrap_or_default();
+            let (dir, role) = if member.clock {
+                (PortDescDir::Clock, PortRole::Clock)
+            } else if member.reset {
+                (PortDescDir::Reset, PortRole::Reset)
+            } else if member.input.is_some() {
+                (PortDescDir::Input, PortRole::Data)
+            } else {
+                (PortDescDir::Output, PortRole::Data)
+            };
+            let desc = PortDesc {
+                dir,
+                width: member.width,
+                dims: member.dims.clone(),
+                unpacked_dims: Vec::new(),
+                path: member.path.clone(),
+                member: member.member.clone(),
+                interface,
+                modport,
+            }
+            .encode();
+            if let Some(port) = component.host.reference_port(&desc) {
+                ports.push(u64::from(port));
+                continue;
+            }
+            let name = format!("$ref.{}", member.path);
+            let port = if let Some(input) = &member.input {
+                let port = component
+                    .host
+                    .add_port_role(&name, PortDir::Input, role, member.width);
+                component.inputs.push(LiveInput {
+                    port,
+                    expr: input.clone(),
+                    mask_source: Some(member.target.clone()),
+                    invert_unknown_payload: false,
+                    width: member.width as usize,
+                });
+                port
+            } else {
+                let port = component
+                    .host
+                    .add_port(&name, PortDir::Output, member.width);
+                component.outputs.push(LiveOutput {
+                    port,
+                    name,
+                    target: member.target.clone(),
+                    rtl_driven: false,
+                });
+                port
+            };
+            let mut event_port = port;
+            if let Some(event) = member.event {
+                if let Some(existing) = component
+                    .events
+                    .iter()
+                    .find(|e| e.event_id == event.id() && e.reset == member.reset)
+                {
+                    event_port = existing.port;
+                } else {
+                    component.events.push(LiveEvent {
+                        event_id: event.id(),
+                        port,
+                        reset: member.reset,
+                    });
+                }
+            } else if member.clock {
+                return Err(format!("reference clock `{}` has no event", member.path));
+            }
+            component.host.bind_description(port, desc, event_port);
+            ports.push(u64::from(port));
+        }
+        Ok(HostValue::Reference {
+            ports,
+            kind: if reference.modport.is_some() {
+                VRL_REF_MODPORT
+            } else {
+                VRL_REF_SIGNAL
+            },
+        })
     }
 
     pub(crate) fn call_method<B: SimBackend>(

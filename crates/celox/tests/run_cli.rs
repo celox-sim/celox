@@ -817,6 +817,28 @@ endmodule
 }
 
 #[test]
+fn veryl_023_runtime_arguments_reach_the_testbench_in_order() {
+    let source = r#"
+        #[test(Top)] module Top {
+            var args: $tb::runtime_args;
+            var n: i64;
+            initial {
+                n = args.get_int("N", 0);
+                $assert(n == 9);
+                $finish();
+            }
+        }
+    "#;
+    for backend in ["tiered", "interpreter", "native"] {
+        let out = run(
+            &[("top.veryl", source)],
+            &["+N=1", "--runtime-arg", "N=9", "--backend", backend],
+        );
+        assert!(out.status.success(), "{backend}: {out:?}");
+    }
+}
+
+#[test]
 fn sv_plusargs_reach_the_testbench_in_order() {
     let source = r#"module Top;
   int iterations;

@@ -244,16 +244,18 @@ module Top (
     eq: output logic,
     ne: output logic,
 ) {
-    struct ResetPair { low: reset_sync_low, high: reset_sync_high, }
-    var pair: ResetPair;
+    struct Low { rst: reset_sync_low, }
+    struct High { rst: reset_sync_high, }
+    var low: Low;
+    var high: High;
     var resets: reset_sync_low[2];
     let typed: reset_sync_high = reset_active;
-    assign pair.low = reset_inactive;
-    assign pair.high = reset_active;
+    assign low.rst = reset_inactive;
+    assign high.rst = reset_active;
     assign resets[0] = reset_active;
     assign resets[1] = reset_inactive;
     assign typed_value = typed;
-    assign member = pair.low & pair.high;
+    assign member = low.rst & high.rst;
     assign elements = {resets[1], resets[0]};
     assign eq = rst == reset_active;
     assign ne = reset_inactive != rst;

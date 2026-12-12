@@ -78,6 +78,44 @@ unsafe extern "C" fn call_method(
         unsafe { std::slice::from_raw_parts(args, nargs) }
     };
     match name {
+        "watch" if args.len() == 1 && args[0].kind == sys::VRL_VALUE_REF && args[0].nwords == 1 => {
+            let port = unsafe { *args[0].words } as u32;
+            state.value = u64::from(unsafe { ((*state.api).port_event)(_ctx, port) }) << 32;
+            0
+        }
+        "copy_ref"
+            if args.len() == 2
+                && args
+                    .iter()
+                    .all(|a| a.kind == sys::VRL_VALUE_REF && a.nwords == 1) =>
+        {
+            let api = unsafe { &*state.api };
+            let input = unsafe { *args[0].words } as u32;
+            let output = unsafe { *args[1].words } as u32;
+            let mut buf = [0u8; 128];
+            let n = unsafe { (api.port_desc)(_ctx, input, buf.as_mut_ptr(), buf.len()) };
+            if n <= 0
+                || n as usize > buf.len()
+                || !std::str::from_utf8(&buf[..n as usize])
+                    .ok()
+                    .and_then(sys::PortDesc::decode)
+                    .is_some_and(|d| d.width == 8 && d.dir == sys::PortDescDir::Input)
+            {
+                return -1;
+            }
+            if unsafe { (api.runtime_arg_count)(_ctx) } != 1
+                || unsafe { (api.runtime_arg_value)(_ctx, 0, buf.as_mut_ptr(), buf.len()) } != 2
+                || &buf[..2] != b"42"
+            {
+                return -1;
+            }
+            let mut value = 0;
+            let mut mask = 0;
+            unsafe {
+                (api.read_input)(_ctx, input, &mut value, &mut mask);
+                (api.write_output_bits)(_ctx, output, 4, 4, &value, &mask)
+            }
+        }
         "set" if args.len() == 1 && args[0].kind == sys::VRL_VALUE_BITS => {
             state.value = unsafe { args[0].words.as_ref() }
                 .copied()
@@ -388,6 +426,27 @@ unsafe extern "C" fn clock_init_from_input(state: *mut c_void, ctx: *mut sys::Vr
     unsafe { (api.write_output)(ctx, state.output, &word, &mask_xz) };
     0
 }
+
+unsafe extern "C" fn watch_edge(state: *mut c_void, ctx: *mut sys::VrlCtx) -> i32 {
+    let state = unsafe { &mut *state.cast::<MethodState>() };
+    if unsafe { ((*state.api).fired_clock)(ctx) } != (state.value >> 32) as u32 {
+        return -1;
+    }
+    state.value += 1;
+    0
+}
+
+static WATCH_COMPONENT: sys::VrlComponentVTable = sys::VrlComponentVTable {
+    abi_version: sys::VRL_COMPONENT_ABI_VERSION,
+    kind: sys::VRL_KIND_CLOCKED,
+    create,
+    destroy,
+    on_init: hook,
+    on_reset: hook,
+    on_clock: watch_edge,
+    call_method,
+    on_finish: hook,
+};
 
 static CLOCK_COMPONENT: sys::VrlComponentVTable = sys::VrlComponentVTable {
     abi_version: sys::VRL_COMPONENT_ABI_VERSION,
@@ -752,6 +811,7 @@ fn register_component() {
         celox::register_static_component("celox_counter", &COMPONENT);
         celox::register_static_component("celox_unchecked", &COMPONENT);
         celox::register_static_component("celox_param", &COMPONENT);
+        celox::register_static_component("celox_watch", &WATCH_COMPONENT);
         celox::register_static_component("celox_clocked", &CLOCK_COMPONENT);
         celox::register_static_component("celox_init_input", &INIT_INPUT_COMPONENT);
         celox::register_static_component("celox_wide_clocked", &WIDE_CLOCK_COMPONENT);
@@ -789,6 +849,7 @@ fn component_metadata() -> (tempfile::TempDir, veryl_metadata::Metadata) {
                 "celox_counter": {
                     "kind": "method_only",
                     "methods": [
+                        {"name":"copy_ref","args":[{"name":"src","type":"input"},{"name":"dst","type":"output"}]},
                         {"name":"set","args":[{"name":"value","type":"value"}]},
                         {"name":"set_str","args":[{"name":"value","type":"string"}]},
                         {"name":"set_wide","args":[{"name":"value","type":"value"}]},
@@ -815,6 +876,13 @@ fn component_metadata() -> (tempfile::TempDir, veryl_metadata::Metadata) {
                 },
                 "celox_missing": {
                     "kind": "method_only"
+                },
+                "celox_watch": {
+                    "kind": "clocked",
+                    "methods": [
+                        {"name":"watch","args":[{"name":"clk","type":"clock"}]},
+                        {"name":"get","args":[],"ret":"value","ret_width":8}
+                    ]
                 },
                 "celox_clocked": {
                     "kind": "clocked",
@@ -2132,6 +2200,88 @@ fn component_finish_request_during_init_skips_testbench_execution() {
 }
 
 #[test]
+fn veryl_023_rejects_component_calls_outside_testbench_blocks() {
+    register_component();
+    let (_dir, metadata) = component_metadata();
+    let code = r#"
+        #[test(t)] module t {
+            var component: $comp::celox_counter;
+            function update(next: input logic<8>) {
+                component.set(next);
+            }
+            initial {
+                update(13);
+                $finish();
+            }
+        }
+    "#;
+    let error = Simulator::builder(code, "t")
+        .with_metadata(metadata)
+        .run_test()
+        .unwrap_err();
+    assert!(matches!(error.kind(), SimulatorErrorKind::Analyzer(errors)
+        if errors.iter().any(|e| matches!(e, veryl_analyzer::AnalyzerError::InvalidTbUsage { .. }))));
+}
+
+#[test]
+fn veryl_023_clock_reference_activates_at_the_call() {
+    register_component();
+    let (_dir, metadata) = component_metadata();
+    let code = r#"
+        #[test(t)] module t {
+            inst clk: $tb::clock_gen;
+            inst observer: $comp::celox_watch;
+            var n: logic<8>;
+            initial {
+                clk.next(2);
+                observer.watch(clk);
+                clk.next(3);
+                n=observer.get();
+                $assert(n == 3);
+                $finish();
+            }
+        }
+    "#;
+    assert_eq!(
+        Simulator::builder(code, "t")
+            .with_metadata(metadata)
+            .run_test()
+            .unwrap(),
+        TestResult::Pass
+    );
+}
+
+#[test]
+fn veryl_023_component_reference_arguments() {
+    register_component();
+    let (_dir, metadata) = component_metadata();
+    let code = r#"
+        #[test(t)] module t {
+            var component: $comp::celox_counter;
+            var src: logic<8>;
+            var dst: logic<8>;
+            initial {
+                src=8'h15;
+                component.copy_ref(src,dst);
+                $assert(dst == 8'h50);
+                src=8'h2a;
+                component.copy_ref(src,dst);
+                $assert(dst == 8'ha0);
+                $finish();
+            }
+        }
+    "#;
+    assert_eq!(
+        Simulator::builder(code, "t")
+            .with_metadata(metadata)
+            .plusargs(["+N=42"])
+            .run_test()
+            .unwrap(),
+        TestResult::Pass
+    );
+}
+
+#[test]
 fn component_method_statement_and_expression_forms_roundtrip() {
     register_component();
     let (_dir, metadata) = component_metadata();
@@ -2150,8 +2300,8 @@ fn component_method_statement_and_expression_forms_roundtrip() {
             var time_before: logic<64>;
             var time_after: logic<64>;
 
-            function update_in_function(next: input logic<8>) {
-                component.set(next);
+            function next_value(current: input logic<8>) -> logic<8> {
+                return current + 1;
             }
 
             always_comb {
@@ -2186,11 +2336,10 @@ fn component_method_statement_and_expression_forms_roundtrip() {
                 time_after = component.time();
                 $assert(time_after == time_before, "component methods are zero-time");
                 if value == 34 {
-                    component.set(12);
+                    component.set(next_value(12));
                 }
-                update_in_function(13);
                 value = component.get();
-                $assert(value == 13, "calls nested in conditionals and functions");
+                $assert(value == 13, "conditional call with a function argument");
                 other.set(99);
                 value = other.get();
                 $assert(value == 99, "second instance state");

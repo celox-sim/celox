@@ -534,6 +534,10 @@ impl ExprCompiler<'_> {
                 self.emit_var_access(address, info, &reference.index, &reference.select, ops);
             }
             Factor::SystemFunctionCall(call) => match &call.kind {
+                SystemFunctionKind::IsUnknown(input) => {
+                    self.emit(&input.0, ops);
+                    ops.push(TbOpcode::IsUnknown);
+                }
                 SystemFunctionKind::Signed(input) | SystemFunctionKind::Unsigned(input) => {
                     self.emit(&input.0, ops);
                 }

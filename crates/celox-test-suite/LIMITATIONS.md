@@ -45,10 +45,8 @@ Categories describe the observed blocker. A compilation rejection is not automat
 | [icarus_type_queries](#icarus-type-queries) | compile | 0 | 2 |
 | [icarus_unpacked_subroutines](#icarus-unpacked-subroutines) | compile | 0 | 20 |
 | [sv_array_argument_conversion](#sv-array-argument-conversion) | compile | 6 | 0 |
-| [sv_enum_conversion](#sv-enum-conversion) | compile | 1 | 1 |
 | [sv_mixed_assignment_patterns](#sv-mixed-assignment-patterns) | compile | 6 | 6 |
 | [sv_mux_port_shape](#sv-mux-port-shape) | compile | 2 | 0 |
-| [sv_type_cast_syntax](#sv-type-cast-syntax) | compile | 1 | 0 |
 | [verilator_variable_wildcard](#verilator-variable-wildcard) | compile | 1 | 0 |
 | [veryl_ff_effects](#veryl-ff-effects) | emission | 47 | 52 |
 | [verilator_inout_dfg_crash](#verilator-inout-dfg-crash) | compile | 2 | 0 |
@@ -193,11 +191,7 @@ Affected cases: verilator 6. See the manifest for exact IDs.
 
 ## sv-enum-conversion
 
-Veryl emits assignment of a logic vector to an enum without an explicit enum cast. Both SV compilers reject this connection; their rejection is not treated as a simulator conformance bug.
-
-Category: `sv_emission_issue`. Observed stage: `compile`. Versions: Veryl 0.21.0; Verilator 5.052 / Icarus 13.0.
-
-Affected cases: verilator 1, icarus 1. See the manifest for exact IDs.
+The original implicit conversion failed on both SV compilers. With the explicit enum cast required by Veryl 0.23.0, `enum_type::test_enum_assign_and_compare` passes Verilator and Icarus. Both exclusions have been removed.
 
 ## sv-mixed-assignment-patterns
 
@@ -217,11 +211,7 @@ Affected cases: verilator 2. See the manifest for exact IDs.
 
 ## sv-type-cast-syntax
 
-Veryl emits shortint unsigned'(1) for the generic u16 cast; Verilator rejects the emitted type-cast syntax. This is not a numerical mismatch.
-
-Category: `sv_emission_issue`. Observed stage: `compile`. Versions: Veryl 0.21.0; Verilator 5.052 / Icarus 13.0.
-
-Affected cases: verilator 1. See the manifest for exact IDs.
+Verilator previously rejected the generic `u16` cast emitted as `shortint unsigned'(1)`. With Veryl 0.23.0, `advanced_interface::test_transitive_generics` passes Verilator. The separate Icarus interface limitation remains.
 
 ## verilator-variable-wildcard
 

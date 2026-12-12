@@ -47,7 +47,10 @@ struct HostPort {
     /// Four-state mask parallel to `words` (a set bit is X or Z). All-zero
     /// under a two-state simulation.
     mask_xz: Vec<u64>,
-    dirty: bool,
+    // The direct ABI keeps this address while reference calls add ports.
+    dirty: Box<bool>,
+    descriptor: Option<String>,
+    event: u32,
 }
 
 /// A component-internal signal registered for waveform dumping.
@@ -64,6 +67,7 @@ pub struct HostTraceVar {
 pub enum HostValue {
     Bits { words: Vec<u64>, width: u32 },
     Str(String),
+    Reference { ports: Vec<u64>, kind: u32 },
     Unit,
 }
 
@@ -87,6 +91,13 @@ impl HostValue {
                 mask_xz: std::ptr::null(),
                 str_: sys::VrlStr::from_str(s),
             },
+            HostValue::Reference { ports, kind } => sys::VrlValue {
+                kind: sys::VRL_VALUE_REF,
+                width: *kind,
+                words: ports.as_ptr(),
+                nwords: ports.len(),
+                ..sys::VrlValue::unit()
+            },
             HostValue::Unit => sys::VrlValue::unit(),
         }
     }
@@ -102,6 +113,7 @@ fn words_for(width: u32) -> usize {
 #[derive(Default)]
 pub struct HostContext {
     ports: Vec<HostPort>,
+    pub(super) runtime_args: Vec<String>,
     params: Vec<(String, HostValue)>,
     failures: Vec<String>,
     finish_requested: bool,
@@ -157,11 +169,73 @@ impl HostContext {
             width,
             words: vec![0; words_for(width)],
             mask_xz: vec![0; words_for(width)],
-            dirty: false,
+            dirty: Box::new(false),
+            descriptor: None,
+            event: self.ports.len() as u32,
         });
         self.touched.push(false);
         self.resolved_role.push(None);
         (self.ports.len() - 1) as u32
+    }
+
+    pub(super) fn bind_description(&mut self, idx: u32, descriptor: String, event: u32) {
+        let port = &mut self.ports[idx as usize];
+        port.descriptor = Some(descriptor);
+        port.event = event;
+    }
+    pub(super) fn reference_port(&self, descriptor: &str) -> Option<u32> {
+        self.ports
+            .iter()
+            .position(|p| p.descriptor.as_deref() == Some(descriptor))
+            .map(|i| i as u32)
+    }
+    pub(super) fn port_event(&self, idx: u32) -> u32 {
+        self.ports.get(idx as usize).map_or(idx, |p| p.event)
+    }
+    pub(super) fn port_desc(&self, idx: u32) -> Option<&str> {
+        self.ports.get(idx as usize)?.descriptor.as_deref()
+    }
+    pub(super) fn runtime_arg(&self, idx: u32) -> Option<(&str, Option<&str>)> {
+        let arg = self.runtime_args.get(idx as usize)?;
+        let arg = arg.strip_prefix('+').unwrap_or(arg);
+        Some(
+            arg.split_once('=')
+                .map_or((arg, None), |(name, value)| (name, Some(value))),
+        )
+    }
+    pub(super) fn write_output_bits(
+        &mut self,
+        idx: u32,
+        lsb: u32,
+        width: u32,
+        words: &[u64],
+        mask: Option<&[u64]>,
+    ) -> i32 {
+        let Some(port) = self.ports.get_mut(idx as usize) else {
+            return -1;
+        };
+        if port.dir != PortDir::Output
+            || width == 0
+            || lsb.checked_add(width).is_none_or(|end| end > port.width)
+        {
+            return -1;
+        }
+        for i in 0..width as usize {
+            let dst = lsb as usize + i;
+            let bit = 1u64 << (dst % 64);
+            let src = 1u64 << (i % 64);
+            let payload = &mut port.words[dst / 64];
+            *payload = (*payload & !bit) | if words[i / 64] & src != 0 { bit } else { 0 };
+            let xz = &mut port.mask_xz[dst / 64];
+            *xz = (*xz & !bit)
+                | if mask.is_some_and(|m| m[i / 64] & src != 0) {
+                    bit
+                } else {
+                    0
+                };
+        }
+        *port.dirty = true;
+        0
     }
 
     pub fn port_touched(&self, idx: u32) -> bool {
@@ -175,7 +249,7 @@ impl HostContext {
     }
 
     pub fn output_dirty_idx(&self, idx: u32) -> bool {
-        self.ports[idx as usize].dirty
+        *self.ports[idx as usize].dirty
     }
 
     fn decorate(&self, msg: &str) -> String {
@@ -223,7 +297,7 @@ impl HostContext {
 
     pub fn clear_output_dirty(&mut self) {
         for port in &mut self.ports {
-            port.dirty = false;
+            *port.dirty = false;
         }
     }
 
@@ -255,6 +329,11 @@ impl HostContext {
                 width: *width,
             },
             HostValue::Str(value) => InjectedValue::String(value.clone()),
+            HostValue::Reference { ports, .. } => InjectedValue::Bits {
+                words: ports.clone(),
+                mask_xz: vec![0; ports.len()],
+                width: (ports.len() * 64) as u32,
+            },
             HostValue::Unit => InjectedValue::Unit,
         }
     }
@@ -432,7 +511,7 @@ impl HostContext {
             Some(mask_xz) => port.mask_xz.copy_from_slice(mask_xz),
             None => port.mask_xz.iter_mut().for_each(|m| *m = 0),
         }
-        port.dirty = true;
+        *port.dirty = true;
     }
 
     pub(crate) fn svc_is_4state(&self) -> bool {
@@ -447,7 +526,7 @@ impl HostContext {
     pub(crate) fn svc_port_direct(&mut self, idx: u32) -> Option<sys::VrlPortDirect> {
         let port = self.ports.get_mut(idx as usize)?;
         let dirty = if port.dir == PortDir::Output {
-            &mut port.dirty as *mut bool as *mut u8
+            &mut *port.dirty as *mut bool as *mut u8
         } else {
             std::ptr::null_mut()
         };
@@ -765,8 +844,64 @@ extern "C" fn host_trace_write(ctx: *mut sys::VrlCtx, handle: i32, words: *const
     host.svc_trace_write(handle, words);
 }
 
+extern "C" fn runtime_arg_count(ctx: *mut sys::VrlCtx) -> u32 {
+    unsafe { host(ctx) }.runtime_args.len() as u32
+}
+
+// SAFETY: the component supplies a writable buffer of cap bytes for this call.
+unsafe fn copy_text(text: Option<&str>, ptr: *mut u8, cap: usize) -> i64 {
+    let Some(text) = text else { return -1 };
+    if text.len() <= cap && !ptr.is_null() {
+        unsafe {
+            std::ptr::copy_nonoverlapping(text.as_ptr(), ptr, text.len());
+        }
+    }
+    text.len() as i64
+}
+extern "C" fn runtime_arg_name(ctx: *mut sys::VrlCtx, i: u32, ptr: *mut u8, cap: usize) -> i64 {
+    unsafe { copy_text(host(ctx).runtime_arg(i).map(|a| a.0), ptr, cap) }
+}
+extern "C" fn runtime_arg_value(ctx: *mut sys::VrlCtx, i: u32, ptr: *mut u8, cap: usize) -> i64 {
+    unsafe { copy_text(host(ctx).runtime_arg(i).and_then(|a| a.1), ptr, cap) }
+}
+extern "C" fn port_desc(ctx: *mut sys::VrlCtx, i: u32, ptr: *mut u8, cap: usize) -> i64 {
+    unsafe { copy_text(host(ctx).port_desc(i), ptr, cap) }
+}
+extern "C" fn write_output_bits(
+    ctx: *mut sys::VrlCtx,
+    i: u32,
+    lsb: u32,
+    width: u32,
+    words: *const u64,
+    mask: *const u64,
+) -> i32 {
+    let host = unsafe { host(ctx) };
+    if words.is_null()
+        || width == 0
+        || lsb
+            .checked_add(width)
+            .is_none_or(|end| end > host.svc_port_width(i))
+    {
+        return -1;
+    }
+    let n = words_for(width);
+    // SAFETY: the ABI supplies one packed word array per present plane.
+    let words = unsafe { std::slice::from_raw_parts(words, n) };
+    let mask = (!mask.is_null()).then(|| unsafe { std::slice::from_raw_parts(mask, n) });
+    host.write_output_bits(i, lsb, width, words, mask)
+}
+extern "C" fn port_event(ctx: *mut sys::VrlCtx, idx: u32) -> u32 {
+    unsafe { host(ctx) }.port_event(idx)
+}
+
 static HOST_API: sys::VrlHostApi = sys::VrlHostApi {
     size: size_of::<sys::VrlHostApi>(),
+    runtime_arg_count,
+    runtime_arg_name,
+    runtime_arg_value,
+    port_desc,
+    write_output_bits,
+    port_event,
     port_index: host_port_index,
     port_width: host_port_width,
     read_input: host_read_input,

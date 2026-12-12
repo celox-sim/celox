@@ -94,7 +94,8 @@ pub(in crate::simulator) fn elaborate_parameterized_module(
                 .to_ir_type(&mut header, TypePosition::Variable)
                 .map_err(|_| invalid())?;
             let path = VarPath::new(parameter.name);
-            let mut expr = if let Some(value) = values.get(&parameter.name) {
+            let override_value = values.get(&parameter.name);
+            let mut expr = if let Some(value) = override_value {
                 let width = r#type.total_width().ok_or_else(invalid)?;
                 let mut value = value.expand(width, value.signed()).into_owned();
                 value.trunc(width);
@@ -122,8 +123,14 @@ pub(in crate::simulator) fn elaborate_parameterized_module(
                 comptime: Comptime::from_type(r#type, ClockDomain::None, token),
                 token,
             };
-            eval_const_assign(&mut header, (&property.kind).into(), &dst, &mut expr)
-                .map_err(|_| invalid())?;
+            eval_const_assign(
+                &mut header,
+                (&property.kind).into(),
+                &dst,
+                &mut expr,
+                override_value.is_some(),
+            )
+            .map_err(|_| invalid())?;
         }
         Ok::<_, ParserError>((signature, override_map))
     })();

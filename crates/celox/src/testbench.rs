@@ -667,11 +667,9 @@ fn run_testbench_limited<B: SimBackend>(
     let test_name = root_testbench_name(sim);
     let use_4state = sim.backend.layout().four_state;
     let initial_writes = match sim.components.initialize(
-        testbench.components(),
-        testbench.component_bindings(),
-        testbench.component_libraries(),
-        testbench.component_file_base(),
+        testbench,
         execution_random_seed(testbench.configured_random_seed()),
+        &sim.plusargs.0,
         &test_name,
         use_4state,
         &mut sim.backend,
@@ -817,11 +815,9 @@ pub(crate) fn run_testbench_detailed<B: SimBackend>(
     let test_name = root_testbench_name(sim);
     let use_4state = sim.backend.layout().four_state;
     let initial_writes = match sim.components.initialize(
-        testbench.components(),
-        testbench.component_bindings(),
-        testbench.component_libraries(),
-        testbench.component_file_base(),
+        testbench,
         execution_random_seed(testbench.configured_random_seed()),
+        &sim.plusargs.0,
         &test_name,
         use_4state,
         &mut sim.backend,

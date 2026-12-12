@@ -68,6 +68,7 @@ impl Reads<'_> {
             | SystemFunctionKind::Finish => {}
             SystemFunctionKind::Clog2(input)
             | SystemFunctionKind::Onehot(input)
+            | SystemFunctionKind::IsUnknown(input)
             | SystemFunctionKind::Signed(input)
             | SystemFunctionKind::Unsigned(input)
             | SystemFunctionKind::Readmemh(input, _) => self.expression(&input.0)?,

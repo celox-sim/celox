@@ -340,6 +340,7 @@ pub(super) fn run(
     cli: ExecutionArgs,
     design: super::project::Design,
     max_steps: u64,
+    runtime_args: Vec<String>,
 ) -> Result<(), RunError> {
     let mut opts = resolve_options(cli, design, max_steps)?;
     validate_options(&opts)?;
@@ -450,7 +451,7 @@ pub(super) fn run(
     }
     let optimize_options =
         OptimizeOptions::new(opts.opt_level).with_max_native_memory_width(opts.native_memory_width);
-    let mut builder = Simulator::from_sources(source_refs, &opts.test);
+    let mut builder = Simulator::from_sources(source_refs, &opts.test).plusargs(runtime_args);
     if let Some(metadata) = metadata {
         builder = builder.with_metadata(metadata);
     }

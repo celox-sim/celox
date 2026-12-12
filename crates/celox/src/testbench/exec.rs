@@ -15,6 +15,14 @@ pub(super) struct ProcessClock<Event> {
     pub(super) period: u64,
     pub(super) next_edge: u64,
     pub(super) falling_edge: Option<u64>,
+    /// Once started, a clock runs even when no process is waiting for it.
+    pub(super) free: Option<FreeClock>,
+}
+
+pub(super) struct FreeClock {
+    pub(super) name: String,
+    pub(super) limit: Option<u64>,
+    pub(super) cycles: u64,
 }
 
 /// Whether some process waits on `clock`: the generator's enable.
@@ -22,26 +30,36 @@ pub(super) fn waited_on<Event: celox_runtime::backend::EventHandle>(
     waits: &[Option<ProcessWait<Event>>],
     clock: &ProcessClock<Event>,
 ) -> bool {
-    waits.iter().any(|wait| {
-        wait.as_ref()
-            .is_some_and(|wait| wait.remaining != 0 && wait.clock.id() == clock.event.id())
-    })
+    clock.free.is_some()
+        || waits.iter().any(|wait| {
+            wait.as_ref()
+                .is_some_and(|wait| wait.remaining != 0 && wait.clock.id() == clock.event.id())
+        })
 }
 
 // Clock generators start low even when the design uses four-state storage.
 // Otherwise X's nonzero payload can make the first scheduled 1 look like a
 // steady high to the edge detector, losing the first clock/reset cycle.
-// Returns how many distinct clocks the testbench has, declared or waited
+// Returns the number of distinct clocks and whether any can run free.
+// Count every clock, declared or waited
 // on. A declared generator nobody waits on stays low and drives nothing,
 // but it still keeps the timed scheduler, which reports each process's
 // time in units of the clock periods rather than in cycles.
 pub(super) fn initialize_process_clocks<B: SimBackend>(
     sim: &mut Simulator<B>,
     testbench: &CompiledTestbench<B>,
-) -> usize {
-    fn referenced<B: SimBackend>(statements: &[TestbenchStatement<B>], clocks: &mut Vec<B::Event>) {
+) -> (usize, bool) {
+    fn referenced<B: SimBackend>(
+        statements: &[TestbenchStatement<B>],
+        clocks: &mut Vec<B::Event>,
+        free_running: &mut bool,
+    ) {
         for statement in statements {
             match statement {
+                GenericTestbenchStatement::ClockStart { clock_event, .. } => {
+                    *free_running = true;
+                    clocks.push(*clock_event);
+                }
                 GenericTestbenchStatement::ClockNext { clock_event, .. }
                 | GenericTestbenchStatement::ResetAssert { clock_event, .. } => {
                     clocks.push(*clock_event);
@@ -51,16 +69,19 @@ pub(super) fn initialize_process_clocks<B: SimBackend>(
                     else_block,
                     ..
                 } => {
-                    referenced::<B>(then_block, clocks);
-                    referenced::<B>(else_block, clocks);
+                    referenced::<B>(then_block, clocks, free_running);
+                    referenced::<B>(else_block, clocks, free_running);
                 }
-                GenericTestbenchStatement::For { body, .. } => referenced::<B>(body, clocks),
+                GenericTestbenchStatement::For { body, .. } => {
+                    referenced::<B>(body, clocks, free_running)
+                }
                 _ => {}
             }
         }
     }
     let mut waited: Vec<B::Event> = Vec::new();
-    referenced::<B>(testbench.statements(), &mut waited);
+    let mut free_running = false;
+    referenced::<B>(testbench.statements(), &mut waited, &mut free_running);
     let mut unique: Vec<B::Event> = Vec::with_capacity(waited.len());
     for event in waited {
         if unique.iter().all(|known| known.id() != event.id()) {
@@ -76,7 +97,7 @@ pub(super) fn initialize_process_clocks<B: SimBackend>(
         let signal = sim.backend.resolve_signal(&event.addr());
         sim_set_u64(sim, signal, 0);
     }
-    unique.len()
+    (unique.len(), free_running)
 }
 
 pub(super) fn exec_testbench<B: SimBackend>(
@@ -85,10 +106,10 @@ pub(super) fn exec_testbench<B: SimBackend>(
     ctx: &mut DetailedExecContext,
 ) -> ExecResult {
     let blocks: Vec<_> = testbench.processes().collect();
-    let clocks = initialize_process_clocks(sim, testbench);
+    let (clocks, free_running) = initialize_process_clocks(sim, testbench);
     // A finished kernel returns without passing a collection point, so
     // collect its temporaries here; no process is suspended anymore.
-    if let Some(result) = compiled::run(sim, testbench, ctx, clocks) {
+    if !free_running && let Some(result) = compiled::run(sim, testbench, ctx, clocks) {
         sim.heap_safepoint();
         return result;
     }
@@ -97,12 +118,12 @@ pub(super) fn exec_testbench<B: SimBackend>(
     if blocks.is_empty() {
         return ExecResult::Continue;
     }
-    if blocks.len() == 1 && clocks <= 1 {
+    if !free_running && blocks.len() == 1 && clocks <= 1 {
         let mut process = match native::Process::<B>::compile(blocks[0], &testbench.kernels()[0]) {
             Ok(process) => process,
             Err(error) => return ExecResult::Fail(format!("testbench compilation: {error}")),
         };
-        let result = match process.resume(sim, ctx, &mut None, &mut Vec::new(), false) {
+        let result = match process.resume(sim, ctx, &mut None, &mut Vec::new(), None) {
             Poll::Ready(result) => result,
             Poll::Pending => unreachable!("synchronous clock execution cannot suspend"),
         };
@@ -225,7 +246,8 @@ pub(super) fn exec_processes<B: SimBackend>(
                     sim.set_four_state(signal, value.clone(), mask.clone());
                 });
             }
-            let result = executable.resume(sim, ctx, wait, &mut reset_edges, true);
+            let result =
+                executable.resume(sim, ctx, wait, &mut reset_edges, Some((&mut clocks, now)));
             for (&signal, value) in testbench.private_signals().iter().zip(locals.iter_mut()) {
                 *value = sim.backend.get_four_state(signal);
             }
@@ -257,8 +279,24 @@ pub(super) fn exec_processes<B: SimBackend>(
                         period: wait.period.max(2),
                         next_edge: now,
                         falling_edge: None,
+                        free: None,
                     });
                 }
+            }
+        }
+        for clock in &mut clocks {
+            if !draining
+                && !stopped
+                && clock.next_edge == now
+                && let Some(free) = &mut clock.free
+            {
+                if free.limit == Some(free.cycles) {
+                    return ExecResult::Fail(format!(
+                        "clock `{}` exceeded the cycle limit of {} set by `start`",
+                        free.name, free.cycles
+                    ));
+                }
+                free.cycles += 1;
             }
         }
         fired.clear();
@@ -324,7 +362,8 @@ pub(super) fn exec_processes<B: SimBackend>(
         if stopped {
             return ExecResult::Finished;
         }
-        if processes.iter().all(Option::is_none) {
+        if processes.iter().all(Option::is_none) && clocks.iter().all(|clock| clock.free.is_none())
+        {
             return ExecResult::Continue;
         }
         let next_edge = clocks
@@ -483,6 +522,65 @@ pub(super) fn exec_one_detailed<B: SimBackend>(
         return ExecResult::Finished;
     }
     match stmt {
+        GenericTestbenchStatement::ClockStart { .. } => {
+            unreachable!("started clocks use the timed scheduler")
+        }
+        GenericTestbenchStatement::RuntimeArg {
+            name,
+            default,
+            string,
+            ret,
+        } => {
+            let TbValue::String(name) = eval_expr(sim, name) else {
+                return ExecResult::Fail("runtime argument name must be a string".into());
+            };
+            let name = String::from_utf8_lossy(&name);
+            let arg = sim.plusargs.0.iter().rev().find_map(|arg| {
+                let arg = arg.strip_prefix('+').unwrap_or(arg);
+                let (key, value) = arg
+                    .split_once('=')
+                    .map_or((arg, None), |(k, v)| (k, Some(v)));
+                (key == name).then_some(value)
+            });
+            let value = match (default, arg) {
+                (None, _) => TbValue::U64(arg.is_some() as u64),
+                (Some(default), None) => eval_expr(sim, default),
+                (_, Some(None)) => {
+                    return ExecResult::Fail(format!(
+                        "runtime argument `{name}` was given as a flag, without a value"
+                    ));
+                }
+                (_, Some(Some(text))) if *string => TbValue::String(text.as_bytes().to_owned()),
+                (_, Some(Some(text))) => {
+                    let Some(x) = veryl_component_sys::parse_runtime_arg_int(text) else {
+                        return ExecResult::Fail(format!(
+                            "runtime argument `{name}`: value `{text}` is not an integer"
+                        ));
+                    };
+                    let width = ret.as_ref().map_or(64, |r| r.width);
+                    if !x.fits(width, false) && !x.fits(width, true) {
+                        return ExecResult::Fail(format!(
+                            "runtime argument `{name}` does not fit in {width} bits"
+                        ));
+                    }
+                    let words = x.to_words(width);
+                    if width <= 64 {
+                        TbValue::U64(words[0])
+                    } else {
+                        TbValue::Wide(BigUint::from_bytes_le(
+                            &words
+                                .iter()
+                                .flat_map(|v| v.to_le_bytes())
+                                .collect::<Vec<_>>(),
+                        ))
+                    }
+                }
+            };
+            if let Some(target) = ret {
+                sim_set_target(sim, target, value);
+            }
+            ExecResult::Continue
+        }
         GenericTestbenchStatement::ClockNext {
             clock_event, count, ..
         } => match eval_clock_count(sim, count) {
@@ -864,6 +962,7 @@ pub(super) fn exec_one_detailed<B: SimBackend>(
             ExecResult::Continue
         }
         GenericTestbenchStatement::ComponentMethod {
+            references,
             instance,
             method,
             args,
@@ -877,7 +976,7 @@ pub(super) fn exec_one_detailed<B: SimBackend>(
             {
                 return ExecResult::Fail(format!("eval_comb: {error}"));
             }
-            let host_args = args
+            let mut host_args = args
                 .iter()
                 .map(|arg| {
                     crate::component::host_value_from_argument(
@@ -887,6 +986,12 @@ pub(super) fn exec_one_detailed<B: SimBackend>(
                     )
                 })
                 .collect::<Vec<_>>();
+            for reference in references {
+                match sim.components.bind_reference::<B>(instance, reference) {
+                    Ok(value) => host_args.insert(reference.position, value),
+                    Err(message) => return ExecResult::Fail(message),
+                }
+            }
             let (returned, writes) = match sim.components.call_method(
                 instance,
                 method,

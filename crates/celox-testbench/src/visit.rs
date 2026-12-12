@@ -33,6 +33,22 @@ impl<A> TestbenchProgram<A> {
         ) -> Result<(), E> {
             for statement in statements {
                 match statement {
+                    TestbenchStatement::ClockStart { max_cycles, .. } => {
+                        if let Some(expr) = max_cycles {
+                            visit(expr)?;
+                        }
+                    }
+                    TestbenchStatement::RuntimeArg {
+                        name, default, ret, ..
+                    } => {
+                        visit(name)?;
+                        if let Some(expr) = default {
+                            visit(expr)?;
+                        }
+                        if let Some(ret) = ret {
+                            target(ret, visit)?;
+                        }
+                    }
                     TestbenchStatement::ClockNext { count, .. }
                     | TestbenchStatement::ResetAssert {
                         duration: count, ..
@@ -103,7 +119,18 @@ impl<A> TestbenchProgram<A> {
                             target(ret, visit)?;
                         }
                     }
-                    TestbenchStatement::ComponentMethod { args, ret, .. } => {
+                    TestbenchStatement::ComponentMethod {
+                        args,
+                        ret,
+                        references,
+                        ..
+                    } => {
+                        for member in references.iter_mut().flat_map(|r| &mut r.members) {
+                            if let Some(input) = &mut member.input {
+                                visit(input)?;
+                            }
+                            target(&mut member.target, visit)?;
+                        }
                         for arg in args {
                             visit(&mut arg.expr)?;
                         }

@@ -305,6 +305,7 @@ pub(super) fn validate_testbench_system_function(
         SystemFunctionKind::Bits(input)
         | SystemFunctionKind::Size(input, _)
         | SystemFunctionKind::Clog2(input)
+        | SystemFunctionKind::IsUnknown(input)
         | SystemFunctionKind::Onehot(input)
         | SystemFunctionKind::Signed(input)
         | SystemFunctionKind::Unsigned(input) => validate(input),
@@ -450,14 +451,49 @@ pub(super) fn validate_testbench_statements(
                     validate_testbench_destination(destination, lookup, source, active_functions)?;
                 }
                 match &call.method {
-                    TbMethod::Component { args, .. } => {
-                        for argument in args {
+                    TbMethod::RuntimeArg { name, op } => {
+                        use veryl_analyzer::ir::RuntimeArgOp;
+                        validate_testbench_expression(name, lookup, source, active_functions)?;
+                        if let RuntimeArgOp::GetString { default }
+                        | RuntimeArgOp::GetInt { default } = op
+                        {
                             validate_testbench_expression(
-                                &argument.0,
+                                default,
                                 lookup,
                                 source,
                                 active_functions,
                             )?;
+                        }
+                    }
+                    TbMethod::Component { args, .. } => {
+                        for argument in args {
+                            use veryl_analyzer::ir::{ComponentArg, ComponentRefRole};
+                            match argument {
+                                ComponentArg::Value(arg) => validate_testbench_expression(
+                                    &arg.0,
+                                    lookup,
+                                    source,
+                                    active_functions,
+                                )?,
+                                ComponentArg::Ref(reference) => {
+                                    for member in &reference.members {
+                                        validate_testbench_expression(
+                                            &member.expr,
+                                            lookup,
+                                            source,
+                                            active_functions,
+                                        )?;
+                                        if let ComponentRefRole::Output(dst) = &member.role {
+                                            validate_testbench_destination(
+                                                dst,
+                                                lookup,
+                                                source,
+                                                active_functions,
+                                            )?;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     TbMethod::Queue { value, .. } => {
@@ -487,7 +523,11 @@ pub(super) fn validate_testbench_statements(
                         validate_testbench_expression(max, lookup, source, active_functions)?;
                     }
                     TbMethod::RandomGet { .. } | TbMethod::RandomGetSeed => {}
-                    TbMethod::ClockNext { count, period } => {
+                    TbMethod::ClockNext { count, period }
+                    | TbMethod::ClockStart {
+                        max_cycles: count,
+                        period,
+                    } => {
                         if let Some(expression) = count {
                             validate_testbench_expression(
                                 expression,
