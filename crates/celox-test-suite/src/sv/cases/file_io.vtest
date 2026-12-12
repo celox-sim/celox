@@ -254,3 +254,30 @@ endmodule
 "#)
   (top Top) (run_until 3) (assert_eq value 1)
   (expect_output "t=0 value=0\nt=2 value=1\n"))
+
+; A continuous driver and a child output can update a monitored net
+; without any procedural assignment to the net (IEEE 1800-2023 21.2.3).
+(case monitor_tracks_driven_nets
+  (source "monitor_driven_nets.sv" #"
+module Child(output logic [7:0] x);
+  initial begin
+    x = 0;
+    #1 x <= 3;
+    #1 x <= 3;
+    #2 x <= 4;
+  end
+endmodule
+module Top;
+  wire [7:0] x;
+  Child child(x);
+  logic [7:0] a = 1;
+  wire [7:0] y = a + 1;
+  initial begin
+    $monitor("t=%0d x=%0d y=%0d", $time, x, y);
+    #3 a <= 6;
+    #2 $finish;
+  end
+endmodule
+"#)
+  (top Top) (run_to_finish)
+  (expect_output "t=0 x=0 y=2\nt=1 x=3 y=2\nt=3 x=3 y=7\nt=4 x=4 y=7\n"))
