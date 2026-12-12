@@ -1,0 +1,1 @@
+Keep exact sampling within resource limits on SV workloads by grouping independent operands, reclaiming intermediate decisions and recovering functional outputs.
