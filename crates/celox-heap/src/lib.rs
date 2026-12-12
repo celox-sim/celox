@@ -150,6 +150,10 @@ pub struct Heap {
     /// [`Heap::register_program`].
     #[serde(default)]
     programs: HashMap<u32, randomization::Registered>,
+    /// A reusable exact count for repeated randomization. Contains no RNG
+    /// state or object references and can be rebuilt after a checkpoint.
+    #[serde(skip)]
+    random_cache: aplite::UniformCache,
     /// The static constraint blocks of classes by class id, each block's
     /// index with the class that declares it, see
     /// [`Heap::register_static_blocks`].
@@ -257,6 +261,7 @@ impl Heap {
             live_after_collection: 1,
             uvm: uvm_dpi::UvmDpi::default(),
             programs: HashMap::default(),
+            random_cache: aplite::UniformCache::default(),
             static_blocks: HashMap::default(),
             static_modes: HashMap::default(),
             arguments: Vec::new(),

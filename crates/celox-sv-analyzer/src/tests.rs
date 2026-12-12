@@ -6936,6 +6936,37 @@ fn scope_randomize_validates_variable_arguments() {
 }
 
 #[test]
+fn scope_randomize_preserves_solve_before_field_lists() {
+    use celox_heap::randomization::Expr::{Field, SolveBefore};
+
+    let source = r#"module Top;
+        bit a, b, c, d;
+        initial std::randomize(a, b, c, d) with { solve c, a before d, b; };
+    endmodule"#;
+    let ir = analyze_source(source, Path::new("solve_before.sv")).unwrap();
+    let body = ir.modules()[0].initial_processes()[0].body();
+    let [
+        ir::Stmt::Eval(ir::Expr::Call {
+            callee: ir::Callee::Object(op),
+            ..
+        }),
+    ] = body
+    else {
+        panic!("expected randomize call, got {body:?}");
+    };
+    let ir::ObjectOp::ScopeRandomize(program) = op.as_ref() else {
+        panic!("expected scope randomize, got {op:?}");
+    };
+    assert_eq!(
+        program.constraints,
+        [SolveBefore {
+            before: vec![Field(2), Field(0)],
+            after: vec![Field(3), Field(1)],
+        }]
+    );
+}
+
+#[test]
 fn restricted_blocks_reject_names_the_class_does_not_declare() {
     // A listed name resolves into the object's class (18.7): one it does not
     // declare is an error, not the caller's variable of that name.
