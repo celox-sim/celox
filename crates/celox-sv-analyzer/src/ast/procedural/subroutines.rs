@@ -243,7 +243,7 @@ pub(in crate::ast) fn subroutine_argument_names(
             let params =
                 subroutine_param_declarations(native, tree, session, &item.env, &item_aliases)?;
             let qualified = item.name(&instances::normalize_identifier(&native.name.spelling));
-            let param_shapes: Vec<VariableDimensions> = params
+            let mut param_shapes: Vec<VariableDimensions> = params
                 .iter()
                 .map(|(_, _, r#type, _)| {
                     bound_dimensions_from_type(
@@ -254,6 +254,11 @@ pub(in crate::ast) fn subroutine_argument_names(
                     )
                 })
                 .collect();
+            if let Some(ports) = &native.ports {
+                for (port, shape) in ports.iter().zip(&mut param_shapes) {
+                    shape.dpi_open = dpi::OpenArray::forwarded(port, tree.declarations());
+                }
+            }
             let param_directions: Vec<ParamDirection> =
                 params.iter().map(|(_, direction, ..)| *direction).collect();
             directions.insert(qualified.clone(), param_directions);
@@ -1171,6 +1176,18 @@ pub(in crate::ast) fn lower_subroutine(
         }
         if direction.is_reference() {
             builder.reference_formals.insert(name.clone());
+            // Inside an adapter the open-array reference carries only its
+            // element type. Keep the rank for calls to the helper imports.
+            if let Some(shape) = builder
+                .dims
+                .subroutine_param_shapes
+                .get(&qualified_name)
+                .and_then(|params| params.get(lowered_params.len()))
+                .filter(|shape| shape.dpi_open.is_some())
+                .cloned()
+            {
+                builder.dims.insert(source.clone(), shape);
+            }
         }
         formal_types.insert(name.clone(), scoped_type(r#type.clone(), declaration_env));
         lowered_params.push(SubroutineParam {

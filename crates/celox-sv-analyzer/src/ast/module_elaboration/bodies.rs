@@ -403,6 +403,15 @@ impl ScopeElaboration<'_> {
                 &self.subroutine_directions,
             )?;
         }
+        procedural::dpi_reports::wrap_defaults(
+            syntax_tree,
+            session,
+            &mut body_state,
+            &self.packed_dimensions,
+            &self.dpi_items,
+            &mut self.dpi_imports,
+            &mut self.subroutines,
+        )?;
         // The functions of UVM's C library that Celox provides report
         // through the UVM package (see `procedural::dpi_reports`).
         procedural::dpi_reports::report_through_uvm(

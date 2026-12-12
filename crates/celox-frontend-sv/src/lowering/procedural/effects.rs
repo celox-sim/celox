@@ -101,9 +101,6 @@ impl ProcModule<'_> {
         found
     }
 
-    /// Whether a process calls a system function that reads the state of
-    /// the simulation, such as `$urandom` or `$time`, including through user
-    /// subroutines and omitted argument defaults.
     /// Whether `body`, or a subroutine it calls, runs `$readmemh` or
     /// `$readmemb`, which reads its file when it executes (IEEE 1800-2023
     /// 21.4): imperative code runs it.
@@ -140,6 +137,8 @@ impl ProcModule<'_> {
         false
     }
 
+    /// Whether a process reads simulation state or calls a DPI function,
+    /// including through user subroutines and omitted argument defaults.
     pub fn reads_simulation_state(&mut self, body: &[sv::ir::Stmt]) -> bool {
         let mut calls = Vec::new();
         for stmt in body {
@@ -165,6 +164,12 @@ impl ProcModule<'_> {
                 | sv::ir::Callee::Checked { .. } => return true,
                 sv::ir::Callee::Subroutine(name) => name,
             };
+            // DPI functions, including pure imports, execute through ExternCall.
+            // Use the guarded process so only an evaluated operand calls C,
+            // once per activation of the implicit sensitivity list.
+            if self.dpi_imports.contains_key(&name) {
+                return true;
+            }
             // A call lowered as its constant value runs nothing.
             if args.is_empty() && self.constant_functions.value(&name).is_some() {
                 continue;

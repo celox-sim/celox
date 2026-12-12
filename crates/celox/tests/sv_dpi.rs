@@ -846,36 +846,6 @@ fn build_error(source: &str) -> String {
 fn rejects_unsupported_imports_and_calls() {
     let cases = [
         (
-            r#"module Top(input int a, output int y);
-                import "DPI-C" function int f(input int x);
-                assign y = f(a);
-            endmodule"#,
-            "called in combinational logic",
-        ),
-        (
-            r#"module Top(input int a, output int y);
-                import "DPI-C" function int f(input int x);
-                always_comb y = f(a);
-            endmodule"#,
-            "called in combinational logic",
-        ),
-        (
-            r#"module Top(input int a, output int y);
-                import "DPI-C" function void f(input int x);
-                always_comb f(a);
-                assign y = a;
-            endmodule"#,
-            "DPI-C function `f` called in combinational logic",
-        ),
-        (
-            r#"module Top(input int a, output int y);
-                import "DPI-C" function void f(input int x);
-                function automatic int g(input int v); f(v); return v; endfunction
-                assign y = g(a);
-            endmodule"#,
-            "DPI-C function `f` called in combinational logic",
-        ),
-        (
             r#"module Top(input logic clk, input int a, output int y);
                 import "DPI-C" function void f(input int x, ref int r);
                 always_ff @(posedge clk) f(a, y);
@@ -902,13 +872,6 @@ fn rejects_unsupported_imports_and_calls() {
                 always_ff @(posedge clk) y <= f(a);
             endmodule"#,
             "DPI-C packed array result",
-        ),
-        (
-            r#"module Top(input logic clk, input int a, output int y);
-                import "DPI-C" function int f(input real x);
-                always_ff @(posedge clk) y <= f(a);
-            endmodule"#,
-            "DPI-C argument of type `real`",
         ),
     ];
     for (source, expected) in cases {
@@ -1791,3 +1754,12 @@ fn combinational_dpi_calls_run_only_when_their_reads_change() {
         );
     }
 }
+
+#[path = "sv_dpi/float.rs"]
+mod float;
+
+#[path = "sv_dpi/arrays.rs"]
+mod arrays;
+
+#[path = "sv_dpi/open_types.rs"]
+mod open_types;

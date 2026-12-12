@@ -83,6 +83,12 @@ impl ProcModule<'_> {
             Expr::Call {
                 callee: sv::ir::Callee::Subroutine(name),
                 ..
+            } if self.dpi_imports.contains_key(name) => {
+                self.dpi_imports[name].return_type()?.float_precision()
+            }
+            Expr::Call {
+                callee: sv::ir::Callee::Subroutine(name),
+                ..
             } => self
                 .subroutines
                 .get(name)?

@@ -106,6 +106,27 @@ impl Type {
         matches!(layout.kind, crate::ir::ContainerKind::Queue { .. }).then_some(layout)
     }
 
+    /// Width and four-state storage of a packed sequence element, even
+    /// for an empty array. A wide packed value occupies a one-field record.
+    pub fn sequence_element_layout(&self) -> Option<(usize, bool)> {
+        use crate::ir::ContainerKind;
+        let container = self.container()?;
+        let layout = &container.layout;
+        if !matches!(
+            layout.kind,
+            ContainerKind::Queue { .. } | ContainerKind::Dynamic
+        ) {
+            return None;
+        }
+        if let Some(record) = &container.record {
+            let [field] = record.fields.as_slice() else {
+                return None;
+            };
+            return Some((field.width as usize, field.four_state));
+        }
+        Some((layout.width as usize, !layout.two_state))
+    }
+
     pub(crate) fn structure_identity(&self) -> Option<&str> {
         self.unpacked_struct().map(|ty| ty.identity())
     }

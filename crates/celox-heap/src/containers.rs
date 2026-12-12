@@ -576,6 +576,9 @@ fn remap_references(
 }
 
 impl Container {
+    pub(crate) fn layout(&self) -> Layout {
+        Layout(self.layout)
+    }
     /// The hash of the lookup key of the container with contents digest
     /// `digest`.
     fn key_digest(&self, digest: u64) -> u64 {

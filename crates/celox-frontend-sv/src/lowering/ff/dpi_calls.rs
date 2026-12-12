@@ -13,6 +13,7 @@
 //! copied before anything else runs.
 
 use super::actuals::SystemActual;
+use super::dpi_arrays::Array;
 use super::*;
 use celox_heap::ops;
 use sv::ir::DpiType;
@@ -35,6 +36,8 @@ impl Ff<'_, '_> {
         import: &sv::ir::DpiImport,
         args: &[Option<sv::ir::Expr>],
         arg_order: &[usize],
+        func: u32,
+        adapter: bool,
     ) -> Result<Option<RegisterId>, sv::AnalyzerError> {
         let name = import.name();
         let arguments = import.arguments();
@@ -48,6 +51,7 @@ impl Ff<'_, '_> {
         // actuals after it (IEEE 1800-2023 13.5); an inout reads that place.
         // Each input waits in a temporary of the formal's type, which a host
         // request of a later actual leaves intact.
+        let mut arrays: Vec<Option<Array<'_>>> = args.iter().map(|_| None).collect();
         let mut inputs = vec![None; args.len()];
         let mut targets: Vec<Option<(SystemActual, Vec<sv::ir::Expr>)>> =
             args.iter().map(|_| None).collect();
@@ -59,6 +63,10 @@ impl Ff<'_, '_> {
             let actual = args[position].as_ref().ok_or_else(|| {
                 unsupported(format!("omitted argument of DPI-C function `{name}`"))
             })?;
+            if argument.is_array() {
+                arrays[position] = Some(self.capture_dpi_array(argument, actual)?);
+                continue;
+            }
             let read = if argument.is_output() {
                 let (target, read, guards) = self.capture_system_actual(actual)?;
                 targets[position] = Some((target, guards));
@@ -67,20 +75,29 @@ impl Ff<'_, '_> {
                 actual.clone()
             };
             if argument.is_input() {
-                inputs[position] = Some(if r#type == DpiType::String {
-                    self.string_argument(&read)?
+                // A one-leaf structure may read back as the bare leaf
+                // (including a real). Its bits are already in SV layout.
+                inputs[position] = Some(if argument.structure().is_some() {
+                    self.heap_operand(&read, Some((r#type.width(), false)), None)?
                 } else {
-                    self.heap_operand(&read, Some((r#type.width(), r#type.is_signed())), None)?
+                    self.dpi_input(&read, r#type)?
                 });
             }
         }
         // The words of the area each pointer argument points at.
         let mut offsets = vec![None; args.len()];
-        let mut words = 0;
+        // A C adapter receives one pointer to a word per argument. Pointer
+        // arguments point past that prefix, into the usual copy-in/out area.
+        let mut words = if adapter { args.len() } else { 0 };
         for (position, argument) in arguments.iter().enumerate() {
-            if argument.is_output() || argument.r#type().is_vector() {
+            if let Some(array) = &arrays[position] {
                 offsets[position] = Some(words);
-                words += area_words(argument.r#type());
+                words += array.words();
+            } else if argument.is_output() || argument.r#type().is_vector() {
+                offsets[position] = Some(words);
+                words += argument
+                    .structure()
+                    .map_or_else(|| area_words(argument.r#type()), |s| s.bytes.div_ceil(8));
             }
         }
         let count = self.constant64(words as u64);
@@ -88,6 +105,10 @@ impl Ff<'_, '_> {
         let mut registers = vec![None; args.len()];
         for (position, argument) in arguments.iter().enumerate() {
             let r#type = argument.r#type();
+            if let Some(array) = &arrays[position] {
+                self.store_dpi_array(offsets[position].unwrap(), array)?;
+                continue;
+            }
             match (offsets[position], &inputs[position]) {
                 (None, Some(input)) if r#type == DpiType::String => {
                     let handle = self.handle(input)?;
@@ -97,7 +118,9 @@ impl Ff<'_, '_> {
                     let value = self.eval(input, Some((r#type.width(), r#type.is_signed())))?;
                     registers[position] = Some(self.dpi_register(value, r#type));
                 }
-                (Some(offset), Some(input)) => self.store_area(offset, r#type, input)?,
+                (Some(offset), Some(input)) => {
+                    self.store_dpi_element(offset * 8, r#type, argument.structure(), input)?
+                }
                 (Some(_), None) => {}
                 (None, None) => unreachable!("an argument passed by value is an input"),
             }
@@ -106,7 +129,12 @@ impl Ff<'_, '_> {
             let base = self.heap_call(ops::DPI_POINTER, &[]);
             for (position, offset) in offsets.iter().enumerate() {
                 let Some(offset) = *offset else { continue };
-                let bytes = self.constant64(8 * offset as u64);
+                let bytes = if arrays[position].as_ref().is_some_and(Array::dynamic) {
+                    let slot = self.constant64(offset as u64);
+                    self.heap_call(ops::DPI_LOAD, &[slot])
+                } else {
+                    self.constant64(8 * offset as u64)
+                };
                 let pointer = self.b.alloc_bit(64, false);
                 self.b
                     .emit(SIRInstruction::Binary(pointer, base, BinaryOp::Add, bytes));
@@ -117,7 +145,16 @@ impl Ff<'_, '_> {
             .into_iter()
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| unsupported(format!("missing argument of DPI-C function `{name}`")))?;
-        let func = self.m.extern_function(import);
+        let registers = if adapter {
+            for (index, value) in registers.into_iter().enumerate() {
+                let word = self.dpi_word(value);
+                let index = self.constant64(index as u64);
+                self.heap_call(ops::DPI_STORE, &[index, word]);
+            }
+            vec![self.heap_call(ops::DPI_POINTER, &[])]
+        } else {
+            registers
+        };
         let dst = import.return_type().map(|r#type| {
             if r#type == DpiType::String {
                 // A `const char *`.
@@ -156,10 +193,20 @@ impl Ff<'_, '_> {
         let mut outputs = Vec::new();
         for (position, argument) in arguments.iter().enumerate() {
             if let (Some(offset), true) = (offsets[position], argument.is_output()) {
-                outputs.push((position, self.load_area(offset, argument.r#type())));
+                let value = if let Some(array) = &arrays[position] {
+                    self.load_dpi_array(offset, array)?
+                } else {
+                    self.load_dpi_element(offset * 8, argument.r#type(), argument.structure())?
+                };
+                outputs.push((position, value));
             }
         }
         for (position, value) in outputs {
+            if let Some(array) = &arrays[position] {
+                self.assign(&array.target, &sv::ir::Expr::Ident(value))?;
+                self.observe_assignment(std::slice::from_ref(&array.target))?;
+                continue;
+            }
             let (target, guards) = targets[position].as_ref().expect("an output has a target");
             self.check_tagged_guards(guards)?;
             self.write_system_actual(target, &sv::ir::Expr::Ident(value))?;
@@ -173,6 +220,41 @@ impl Ff<'_, '_> {
                 )
             })
             .transpose()
+    }
+
+    /// Capture a scalar actual before evaluating the next argument. A
+    /// floating conversion uses the same rounding and precision as assignment.
+    pub(super) fn dpi_input(
+        &mut self,
+        read: &sv::ir::Expr,
+        ty: DpiType,
+    ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
+        if ty == DpiType::String {
+            return self.string_argument(read);
+        }
+        if ty.float_precision().is_some() || self.m.expr_float_precision(read).is_some() {
+            let (temp, name) = self.m.temp("dpi_input", ty.width(), ty.is_signed(), false);
+            self.m.variables.get_mut(&temp).unwrap().float = ty.float_precision();
+            self.assign(&sv::ir::LValue::Ident(name.clone()), read)?;
+            return Ok(sv::ir::Expr::Ident(name));
+        }
+        self.heap_operand(read, Some((ty.width(), ty.is_signed())), None)
+    }
+
+    /// Encode a by-value argument or a pointer into a 64-bit word. The
+    /// only four-state register here is the one-bit svLogic.
+    fn dpi_word(&mut self, value: RegisterId) -> RegisterId {
+        let width = self.b.register(&value).width();
+        let (value, mask) = self.area_planes(value, width);
+        if let Some(mask) = mask {
+            debug_assert_eq!(width, 1);
+            let encoded = self.b.alloc_bit(2, false);
+            self.b
+                .emit(SIRInstruction::Concat(encoded, vec![mask, value]));
+            self.zero_extended(encoded, 2, 64)
+        } else {
+            self.zero_extended(value, width, 64)
+        }
     }
 
     /// The string handle, as a register of a handle's width, of the C string
@@ -225,8 +307,8 @@ impl Ff<'_, '_> {
     }
 
     /// Store `input`, the value of an argument of type `r#type`, in the
-    /// words of the call area from `offset`.
-    fn store_area(
+    /// call area from byte `offset`.
+    pub(super) fn store_area(
         &mut self,
         offset: usize,
         r#type: DpiType,
@@ -234,8 +316,9 @@ impl Ff<'_, '_> {
     ) -> Result<(), sv::AnalyzerError> {
         let width = r#type.width();
         let store = |this: &mut Self, index: usize, word: RegisterId| {
-            let index = this.constant64((offset + index) as u64);
-            this.heap_call(ops::DPI_STORE, &[index, word]);
+            let bytes = (r#type.c_bytes() - 8 * index).min(8);
+            let index = this.constant64((offset + 8 * index) as u64);
+            this.heap_call(ops::encode(ops::DPI_STORE, bytes as u64), &[index, word]);
         };
         match r#type {
             DpiType::String => {
@@ -243,26 +326,18 @@ impl Ff<'_, '_> {
                 let pointer = self.heap_call(ops::DPI_C_STRING, &[handle]);
                 store(self, 0, pointer);
             }
-            DpiType::Bit | DpiType::Integer { .. } | DpiType::Chandle => {
+            DpiType::Bit
+            | DpiType::Integer { .. }
+            | DpiType::Chandle
+            | DpiType::Real
+            | DpiType::Shortreal => {
                 let word = self.integer_of_width(input, width, r#type.is_signed())?;
                 store(self, 0, word);
             }
             DpiType::Logic => {
                 // An `svLogic`: `value | mask << 1`.
                 let value = self.eval(input, Some((1, false)))?;
-                let (value, mask) = self.area_planes(value, 1);
-                let word = match mask {
-                    Some(mask) => {
-                        let zero = self.b.alloc_bit(62, false);
-                        self.b
-                            .emit(SIRInstruction::Imm(zero, SIRValue::new(BigUint::zero())));
-                        let word = self.b.alloc_bit(64, false);
-                        self.b
-                            .emit(SIRInstruction::Concat(word, vec![zero, mask, value]));
-                        word
-                    }
-                    None => self.zero_extended(value, 1, 64),
-                };
+                let word = self.dpi_word(value);
                 store(self, 0, word);
             }
             DpiType::BitVector { .. } => {
@@ -315,16 +390,18 @@ impl Ff<'_, '_> {
     }
 
     /// The name of a temporary holding the value of type `r#type` that the
-    /// words of the call area from `offset` hold after the call.
-    fn load_area(&mut self, offset: usize, r#type: DpiType) -> String {
+    /// call area from byte `offset` hold after the call.
+    pub(super) fn load_area(&mut self, offset: usize, r#type: DpiType) -> String {
         let width = r#type.width();
         let four_state = r#type.is_4state() && self.m.four_state;
         let (temp, name) = self
             .m
             .temp("dpi_output", width, r#type.is_signed(), four_state);
+        self.m.variables.get_mut(&temp).unwrap().float = r#type.float_precision();
         let load = |this: &mut Self, index: usize| {
-            let index = this.constant64((offset + index) as u64);
-            this.heap_call(ops::DPI_LOAD, &[index])
+            let bytes = (r#type.c_bytes() - 8 * index).min(8);
+            let index = this.constant64((offset + 8 * index) as u64);
+            this.heap_call(ops::encode(ops::DPI_LOAD, bytes as u64), &[index])
         };
         let field = |this: &mut Self, word: RegisterId, lsb: usize, bits: usize| {
             let field = this.b.alloc_bit(bits, false);
@@ -339,7 +416,11 @@ impl Ff<'_, '_> {
                     celox_design::ValueKind::StrRef;
                 self.store(temp, SIROffset::Static(0), width, handle);
             }
-            DpiType::Bit | DpiType::Integer { .. } | DpiType::Chandle => {
+            DpiType::Bit
+            | DpiType::Integer { .. }
+            | DpiType::Chandle
+            | DpiType::Real
+            | DpiType::Shortreal => {
                 let word = load(self, 0);
                 let value = field(self, word, 0, width);
                 self.store(temp, SIROffset::Static(0), width, value);
