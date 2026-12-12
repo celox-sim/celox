@@ -1,0 +1,275 @@
+//! Exact uniform sampling over a projection of a scalar query.
+use super::*;
+use num_bigint::BigUint;
+use std::sync::Arc;
+
+mod cache;
+pub use cache::UniformCache;
+mod diagram;
+mod distinct;
+mod functional;
+use diagram::Diagram;
+
+struct Input {
+    name: String,
+    sort: Sort,
+    levels: Vec<usize>,
+}
+
+enum Plan {
+    Bits {
+        diagram: Diagram,
+        inputs: Vec<Input>,
+    },
+    Distinct(distinct::Distinct),
+}
+
+/// An immutable, exactly counted distribution over distinct projected tuples.
+///
+/// Preparation uses exact word-level ranking when possible and a reduced
+/// ordered binary decision diagram otherwise. Its size can be exponential.
+/// If it exceeds the supplied limits, preparation fails before consuming
+/// randomness. No approximate or partial result is used.
+/// A draw decodes a projected rank, recovers a witness for hidden
+/// variables if needed, and replays the original scalar query.
+pub struct UniformSampler {
+    formula: Term,
+    projection: Env,
+    plan: Arc<Plan>,
+    derived: Option<(String, Term)>,
+    limits: Limits,
+    preparation_work: u64,
+}
+
+impl UniformSampler {
+    /// Compile a fixed formula and distinct Boolean or bit-vector variables.
+    /// Projection keys label the returned context. Other variables are hidden.
+    /// The limits bound preparation, including resident diagram nodes
+    /// (`max_terms`), cached operations and count words (each `max_clauses`).
+    pub fn new(formula: &Term, projection: &Env, limits: Limits) -> Res<Self> {
+        let mut budget = Budget {
+            limits,
+            start: Instant::now(),
+            work: 0,
+            time_check_in: 0,
+        };
+        let mut blast = Blast::new();
+        let variables = validate_scalar(&mut blast, formula, projection, &mut budget, true)?;
+        let mut selected = HashSet::new();
+        for term in projection.values() {
+            budget.tick(1)?;
+            let name = term
+                .0
+                .op
+                .strip_prefix('@')
+                .ok_or("uniform projection requires variables")?;
+            if !selected.insert(name) {
+                return Err("duplicate uniform projection variable".into());
+            }
+        }
+
+        // A total functional dependency leaves every assignment to the
+        // other projected variables possible, with exactly one completion.
+        let derived = functional::recoverable(formula, &selected, &mut budget)?;
+        if let Some((name, _)) = &derived {
+            selected.remove(name.as_str());
+        }
+        let plan = Plan::compile(
+            blast,
+            formula,
+            projection,
+            variables,
+            selected,
+            derived.is_some(),
+            &mut budget,
+        )?;
+        budget.check_time()?;
+        Ok(Self {
+            formula: formula.clone(),
+            projection: projection.clone(),
+            plan: Arc::new(plan),
+            derived,
+            limits: budget.limits,
+            preparation_work: budget.work,
+        })
+    }
+
+    pub fn preparation_work(&self) -> u64 {
+        self.preparation_work
+    }
+
+    /// Exact number of projected assignments. Zero means unsatisfiable.
+    pub fn count(&self) -> &BigUint {
+        match self.plan.as_ref() {
+            Plan::Bits { diagram, .. } => &diagram.total,
+            Plan::Distinct(distinct) => &distinct.total,
+        }
+    }
+
+    fn outcome(verdict: Verdict, reason: Option<String>) -> Outcome {
+        Outcome {
+            search_hint: SearchHint::Sat,
+            search_strategy: SearchStrategy::UniformSampling,
+            verdict,
+            reason,
+            assignments: BTreeMap::new(),
+            context_values: BTreeMap::new(),
+            array_assignments: BTreeMap::new(),
+            array_context_values: BTreeMap::new(),
+            original_formula_validated: false,
+            stats: Stats::default(),
+        }
+    }
+
+    /// Return the unique projected tuple at a zero-based rank, together
+    /// with one deterministic full witness. The ordering is version-specific.
+    pub fn model_at(&self, rank: &BigUint) -> Res<Outcome> {
+        if rank >= self.count() {
+            return Err("uniform model rank out of range".into());
+        }
+        let mut result = Self::outcome(Verdict::Sat, None);
+        // Preparation bounds this fixed replay. A deadline after the rank
+        // draw could preferentially discard tuples taking longer to decode.
+        let mut replay = Budget {
+            limits: Limits {
+                timeout_ms: u64::MAX,
+                ..self.limits.clone()
+            },
+            start: Instant::now(),
+            work: 0,
+            time_check_in: 0,
+        };
+        result.assignments = self.plan.unrank(rank);
+        if let Some((name, rhs)) = &self.derived {
+            let value = evaluate(
+                rhs,
+                &result.assignments,
+                &mut HashMap::new(),
+                &mut replay,
+                0,
+            )?;
+            result.assignments.insert(name.clone(), value);
+        }
+        result.context_values = replay_source(
+            &self.formula,
+            &self.projection,
+            &result.assignments,
+            &mut replay,
+        )?
+        .ok_or("uniform model failed original-formula validation")?;
+        result.original_formula_validated = true;
+        result.stats.work = replay.work;
+        Ok(result)
+    }
+
+    /// Sample with replacement. Given independent uniform 64-bit words,
+    /// every projected tuple has probability 1/count conditional on success.
+    /// Hidden witnesses have no effect on the mass of a tuple. Rank draws
+    /// use the low bits first, least significant word first. After 128 rejected
+    /// ranks, return Unknown without a model, even for a broken source.
+    pub fn sample_with(&self, mut next: impl FnMut() -> u64) -> Outcome {
+        let count = self.count();
+        if *count == BigUint::ZERO {
+            return Self::outcome(Verdict::Unsat, None);
+        }
+        let width = (count - 1u8).bits() as usize;
+        let mut bytes = Vec::with_capacity(width.div_ceil(64) * 8);
+        for _ in 0..128 {
+            bytes.clear();
+            for offset in (0..width).step_by(64) {
+                let word = next() & mask((width - offset).min(64) as u32);
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+            let rank = BigUint::from_bytes_le(&bytes);
+            if rank < *count {
+                return self
+                    .model_at(&rank)
+                    .unwrap_or_else(|reason| Self::outcome(Verdict::Unknown, Some(reason)));
+            }
+        }
+        Self::outcome(Verdict::Unknown, Some("uniform rank draw exhausted".into()))
+    }
+}
+
+impl Plan {
+    fn compile(
+        mut blast: Blast,
+        formula: &Term,
+        projection: &Env,
+        variables: HashMap<String, Sort>,
+        selected: HashSet<&str>,
+        functional: bool,
+        budget: &mut Budget,
+    ) -> Res<Self> {
+        let mut inputs = Vec::new();
+        let mut order = Vec::new();
+        for (name, sort) in BTreeMap::from_iter(variables) {
+            let term = crate::var(name.clone(), sort.clone());
+            let bits = blast.term(&term, budget, 0)?.bits;
+            let hidden = !selected.contains(name.as_str());
+            for (bit, lit) in bits.iter().enumerate() {
+                budget.tick(1)?;
+                order.push((hidden, bit, inputs.len(), *lit));
+            }
+            inputs.push(Input {
+                name,
+                sort,
+                levels: vec![0; bits.len()],
+            });
+        }
+        if !functional && let Some(distinct) = distinct::Distinct::new(formula, projection, budget)?
+        {
+            return Ok(Self::Distinct(distinct));
+        }
+        let root = if functional {
+            TRUE
+        } else {
+            blast.term(formula, budget, 0)?.bits[0]
+        };
+        let circuit = diagram::Circuit::new(&blast, budget)?;
+        let groups = circuit.groups(&blast, root, budget)?;
+        // Interleave equal-significance bits even across the projection
+        // boundary. Grouping hidden bits last can make x == hidden_y
+        // exponential. Only the output slots put projected bits first.
+        order.sort_unstable_by_key(|&(_, bit, input, _)| (groups[input], bit, input));
+        let projected = order.iter().filter(|(hidden, ..)| !hidden).count();
+        let mut slots = Vec::with_capacity(order.len());
+        let mut literals = Vec::with_capacity(order.len());
+        let mut next = [0, projected];
+        for (hidden, bit, input, lit) in order {
+            budget.tick(1)?;
+            let slot = &mut next[usize::from(hidden)];
+            inputs[input].levels[bit] = *slot;
+            slots.push(*slot);
+            *slot += 1;
+            literals.push(lit);
+        }
+        let diagram = Diagram::new(circuit, root, &literals, &slots, projected, budget)?;
+        Ok(Self::Bits { diagram, inputs })
+    }
+
+    fn unrank(&self, rank: &BigUint) -> BTreeMap<String, Scalar> {
+        let (diagram, inputs) = match self {
+            Self::Distinct(distinct) => return distinct.unrank(rank),
+            Self::Bits { diagram, inputs } => (diagram, inputs),
+        };
+        let bits = diagram.unrank(rank.clone());
+        let mut assignments = BTreeMap::new();
+        for input in inputs {
+            let value = match input.sort {
+                Sort::Bool => Scalar::Bool(bits[input.levels[0]]),
+                Sort::Bv(width) => Scalar::Bv {
+                    width,
+                    value: input
+                        .levels
+                        .iter()
+                        .enumerate()
+                        .fold(0, |v, (i, &level)| v | (u64::from(bits[level]) << i)),
+                },
+                _ => unreachable!(),
+            };
+            assignments.insert(input.name.clone(), value);
+        }
+        assignments
+    }
+}

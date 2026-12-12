@@ -12,6 +12,7 @@ include = ["src/**", "benches/**", "README.md", "RELEASING.md", "CHANGELOG.md", 
 
 [dependencies]
 serde_json = "1.0"
+num-bigint = "0.5"
 
 [lints]
 workspace = true

@@ -163,15 +163,7 @@ fn repair(lhs: &Term, rhs: &Term, model: &mut Model, budget: &mut Budget) -> Res
             "bvsub" if reversed => other.wrapping_sub(target),
             "bvsub" => target.wrapping_add(other),
             "bvxor" => target ^ other,
-            "bvmul" if other & 1 == 1 => {
-                // Newton iteration doubles the correct low bits of the
-                // inverse modulo 2^64 at every step, starting with one.
-                let mut inverse = 1u64;
-                for _ in 0..6 {
-                    inverse = inverse.wrapping_mul(2u64.wrapping_sub(other.wrapping_mul(inverse)));
-                }
-                target.wrapping_mul(inverse)
-            }
+            "bvmul" if other & 1 == 1 => target.wrapping_mul(inverse_odd(other)),
             _ => return Ok(false),
         };
         (name, value)
