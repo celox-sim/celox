@@ -1,0 +1,107 @@
+# Optimizer rule proofs and translation validation
+
+Run the solver tests from the repository root in the development shell with
+`z3` on `PATH`.
+
+```sh
+(
+  for proof in conformance/optimizer/*.smt2; do
+    echo "$proof"
+    result=$(z3 -T:30 -model "$proof") || exit 1
+    echo "$result"
+    test "$result" = unsat || exit 1
+  done
+) &&
+cargo test --locked --lib -p celox-sir-opt \
+  --no-fail-fast formal_ -- --ignored --nocapture
+```
+
+## Rule proofs
+
+The standalone formulas check mathematical rules independently of the Rust
+implementation. They assume the matcher established the stated preconditions.
+
+* [Bit extraction](extract.smt2) considers an arbitrary output bit for
+  arbitrary positive widths, an arbitrary shift and a shared memory function.
+  The extension bit is unconstrained, so the proof covers either extension.
+* [XOR folding](parity.smt2) proves the bit identities used in the induction
+  below, including preservation of unknowns under the disjointness guard.
+
+## Translation validation
+
+The Rust tests are compiled into the owning crates so they can invoke private
+passes. Ordinary unit tests exercise regression guards without requiring Z3.
+The solver tests are opt-in.
+
+For each concrete pair of programs, the checker asks whether **any** initial
+memory makes the exit status or final memory differ. Each input word is a free
+64-bit vector shared by the two executions. Each run has fresh registers.
+Partial writes retain untouched bits, including across a word boundary.
+A word written on only one side is compared with its initial value on the other.
+
+The symbolic executors enumerate paths separately. Each branch partitions the
+incoming path condition, and each jump binds its successor's parameters or
+phi sources. The query is the disjunction over pairs of exits of
+
+```text
+before_guard AND after_guard AND
+  (before_status != after_status OR some final word differs)
+```
+
+Only `unsat` proves equivalence. A satisfiable query reports a model.
+For SIR, `state_I_V_W` denotes word W of variable V in instance I.
+`mask_state_I_V_W` holds its unknown bits. A timeout, solver error,
+unsupported reachable instruction or cycle fails the test. Negative controls
+require satisfiable queries for deliberately different programs.
+
+### Scope of the Rust tests
+
+* [SIR](sir.rs) checks changed passes in the combinational and fused FF
+  execution-unit pipelines, plus individual rewrites. Cases cover two-state
+  and four-state payloads, signed widening, narrow and multiword values,
+  branches, block arguments and static stable-state accesses. Unknown masks
+  are independent of payload bits so the solver can distinguish X and Z.
+  A shift preserves Z. A bitwise AND with one converts it to X. Likewise
+  two occurrences of an unknown bit cannot cancel in a four-state XOR.
+* The [solver interface](smt.rs), symbolic instruction semantics and Z3
+  are trusted. Static memory is assumed valid and independent across SIR
+  objects. The checks concern declared IR effects. The SIR interpreter
+  and the backends are outside the proof.
+
+The universal quantifier covers data for the supplied IR shapes, widths,
+constants and pass configurations. Other programs require their own checks.
+The suite does not prove optimizer correctness for arbitrary IR, loops,
+dynamic addressing, calls, event effects, floating point, SIMD or whole-program
+scheduling. To cover a new rewrite, add a unit to the SIR pipeline cases.
+Keep the output observable and assert that the intended transformation fired.
+Add missing semantics explicitly.
+
+## Why the guarded rules work
+
+The following arguments explain the guards independently of the finite set
+of solver fixtures. They assume well-typed SIR and a source load whose value
+is unchanged where the replacement is issued.
+
+For the two-state shift-and-mask rewrite, let the source have width N, the
+logical right shift count be K, the intermediate width be T, the low-ones
+mask have width W and the result have width R. Put L = min(W, R). The
+matcher requires K + W ≤ N and L ≤ T. For each output bit j < L, the shift
+reads source bit K + j in bounds, truncation keeps it and the mask passes it.
+For each L ≤ j < R the mask clears bit j, including any extension bits.
+Loading L bits at offset K and zero-padding to R thus gives the same result
+for every source. Keeping the destination type preserves how future users
+extend that result.
+
+For a one-bit XOR result, follow bit zero through each operand. Every
+positive-width identity cast keeps bit zero and binary XOR combines precisely
+those two bits. A leaf selects one source bit. At a binary node, use
+associativity and commutativity to group the two child reductions by source
+position. The last identity in `parity.smt2` combines each pair of selectors
+by XOR. Normalizing a Z leaf to X before a binary XOR preserves the result.
+By induction a known bit contributes to parity exactly when it occurs an
+odd number of times. In four-state mode the result is X if any contributing
+leaf is unknown, even one occurring an even number of times.
+The four-state guard requires the parity mask to have as many set bits as
+there are leaves, which implies distinct positions.
+Masking then retains all the selected unknowns and clears all unselected
+ones. Reduction XOR therefore agrees in both the known and unknown cases.
