@@ -366,3 +366,7 @@ mod tests {
         assert_eq!(OPTED.load(Ordering::Relaxed), 2);
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../../conformance/optimizer/sir.rs"]
+mod formal;

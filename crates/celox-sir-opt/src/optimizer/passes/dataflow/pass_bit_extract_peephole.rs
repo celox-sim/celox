@@ -15,7 +15,7 @@ impl ExecutionUnitPass for BitExtractPeepholePass {
         true
     }
 
-    fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, _options: &PassOptions) {
+    fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, options: &PassOptions) {
         let block_ids = eu.blocks.keys().copied().collect::<Vec<_>>();
         let global_use_count = collect_global_use_counts(eu);
         for block_id in block_ids {
@@ -24,6 +24,7 @@ impl ExecutionUnitPass for BitExtractPeepholePass {
                     &mut block.instructions,
                     &mut eu.register_map,
                     &global_use_count,
+                    options.four_state,
                 );
             }
         }
@@ -47,12 +48,19 @@ fn optimize_bit_extracts(
     instructions: &mut Vec<SIRInstruction<RegionedAbsoluteAddr>>,
     register_map: &mut HashMap<RegisterId, RegisterType>,
     global_use_count: &HashMap<RegisterId, usize>,
+    four_state: bool,
 ) {
     if instructions.len() < 2 {
         return;
     }
 
-    optimize_slice_loads(instructions, register_map, global_use_count);
+    optimize_slice_loads(instructions, global_use_count);
+
+    // Shr preserves Z, but the following And normalizes it to X. A raw
+    // field load would preserve Z and lose that normalization.
+    if four_state {
+        return;
+    }
 
     let writes = StateWritePositions::new(instructions);
 
@@ -126,7 +134,7 @@ fn optimize_bit_extracts(
         let Some(k) = sir_value_to_u64(shift_val) else {
             continue;
         };
-        let k = k as usize;
+        let Ok(k) = usize::try_from(k) else { continue };
 
         // r_src must be defined by a Load(_, addr, Static(base), N)
         let Some(&src_def_idx) = def_map.get(r_src) else {
@@ -143,7 +151,7 @@ fn optimize_bit_extracts(
         }
 
         // Bounds check: base + k + w <= base + n (i.e., k + w <= n)
-        if k + w > n {
+        if k.checked_add(w).is_none_or(|end| end > n) {
             continue;
         }
 
@@ -152,6 +160,15 @@ fn optimize_bit_extracts(
         let Some(result_width) = register_map.get(r_result).map(RegisterType::width) else {
             continue;
         };
+
+        // The shift may itself truncate the field. Bits above that
+        // intermediate width are extension bits, not bits of the load.
+        if register_map
+            .get(r_shifted)
+            .is_none_or(|ty| ty.width() < w.min(result_width))
+        {
+            continue;
+        }
 
         let dead = vec![
             shifted_def_idx, // Shr instruction
@@ -244,12 +261,6 @@ fn optimize_bit_extracts(
         };
         let result_width = register_map[&repl.r_result].width();
         let new_insts = if repl.load_width == result_width {
-            register_map.insert(
-                repl.r_result,
-                RegisterType::Logic {
-                    width: repl.load_width,
-                },
-            );
             vec![load(repl.r_result)]
         } else {
             let field = fresh_register(register_map, repl.load_width);
@@ -281,7 +292,6 @@ fn optimize_bit_extracts(
 
 fn optimize_slice_loads(
     instructions: &mut Vec<SIRInstruction<RegionedAbsoluteAddr>>,
-    register_map: &mut HashMap<RegisterId, RegisterType>,
     global_use_count: &HashMap<RegisterId, usize>,
 ) {
     let writes = StateWritePositions::new(instructions);
@@ -319,8 +329,6 @@ fn optimize_slice_loads(
         replacements.push((
             idx,
             SIRInstruction::Load(*dst, addr, SIROffset::Static(base + bit_offset), *width),
-            *dst,
-            *width,
         ));
     }
 
@@ -328,9 +336,8 @@ fn optimize_slice_loads(
         return;
     }
 
-    for (idx, replacement, dst, width) in replacements {
+    for (idx, replacement) in replacements {
         instructions[idx] = replacement;
-        register_map.insert(dst, RegisterType::Logic { width });
     }
 
     remove_dead_loads(instructions, global_use_count);
@@ -488,13 +495,14 @@ mod tests {
             },
         ];
         let mut register_map = HashMap::default();
+        register_map.insert(RegisterId(2), RegisterType::Logic { width: 8 });
         register_map.insert(RegisterId(4), RegisterType::Logic { width: 2 });
         let mut use_count = HashMap::default();
         for inst in &instructions {
             record_uses(inst, &mut use_count);
         }
 
-        optimize_bit_extracts(&mut instructions, &mut register_map, &use_count);
+        optimize_bit_extracts(&mut instructions, &mut register_map, &use_count, false);
 
         assert!(instructions.iter().any(|inst| matches!(
             inst,
