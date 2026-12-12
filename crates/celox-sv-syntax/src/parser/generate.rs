@@ -79,6 +79,15 @@ impl Builder {
         kind: BodyItemKind,
     ) -> Result<()> {
         let start = self.pending.take().unwrap_or(start);
+        // Both explicit regions and generate blocks take generate_item.
+        // A nested design unit declaration is a non_port_module_item only
+        // (IEEE 1800-2023 Syntax 27-1 and A.1.4).
+        if self.active() && matches!(kind, BodyItemKind::Unit(_)) {
+            return Err(parser.error_at(
+                parser.range(start),
+                "design unit declaration in a generate construct",
+            ));
+        }
         // A generate block holds generate items, which a specparam
         // declaration is not (IEEE 1800-2023 27.3, Syntax 27-1).
         if matches!(&kind, BodyItemKind::Unconverted { category, .. } if category == "specparam")
