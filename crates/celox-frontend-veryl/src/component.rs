@@ -51,7 +51,9 @@ fn component_parameter(value: &ExternalParamValue) -> ComponentParameterValue {
     }
 }
 
-fn input_target(expression: &veryl_analyzer::ir::Expression) -> Option<VerylComponentInputBinding> {
+pub(crate) fn input_target(
+    expression: &veryl_analyzer::ir::Expression,
+) -> Option<VerylComponentInputBinding> {
     use veryl_analyzer::ir::{Expression, Factor, Op};
     match expression {
         Expression::Term(term) => match term.as_ref() {

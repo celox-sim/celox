@@ -1,7 +1,7 @@
 use crate::{HashMap, HashSet};
 
 use celox_testbench::{
-    CompiledExpr, ComponentLibrary, ComponentParameterValue, ExecutableComponentBinding,
+    CompiledExpr, ComponentLibrary, ComponentParameterValue, ExecutableTestbench,
     TestbenchComponent, TestbenchTarget, TestbenchValue,
 };
 use veryl_metadata::component_manifest::{ConnectionFacts, ConnectionTarget, ConnectionViolation};
@@ -93,6 +93,8 @@ pub(crate) struct ComponentWrite {
     pub(crate) target: TestbenchTarget<SignalRef, CompiledExpr>,
     pub(crate) value: num_bigint::BigUint,
     pub(crate) mask_xz: num_bigint::BigUint,
+    /// Bits written within the port. None means a whole-port write.
+    write_mask: Option<num_bigint::BigUint>,
 }
 
 fn width_mask(width: usize) -> num_bigint::BigUint {
@@ -105,22 +107,35 @@ fn width_mask(width: usize) -> num_bigint::BigUint {
 
 impl ComponentWrite {
     pub(crate) fn apply<B: SimBackend>(self, backend: &mut B) {
-        let Some(selection) = &self.target.selection else {
+        let (value, mask_xz, written) = if let Some(selection) = &self.target.selection {
+            let window = selection.window(
+                &eval_backend_expr(backend, &selection.offset),
+                self.target.signal.width,
+            );
+            if window.width == 0 {
+                return;
+            }
+            let place = |bits| window.merge(num_bigint::BigUint::ZERO, bits);
+            let written = self
+                .write_mask
+                .map_or_else(|| width_mask(window.width) << window.offset, place);
+            (place(self.value), place(self.mask_xz), written)
+        } else if let Some(written) = self.write_mask {
+            (self.value, self.mask_xz, written)
+        } else {
             backend.set_four_state(self.target.signal, self.value, self.mask_xz);
             return;
         };
-        let window = selection.window(
-            &eval_backend_expr(backend, &selection.offset),
-            self.target.signal.width,
-        );
-        if window.width == 0 {
-            return;
-        }
+        // The port buffer need not reflect assignments to the target between
+        // callbacks. Preserve both planes of every bit this callback left alone.
+        let merge = |old: num_bigint::BigUint, new: num_bigint::BigUint| {
+            (&old ^ (&old & &written)) | (new & &written)
+        };
         let (root, root_mask) = backend.get_four_state(self.target.signal);
         backend.set_four_state(
             self.target.signal,
-            window.merge(root, self.value),
-            window.merge(root_mask, self.mask_xz),
+            merge(root, value),
+            merge(root_mask, mask_xz),
         );
     }
 }
@@ -293,6 +308,7 @@ fn take_output_writes(component: &mut LiveComponent) -> Vec<ComponentWrite> {
                 target: output.target.clone(),
                 value: words_to_biguint(component.host.output_words(&output.name)),
                 mask_xz: words_to_biguint(component.host.output_mask_xz(&output.name)),
+                write_mask: component.host.output_write_mask(output.port),
             });
         }
     }
@@ -340,18 +356,43 @@ fn stage_component_inputs<B: SimBackend>(component: &mut LiveComponent, backend:
     }
 }
 
+// A clock supplied by a method becomes active only at the call. Check for
+// such a binding before requiring a clock to be resolved during creation.
+fn passes_clock<Event>(
+    body: &[celox_testbench::ExecutableStatement<Event, SignalRef>],
+    name: &str,
+) -> bool {
+    use celox_testbench::TestbenchStatement as Statement;
+    body.iter().any(|stmt| match stmt {
+        Statement::ComponentMethod {
+            instance,
+            references,
+            ..
+        } => instance == name && references.iter().flat_map(|r| &r.members).any(|m| m.clock),
+        Statement::If {
+            then_block,
+            else_block,
+            ..
+        } => passes_clock(then_block, name) || passes_clock(else_block, name),
+        Statement::For { body, .. } => passes_clock(body, name),
+        _ => false,
+    })
+}
+
 impl ComponentRuntime {
     pub(crate) fn initialize<B: SimBackend>(
         &mut self,
-        descriptors: &[TestbenchComponent],
-        bindings: &[ExecutableComponentBinding<impl EventHandle, SignalRef>],
-        libraries: &[ComponentLibrary],
-        file_base: Option<&std::path::Path>,
+        testbench: &ExecutableTestbench<B::Event, SignalRef>,
         seed_base: u64,
+        runtime_args: &[String],
         test_name: &str,
         use_4state: bool,
         simulator_backend: &mut B,
     ) -> Result<Vec<ComponentWrite>, String> {
+        let descriptors = testbench.components();
+        let bindings = testbench.component_bindings();
+        let libraries = testbench.component_libraries();
+        let file_base = testbench.component_file_base();
         self.components.clear();
         self.last_trace_values.clear();
         self.active_reset_events.clear();
@@ -420,6 +461,7 @@ impl ComponentRuntime {
             }
 
             let mut host = HostContext::new();
+            host.runtime_args = runtime_args.to_owned();
             host.label = descriptor.instance.clone();
             host.use_4state = use_4state;
             host.seed = instance_seed(seed_base, test_name, &descriptor.instance);
@@ -665,6 +707,7 @@ impl ComponentRuntime {
             }
             if kind == veryl_component_sys::VRL_KIND_CLOCKED
                 && !events.iter().any(|event| !event.reset)
+                && !passes_clock(testbench.statements(), &descriptor.instance)
             {
                 return Err(format!(
                     "component `{}`: clocked component `{type_name}` resolved no clock port",
@@ -857,6 +900,106 @@ impl ComponentRuntime {
         }
     }
 
+    /// Bind on the first executed call. A skipped call must not activate a clock
+    /// hook, and later calls can reuse the same port indices.
+    pub(crate) fn bind_reference<B: SimBackend>(
+        &mut self,
+        instance: &str,
+        reference: &celox_testbench::ComponentReference<
+            B::Event,
+            CompiledExpr,
+            TestbenchTarget<SignalRef, CompiledExpr>,
+        >,
+    ) -> Result<HostValue, String> {
+        use veryl_component_sys::{PortDesc, PortDescDir, VRL_REF_MODPORT, VRL_REF_SIGNAL};
+        let component = self
+            .components
+            .iter_mut()
+            .find(|c| c.name == instance)
+            .ok_or_else(|| format!("unknown component instance `{instance}`"))?;
+        let mut ports = Vec::new();
+        for member in &reference.members {
+            let (interface, modport) = reference.modport.clone().unwrap_or_default();
+            let (dir, role) = if member.clock {
+                (PortDescDir::Clock, PortRole::Clock)
+            } else if member.reset {
+                (PortDescDir::Reset, PortRole::Reset)
+            } else if member.input.is_some() {
+                (PortDescDir::Input, PortRole::Data)
+            } else {
+                (PortDescDir::Output, PortRole::Data)
+            };
+            let desc = PortDesc {
+                dir,
+                width: member.width,
+                dims: member.dims.clone(),
+                unpacked_dims: Vec::new(),
+                path: member.path.clone(),
+                member: member.member.clone(),
+                interface,
+                modport,
+            }
+            .encode();
+            if let Some(port) = component.host.reference_port(&desc) {
+                ports.push(u64::from(port));
+                continue;
+            }
+            let name = format!("$ref.{}", member.path);
+            let port = if let Some(input) = &member.input {
+                let port = component
+                    .host
+                    .add_port_role(&name, PortDir::Input, role, member.width);
+                component.inputs.push(LiveInput {
+                    port,
+                    expr: input.clone(),
+                    mask_source: Some(member.target.clone()),
+                    invert_unknown_payload: false,
+                    width: member.width as usize,
+                });
+                port
+            } else {
+                let port = component
+                    .host
+                    .add_port(&name, PortDir::Output, member.width);
+                component.outputs.push(LiveOutput {
+                    port,
+                    name,
+                    target: member.target.clone(),
+                    rtl_driven: false,
+                });
+                port
+            };
+            let mut event_port = port;
+            if let Some(event) = member.event {
+                if let Some(existing) = component
+                    .events
+                    .iter()
+                    .find(|e| e.event_id == event.id() && e.reset == member.reset)
+                {
+                    event_port = existing.port;
+                } else {
+                    component.events.push(LiveEvent {
+                        event_id: event.id(),
+                        port,
+                        reset: member.reset,
+                    });
+                }
+            } else if member.clock {
+                return Err(format!("reference clock `{}` has no event", member.path));
+            }
+            component.host.bind_description(port, desc, event_port);
+            ports.push(u64::from(port));
+        }
+        Ok(HostValue::Reference {
+            ports,
+            kind: if reference.modport.is_some() {
+                VRL_REF_MODPORT
+            } else {
+                VRL_REF_SIGNAL
+            },
+        })
+    }
+
     pub(crate) fn call_method<B: SimBackend>(
         &mut self,
         instance: &str,
@@ -960,6 +1103,27 @@ pub(crate) fn host_bits(value: &HostValue) -> Option<(num_bigint::BigUint, u32)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_write_mask_tracks_only_the_current_callback() {
+        let mut host = HostContext::new();
+        let port = host.add_port("out", PortDir::Output, 80);
+        assert_eq!(host.write_output_bits(port, 62, 4, &[0xf], None), 0);
+        assert_eq!(host.write_output_bits(port, 0, 2, &[0], None), 0);
+        assert_eq!(
+            host.output_write_mask(port),
+            Some(((0xfu128 << 62) | 3).into())
+        );
+        host.clear_output_dirty();
+        assert!(!host.output_dirty_idx(port));
+        assert_eq!(host.write_output_bits(port, 4, 4, &[0xa], None), 0);
+        assert_eq!(host.output_write_mask(port), Some(0xf0u8.into()));
+
+        host.svc_write_output(port, &[0, 0], None);
+        assert_eq!(host.write_output_bits(port, 0, 1, &[1], None), 0);
+        assert!(host.output_dirty_idx(port));
+        assert_eq!(host.output_write_mask(port), None);
+    }
 
     #[test]
     fn source_vcd_filters_injected_component_trace_descriptors_and_values() {

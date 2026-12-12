@@ -176,7 +176,11 @@ pub(super) fn collect_statement_reads(
                     collect_target_reads(ret, funcs, active_functions, reads);
                 }
                 match &call.method {
-                    TbMethod::ClockNext { count, period } => {
+                    TbMethod::ClockNext { count, period }
+                    | TbMethod::ClockStart {
+                        max_cycles: count,
+                        period,
+                    } => {
                         if let Some(expr) = count {
                             collect_expression_reads(expr, funcs, active_functions, reads);
                         }
@@ -187,6 +191,15 @@ pub(super) fn collect_statement_reads(
                     TbMethod::ResetAssert { duration, .. } => {
                         if let Some(expr) = duration {
                             collect_expression_reads(expr, funcs, active_functions, reads);
+                        }
+                    }
+                    TbMethod::RuntimeArg { name, op } => {
+                        use veryl_analyzer::ir::RuntimeArgOp;
+                        collect_expression_reads(name, funcs, active_functions, reads);
+                        if let RuntimeArgOp::GetString { default }
+                        | RuntimeArgOp::GetInt { default } = op
+                        {
+                            collect_expression_reads(default, funcs, active_functions, reads);
                         }
                     }
                     TbMethod::FileOpen { name, .. } => {
@@ -205,7 +218,21 @@ pub(super) fn collect_statement_reads(
                     }
                     TbMethod::Component { args, .. } => {
                         for arg in args {
-                            collect_expression_reads(&arg.0, funcs, active_functions, reads);
+                            match arg {
+                                veryl_analyzer::ir::ComponentArg::Value(arg) => {
+                                    collect_expression_reads(&arg.0, funcs, active_functions, reads)
+                                }
+                                veryl_analyzer::ir::ComponentArg::Ref(reference) => {
+                                    for member in &reference.members {
+                                        collect_expression_reads(
+                                            &member.expr,
+                                            funcs,
+                                            active_functions,
+                                            reads,
+                                        );
+                                    }
+                                }
+                            }
                         }
                     }
                     TbMethod::RandomSeed { value } => {
@@ -365,6 +392,7 @@ pub(super) fn collect_system_function_reads(
         | SystemFunctionKind::Size(input, _)
         | SystemFunctionKind::Clog2(input)
         | SystemFunctionKind::Onehot(input)
+        | SystemFunctionKind::IsUnknown(input)
         | SystemFunctionKind::Signed(input)
         | SystemFunctionKind::Unsigned(input) => collect_input(input),
         SystemFunctionKind::Readmemh(input, output) => {

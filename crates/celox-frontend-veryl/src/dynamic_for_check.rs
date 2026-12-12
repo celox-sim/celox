@@ -1485,7 +1485,11 @@ fn collect_statement_effects(
                 collect_system_function_effects(call, module, active_functions, &mut effects);
             }
             Statement::TbMethodCall(call) => match &call.method {
-                TbMethod::ClockNext { count, period } => {
+                TbMethod::ClockNext { count, period }
+                | TbMethod::ClockStart {
+                    max_cycles: count,
+                    period,
+                } => {
                     if let Some(count) = count {
                         effects.append(collect_expression_effects(count, module, active_functions));
                     }
@@ -1511,6 +1515,29 @@ fn collect_statement_effects(
                         clock: *clock,
                     });
                 }
+                TbMethod::RuntimeArg { name, op } => {
+                    use veryl_analyzer::ir::RuntimeArgOp;
+                    effects.observable = true;
+                    effects.append(collect_expression_effects(name, module, active_functions));
+                    if let RuntimeArgOp::GetInt { default } | RuntimeArgOp::GetString { default } =
+                        op
+                    {
+                        effects.append(collect_expression_effects(
+                            default,
+                            module,
+                            active_functions,
+                        ));
+                    }
+                    if let Some(dst) = call.ret.as_deref() {
+                        collect_destination_effects(
+                            dst,
+                            module,
+                            active_functions,
+                            &mut effects,
+                            from_ff,
+                        );
+                    }
+                }
                 TbMethod::FileOpen { name, .. } => {
                     effects.observable = true;
                     effects.append(collect_expression_effects(
@@ -1533,11 +1560,31 @@ fn collect_statement_effects(
                 TbMethod::Component { args, .. } => {
                     effects.observable = true;
                     for argument in args {
-                        effects.append(collect_expression_effects(
-                            &argument.0,
-                            module,
-                            active_functions,
-                        ));
+                        match argument {
+                            veryl_analyzer::ir::ComponentArg::Value(arg) => effects.append(
+                                collect_expression_effects(&arg.0, module, active_functions),
+                            ),
+                            veryl_analyzer::ir::ComponentArg::Ref(reference) => {
+                                for member in &reference.members {
+                                    effects.append(collect_expression_effects(
+                                        &member.expr,
+                                        module,
+                                        active_functions,
+                                    ));
+                                    if let veryl_analyzer::ir::ComponentRefRole::Output(dst) =
+                                        &member.role
+                                    {
+                                        collect_destination_effects(
+                                            dst,
+                                            module,
+                                            active_functions,
+                                            &mut effects,
+                                            from_ff,
+                                        );
+                                    }
+                                }
+                            }
+                        }
                     }
                     if let Some(destination) = call.ret.as_deref() {
                         collect_destination_effects(
@@ -1791,6 +1838,7 @@ fn collect_system_function_effects(
         SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(_, _) => {}
         SystemFunctionKind::Clog2(input)
         | SystemFunctionKind::Onehot(input)
+        | SystemFunctionKind::IsUnknown(input)
         | SystemFunctionKind::Signed(input)
         | SystemFunctionKind::Unsigned(input) => effects.append(collect_expression_effects(
             &input.0,
@@ -1993,6 +2041,7 @@ mod tests {
             per_decl_refs: HashMap::default(),
             assign_tokens: HashMap::default(),
             ff_table: FfTable::default(),
+            tb_handles: Default::default(),
         };
         let ir = Ir {
             components: vec![Component::Module(module)],
@@ -2059,6 +2108,7 @@ mod tests {
             per_decl_refs: HashMap::default(),
             assign_tokens: HashMap::default(),
             ff_table: FfTable::default(),
+            tb_handles: Default::default(),
         };
         let ir = Ir {
             components: vec![Component::Module(module)],
@@ -2118,6 +2168,7 @@ mod tests {
             per_decl_refs: HashMap::default(),
             assign_tokens: HashMap::default(),
             ff_table: FfTable::default(),
+            tb_handles: Default::default(),
         };
         let ir = Ir {
             components: vec![Component::Module(module)],
@@ -2199,6 +2250,7 @@ mod tests {
             per_decl_refs: HashMap::default(),
             assign_tokens: HashMap::default(),
             ff_table: FfTable::default(),
+            tb_handles: Default::default(),
         };
         let ir = Ir {
             components: vec![Component::Module(module)],

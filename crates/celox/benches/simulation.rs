@@ -55,7 +55,8 @@ static STD_COUNTER_SRC: LazyLock<String> = LazyLock::new(|| {
 // std::fifo WIDTH=8 DEPTH=16
 static FIFO_SRC: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
+        veryl_std::source(&["pkg", "utils.veryl"]),
         veryl_std::source(&["ram", "ram.veryl"]),
         veryl_std::source(&["fifo", "fifo_controller.veryl"]),
         veryl_std::source(&["fifo", "fifo.veryl"]),

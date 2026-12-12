@@ -163,7 +163,8 @@ fn main() {
 
     // --- std::fifo (WIDTH=8, DEPTH=16) ---
     let fifo_code = format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
+        read_veryl(&["pkg", "utils.veryl"]),
         read_veryl(&["ram", "ram.veryl"]),
         read_veryl(&["fifo", "fifo_controller.veryl"]),
         read_veryl(&["fifo", "fifo.veryl"]),

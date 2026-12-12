@@ -154,3 +154,22 @@ fn reverse_loop_bounds_can_be_driven_before_the_first_settle() {
     .unwrap();
     assert_eq!(sim.get(y), 4u32.into());
 }
+
+#[test]
+fn unpacked_ports_preserve_each_element_and_its_unknown_bits() {
+    let code = r#"
+        module Top (a: input logic<5>[3], y: output logic<5>[3]) {
+            for i in 0..3 :copy {
+                assign y[i] = a[i];
+            }
+        }
+    "#;
+    let mut sim = build_veryl_adapter(&[(code, Path::new("test.veryl"))], "Top", true);
+    let a = sim.signal("a");
+    let y = sim.signal("y");
+    sim.modify(|io| io.set_four_state(a, 0x5132u32.into(), 0x4044u32.into()))
+        .unwrap();
+    assert_eq!(sim.get_four_state(y), (0x5132u32.into(), 0x4044u32.into()));
+    sim.set(a, 0x4321u32);
+    assert_eq!(sim.get_four_state(y), (0x4321u32.into(), 0u32.into()));
+}

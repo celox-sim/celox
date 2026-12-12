@@ -83,6 +83,7 @@ pub(super) fn collect_parent_output_address_sources(
                 match &call.kind {
                     SystemFunctionKind::Clog2(input)
                     | SystemFunctionKind::Onehot(input)
+                    | SystemFunctionKind::IsUnknown(input)
                     | SystemFunctionKind::Signed(input)
                     | SystemFunctionKind::Unsigned(input) => collect(input),
                     SystemFunctionKind::Display(inputs) | SystemFunctionKind::Write(inputs) => {

@@ -513,6 +513,7 @@ impl Checker<'_, '_> {
             SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(_, _) => {}
             SystemFunctionKind::Clog2(x)
             | SystemFunctionKind::Onehot(x)
+            | SystemFunctionKind::IsUnknown(x)
             | SystemFunctionKind::Signed(x)
             | SystemFunctionKind::Unsigned(x) => self.expression(&x.0),
             SystemFunctionKind::Readmemh(input, output) => {
@@ -592,7 +593,11 @@ impl Checker<'_, '_> {
                         self.select(&dst.index, &dst.select);
                     }
                     match &x.method {
-                        TbMethod::ClockNext { count, period } => {
+                        TbMethod::ClockNext { count, period }
+                        | TbMethod::ClockStart {
+                            max_cycles: count,
+                            period,
+                        } => {
                             for value in count.iter().chain(period.as_deref()) {
                                 self.expression(value);
                             }
@@ -602,10 +607,33 @@ impl Checker<'_, '_> {
                                 self.expression(value);
                             }
                         }
+                        TbMethod::RuntimeArg { name, op } => {
+                            use veryl_analyzer::ir::RuntimeArgOp;
+                            self.expression(name);
+                            if let RuntimeArgOp::GetInt { default }
+                            | RuntimeArgOp::GetString { default } = op
+                            {
+                                self.expression(default);
+                            }
+                        }
                         TbMethod::FileOpen { name, .. } => self.expression(&name.0),
-                        TbMethod::FileWrite { args } | TbMethod::Component { args, .. } => {
+                        TbMethod::FileWrite { args } => {
                             for arg in args {
                                 self.expression(&arg.0);
+                            }
+                        }
+                        TbMethod::Component { args, .. } => {
+                            for arg in args {
+                                match arg {
+                                    veryl_analyzer::ir::ComponentArg::Value(arg) => {
+                                        self.expression(&arg.0)
+                                    }
+                                    veryl_analyzer::ir::ComponentArg::Ref(reference) => {
+                                        for member in &reference.members {
+                                            self.expression(&member.expr);
+                                        }
+                                    }
+                                }
                             }
                         }
                         TbMethod::Queue { value, .. } => {

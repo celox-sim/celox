@@ -349,6 +349,7 @@ impl<'a> FfParser<'a> {
             | SystemFunctionKind::Size(..)
             | SystemFunctionKind::Clog2(_)
             | SystemFunctionKind::Onehot(_)
+            | SystemFunctionKind::IsUnknown(_)
             | SystemFunctionKind::Signed(_)
             | SystemFunctionKind::Unsigned(_) => Err(ParserError::illegal_context(
                 "system function call as statement",

@@ -146,6 +146,7 @@ impl<'a> FfParser<'a> {
                     SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(..) => {}
                     SystemFunctionKind::Clog2(input)
                     | SystemFunctionKind::Onehot(input)
+                    | SystemFunctionKind::IsUnknown(input)
                     | SystemFunctionKind::Signed(input)
                     | SystemFunctionKind::Unsigned(input) => {
                         self.collect_function_input_usage(&input.0, usage, active_calls)?;
@@ -321,6 +322,7 @@ impl<'a> FfParser<'a> {
                         SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(..) => {}
                         SystemFunctionKind::Clog2(input)
                         | SystemFunctionKind::Onehot(input)
+                        | SystemFunctionKind::IsUnknown(input)
                         | SystemFunctionKind::Signed(input)
                         | SystemFunctionKind::Unsigned(input) => collect(&input.0),
                         SystemFunctionKind::Readmemh(_, _)

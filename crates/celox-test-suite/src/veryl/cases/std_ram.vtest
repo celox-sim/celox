@@ -3,6 +3,7 @@
 ; Dual-port RAM: write via port A, read via port B (BUFFER_OUT=false, combinational read)
 (case test_ram_write_read
   (source "test.veryl"
+    (std "pkg/utils.veryl")
     (std "ram/ram.veryl")
     #"
 module Top (
@@ -76,6 +77,7 @@ o_qb,
 ; Overwrite same address and verify latest value
 (case test_ram_overwrite
   (source "test.veryl"
+    (std "pkg/utils.veryl")
     (std "ram/ram.veryl")
     #"
 module Top (
@@ -133,6 +135,7 @@ o_qb,
 ; RAM with USE_RESET=true: clear via i_clr
 (case test_ram_reset_and_clear
   (source "test.veryl"
+    (std "pkg/utils.veryl")
     (std "ram/ram.veryl")
     #"
 module Top (

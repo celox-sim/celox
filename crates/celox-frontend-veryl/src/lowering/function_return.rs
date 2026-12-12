@@ -184,6 +184,7 @@ fn refresh_system_call(call: &mut SystemFunctionCall) {
         | SystemFunctionKind::Size(arg, _)
         | SystemFunctionKind::Clog2(arg)
         | SystemFunctionKind::Onehot(arg)
+        | SystemFunctionKind::IsUnknown(arg)
         | SystemFunctionKind::Signed(arg)
         | SystemFunctionKind::Unsigned(arg)
         | SystemFunctionKind::Readmemh(arg, _) => refresh_expression(&mut arg.0),

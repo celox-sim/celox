@@ -498,6 +498,13 @@ impl WasmInstance {
                         ..Default::default()
                     }
                 }
+                HostValue::Reference { ports, kind } => VrlValue32 {
+                    kind: sys::VRL_VALUE_REF,
+                    width: *kind,
+                    words: self.alloc_tracked(&words_to_bytes(ports), allocs)?,
+                    nwords: ports.len() as u32,
+                    ..Default::default()
+                },
                 HostValue::Unit => VrlValue32 {
                     kind: sys::VRL_VALUE_UNIT,
                     ..Default::default()
@@ -636,6 +643,63 @@ type WResult<T> = Result<T, wasmtime::Error>;
 fn add_host_imports(linker: &mut Linker<StoreCtx>) -> WResult<()> {
     let m = sys::VRL_WASM_IMPORT_MODULE;
 
+    linker.func_wrap(m, "runtime_arg_count", |caller: Caller<'_, StoreCtx>| {
+        host_of(&caller).map_or(0, |h| h.runtime_args.len() as u32)
+    })?;
+    for name in ["runtime_arg_name", "runtime_arg_value", "port_desc"] {
+        linker.func_wrap(
+            m,
+            name,
+            move |mut caller: Caller<'_, StoreCtx>, idx: u32, buf: u32, cap: u32| -> WResult<i64> {
+                let memory = memory_of(&mut caller)?;
+                let Some(host) = host_of(&caller) else {
+                    return Ok(-1);
+                };
+                let text = match name {
+                    "runtime_arg_name" => host.runtime_arg(idx).map(|a| a.0),
+                    "runtime_arg_value" => host.runtime_arg(idx).and_then(|a| a.1),
+                    _ => host.port_desc(idx),
+                };
+                let Some(text) = text.map(str::to_owned) else {
+                    return Ok(-1);
+                };
+                if text.len() <= cap as usize {
+                    memory.write(&mut caller, buf as usize, text.as_bytes())?;
+                }
+                Ok(text.len() as i64)
+            },
+        )?;
+    }
+    linker.func_wrap(m, "port_event", |caller: Caller<'_, StoreCtx>, idx: u32| {
+        host_of(&caller).map_or(idx, |h| h.port_event(idx))
+    })?;
+    linker.func_wrap(
+        m,
+        "write_output_bits",
+        |mut caller: Caller<'_, StoreCtx>,
+         idx: u32,
+         lsb: u32,
+         width: u32,
+         words: u32,
+         mask: u32|
+         -> WResult<i32> {
+            let memory = memory_of(&mut caller)?;
+            let port_width = host_of(&caller).map_or(0, |h| h.svc_port_width(idx));
+            if width == 0 || lsb.checked_add(width).is_none_or(|end| end > port_width) {
+                return Ok(-1);
+            }
+            let len = width.div_ceil(64) * 8;
+            let words = bytes_to_words(&guest_bytes(memory, &caller, words, len)?);
+            let mask = if mask == 0 {
+                None
+            } else {
+                Some(bytes_to_words(&guest_bytes(memory, &caller, mask, len)?))
+            };
+            Ok(host_of(&caller).map_or(-1, |h| {
+                h.write_output_bits(idx, lsb, width, &words, mask.as_deref())
+            }))
+        },
+    )?;
     linker.func_wrap(
         m,
         "port_index",
@@ -749,7 +813,7 @@ fn add_host_imports(linker: &mut Linker<StoreCtx>) -> WResult<()> {
                         ..Default::default()
                     },
                 ),
-                HostValue::Unit => (
+                HostValue::Reference { .. } | HostValue::Unit => (
                     vec![],
                     VrlValue32 {
                         kind: sys::VRL_VALUE_UNIT,
@@ -917,6 +981,12 @@ mod tests {
         std::fs::write(
             &wasm,
             br#"(module
+                (import "veryl" "runtime_arg_count" (func $runtime_arg_count (result i32)))
+                (import "veryl" "runtime_arg_name" (func $runtime_arg_name (param i32 i32 i32) (result i64)))
+                (import "veryl" "runtime_arg_value" (func $runtime_arg_value (param i32 i32 i32) (result i64)))
+                (import "veryl" "port_desc" (func $port_desc (param i32 i32 i32) (result i64)))
+                (import "veryl" "port_event" (func $port_event (param i32) (result i32)))
+                (import "veryl" "write_output_bits" (func $write_output_bits (param i32 i32 i32 i32 i32) (result i32)))
                 (import "veryl" "port_index"
                     (func $port_index (param i32 i32 i32) (result i32)))
                 (import "veryl" "write_output"
@@ -1012,7 +1082,13 @@ mod tests {
                     call $trace_write
                     i32.const 0)
                 (func (export "veryl_component_on_finish") (param i32) (result i32)
-                    i32.const 0)
+                    (if (i32.ne (call $runtime_arg_count) (i32.const 1)) (then unreachable))
+                    (if (i64.ne (call $runtime_arg_name (i32.const 0) (i32.const 96) (i32.const 1)) (i64.const 1)) (then unreachable))
+                    (if (i32.ne (i32.load8_u (i32.const 96)) (i32.const 78)) (then unreachable))
+                    (if (i64.ne (call $runtime_arg_value (i32.const 0) (i32.const 96) (i32.const 8)) (i64.const 1)) (then unreachable))
+                    (if (i64.ne (call $port_desc (global.get $input) (i32.const 128) (i32.const 8)) (i64.const 4)) (then unreachable))
+                    (if (i32.ne (call $port_event (global.get $input)) (global.get $input)) (then unreachable))
+                    (call $write_output_bits (global.get $output) (i32.const 4) (i32.const 4) (i32.const 96) (i32.const 72)))
                 (func (export "veryl_component_call_method")
                     (param i32 i32 i32 i32 i32 i32) (result i32)
                     i32.const 0)
@@ -1026,6 +1102,8 @@ mod tests {
         host.add_port("out", PortDir::Output, 8);
         let input = host.add_port("in", PortDir::Input, 8);
         host.set_input_masked(input, &[0xa5], &[0xff]);
+        host.runtime_args.push("+N=3".into());
+        host.bind_description(input, "test".into(), input);
 
         let backend = lookup_wasm_component(&wasm, "fixture").unwrap();
         let mut instance = ExternalInstance::create(backend, &mut host).unwrap();
@@ -1043,5 +1121,8 @@ mod tests {
         assert_eq!(instance.on_reset(&mut host), 0);
         assert_eq!(host.output_words("out"), &[0xa5]);
         assert_eq!(host.output_mask_xz("out"), &[0]);
+        assert_eq!(instance.on_finish(&mut host), 0);
+        assert_eq!(host.output_words("out"), &[0x35]);
+        assert_eq!(host.output_mask_xz("out"), &[0xf0]);
     }
 }

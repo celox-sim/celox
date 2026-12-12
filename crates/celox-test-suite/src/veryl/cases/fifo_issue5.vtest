@@ -2,6 +2,7 @@
 
 (case test_fifo_issue5_subtract_overflow
   (source "test.veryl"
+    (std "pkg/utils.veryl")
     (std "ram/ram.veryl")
     (std "fifo/fifo_controller.veryl")
     (std "fifo/fifo.veryl")

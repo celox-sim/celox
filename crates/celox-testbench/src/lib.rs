@@ -165,6 +165,27 @@ pub struct ComponentBinding<Event, Signal, Expression> {
     pub connections: Vec<ComponentConnectionBinding<Event, Signal, Expression>>,
 }
 
+/// A method argument whose ports are bound when the call executes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentReference<Event, Expression, Target> {
+    pub position: usize,
+    pub modport: Option<(String, String)>,
+    pub members: Vec<ReferenceMember<Event, Expression, Target>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReferenceMember<Event, Expression, Target> {
+    pub path: String,
+    pub member: String,
+    pub dims: Vec<u32>,
+    pub width: u32,
+    pub input: Option<Expression>,
+    pub target: Target,
+    pub clock: bool,
+    pub reset: bool,
+    pub event: Option<Event>,
+}
+
 /// Source-independent testbench control program.
 ///
 /// Frontends instantiate this with semantic state/event identities and
@@ -172,6 +193,19 @@ pub struct ComponentBinding<Event, Signal, Expression> {
 /// backend event/signal handles and executable expressions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestbenchStatement<Event, Signal, Expression, Argument, Target = Signal> {
+    ClockStart {
+        clock_event: Event,
+        name: String,
+        max_cycles: Option<Expression>,
+        period: u64,
+    },
+    RuntimeArg {
+        name: Expression,
+        /// Without a default the query tests presence.
+        default: Option<Expression>,
+        string: bool,
+        ret: Option<Target>,
+    },
     ClockNext {
         clock_event: Event,
         count: ClockCount<Expression>,
@@ -243,6 +277,7 @@ pub enum TestbenchStatement<Event, Signal, Expression, Argument, Target = Signal
         instance: String,
         method: String,
         args: Vec<Argument>,
+        references: Vec<ComponentReference<Event, Expression, Target>>,
         ret: Option<Target>,
         ret_width: Option<u32>,
         ret_signed: bool,
@@ -607,6 +642,7 @@ pub enum ExprOpcode<L = usize> {
     /// Read the unknown bits of the top value as 0, as a cast to a two-state
     /// type does (IEEE 1800-2023 6.11.2).
     ToTwoState,
+    IsUnknown,
     LoadU64 {
         location: L,
         byte_size: usize,
@@ -995,6 +1031,7 @@ impl<L> ExprBytecode<L> {
                     mask,
                     width,
                 },
+                ExprOpcode::IsUnknown => ExprOpcode::IsUnknown,
                 ExprOpcode::ToTwoState => ExprOpcode::ToTwoState,
                 ExprOpcode::LoadU64 {
                     location,
