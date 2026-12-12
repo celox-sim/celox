@@ -1,0 +1,271 @@
+use crate::{
+    Env, Limits, Scalar, Sort, Term, UniformSampler, Verdict, and, boolv, bv, eq,
+    finite::evaluate_scalar_terms, ite, node, var,
+};
+use num_bigint::BigUint;
+use std::collections::BTreeSet;
+
+// Each projected tuple must have exactly one rank, regardless of how many
+// assignments to hidden variables can witness it. Replay the whole witness.
+fn check_ranks(formula: &Term, projection: &Env, mut expected: BTreeSet<Vec<u64>>) {
+    let sampler = UniformSampler::new(formula, projection, Limits::default()).unwrap();
+    let count = expected.len();
+    assert_eq!(sampler.count(), &BigUint::from(count));
+    assert!(sampler.model_at(sampler.count()).is_err());
+    if count == 0 {
+        let result = sampler.sample_with(|| panic!("empty solution set"));
+        assert_eq!(result.verdict, Verdict::Unsat);
+        assert!(result.assignments.is_empty() && result.context_values.is_empty());
+    }
+    let terms = Env::from([("ok".into(), formula.clone())]);
+    for rank in 0..count {
+        let result = sampler.model_at(&rank.into()).unwrap();
+        assert_eq!(result.verdict, Verdict::Sat);
+        assert!(result.original_formula_validated);
+        let replay =
+            |terms| evaluate_scalar_terms(terms, &result.assignments, Limits::default()).unwrap();
+        assert_eq!(replay(&terms)["ok"], Scalar::Bool(true));
+        assert_eq!(replay(projection), result.context_values);
+        let tuple: Vec<_> = result
+            .context_values
+            .values()
+            .map(|s| match s {
+                Scalar::Bool(b) => u64::from(*b),
+                Scalar::Bv { value, .. } => *value,
+            })
+            .collect();
+        assert!(
+            expected.remove(&tuple),
+            "unexpected or repeated tuple {tuple:?}"
+        );
+        let sample = sampler.sample_with(|| rank as u64);
+        assert_eq!(sample.verdict, Verdict::Sat);
+        assert_eq!(sample.context_values, result.context_values);
+    }
+    assert!(expected.is_empty());
+}
+
+#[test]
+fn every_boolean_relation_and_projection_has_one_rank_per_tuple() {
+    let vars = [var("x".into(), Sort::Bool), var("y".into(), Sort::Bool)];
+    for mask in 0..16u8 {
+        let rows: Vec<_> = (0u64..4).filter(|i| mask & (1 << i) != 0).collect();
+        let mut formula = boolv(false);
+        for &i in &rows {
+            let row = and(
+                eq(vars[0].clone(), boolv(i & 1 != 0)),
+                eq(vars[1].clone(), boolv(i & 2 != 0)),
+            );
+            formula = node(Sort::Bool, "or", vec![formula, row]);
+        }
+        for select in 0..4 {
+            let bits: Vec<_> = (0usize..2).filter(|i| select & (1 << i) != 0).collect();
+            let projection = bits
+                .iter()
+                .map(|&i| (format!("label{i}"), vars[i].clone()))
+                .collect();
+            let expected = rows
+                .iter()
+                .map(|row| bits.iter().map(|i| (row >> i) & 1).collect())
+                .collect();
+            check_ranks(&formula, &projection, expected);
+        }
+    }
+}
+
+#[test]
+fn hidden_mux_and_wrapping_arithmetic_preserve_joint_counts() {
+    let x = var("x".into(), Sort::Bv(3));
+    let y = var("y".into(), Sort::Bv(3));
+    let op = |name| node(Sort::Bv(3), name, vec![x.clone(), y.clone()]);
+    let result = ite(var("select".into(), Sort::Bool), op("bvadd"), op("bvmul"));
+    let projection = Env::from([("a".into(), x), ("b".into(), y)]);
+    for k in 0..8 {
+        let mut expected = BTreeSet::new();
+        for a in 0..8 {
+            for b in 0..8 {
+                if (a + b) % 8 == k || (a * b) % 8 == k {
+                    expected.insert(vec![a, b]);
+                }
+            }
+        }
+        check_ranks(&eq(result.clone(), bv(3, k)), &projection, expected);
+    }
+}
+
+#[test]
+fn sparse_aliased_words_reject_excess_ranks_without_bias() {
+    let x = var("x".into(), Sort::Bv(64));
+    let y = var("y".into(), Sort::Bv(64));
+    let values = [0, 1 << 63, u64::MAX];
+    let inside = values.into_iter().fold(boolv(false), |rest, k| {
+        node(Sort::Bool, "or", vec![rest, eq(x.clone(), bv(64, k))])
+    });
+    let formula = and(eq(x.clone(), y.clone()), inside);
+    let projection = Env::from([("first".into(), y), ("second".into(), x)]);
+    check_ranks(&formula, &projection, values.map(|k| vec![k, k]).into());
+    let sampler = UniformSampler::new(&formula, &projection, Limits::default()).unwrap();
+    for rank in 0..3u64 {
+        let mut words = [3, u64::MAX, !3 | rank].into_iter();
+        let sample = sampler.sample_with(|| words.next().unwrap());
+        assert_eq!(words.len(), 0);
+        assert_eq!(
+            sample.assignments,
+            sampler.model_at(&rank.into()).unwrap().assignments
+        );
+    }
+    let mut draws = 0;
+    let exhausted = sampler.sample_with(|| {
+        draws += 1;
+        3
+    });
+    assert_eq!(draws, 128);
+    assert_eq!(exhausted.verdict, Verdict::Unknown);
+    assert!(!exhausted.original_formula_validated);
+    assert!(exhausted.assignments.is_empty() && exhausted.context_values.is_empty());
+}
+
+#[test]
+fn free_projection_can_consume_more_than_one_word_of_entropy() {
+    let projection = Env::from([
+        ("data".into(), var("x".into(), Sort::Bv(64))),
+        ("flag".into(), var("y".into(), Sort::Bool)),
+    ]);
+    let sampler = UniformSampler::new(&boolv(true), &projection, Limits::default()).unwrap();
+    assert_eq!(sampler.count(), &(BigUint::from(1u8) << 65usize));
+    let mut words = [42, u64::MAX].into_iter();
+    let sample = sampler.sample_with(|| words.next().unwrap());
+    assert_eq!(words.len(), 0);
+    let rank = (BigUint::from(1u8) << 64usize) + 42u64;
+    assert_eq!(
+        sample.context_values,
+        sampler.model_at(&rank).unwrap().context_values
+    );
+    assert_ne!(
+        sample.context_values,
+        sampler.model_at(&42u64.into()).unwrap().context_values
+    );
+}
+
+#[test]
+fn preparation_fails_closed_on_invalid_projection_and_resource_limits() {
+    let x = var("x".into(), Sort::Bool);
+    for projection in [
+        Env::from([("one".into(), x.clone()), ("two".into(), x.clone())]),
+        Env::from([("constant".into(), boolv(true))]),
+        Env::from([("wide".into(), var("wide".into(), Sort::Bv(65)))]),
+        Env::from([("conflict".into(), var("x".into(), Sort::Bv(1)))]),
+        Env::from([("memory".into(), var("m".into(), Sort::Mem(2, 8)))]),
+    ] {
+        assert!(UniformSampler::new(&x, &projection, Limits::default()).is_err());
+    }
+    let dead = ite(
+        boolv(true),
+        x.clone(),
+        node(Sort::Bool, "unsupported", vec![]),
+    );
+    assert!(UniformSampler::new(&dead, &Env::new(), Limits::default()).is_err());
+    let projection = Env::from([("flag".into(), x.clone())]);
+    let sampler = UniformSampler::new(&x, &projection, Limits::default()).unwrap();
+    for limits in [
+        Limits {
+            max_work: sampler.preparation_work() - 1,
+            ..Limits::default()
+        },
+        Limits {
+            timeout_ms: 0,
+            ..Limits::default()
+        },
+        Limits {
+            max_terms: 0,
+            ..Limits::default()
+        },
+        Limits {
+            max_variables: 0,
+            ..Limits::default()
+        },
+    ] {
+        assert!(UniformSampler::new(&x, &projection, limits).is_err());
+    }
+}
+
+#[test]
+fn wide_hidden_equalities_need_no_enumeration_of_projected_values() {
+    let x = var("x".into(), Sort::Bv(64));
+    let y = var("y".into(), Sort::Bv(64));
+    for shown in [x.clone(), y.clone()] {
+        let projection = Env::from([("shown".into(), shown)]);
+        let sampler =
+            UniformSampler::new(&eq(x.clone(), y.clone()), &projection, Limits::default()).unwrap();
+        assert_eq!(sampler.count(), &(BigUint::from(1u8) << 64usize));
+        for rank in [0, 1, u64::MAX] {
+            let sample = sampler.model_at(&rank.into()).unwrap();
+            assert_eq!(sample.assignments["x"], sample.assignments["y"]);
+            assert!(sample.original_formula_validated);
+        }
+    }
+}
+
+// As in class::constraint_powers_and_element_positions, multiple 64-bit
+// strobes have a common random size and a separate array is sorted.
+#[test]
+fn independent_relations_and_shared_popcount_selector() {
+    fn count(x: &Term, offset: u32, bits: u32) -> Term {
+        if bits == 1 {
+            return node(
+                Sort::Bv(1),
+                format!("(_ extract {offset} {offset})"),
+                vec![x.clone()],
+            );
+        }
+        let width = bits.ilog2() + 1;
+        let half = |lo| {
+            node(
+                Sort::Bv(width),
+                "(_ zero_extend 1)",
+                vec![count(x, lo, bits / 2)],
+            )
+        };
+        node(
+            Sort::Bv(width),
+            "bvadd",
+            vec![half(offset), half(offset + bits / 2)],
+        )
+    }
+    let size = var("size".into(), Sort::Bv(3));
+    let mut projection = Env::from([("size".into(), size.clone())]);
+    let shift = node(Sort::Bv(7), "(_ zero_extend 4)", vec![size.clone()]);
+    let target = node(Sort::Bv(7), "bvshl", vec![bv(7, 1), shift]);
+    let mut formula = node(Sort::Bool, "bvult", vec![size, bv(3, 3)]);
+    for i in 0..3 {
+        let name = format!("strobe{i}");
+        let x = var(name.clone(), Sort::Bv(64));
+        formula = and(formula, eq(count(&x, 0, 64), target.clone()));
+        projection.insert(name, x);
+    }
+    let mut prev = None;
+    let mut bounds = boolv(true);
+    for i in 0..5 {
+        let name = format!("sorted{i}");
+        let x = var(name.clone(), Sort::Bv(32));
+        if let Some(last) = prev {
+            formula = and(formula, node(Sort::Bool, "bvslt", vec![last, x.clone()]));
+        }
+        bounds = and(
+            bounds,
+            node(Sort::Bool, "bvult", vec![x.clone(), bv(32, 10)]),
+        );
+        projection.insert(name, x.clone());
+        prev = Some(x);
+    }
+    let formula = and(formula, bounds);
+    let sampler = UniformSampler::new(&formula, &projection, Limits::default()).unwrap();
+    let count = (64u128.pow(3) + 2016u128.pow(3) + 635376u128.pow(3)) * 252;
+    assert_eq!(sampler.count(), &BigUint::from(count));
+    assert!(
+        sampler
+            .model_at(&(count - 1).into())
+            .unwrap()
+            .original_formula_validated
+    );
+}

@@ -11,7 +11,8 @@ pub type Env = std::collections::BTreeMap<String, Term>;
 pub mod finite;
 pub use finite::{
     Assumption, Cell, CellStatus, HashCells, Limits, Outcome, PreparedQuery, SampleBatch, Sampler,
-    Scalar, SearchHint, Verdict, solve, solve_seeded, solve_seeded_cdcl, solve_with_hint,
+    Scalar, SearchHint, UniformCache, UniformSampler, Verdict, solve, solve_seeded,
+    solve_seeded_cdcl, solve_with_hint,
 };
 
 #[cfg(test)]
@@ -19,3 +20,6 @@ mod seeded_tests;
 
 #[cfg(test)]
 mod sampling_oracle;
+
+#[cfg(test)]
+mod uniform_tests;

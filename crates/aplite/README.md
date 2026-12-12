@@ -28,7 +28,7 @@ chunks.
 
 ## Seeded hybrid search
 
-Celox uses `solve_seeded` for scalar constraints during randomization. After
+`solve_seeded` searches for a scalar witness or decides feasibility. After
 validating the entire input, Aplite tries to build a model directly from
 signed and unsigned intervals, bit masks, packed selects, and exclusions.
 It chooses alternatives for membership predicates and can derive values
@@ -49,9 +49,11 @@ Use `solve_seeded_cdcl` to run the seeded CDCL search alone. The same input
 and seed reproduce a search within a solver version given sufficient
 budgets. Upgrading the solver can change the sequence of valid models.
 
-Seeded search is not uniform model sampling: it must not be used to claim the
-legal-combination distribution required by SystemVerilog randomization. Weighted
-sampling, `solve before`, and cyclic randomization require a separate policy.
+The seeded search order can bias the returned witness. Use
+[`UniformSampler`](#exact-uniform-sampling) to draw a legal combination.
+SystemVerilog can use the seeded search for feasibility checks such as
+deciding whether to keep a soft constraint. Timing this search alone
+does not measure the cost of a SystemVerilog randomization call.
 
 The crate has no dependency on Celox, lydite, Z3, or an external executable.
 Lydite retains its proof-obligation generation, proof orchestration, structural
@@ -97,6 +99,81 @@ verdict and requires validated SAT results. Unexpected `Unknown` fails the
 run. Compare fallback costs on the impossible and shift cases alongside the
 direct hits. Distinct counts help spot lost variation but do not measure
 uniformity.
+
+## Exact uniform sampling
+
+Use `UniformSampler` when every legal tuple of the selected variables must
+be equally likely. The projection contains distinct scalar variables.
+Its keys label `Outcome::context_values`. Other variables are existentially
+quantified. The full witness in `assignments` is replayed against the original
+formula, but only the projected tuple has a uniform distribution.
+
+For example, if a gate implies that 32-bit data must be zero, there are
+2^32 + 1 legal pairs. Selecting both variables gives the gate value true
+probability 1/(2^32 + 1). Selecting just the gate gives it probability 1/2.
+This is the distinction illustrated by IEEE 1800-2023 §18.5.9, Variable
+ordering. The sampler has no implicit variable ordering policy or weights.
+
+```rust
+use aplite::{Env, Limits, Sort, UniformSampler, Verdict, bv, eq, node, var};
+
+let gate = var("gate".into(), Sort::Bool);
+let data = var("data".into(), Sort::Bv(32));
+let formula = node(Sort::Bool, "=>", vec![gate.clone(), eq(data.clone(), bv(32, 0))]);
+let both = Env::from([("gate".into(), gate.clone()), ("data".into(), data)]);
+let sampler = UniformSampler::new(&formula, &both, Limits::default()).unwrap();
+assert_eq!(sampler.count(), &((1u64 << 32) + 1).into());
+
+// Supply independent uniform u64 words in production. This fixed stream
+// exercises rejection of a rank outside the legal range, then rank 7.
+let mut words = [u64::MAX, 7].into_iter();
+let result = sampler.sample_with(|| words.next().unwrap());
+assert_eq!(result.verdict, Verdict::Sat);
+assert_eq!(result.context_values, sampler.model_at(&7u64.into()).unwrap().context_values);
+
+let projected = Env::from([("control".into(), gate)]);
+let gate_only = UniformSampler::new(&formula, &projected, Limits::default()).unwrap();
+assert_eq!(gate_only.count(), &2u8.into());
+```
+
+For a total equation such as `c == a * b` over projected words, each
+pair of operands gives exactly one result. The sampler ranks the free
+operands, then reconstructs the result. For a complete set of pairwise
+disequalities it ranks choices without replacement, multiplying the
+remaining domain sizes to obtain the count.
+
+The general path builds a reduced ordered binary decision diagram from the
+bit-blasted circuit. It groups independent operands and reclaims
+intermediate nodes after their last use. Eliminating a hidden decision takes the union of its
+two branches, so overlapping witnesses count once. Each remaining decision
+splits the projected tuples into disjoint low and high sets. Each skipped
+free bit doubles their count. Arbitrary-precision counts assign exactly one
+rank to each tuple. `model_at` exposes that bijection for testing.
+
+Each draw with replacement uses enough random bits for a rank, rejecting
+out-of-range ranks. Given independent uniform input words, every accepted
+rank has exactly the same probability, including after retries. A short
+seeded pseudorandom stream alone cannot guarantee those entropy assumptions.
+Empty sets yield `Unsat`, singletons need no randomness, and 128 consecutive
+rejections yield `Unknown` with no sample. There is no fallback to
+`solve_seeded` or the approximate batch sampler.
+
+Reuse the sampler while the formula and projection stay fixed. Decision
+diagrams can require exponential space. Preparation charges the input and
+circuit to `Limits`, bounds resident diagram nodes by `max_terms` and
+caps the operation cache and count storage (in 64-bit words) individually
+by `max_clauses`. On exhaustion, construction returns an error before any
+draw. Draws are bounded by the prepared structures and the retry limit.
+No wall-clock cutoff discards slower ranks. The caller supplies the random
+words and controls the time spent producing them.
+
+The exact benchmark checks known counts and reports setup cost separately
+from per-draw latency. It covers the entire paired corpus plus both gate
+projections, ranging from zero to 2^1024 legal tuples.
+
+```sh
+cargo bench --locked -p aplite --bench constrained_random -- --uniform --samples=256
+```
 
 ## Development and releases
 
