@@ -375,7 +375,7 @@ jobs:
         id: upload-rust-results
         continue-on-error: true
         if: (success() || failure()) && env.HAS_MERGIFY_TOKEN == 'true' && hashFiles('work/ci-reports/rust/*.xml') != ''
-        uses: mergifyio/gha-mergify-ci@5625774daa1b173b8ce7786a54681ba713997df4 # v31
+        uses: mergifyio/gha-mergify-ci@1ff2fa68f04b3d023fe5f5499fefe3228773e85c # v35
         with:
           token: ${{ secrets.MERGIFY_TOKEN }}
           report_path: work/ci-reports/rust/*.xml
@@ -389,7 +389,7 @@ jobs:
 
       - name: Upload Rust test results to Mergify (retry)
         if: (success() || failure()) && steps.upload-rust-results.outcome == 'failure' && env.HAS_MERGIFY_TOKEN == 'true' && hashFiles('work/ci-reports/rust/*.xml') != ''
-        uses: mergifyio/gha-mergify-ci@5625774daa1b173b8ce7786a54681ba713997df4 # v31
+        uses: mergifyio/gha-mergify-ci@1ff2fa68f04b3d023fe5f5499fefe3228773e85c # v35
         with:
           token: ${{ secrets.MERGIFY_TOKEN }}
           report_path: work/ci-reports/rust/*.xml
