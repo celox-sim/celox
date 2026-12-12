@@ -40,6 +40,50 @@ traces on arbitrary finite CFGs, including loops and parallel phi reads.
 Effects can record memory changes, calls, events and status. Pure operations
 must be total, and all register reads must be listed.
 
+### Observational equivalence for sequential SIR
+
+[SirExecution.lean](SirExecution.lean) defines `Execution.Equivalent`. For
+every initial memory and every finite sequence of input patches and requests,
+the two programs must have the same observations. Choose a memory projection
+to expose the output objects, or use the identity to compare all storage.
+Inputs write fixed bit ranges before each request.
+
+* Runtime events expose the site and the ordered argument values, including
+  both payload and mask. Each completed request exposes its kind and the
+  projected memory. An error reports its code and projected memory.
+* Each unit starts with fresh registers. Blocks run their instructions in
+  order. Jump arguments read a common predecessor snapshot. Branch and Switch
+  use raw payload bits as in the [interpreter](../../crates/celox-sir/src/interp.rs).
+  Missing blocks, bad transfers and missing roots have a distinct invalid status.
+* Input patches and memory retain both planes. A two-state Load of at
+  most 64 bits takes only the payload, matching `load_u64` and `set_small`.
+  Wider loads and all four-state loads take both planes. The model uses
+  the destination register width as the access width.
+* Requests select the observation units or a Transition, FromInputs, Sample
+  or Publish group. The [FromInputs fallback](../../crates/celox-sir/src/update.rs)
+  runs the observation units before Transition when the direct entry is absent.
+
+[SirTrace.lean](SirTrace.lean) compares all finite event prefixes and
+completed traces with their results. A deterministic execution that never
+finishes has no completed trace. Its events still matter. The proof of
+`simulation_sound` uses a simulation in each direction, so a step may
+match zero or more steps and silent divergence cannot be replaced by a
+return. The evaluator's fuel is only for examples. Its successful runs
+are sound and every terminating trace can be evaluated with enough fuel.
+
+[SirExamples.lean](SirExamples.lean) proves that an unguarded Mux rewrite
+changes an observable X to Z and that a silent loop diverges. It also
+checks parallel argument swaps, event order before a fatal error and a
+FromInputs update that publishes a driven Z.
+
+The model covers sequential update roots, the local rules above, immediates,
+ordinary contiguous loads, stores and copies between storage regions, and
+runtime events. It assumes valid memory ranges and initialized register
+uses. It omits dynamic layouts, sparse commit scheduling, trigger delivery,
+function calls, process suspension and parallel execution. The structural
+CFG condition covers entries, successors, argument counts and widths.
+The full Rust verifier has additional obligations.
+
 ### Connection to the Rust implementation
 
 [check.py](check.py) invokes `cargo rustc --locked --lib` for the SIR optimizer
