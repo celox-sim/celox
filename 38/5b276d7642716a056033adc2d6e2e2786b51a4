@@ -1,1 +1,6 @@
-Apply IEEE 1800-2023 clause 18.5.9 to the default SV paths. Preserve solve-before operands and use projected draws for ordered, weighted and cyclic choices.
+Revision history for #5561:
+
+rev 2 (content) 2026-12-12 04:23 UTC — Apply IEEE 1800-2023 clause 18.5.9 to the default SV paths. Preserve solve-before operands and use projected draws for ordered, weighted and cyclic choices.
+rev 1 (initial) 2026-12-12 04:23 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5561,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"54924d50c3caeaa010089e43ae96e27611cdfbca","timestamp_iso":"2026-12-12T04:23:19Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"54924d50c3caeaa010089e43ae96e27611cdfbca","new_sha":"385b276d7642716a056033adc2d6e2e2786b51a4","timestamp_iso":"2026-12-12T04:23:19Z","reason":"Apply IEEE 1800-2023 clause 18.5.9 to the default SV paths. Preserve solve-before operands and use projected draws for ordered, weighted and cyclic choices.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/54924d50c3caeaa010089e43ae96e27611cdfbca...385b276d7642716a056033adc2d6e2e2786b51a4"}]} -->
