@@ -7,7 +7,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from project_rules import project
+from project_rules import from_source, project
+from typed_rules import body, compile_mir
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -30,26 +31,41 @@ MUTATIONS = [
         "celox-backend-arm64/src/mir_opt.rs",
         "Some(MInst::Mov32 { dst, src })",
         "Some(MInst::Mov { dst, src })",
+        "canonicalize_identity_operations",
+        r"mir::MInst::Mov32 ",
+        "mir::MInst::Mov ",
     ),
     (
         "celox-backend-x86/src/backend/native/mir_opt/algebraic.rs",
         "if *imm == u64::MAX {",
         "if *imm == 1 {",
+        "algebraic::algebraic_simplify",
+        r"Eq\(move (_\d+), const core::num::<impl u64>::MAX\)",
+        r"Eq(move \1, const 1_u64)",
     ),
     (
         "celox-sir-opt/src/optimizer/passes/dataflow/pass_bit_extract_peephole.rs",
         "ty.width() < w.min(result_width)",
         "ty.width() > w.min(result_width)",
+        "optimize_bit_extracts::{closure#1}",
+        "_0 = Lt",
+        "_0 = Gt",
     ),
     (
         "celox-sir-opt/src/optimizer/passes/dataflow/pass_xor_chain_folding.rs",
         "mask.count_ones() != bits.len() as u64",
         "mask.count_ones() == bits.len() as u64",
+        "fold_xor_chains",
+        r"(as u64 \(IntToInt\);\s+_\d+ = )Ne",
+        r"\1Eq",
     ),
     (
         "celox-sir-opt/src/optimizer/passes/control_flow/pass_control_flow_simplify.rs",
         "if then_value == else_value {",
         "if then_value != else_value {",
+        "apply_sccp_rewrites::{closure#3}",
+        "PartialEq>::eq",
+        "PartialEq>::ne",
     ),
 ]
 
@@ -57,14 +73,20 @@ MUTATIONS = [
 def check(lean, out, source, negative=False):
     result = subprocess.run(
         [
-            lean, "-DwarningAsError=true", "-R", source.parent,
-            "-o", out / source.with_suffix(".olean").name, source,
+            lean,
+            "-DwarningAsError=true",
+            "-R",
+            source.parent,
+            "-o",
+            out / source.with_suffix(".olean").name,
+            source,
         ],
         env={**os.environ, "LEAN_PATH": str(out)},
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         timeout=120,
+        check=False,
     )
     if negative:
         if result.returncode != 1 or not re.search(
@@ -93,20 +115,30 @@ def check_axioms(source, output):
             raise SystemExit(f"{name} uses unapproved axioms {extra}")
 
 
-def mutations(lean, out):
-    for file, _, _ in MUTATIONS:
+def mutations(lean, out, mir):
+    for file, *_ in MUTATIONS:
         path = out / "crates" / file
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text((ROOT / "crates" / file).read_text())
 
-    for file, old, new in MUTATIONS:
+    for file, old, new, function, pattern, replacement in MUTATIONS:
         path = out / "crates" / file
         text = path.read_text()
         if text.count(old) != 1:
             raise SystemExit(f"Expected one mutation site in {file}")
         path.write_text(text.replace(old, new))
+        # Make the equivalent edit in the compiler output, scoped to one
+        # function. The two readers must agree even on the incorrect rule.
+        crate = file.split("/")[0]
+        original = body(mir[crate], function)
+        changed, count = re.subn(pattern, replacement, original)
+        if count != 1:
+            raise SystemExit(f"Expected one MIR mutation site in {function}, got {count}")
+        mutant = project({**mir, crate: mir[crate].replace(original, changed)})
+        if mutant != from_source(out):
+            raise SystemExit(f"Rust source and rustc MIR mutations disagree in {file}")
         source = out / "Mutant.lean"
-        source.write_text(project(out))
+        source.write_text(mutant)
         check(lean, out, source, negative=True)
         print(f"Rejected mutation in {file}")
         path.write_text(text)
@@ -121,11 +153,15 @@ def main():
     with tempfile.TemporaryDirectory(dir=work) as directory:
         out = Path(directory)
         projected = out / "Projected.lean"
-        projected.write_text(project(ROOT))
+        mir = compile_mir(ROOT, out)
+        generated = project(mir)
+        projected.write_text(generated)
         for module in MODULES:
             source = projected if module == "Projected" else HERE / f"{module}.lean"
             check(args.lean, out, source)
-        mutations(args.lean, out)
+        if generated != from_source(ROOT):
+            raise SystemExit("Rust source and rustc MIR projections disagree")
+        mutations(args.lean, out, mir)
 
 
 if __name__ == "__main__":
