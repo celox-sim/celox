@@ -1,0 +1,6 @@
+Revision history for #5560:
+
+rev 2 (content) 2026-12-12 04:23 UTC — Keep exact sampling within resource limits on SV workloads by grouping independent operands, reclaiming intermediate decisions and recovering functional outputs.
+rev 1 (initial) 2026-12-12 04:23 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5560,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"d923204b34003e5d8454f5c501c767e0ff456c0d","timestamp_iso":"2026-12-12T04:23:19Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"d923204b34003e5d8454f5c501c767e0ff456c0d","new_sha":"9a1121d09823dbd9460d1e0023018be41c001503","timestamp_iso":"2026-12-12T04:23:19Z","reason":"Keep exact sampling within resource limits on SV workloads by grouping independent operands, reclaiming intermediate decisions and recovering functional outputs.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/d923204b34003e5d8454f5c501c767e0ff456c0d...9a1121d09823dbd9460d1e0023018be41c001503"}]} -->
