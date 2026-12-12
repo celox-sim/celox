@@ -181,7 +181,25 @@ impl Ff<'_, '_> {
                             .m
                             .id(name)
                             .ok_or_else(|| unsupported(format!("`{task}` argument")))?;
+                        if watched.contains(&id) {
+                            continue;
+                        }
                         self.watch_monitor_variable(task, id, &mut watched, &mut registration)?;
+                        // Continuous drivers and instance ports can change a
+                        // signal without a procedural store to it. Watch its
+                        // settled value as well as transient writes. Expression
+                        // buffers already have a continuous sample.
+                        if !self.m.is_hidden(id)
+                            && self.m.var(id).value_kind == celox_design::ValueKind::Bits
+                        {
+                            let sample = self.event_expression(expr, &mut Vec::new())?;
+                            self.watch_monitor_variable(
+                                task,
+                                sample,
+                                &mut watched,
+                                &mut registration,
+                            )?;
+                        }
                     }
                     Expr::Literal(_) => {}
                     Expr::Call {
