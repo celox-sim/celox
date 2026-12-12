@@ -95,11 +95,11 @@ impl HashCells {
         let mut transforms = Vec::new();
         for index in 0..rows {
             budget.tick(1)?;
-            let mut constant = next(&mut rng) & 1 != 0;
+            let mut constant = splitmix64(&mut rng) & 1 != 0;
             let mut coefficients = Vec::new();
             for _ in &bits {
                 budget.tick(1)?;
-                coefficients.push(next(&mut rng) & 1 != 0);
+                coefficients.push(splitmix64(&mut rng) & 1 != 0);
             }
             budget.tick(rows as u64)?;
             let mut transform = vec![false; rows];
@@ -214,14 +214,6 @@ impl HashCells {
     }
 }
 
-fn next(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e3779b97f4a7c15);
-    let mut value = *state;
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d049bb133111eb);
-    value ^ (value >> 31)
-}
-
 fn reserve_terms(created: &mut usize, amount: usize, budget: &Budget) -> Res<()> {
     *created = created
         .checked_add(amount)
@@ -302,8 +294,8 @@ mod tests {
             let mut rng = seed;
             let original: Vec<_> = (0..3)
                 .map(|_| {
-                    let constant = next(&mut rng) & 1 != 0;
-                    let mask: Vec<_> = (0..3).map(|_| next(&mut rng) & 1 != 0).collect();
+                    let constant = splitmix64(&mut rng) & 1 != 0;
+                    let mask: Vec<_> = (0..3).map(|_| splitmix64(&mut rng) & 1 != 0).collect();
                     (constant, mask)
                 })
                 .collect();

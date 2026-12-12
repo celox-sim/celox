@@ -24,11 +24,30 @@ original query and requested context. UNSAT trusts the Rust implementation;
 there is no independently checked UNSAT certificate. The expression constructors
 are a low-level IR, not a SystemVerilog parser or a complete typed input validator.
 The scalar backend uses words up to 64 bits; callers may encode wider values in
-chunks. `solve_seeded` selects initial SAT phases using a caller-owned seed for scalar
-Boolean/bit-vector queries. The same input and seed reproduce the search within
-a solver version, provided budgets permit completion. It returns only replayed
-models and preserves `Unknown` on unsupported input or exhausted budgets. Arrays
-remain available through `solve`/`solve_with_hint`, not `solve_seeded`.
+chunks.
+
+## Seeded hybrid search
+
+Celox uses `solve_seeded` for scalar constraints during randomization. After
+validating the entire input, Aplite tries to build a model directly from
+signed and unsigned intervals, bit masks, packed selects, and exclusions.
+It chooses alternatives for membership predicates and can derive values
+from equalities, including wrapping sums, differences, XOR and multiplication
+by an odd constant. It checks each candidate against the original formula
+and evaluates every requested context expression.
+
+If construction misses, the original query goes to bit blasting and CDCL
+with the original seed. Only CDCL can return `Unsat`. Both stages share a
+work and time budget. Variable limits cover the input bits and the reserved
+true literal during construction. No other CNF space is needed for a direct
+hit. Unsupported inputs and exhausted budgets yield `Unknown`. Arrays
+remain available through `solve` and `solve_with_hint`.
+
+`Outcome::search_strategy` reports `WordSearch` for a direct hit and
+`SingleSearch` for CDCL. `stats.probe_work` is included in `stats.work`.
+Use `solve_seeded_cdcl` to run the seeded CDCL search alone. The same input
+and seed reproduce a search within a solver version given sufficient
+budgets. Upgrading the solver can change the sequence of valid models.
 
 Seeded search is not uniform model sampling: it must not be used to claim the
 legal-combination distribution required by SystemVerilog randomization. Weighted
@@ -40,6 +59,45 @@ kernel, external-Z3 route and frontend integration. Existing RV32I proof campaig
 exercise that complete pipeline; extracting its finite backend does not turn
 those proofs into a standalone Aplite frontend feature.
 
+```rust
+use aplite::{Env, Limits, Sort, Verdict, boolv, solve_seeded, var};
+let context = Env::from([("data".into(), var("data".into(), Sort::Bv(32)))]);
+let result = solve_seeded(&boolv(true), &context, Limits::default(), 42);
+assert_eq!(result.verdict, Verdict::Sat);
+assert!(result.original_formula_validated);
+```
+
+### Measuring constrained random generation
+
+Run the paired benchmark from the workspace root. Use a substring to
+select cases and `--samples=N` to change the number of seeds (default 64).
+
+```sh
+cargo bench --locked -p aplite --bench constrained_random
+cargo bench --locked -p aplite --bench constrained_random -- packet --samples=128
+```
+
+The corpus in `benches/constrained_random.rs` contains scalar adaptations
+of existing regressions and synthetic problems. It retains the heap's
+one-bit truth conversion in the SV predicates. The benchmark builds terms
+once, then times independent solves including validation, search and replay.
+It excludes parsing, object traversal and writeback. Both solvers see the
+same seeds starting at zero, with alternating execution order.
+
+| Cases | Origin in the Celox workspace |
+| --- | --- |
+| `packet`, `packet_impossible`, `array_size`, `region` | `crates/celox-test-suite/src/sv/cases/class.vtest` cases `constrained_randomize_scalar`, `constrained_randomize_rand_arrays` and `constrained_randomize_foreach` |
+| `foreach_32`, `packed_selects`, `shift_8` | Scaled or isolated constraints from `constraint_inside_array_sets`, `randomize_four_state_properties` and `constrained_randomize_shifts` in the same file |
+| `enum_1024`, `randc_exclusions` | `large_domains_stay_within_the_solver_depth` and `wide_cycles_related_to_other_variables_take_every_value_once` in `crates/celox-heap/src/randomization.rs` |
+| `free_32`, `permutation_16`, `aligned_64`, `checksum_32`, `product_32`, `inverse_32`, `conflicting_bits` | Synthetic unconstrained, distinct, bitwise and modular arithmetic workloads |
+
+CSV output gives mean, median and p95 latency in nanoseconds, mean work,
+word-level hits and distinct projected models. Each case checks its expected
+verdict and requires validated SAT results. Unexpected `Unknown` fails the
+run. Compare fallback costs on the impossible and shift cases alongside the
+direct hits. Distinct counts help spot lost variation but do not measure
+uniformity.
+
 ## Development and releases
 
 Aplite is a member of the Celox Cargo workspace, sharing the lockfile, build
@@ -49,14 +107,6 @@ cache and lint configuration. Its explicit package version, changelog and
 Run `cargo test --locked -p aplite` and the lydite consumer tests after changes.
 The Lydite CI lane also tests Aplite directly. See [RELEASING.md](RELEASING.md)
 for its independent release process.
-
-```rust
-use aplite::{Env, Limits, Sort, Verdict, boolv, solve_seeded, var};
-let context = Env::from([("data".into(), var("data".into(), Sort::Bv(32)))]);
-let result = solve_seeded(&boolv(true), &context, Limits::default(), 42);
-assert_eq!(result.verdict, Verdict::Sat);
-assert!(result.original_formula_validated);
-```
 
 ## Reusable constraints and temporary assumptions
 
