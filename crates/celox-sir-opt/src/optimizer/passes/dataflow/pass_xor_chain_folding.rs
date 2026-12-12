@@ -32,12 +32,17 @@ impl ExecutionUnitPass for XorChainFoldingPass {
         true
     }
 
-    fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, _options: &PassOptions) {
+    fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, options: &PassOptions) {
         let mut any_changed = false;
         let mut max_reg = eu.register_map.keys().map(|r| r.0).max().unwrap_or(0);
 
         for block in eu.blocks.values_mut() {
-            if fold_xor_chains(&mut block.instructions, &mut eu.register_map, &mut max_reg) {
+            if fold_xor_chains(
+                &mut block.instructions,
+                &mut eu.register_map,
+                &mut max_reg,
+                options.four_state,
+            ) {
                 any_changed = true;
             }
         }
@@ -60,6 +65,7 @@ fn fold_xor_chains(
     instructions: &mut Vec<SIRInstruction<RegionedAbsoluteAddr>>,
     register_map: &mut HashMap<RegisterId, RegisterType>,
     next_reg: &mut usize,
+    four_state: bool,
 ) -> bool {
     // Build def map
     let mut defs: HashMap<RegisterId, SIRInstruction<RegionedAbsoluteAddr>> = HashMap::default();
@@ -78,6 +84,15 @@ fn fold_xor_chains(
             continue;
         };
 
+        // Binary XOR may widen or have a signed destination. A reduction
+        // is required to produce an unsigned single bit.
+        if register_map
+            .get(dst)
+            .is_none_or(|ty| ty.width() != 1 || ty.is_signed())
+        {
+            continue;
+        }
+
         // Collect all single-bit Slice positions from this XOR chain
         let mut bits: Vec<usize> = Vec::new();
         let mut source: Option<RegisterId> = None;
@@ -94,6 +109,11 @@ fn fold_xor_chains(
             for &pos in &bits {
                 let bit = BigUint::from(1u8) << pos;
                 mask ^= bit;
+            }
+            // In four-state mode a repeated unknown bit still makes
+            // the parity unknown, even when its payload cancels.
+            if four_state && mask.count_ones() != bits.len() as u64 {
+                continue;
             }
             if mask != BigUint::ZERO {
                 replacements.push((idx, *dst, src, mask, src_width));
