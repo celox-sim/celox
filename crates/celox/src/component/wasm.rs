@@ -1099,7 +1099,7 @@ mod tests {
         let mut host = HostContext::new();
         host.use_4state = true;
         host.write_base = Some(dir.path().to_path_buf());
-        host.add_port("out", PortDir::Output, 8);
+        let output = host.add_port("out", PortDir::Output, 8);
         let input = host.add_port("in", PortDir::Input, 8);
         host.set_input_masked(input, &[0xa5], &[0xff]);
         host.runtime_args.push("+N=3".into());
@@ -1114,15 +1114,12 @@ mod tests {
         );
 
         assert_eq!(instance.on_clock(&mut host), 0);
-        assert_eq!(host.output_words("out"), &[0x5a]);
-        assert_eq!(host.output_mask_xz("out"), &[0x0f]);
+        assert_eq!(host.output_planes(output), (&[0x5a][..], &[0x0f][..]));
         assert_eq!(host.trace_vars[0].name, "trace");
         assert_eq!(host.trace_vars[0].words, [0x5a]);
         assert_eq!(instance.on_reset(&mut host), 0);
-        assert_eq!(host.output_words("out"), &[0xa5]);
-        assert_eq!(host.output_mask_xz("out"), &[0]);
+        assert_eq!(host.output_planes(output), (&[0xa5][..], &[0][..]));
         assert_eq!(instance.on_finish(&mut host), 0);
-        assert_eq!(host.output_words("out"), &[0x35]);
-        assert_eq!(host.output_mask_xz("out"), &[0xf0]);
+        assert_eq!(host.output_planes(output), (&[0x35][..], &[0xf0][..]));
     }
 }

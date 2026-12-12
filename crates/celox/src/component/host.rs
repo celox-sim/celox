@@ -289,20 +289,12 @@ impl HostContext {
         port.mask_xz.copy_from_slice(&mask_xz[..n]);
     }
 
-    pub fn output_words(&self, name: &str) -> &[u64] {
-        let idx = self
-            .port_position(name, PortDir::Output)
-            .expect("unknown output port");
-        &self.ports[idx as usize].words
-    }
-
-    /// Four-state mask parallel to [`Self::output_words`]. A set bit marks
-    /// an X or Z bit; the corresponding payload bit distinguishes X from Z.
-    pub fn output_mask_xz(&self, name: &str) -> &[u64] {
-        let idx = self
-            .port_position(name, PortDir::Output)
-            .expect("unknown output port");
-        &self.ports[idx as usize].mask_xz
+    /// Different modports can expose the same member path. Read both planes
+    /// from the port that recorded the write.
+    pub(super) fn output_planes(&self, idx: u32) -> (&[u64], &[u64]) {
+        let port = &self.ports[idx as usize];
+        debug_assert_eq!(port.dir, PortDir::Output);
+        (&port.words, &port.mask_xz)
     }
 
     pub fn clear_output_dirty(&mut self) {

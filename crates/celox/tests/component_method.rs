@@ -83,7 +83,7 @@ unsafe extern "C" fn call_method(
             state.value = u64::from(unsafe { ((*state.api).port_event)(_ctx, port) }) << 32;
             0
         }
-        "copy_ref"
+        "copy_ref" | "copy_bus"
             if args.len() == 2
                 && args
                     .iter()
@@ -850,6 +850,7 @@ fn component_metadata() -> (tempfile::TempDir, veryl_metadata::Metadata) {
                     "kind": "method_only",
                     "methods": [
                         {"name":"copy_ref","args":[{"name":"src","type":"input"},{"name":"dst","type":"output"}]},
+                        {"name":"copy_bus","args":[{"name":"src","type":"input"},{"name":"dst","type":"modport"}]},
                         {"name":"set","args":[{"name":"value","type":"value"}]},
                         {"name":"set_str","args":[{"name":"value","type":"string"}]},
                         {"name":"set_wide","args":[{"name":"value","type":"value"}]},
@@ -2276,6 +2277,44 @@ fn veryl_023_component_reference_arguments() {
     assert_eq!(
         Simulator::builder(code, "t")
             .with_metadata(metadata)
+            .plusargs(["+N=42"])
+            .run_test()
+            .unwrap(),
+        TestResult::Pass
+    );
+}
+
+#[test]
+fn distinct_modports_publish_their_own_output_value_and_mask() {
+    register_component();
+    let (_dir, metadata) = component_metadata();
+    let code = r#"
+        interface Bus {
+            var data: logic<8>;
+            modport first { data: output }
+            modport second { data: output }
+        }
+        #[test(t)] module t {
+            var component: $comp::celox_counter;
+            inst bus: Bus;
+            var src: logic<8>;
+            initial {
+                src = 8'h05;
+                component.copy_bus(src, bus.first);
+                $assert(bus.data[7:4] == 4'h5);
+                src = 8'b0000_1x10;
+                component.copy_bus(src, bus.second);
+                $assert(bus.data[7] == 1);
+                $assert($isunknown(bus.data[6]));
+                $assert(bus.data[5:4] == 2'b10);
+                $finish();
+            }
+        }
+    "#;
+    assert_eq!(
+        Simulator::builder(code, "t")
+            .with_metadata(metadata)
+            .four_state(true)
             .plusargs(["+N=42"])
             .run_test()
             .unwrap(),

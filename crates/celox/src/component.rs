@@ -304,10 +304,11 @@ fn take_output_writes(component: &mut LiveComponent) -> Vec<ComponentWrite> {
     let mut writes = Vec::new();
     for output in &component.outputs {
         if component.host.output_dirty_idx(output.port) {
+            let (value, mask_xz) = component.host.output_planes(output.port);
             writes.push(ComponentWrite {
                 target: output.target.clone(),
-                value: words_to_biguint(component.host.output_words(&output.name)),
-                mask_xz: words_to_biguint(component.host.output_mask_xz(&output.name)),
+                value: words_to_biguint(value),
+                mask_xz: words_to_biguint(mask_xz),
                 write_mask: component.host.output_write_mask(output.port),
             });
         }
