@@ -62,3 +62,21 @@ fn generate_blocks_hold_no_specparams() {
     accepts("module test; specparam x = 10; endmodule");
     accepts("module test; generate specparam x = 10; endgenerate endmodule");
 }
+
+#[test]
+fn generate_items_allow_instances_but_not_nested_design_units() {
+    for item in [
+        "generate if (1) begin module inner; endmodule end endgenerate",
+        "if (0) module inner; endmodule",
+        "for (genvar i = 0; i < 2; i++) begin : g interface bus; endinterface end",
+        "case (1) 1: program p; endprogram endcase",
+        "generate module inner; endmodule endgenerate",
+    ] {
+        let error = parse_error(&format!("module top; {item} endmodule"));
+        assert!(
+            error.contains("design unit declaration in a generate construct"),
+            "{item}: {error}"
+        );
+    }
+    accepts("module top; module inner; endmodule if (1) begin inner u(); end endmodule");
+}
