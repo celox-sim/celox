@@ -7,7 +7,11 @@ const MAX_CREATED_NODES: usize = 4096;
 
 /// Run before any rewriting, not merely on the nodes left in the result.
 /// All source variables must also keep one consistent sort across the context.
-pub(super) fn validate_source(formula: &Term, context: &Env, b: &mut Budget) -> Res<usize> {
+pub(super) fn inspect_source(
+    formula: &Term,
+    context: &Env,
+    b: &mut Budget,
+) -> Res<(usize, HashMap<String, Sort>)> {
     let mut todo = vec![(formula, 0usize)];
     todo.extend(context.values().map(|t| (t, 0)));
     let mut seen = HashSet::new();
@@ -32,7 +36,12 @@ pub(super) fn validate_source(formula: &Term, context: &Env, b: &mut Budget) -> 
         }
         todo.extend(t.0.args.iter().map(|arg| (arg, depth + 1)));
     }
-    Ok(seen.len())
+    Ok((seen.len(), variables))
+}
+
+#[cfg(test)]
+fn validate_source(formula: &Term, context: &Env, b: &mut Budget) -> Res<usize> {
+    Ok(inspect_source(formula, context, b)?.0)
 }
 
 #[derive(Default)]

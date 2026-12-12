@@ -11,7 +11,7 @@ pub type Env = std::collections::BTreeMap<String, Term>;
 pub mod finite;
 pub use finite::{
     Assumption, Cell, CellStatus, HashCells, Limits, Outcome, PreparedQuery, SampleBatch, Sampler,
-    Scalar, SearchHint, Verdict, solve, solve_seeded, solve_with_hint,
+    Scalar, SearchHint, Verdict, solve, solve_seeded, solve_seeded_cdcl, solve_with_hint,
 };
 
 #[cfg(test)]

@@ -169,7 +169,7 @@ impl Sampler {
 
     fn query_cell(&mut self, rows: usize, bound: usize, budget: &mut Budget) -> Res<Cell> {
         budget.tick(1)?;
-        let seed = next(&mut self.rng);
+        let seed = splitmix64(&mut self.rng);
         let prepare_limits = remaining(budget)?;
         let cells =
             match HashCells::new(&self.formula, &self.projection, rows, seed, prepare_limits) {
@@ -185,7 +185,7 @@ impl Sampler {
         let mut targets = Vec::new();
         for _ in 0..rows {
             budget.tick(1)?;
-            targets.push(next(&mut self.rng) & 1 != 0);
+            targets.push(splitmix64(&mut self.rng) & 1 != 0);
         }
         let cell = cells.cell(&targets, bound, remaining(budget)?);
         budget.tick(cell.work)?;
@@ -221,19 +221,13 @@ fn remaining(budget: &Budget) -> Res<Limits> {
         .ok_or("sampling time budget exhausted")?;
     Ok(limits)
 }
-fn next(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e3779b97f4a7c15);
-    let mut value = *state;
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d049bb133111eb);
-    value ^ (value >> 31)
-}
+
 fn draw(state: &mut u64, count: usize, budget: &mut Budget) -> Res<usize> {
     let count = count as u64;
     let threshold = count.wrapping_neg() % count;
     loop {
         budget.tick(1)?;
-        let value = next(state);
+        let value = splitmix64(state);
         if value >= threshold {
             return Ok((value % count) as usize);
         }
