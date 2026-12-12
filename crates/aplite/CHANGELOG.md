@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.0](https://github.com/celox-sim/celox/compare/aplite-v0.1.0...aplite-v0.2.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **aplite:** sample projected scalar models uniformly by exact counts ([#5560](https://github.com/celox-sim/celox/issues/5560))
+* **aplite:** construct seeded scalar models before CDCL ([#5559](https://github.com/celox-sim/celox/issues/5559))
+* **aplite:** sample projected scalar models uniformly by exact counts
+* **aplite:** construct seeded scalar models before CDCL
+
+### Features
+
+* **aplite:** construct seeded scalar models before CDCL ([72bbcb0](https://github.com/celox-sim/celox/commit/72bbcb0f00d0c3e1bb3705d48e4998fd92f1e351))
+* **aplite:** construct seeded scalar models before CDCL ([#5559](https://github.com/celox-sim/celox/issues/5559)) ([b2385e2](https://github.com/celox-sim/celox/commit/b2385e2f647e9aff132d550f649dd050bc3789b7))
+* **aplite:** sample projected scalar models uniformly by exact counts ([9a1121d](https://github.com/celox-sim/celox/commit/9a1121d09823dbd9460d1e0023018be41c001503))
+* **aplite:** sample projected scalar models uniformly by exact counts ([#5560](https://github.com/celox-sim/celox/issues/5560)) ([ed02c55](https://github.com/celox-sim/celox/commit/ed02c55982dd33549c79b255de6c6baa7e4c0b8a))
+
 ## 0.1.0 (2026-10-26)
 
 
