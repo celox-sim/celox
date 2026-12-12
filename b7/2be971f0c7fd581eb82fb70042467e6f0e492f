@@ -1,0 +1,1 @@
+Keep the vector ABI for packed enum arrays and skip differential shadows for non-restorable native DPI-C state. Add regressions for both findings and the empty model.
