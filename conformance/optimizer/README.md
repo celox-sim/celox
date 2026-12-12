@@ -12,7 +12,7 @@ Run the solver tests from the repository root in the development shell with
     test "$result" = unsat || exit 1
   done
 ) &&
-cargo test --locked --lib -p celox-sir-opt \
+cargo test --locked --lib -p celox-sir-opt -p celox-backend-x86 -p celox-backend-arm64 \
   --no-fail-fast formal_ -- --ignored --nocapture
 ```
 
@@ -26,6 +26,11 @@ implementation. They assume the matcher established the stated preconditions.
   The extension bit is unconstrained, so the proof covers either extension.
 * [XOR folding](parity.smt2) proves the bit identities used in the induction
   below, including preservation of unknowns under the disjointness guard.
+* [Known bits](known_bits.smt2) checks the common x86-64 and AArch64
+  transfer rules for every pair of 64-bit operands and every pair of sound
+  fact sets. It covers bitwise operations, truncation, joins, wrapping
+  addition, logical shifts and bounds used by signed and unsigned comparisons.
+  Multiplication and propagation through the CFG are outside this proof.
 
 ## Translation validation
 
@@ -50,9 +55,10 @@ before_guard AND after_guard AND
 
 Only `unsat` proves equivalence. A satisfiable query reports a model.
 For SIR, `state_I_V_W` denotes word W of variable V in instance I.
-`mask_state_I_V_W` holds its unknown bits. A timeout, solver error,
-unsupported reachable instruction or cycle fails the test. Negative controls
-require satisfiable queries for deliberately different programs.
+`mask_state_I_V_W` holds its unknown bits. For MIR, `mem_W` covers bytes
+`8*W` through `8*W+7`. A timeout, solver error, unsupported reachable
+instruction or cycle fails the test. Negative controls require satisfiable
+queries for deliberately different programs.
 
 ### Scope of the Rust tests
 
@@ -63,18 +69,26 @@ require satisfiable queries for deliberately different programs.
   are independent of payload bits so the solver can distinguish X and Z.
   A shift preserves Z. A bitwise AND with one converts it to X. Likewise
   two occurrences of an unknown bit cannot cancel in a four-state XOR.
+* [MIR](mir.rs) compares each target's complete optimizing pipeline before
+  register allocation and also checks known-bit folding separately. Both
+  targets run on the host without executing generated instructions.
+  The [x86-64](x86.rs) input is legalized first. The [AArch64](arm64.rs)
+  optimizer runs before shift legalization. MIR requires zero or sign fill
+  for counts of 64 or more. On x86-64 the checker models the raw shift
+  modulo 64 and checks that removing the overshift guard is detectable.
 * The [solver interface](smt.rs), symbolic instruction semantics and Z3
   are trusted. Static memory is assumed valid and independent across SIR
-  objects. The checks concern declared IR effects. The SIR interpreter
-  and the backends are outside the proof.
+  objects. MIR uses one little-endian simulation memory. The checks concern
+  declared IR effects. They do not validate register allocation, spill
+  metadata, machine code or the IR interpreters themselves.
 
 The universal quantifier covers data for the supplied IR shapes, widths,
 constants and pass configurations. Other programs require their own checks.
 The suite does not prove optimizer correctness for arbitrary IR, loops,
 dynamic addressing, calls, event effects, floating point, SIMD or whole-program
-scheduling. To cover a new rewrite, add a unit to the SIR pipeline cases.
-Keep the output observable and assert that the intended transformation fired.
-Add missing semantics explicitly.
+scheduling. To cover a new rewrite, add a unit to the SIR pipeline cases or
+construct a MIR function for `prove`. Keep the output observable and assert
+that the intended transformation fired. Add missing semantics explicitly.
 
 ## Why the guarded rules work
 

@@ -1315,3 +1315,7 @@ fn rewrite_uses(inst: &mut MInst, aliases: &HashMap<VReg, VReg>) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../../../../conformance/optimizer/x86.rs"]
+mod formal;

@@ -800,3 +800,7 @@ fn rewrite_block(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../../conformance/optimizer/arm64.rs"]
+mod formal;
