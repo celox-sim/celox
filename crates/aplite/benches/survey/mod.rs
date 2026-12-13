@@ -8,11 +8,12 @@ mod sv_cases;
 type Counted = (Case, BigUint);
 
 fn counted(
-    name: &'static str,
+    name: impl Into<String>,
     vars: &[Term],
     constraints: Vec<Term>,
     count: impl Into<BigUint>,
 ) -> Counted {
+    let name = name.into();
     let count = count.into();
     let context: Env = vars
         .iter()
@@ -296,12 +297,12 @@ impl Coverage {
     }
 }
 
-pub(super) fn run(samples: usize, filter: &str, exact: bool) {
+pub(super) fn run(samples: usize, filter: &str, exact: bool, satlib: Option<&std::path::Path>) {
     let mut coverage = BTreeMap::<_, Coverage>::new();
     println!(
         "case,solver,expected,expected_models,status,requested,completed,preparation_ns,first_ns,mean_ns,p50_ns,p95_ns,distinct,limit_ns,reason"
     );
-    for (case, count) in cases() {
+    for (case, count) in satlib.map_or_else(cases, research::satlib) {
         if !case.name.contains(filter) {
             continue;
         }
