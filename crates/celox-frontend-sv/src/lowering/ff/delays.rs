@@ -39,16 +39,18 @@ impl Ff<'_, '_> {
         // Only integral constants are recorded; a real delay counts as
         // variable.
         let mut constant = None;
-        let (mut delay, ticks_per_step) = match self.m.expr_float_precision(amount) {
+        let (mut delay, ticks_per_step, negative) = match self.m.expr_float_precision(amount) {
             Some(precision) => {
-                let steps = self.real_delay(
+                let (steps, negative) = self.real_delay(
                     amount,
                     precision,
                     ticks_per_unit * precision_steps_per_tick / ticks_per_precision,
+                    ticks_per_precision != 1 || precision_steps_per_tick != 1,
                 )?;
                 (
                     self.round_to_ticks(steps, precision_steps_per_tick),
                     ticks_per_precision,
+                    negative,
                 )
             }
             None => {
@@ -66,7 +68,7 @@ impl Ff<'_, '_> {
                 let node = coerce_node_width(&mut arena, node, Some(PROCESS_DELAY_WIDTH), signed)
                     .map_err(slt_error)?;
                 let delay = self.lower_slt(&arena, node)?;
-                (self.zero_if_unknown(delay, original), ticks_per_unit)
+                (self.zero_if_unknown(delay, original), ticks_per_unit, None)
             }
         };
         if ticks_per_step > 1 {
@@ -108,20 +110,33 @@ impl Ff<'_, '_> {
             ));
             delay = product;
         }
+        // Match constant real delays: convert the magnitude to global
+        // ticks before taking its two's complement. Scaling an already
+        // unsigned negative value would spuriously report an overflow.
+        if let Some(negative) = negative {
+            let negated = self.b.alloc_bit(PROCESS_DELAY_WIDTH, false);
+            self.b
+                .emit(SIRInstruction::Unary(negated, UnaryOp::Minus, delay));
+            let ticks = self.b.alloc_bit(PROCESS_DELAY_WIDTH, false);
+            self.b
+                .emit(SIRInstruction::Mux(ticks, negative, negated, delay));
+            delay = ticks;
+        }
         Ok((delay, constant))
     }
 
     /// A real delay `amount` in precision steps of the declaring scope:
     /// scaled from time units by `steps_per_unit`, rounded to the nearest
-    /// step with ties away from zero (3.14.1, 6.12.1), and read as an
-    /// unsigned 64-bit time like an integral delay (9.4.1). A NaN or
-    /// infinite delay is zero, as an unknown integral one is.
+    /// step with ties away from zero (3.14.1, 6.12.1). Return the
+    /// magnitude and a separate sign if a precision conversion follows.
+    /// Otherwise the steps already encode the unsigned time (9.4.1).
     pub(super) fn real_delay(
         &mut self,
         amount: &sv::ir::Expr,
         precision: celox_sir::FloatPrecision,
         steps_per_unit: u64,
-    ) -> Result<RegisterId, sv::AnalyzerError> {
+        split_sign: bool,
+    ) -> Result<(RegisterId, Option<RegisterId>), sv::AnalyzerError> {
         let scaled = if steps_per_unit > 1 {
             sv::ir::Expr::Binary {
                 left: Box::new(amount.clone()),
@@ -134,17 +149,49 @@ impl Ff<'_, '_> {
         let precision = self.m.expr_float_precision(&scaled).unwrap_or(precision);
         let mut arena = SLTNodeArena::new();
         let node = self.expr_slt(&scaled, None, &mut arena)?;
-        let node = floating::convert(
-            &mut arena,
-            node,
-            Some(precision),
-            None,
-            PROCESS_DELAY_WIDTH,
-            true,
-            true,
-        )
-        .ok_or_else(|| unsupported("real delay conversion"))?;
-        self.lower_slt(&arena, node)
+        if !split_sign {
+            let node = floating::convert(
+                &mut arena,
+                node,
+                Some(precision),
+                None,
+                PROCESS_DELAY_WIDTH,
+                true,
+                true,
+            )
+            .ok_or_else(|| unsupported("real delay conversion"))?;
+            return Ok((self.lower_slt(&arena, node)?, None));
+        }
+        let bits = self.lower_slt(&arena, node)?;
+        let (bits, negative) = {
+            // Use the sign of the real operand itself: a positive time can
+            // have the top bit set after conversion to an integer.
+            let width = precision.width();
+            let sign = self.b.alloc_bit(1, false);
+            self.b.emit(SIRInstruction::Slice(sign, bits, width - 1, 1));
+            let mask = self.b.alloc_bit(width, false);
+            self.b.emit(SIRInstruction::Imm(
+                mask,
+                SIRValue::new((1u64 << (width - 1)) - 1),
+            ));
+            let magnitude = self.b.alloc_bit(width, false);
+            self.b
+                .emit(SIRInstruction::Binary(magnitude, bits, BinaryOp::And, mask));
+            (magnitude, Some(sign))
+        };
+        let steps = self.b.alloc_bit(PROCESS_DELAY_WIDTH, false);
+        self.b.emit(SIRInstruction::Unary(
+            steps,
+            UnaryOp::Float {
+                op: celox_design::FloatUnaryOp::ToUnsigned {
+                    width: PROCESS_DELAY_WIDTH,
+                    round: true,
+                },
+                precision,
+            },
+            bits,
+        ));
+        Ok((steps, negative))
     }
 
     /// `steps` precision steps in whole ticks, `steps_per_tick` steps to a
