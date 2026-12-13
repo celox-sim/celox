@@ -1,13 +1,17 @@
-//! Exact counts for a binary CNF with small separators. Eliminating a
+//! Exact counts for a sparse CNF with small separators. Eliminating a
 //! vertex makes its remaining neighbours a clique. Once those separator
 //! bits are fixed, the eliminated subtree is independent of the rest.
 use super::*;
+
+mod order;
 
 struct Bag {
     bit: u128,
     separator: u128,
     // For each pivot value, which separator bits must be true or false?
     require: [(u128, u128); 2],
+    // Each ternary clause is checked when its first variable is removed.
+    ternary: Vec<(u128, u128)>,
     children: Vec<usize>,
     counts: Vec<u32>,
 }
@@ -20,22 +24,63 @@ pub(super) struct Tables {
 
 // Store small counts inline. The high bit marks an index into large.
 const INDIRECT: u32 = 1 << 31;
+const MAX_WIDTH: usize = 25;
+
+impl Bag {
+    // Pack an assignment in increasing separator-bit order.
+    fn slot(&self, assignment: u128) -> usize {
+        Mask([self.separator])
+            .indices()
+            .enumerate()
+            .fold(0, |slot, (k, i)| {
+                slot | (((assignment >> i) & 1) as usize) << k
+            })
+    }
+
+    fn allows(&self, assignment: u128, high: bool) -> bool {
+        let (ones, zeros) = self.require[high as usize];
+        ones & !assignment == 0
+            && zeros & assignment == 0
+            && self
+                .ternary
+                .iter()
+                .all(|&(vars, neg)| assignment & vars != neg)
+    }
+}
+
+// Incrementing a binary parent index flips a prefix of its bits. Project
+// each possible prefix onto the child once, instead of packing every row.
+struct Cursor<'a> {
+    child: &'a Bag,
+    slot: usize,
+    pivot: usize,
+    flips: [usize; MAX_WIDTH],
+}
+
+impl<'a> Cursor<'a> {
+    fn new(parent: &Bag, child: &'a Bag) -> Self {
+        let mut flips = [0; MAX_WIDTH];
+        let mut prefix = 0;
+        for (k, i) in Mask([parent.separator]).indices().enumerate() {
+            prefix |= 1 << i;
+            flips[k] = child.slot(prefix);
+        }
+        Self {
+            child,
+            slot: 0,
+            pivot: child.slot(parent.bit),
+            flips,
+        }
+    }
+}
 
 impl Tables {
     fn count(&self, index: usize, assignment: u128) -> u128 {
         let bag = &self.bags[index];
-        // Pack the assignment in increasing separator-bit order.
-        let mut mask = bag.separator;
-        let mut slot = 0;
-        let mut stride = 1;
-        while mask != 0 {
-            if assignment & mask.isolate_lowest_one() != 0 {
-                slot |= stride;
-            }
-            stride <<= 1;
-            mask &= mask - 1;
-        }
-        let value = bag.counts[slot];
+        self.decode(bag.counts[bag.slot(assignment)])
+    }
+
+    fn decode(&self, value: u32) -> u128 {
         if value < INDIRECT {
             value.into()
         } else {
@@ -43,33 +88,19 @@ impl Tables {
         }
     }
 
-    fn branch(&self, index: usize, assignment: u128, high: bool) -> u128 {
-        let bag = &self.bags[index];
-        let (ones, zeros) = bag.require[high as usize];
-        if ones & !assignment != 0 || zeros & assignment != 0 {
-            return 0;
-        }
-        let bits = if high {
-            assignment | bag.bit
-        } else {
-            assignment
-        };
-        let mut count = 1;
-        for &child in &bag.children {
-            count *= self.count(child, bits);
-            if count == 0 {
-                break;
-            }
-        }
-        count
-    }
-
     pub(super) fn unrank(&self, rank: &BigUint, bits: &mut [bool]) {
         let mut assignment = 0;
         let mut stack = vec![(self.bags.len() - 1, u128::try_from(rank).unwrap())];
         while let Some((index, mut rank)) = stack.pop() {
             let bag = &self.bags[index];
-            let low = self.branch(index, assignment, false);
+            let low = if bag.allows(assignment, false) {
+                bag.children
+                    .iter()
+                    .map(|&child| self.count(child, assignment))
+                    .product()
+            } else {
+                0
+            };
             if rank >= low {
                 rank -= low;
                 assignment |= bag.bit;
@@ -87,11 +118,11 @@ impl Tables {
 
     fn fill(&mut self, b: &mut Budget, mut words: usize) -> Res<Option<(u128, usize)>> {
         // Reject a wide decomposition before spending work on any of
-        // its tables. At most 2^20 compact entries per separator.
+        // its tables. At most 2^25 compact entries per separator.
         let mut left = b.limits.max_clauses.saturating_sub(words);
         for bag in &self.bags {
             let width = bag.separator.count_ones();
-            if width > 20 {
+            if width as usize > MAX_WIDTH {
                 return Ok(None);
             }
             let Some(rest) = left.checked_sub((1usize << width).div_ceil(2)) else {
@@ -105,17 +136,42 @@ impl Tables {
             let separator = bag.separator;
             let size = 1usize << separator.count_ones();
             words += size.div_ceil(2);
-            let cost = 1 + 2 * bag.children.len() as u64;
+            let cost = 1 + 2 * (bag.children.len() + bag.ternary.len()) as u64;
             if words > b.limits.max_clauses || size as u64 > (b.limits.max_work - b.work) / cost {
                 return Ok(None);
             }
             let mut counts = Vec::with_capacity(size);
             // Enumerate subsets in the same order as count's packed index.
             let mut assignment = 0u128;
-            for _ in 0..size {
+            // Project each prefix and the pivot through the child's slot map.
+            for &i in &bag.children {
+                b.tick(
+                    (separator.count_ones() as u64 + 1)
+                        * self.bags[i].separator.count_ones() as u64,
+                )?;
+            }
+            let mut children = bag
+                .children
+                .iter()
+                .map(|&i| Cursor::new(bag, &self.bags[i]))
+                .collect::<Vec<_>>();
+            for row in 0..size {
                 b.tick(cost)?;
-                let count =
-                    self.branch(index, assignment, false) + self.branch(index, assignment, true);
+                let mut low = u128::from(bag.allows(assignment, false));
+                let mut high = u128::from(bag.allows(assignment | bag.bit, true));
+                for cursor in &mut children {
+                    if row != 0 {
+                        cursor.slot ^= cursor.flips[row.trailing_zeros() as usize];
+                    }
+                    let table = &cursor.child.counts;
+                    if low != 0 {
+                        low *= self.decode(table[cursor.slot]);
+                    }
+                    if high != 0 {
+                        high *= self.decode(table[cursor.slot | cursor.pivot]);
+                    }
+                }
+                let count = low + high;
                 counts.push(if count < INDIRECT as u128 {
                     count as u32
                 } else {
@@ -136,10 +192,15 @@ impl Tables {
 
 impl<const N: usize> Compiler<'_, N> {
     pub(super) fn separate(&mut self, rows: &[Clause<N>], active: Mask<N>) -> Res<Option<usize>> {
-        // All intermediate counts fit in u128, including a completely
-        // unconstrained component. Wider components continue with DPLL.
         let n = active.len() as usize;
-        if n > 127 || rows.iter().any(|c| c.vars().len() != 2) {
+        // The count of any subset of these 127 bits fits in u128.
+        if n > 127 || rows.iter().any(|c| c.vars().len() > 3) {
+            return Ok(None);
+        }
+        let ternary = rows.iter().any(|c| c.vars().len() == 3);
+        // Dense 3-SAT usually benefits more from propagation than
+        // from allocating a table for every boundary assignment.
+        if ternary && rows.len() > 2 * n {
             return Ok(None);
         }
         let names = active.indices().collect::<Vec<_>>();
@@ -147,58 +208,46 @@ impl<const N: usize> Compiler<'_, N> {
         for (i, &name) in names.iter().enumerate() {
             positions[name] = i;
         }
+        let pack = |mask: Mask<N>| {
+            mask.indices()
+                .fold(0u128, |bits, i| bits | (1 << positions[i]))
+        };
         let mut graph = vec![0u128; n];
-        let mut required = vec![[(0u128, 0u128); 2]; n];
-        self.b.tick(2 * rows.len() as u64)?;
+        self.b.tick(3 * rows.len() as u64)?;
         for c in rows {
-            // Store both directions now. Only the first endpoint
-            // eliminated checks the clause against its separator.
-            let pair = c.vars();
-            for i in pair.indices() {
-                let j = pair.without(Mask::bit(i)).indices().next().unwrap();
-                let neighbor = 1 << positions[j];
-                graph[positions[i]] |= neighbor;
-                let (ones, zeros) =
-                    &mut required[positions[i]][c.neg.overlaps(Mask::bit(i)) as usize];
-                if c.pos.overlaps(Mask::bit(j)) {
-                    *ones |= neighbor;
-                } else {
-                    *zeros |= neighbor;
-                }
+            let vars = pack(c.vars());
+            for i in Mask([vars]).indices() {
+                graph[i] |= vars & !(1 << i);
             }
         }
+        let (order, separators) = order::plan(&graph, ternary, self.b)?;
         let mut bags = Vec::new();
-        let mut live = (1u128 << n) - 1;
-        while live != 0 {
-            // Minimum fill prefers a cut introducing few new edges.
-            let mut best = (u32::MAX, 0, 0);
-            for i in Mask([live]).indices() {
-                let adjacent = graph[i] & live;
-                self.b.tick(1 + adjacent.count_ones() as u64)?;
-                let fill = Mask([adjacent])
-                    .indices()
-                    .map(|j| (adjacent & !graph[j]).count_ones() - 1)
-                    .sum();
-                best = best.min((fill, adjacent.count_ones(), i));
-            }
-            let i = best.2;
-            let bit = 1u128 << i;
-            live &= !bit;
-            let separator = graph[i] & live;
-            if separator == 0 && live != 0 {
-                return Ok(None);
-            }
-            for j in Mask([separator]).indices() {
-                graph[j] |= separator & !(1 << j);
-            }
-            let require = required[i].map(|(ones, zeros)| (ones & separator, zeros & separator));
+        let mut rank = vec![0; n];
+        for (index, &i) in order.iter().enumerate() {
+            rank[i] = index;
             bags.push(Bag {
-                bit,
-                separator,
-                require,
+                bit: 1 << i,
+                separator: separators[index],
+                require: [(0, 0); 2],
+                ternary: Vec::new(),
                 children: Vec::new(),
                 counts: Vec::new(),
             });
+        }
+        // Give each clause to its earliest pivot. Its other variables
+        // necessarily belong to that pivot's separator.
+        for c in rows {
+            let vars = pack(c.vars());
+            let neg = pack(c.neg);
+            let first = Mask([vars]).indices().map(|i| rank[i]).min().unwrap();
+            let bag = &mut bags[first];
+            if vars.count_ones() == 3 {
+                bag.ternary.push((vars, neg));
+            } else {
+                let (ones, zeros) = &mut bag.require[(neg & bag.bit != 0) as usize];
+                *ones |= vars & !neg & !bag.bit;
+                *zeros |= neg & !bag.bit;
+            }
         }
         // The first later neighbour becomes the parent. The fill
         // edges put every other separator bit in that parent's bag.

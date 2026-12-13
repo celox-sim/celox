@@ -46,6 +46,31 @@ Treat these numbers as regression references. Ganak supports
 alone cannot prove correctness. The benchmark compares every completed
 count, checks witnesses and visits every rank when the count is at most 256.
 
+## Sparse three-literal problems with larger tables
+
+At the default limits, exact sampling finishes six ordinary and seven
+projected cases. To repeat the four remaining **ordinary** problems with
+more space for conditional counts, run the following after preparing the data.
+
+```sh
+for id in 028 029 030 031; do
+  cargo bench --locked -p aplite --bench constrained_random -- \
+    --mc2024="$PWD/work/mc2024" --uniform --large-count --samples=32 "track1_$id"
+done
+```
+
+The optional profile sets `max_clauses` to 2²⁷, `max_work` to 8 billion
+and the deadline to 120 seconds. The count-word budget corresponds to
+1 GiB of 64-bit words. The process can use additional memory. The CSV
+labels these rows `uniform_large` to keep the two budgets separate.
+
+For each of 028–031, the enlarged run matched the reference integer
+and validated all 32 samples. The solver connects the three variables
+of each clause and searches for an elimination order that reduces the
+total table size. Measure `preparation_ns` separately from `p50_ns`.
+The former includes finding the order and filling the tables, while
+each subsequent draw reuses those counts.
+
 ## Which techniques transfer?
 
 * [Model Counting Competition](https://mccompetition.org/2026/mc_description)

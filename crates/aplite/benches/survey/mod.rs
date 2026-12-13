@@ -231,9 +231,9 @@ fn check_ranks(case: &Case, sampler: &UniformSampler) {
     assert_eq!(ranks.models.len(), n, "{}", case.name);
 }
 
-fn exact_results(case: &Case, count: &BigUint, samples: usize) -> (Results, u128) {
+fn exact_results(case: &Case, count: &BigUint, samples: usize, limits: Limits) -> (Results, u128) {
     let start = Instant::now();
-    let prepared = UniformSampler::new(&case.formula, &case.context, Limits::default());
+    let prepared = UniformSampler::new(&case.formula, &case.context, limits);
     let setup = start.elapsed().as_nanos();
     let results = match prepared {
         Ok(sampler) => {
@@ -305,7 +305,7 @@ pub(super) enum Corpus {
     Mc2024(std::path::PathBuf),
 }
 
-pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus) {
+pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus, large: bool) {
     let mut coverage = BTreeMap::<_, Coverage>::new();
     println!(
         "case,solver,expected,expected_models,status,requested,completed,preparation_ns,first_ns,mean_ns,p50_ns,p95_ns,distinct,limit_ns,reason"
@@ -321,11 +321,24 @@ pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus) {
             continue;
         }
         if exact {
-            let (results, setup) = exact_results(&case, &count, samples);
+            let (solver, limits) = if large {
+                (
+                    "uniform_large",
+                    Limits {
+                        max_clauses: 1 << 27,
+                        max_work: 8_000_000_000,
+                        timeout_ms: 120_000,
+                        ..Limits::default()
+                    },
+                )
+            } else {
+                ("uniform", Limits::default())
+            };
+            let (results, setup) = exact_results(&case, &count, samples, limits);
             coverage
-                .entry("uniform")
+                .entry(solver)
                 .or_default()
-                .report(&case, &count, "uniform", samples, setup, results);
+                .report(&case, &count, solver, samples, setup, results);
         } else {
             for (name, results) in paired(&case, samples, true) {
                 coverage
