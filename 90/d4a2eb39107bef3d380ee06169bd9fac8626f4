@@ -1,0 +1,1 @@
+Place share_time_format before the package test module to satisfy the CI Clippy check.
