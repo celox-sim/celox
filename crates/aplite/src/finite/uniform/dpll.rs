@@ -2,6 +2,7 @@
 //! decisions add counts. An entirely hidden component needs one witness.
 use super::*;
 
+mod local;
 mod parity;
 mod reduce;
 mod separate;
@@ -149,6 +150,7 @@ pub(super) fn factors(
 }
 
 enum Kind {
+    Local(Box<local::Tree>),
     Separate(Box<separate::Tables>),
     Parity(Box<parity::Parity>),
     Terminal,
@@ -411,7 +413,7 @@ impl Dpll {
         b: &mut Budget,
     ) -> Res<Option<Self>> {
         if !matches!(formula.0.op.as_str(), "and" | "or")
-            || !(1..=1024).contains(&variables.len())
+            || !(1..=2048).contains(&variables.len())
             || variables.values().any(|s| *s != Sort::Bool)
         {
             return Ok(None);
@@ -432,7 +434,8 @@ impl Dpll {
         let compile = match inputs.len() {
             0..=128 => Self::compile::<1>,
             129..=256 => Self::compile::<2>,
-            _ => Self::compile::<8>,
+            257..=1024 => Self::compile::<8>,
+            _ => Self::compile::<16>,
         };
         let result = compile(formula, &inputs, selected, &mut trial);
         b.tick(trial.work)?;
@@ -470,6 +473,8 @@ impl Dpll {
         let mut definitions = Vec::new();
         let root = match compiler.parity(&rows, inputs.len())? {
             Some(root) => root,
+            None if let Some(root) = compiler.local(&rows, inputs.len())? => root,
+            None if inputs.len() > 1024 => return Ok(None),
             None if projected.len() as usize != inputs.len()
                 || rows.iter().any(|c| c.vars().len() <= 2) =>
             {
@@ -500,6 +505,7 @@ impl Dpll {
         let mut stack = vec![(self.root, rank.clone())];
         while let Some((id, mut r)) = stack.pop() {
             match self.nodes[id].kind {
+                Kind::Local(ref plan) => plan.unrank(&r, &mut bits),
                 Kind::Separate(ref plan) => plan.unrank(&r, &mut bits),
                 Kind::Parity(ref plan) => plan.unrank(&r, &mut bits),
                 Kind::Terminal => debug_assert_eq!(id, UNIT),
