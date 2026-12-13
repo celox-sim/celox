@@ -107,8 +107,8 @@ all 20 of the 50-variable instances.
 | SATLIB series | Task | Aplite | [SPUR](https://github.com/ZaydH/spur) |
 | --- | --- | ---: | ---: |
 | UF20-91 | Prepare and draw 32 samples | 0.25 ms | 1.63 ms |
-| UF50-218 | Prepare and draw 32 samples | 0.87 ms | 1.95 ms |
-| UUF50-218 | Establish infeasibility | 0.61 ms | 1.63 ms |
+| UF50-218 | Prepare and draw 32 samples | 0.93 ms | 1.95 ms |
+| UUF50-218 | Establish infeasibility | 0.66 ms | 1.63 ms |
 
 These are local measurements on a Ryzen 7 9800X3D running Linux under
 WSL. Each cell is the median across ten instances of the median of seven
@@ -142,12 +142,18 @@ distinct tuples on the six requested bits. Each tuple gets one rank.
 | Task at default limits | Ordinary | Projected |
 | --- | ---: | ---: |
 | Find one witness | 10/10 | 10/10 |
-| Count and draw 32 samples | 5/10 | 5/10 |
+| Count and draw 32 samples | 6/10 | 7/10 |
 
 For problems 079–083 in track 1, Aplite detects complete XOR encodings
 and solves the resulting equations by Gaussian elimination over GF(2).
-This brought exact sampling from 5 to 10 completed cases. The other ten
-reached the decision diagram node limit. These figures describe a
+In track 1 problem 183, it splits the remaining binary clauses into
+subproblems and reuses counts when the variables connecting them have
+the same values. In track 3 problems 115 and 138, it eliminates hidden
+bits and restores them after the draw. A projected bit can be removed
+only after proving that the remaining projection fixes its value.
+
+The other seven problems reached the decision diagram node limit.
+These figures describe a
 [development subset](https://github.com/celox-sim/celox/blob/master/crates/aplite/benches/survey/competitions.md)
 with independently computed counts. The competition measures counting,
 while the Aplite benchmark also generates and checks witnesses.
