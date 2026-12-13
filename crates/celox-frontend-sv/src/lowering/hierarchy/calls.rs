@@ -606,6 +606,15 @@ pub(in crate::lowering) fn import(
     let (_, target) = call.callee()?;
     let elaborated = &hierarchy.elaborated[&callee.id];
     let subroutines = closure(callee, target);
+    if subroutines
+        .iter()
+        .any(|sub| sub.is_task && callee.module.tracks_task_calls(&sub.name))
+    {
+        return Err(unsupported(format!(
+            "hierarchical call `{}` of a task targeted by disable",
+            call.written
+        )));
+    }
     if !subroutines
         .iter()
         .any(|subroutine| subroutine.name == target)
