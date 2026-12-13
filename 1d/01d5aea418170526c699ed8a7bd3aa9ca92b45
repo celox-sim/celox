@@ -1,0 +1,1 @@
+Keep the shared frontend definitions independently buildable while direct runtime support lands in a later change.
