@@ -1,1 +1,6 @@
-Sync the remaining stack with master after #5610 through #5615 landed. No patch change intended.
+Revision history for #5622:
+
+rev 2 (rebase) 2026-12-13 11:57 UTC — Sync the remaining stack with master after #5610 through #5615 landed. No patch change intended.
+rev 1 (initial) 2026-12-13 11:57 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5622,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"b7a27b7821c9145bbbdea1a05de1ac7d5e967814","timestamp_iso":"2026-12-13T11:57:03Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"b7a27b7821c9145bbbdea1a05de1ac7d5e967814","new_sha":"58ac10f6599d2799843339254fce11d820d492cd","timestamp_iso":"2026-12-13T11:57:03Z","reason":"Sync the remaining stack with master after #5610 through #5615 landed. No patch change intended.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b7a27b7821c9145bbbdea1a05de1ac7d5e967814...58ac10f6599d2799843339254fce11d820d492cd"}]} -->
