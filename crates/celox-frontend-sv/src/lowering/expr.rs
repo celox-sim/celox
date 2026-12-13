@@ -67,6 +67,29 @@ fn known_truth(arena: &SLTNodeArena<SourceVarId>, node: celox_slt::NodeId) -> Op
     Some(known_value(arena, node)? != BigUint::from(0u32))
 }
 
+/// A comparison of two-state scalars, such as an int loop index and an
+/// int delay, always selects one arm. Avoid emitting a four-state merge
+/// for every copy of the comparison in an unrolled process.
+fn two_state_comparison(
+    arena: &SLTNodeArena<SourceVarId>,
+    variables: &HashMap<SourceVarId, SvVariable>,
+    condition: NodeId,
+) -> bool {
+    let two_state = |node| match arena.get(node) {
+        SLTNode::Input {
+            variable, index, ..
+        } => index.is_empty() && variables.get(variable).is_some_and(|v| !v.is_4state),
+        SLTNode::Constant(_, mask, ..) => *mask == BigUint::default(),
+        SLTNode::Unary(UnaryOp::ToTwoState, _) => true,
+        _ => false,
+    };
+    matches!(arena.get(condition),
+        SLTNode::Binary(left, BinaryOp::Eq | BinaryOp::Ne |
+            BinaryOp::LtS | BinaryOp::LtU | BinaryOp::LeS | BinaryOp::LeU |
+            BinaryOp::GtS | BinaryOp::GtU | BinaryOp::GeS | BinaryOp::GeU, right)
+        if two_state(*left) && two_state(*right))
+}
+
 pub(super) fn lower_expr_with_context(
     expr: &sv::ir::Expr,
     variables: &HashMap<SourceVarId, SvVariable>,
@@ -759,16 +782,18 @@ pub(super) fn lower_bits_with_context(
             }
             sources.extend(then_sources);
             sources.extend(else_sources);
-            Some((
-                arena
-                    .alloc(SLTNode::Mux {
-                        cond: condition,
-                        then_expr,
-                        else_expr,
-                    })
-                    .ok()?,
-                sources,
-            ))
+            let node = if two_state_comparison(arena, variables, condition) {
+                arena.alloc(SLTNode::Mux {
+                    cond: condition,
+                    then_expr,
+                    else_expr,
+                })
+            } else {
+                celox_frontend_core::symbolic::conditional::integral_conditional(
+                    arena, condition, then_expr, else_expr,
+                )
+            };
+            Some((node.ok()?, sources))
         }
         sv::ir::Expr::Call {
             callee:

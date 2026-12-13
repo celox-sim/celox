@@ -140,11 +140,11 @@
     },
     {
       "category": "FourState",
-      "detail": "four_state_expression_semantics::wide_ternary_unknown_condition_merges_every_arm_chunk at 434:5: assert_eq c: expected 0xX000000000000000X000000000000000X, got 0xX000000000000000X000000000000000X (c, cond=X)",
+      "detail": "",
       "expectation": "Simulation",
       "name": "four_state_expression_semantics::wide_ternary_unknown_condition_merges_every_arm_chunk",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

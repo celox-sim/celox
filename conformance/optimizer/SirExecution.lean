@@ -59,8 +59,23 @@ theorem load_store (m : Memory) (addr offset : Nat) {w : Nat} (x : Word w) :
 
 #print axioms load_store
 
+/-- A straight-line region with private temporaries. Reduce the selector
+    with OR. The truth bit and its logical negation are either complements
+    or both X, so their OR has the same mask. Project that OR to two states
+    to select between the raw value and its four-state XOR with zero. -/
+def normalizeConditional {c w : Nat} (cond : Word c) (raw : Word w) : Word w :=
+  let any : Word 1 :=
+    if cond.payload &&& ~~~cond.mask ≠ 0 then ⟨1, 0⟩
+    else if cond.mask = 0 then ⟨0, 0⟩ else ⟨1, 1⟩
+  let inverse : Word 1 := ⟨~~~any.payload ||| any.mask, any.mask⟩
+  let definite : Word 1 := ⟨any.payload ||| inverse.payload, any.mask⟩
+  let known : Word 1 := ⟨definite.payload &&& ~~~definite.mask, 0⟩
+  let normalized : Word w := ⟨(raw.payload ^^^ 0) ||| raw.mask, raw.mask⟩
+  mux known raw normalized
+
 inductive Instruction (width : Nat → Nat) where
   | localOp (i : Local width)
+  | normalizeConditional (dst cond : Nat)
   | imm (dst : Nat) (x : Word (width dst))
   | load (dst addr offset : Nat)
   | store (addr offset bits src : Nat) (fits : bits ≤ width src)
@@ -73,6 +88,9 @@ def execute (four : Bool) (signed : Nat → Bool) (i : Instruction width) (s : F
   | .localOp op =>
     let (es, t) := step signed id (extraStep four id) op s
     (es.getD [], t)
+  | .normalizeConditional dst cond =>
+    let raw := s.regs dst
+    ([], write id s dst (if four then normalizeConditional (s.regs cond) raw else raw))
   | .imm dst x =>
     -- SIRInstruction::Imm keeps the payload even at unknown bits.
     ([], write id s dst (if four then x else ⟨x.payload, 0⟩))

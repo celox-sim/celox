@@ -79,11 +79,11 @@
     },
     {
       "category": "Regression",
-      "detail": "review_regressions::folds_compound_four_state_case_labels at 402:7: assert_eq dynamic_y: expected 0x1, got 0x0",
+      "detail": "",
       "expectation": "Simulation",
       "name": "review_regressions::folds_compound_four_state_case_labels",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []
@@ -156,11 +156,11 @@
     },
     {
       "category": "Regression",
-      "detail": "review_regressions::preserves_four_state_equality_case_selectors at 429:7: assert_eq y8: expected 0x1, got 0xX (y8)",
+      "detail": "",
       "expectation": "Simulation",
       "name": "review_regressions::preserves_four_state_equality_case_selectors",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

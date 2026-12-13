@@ -1718,6 +1718,10 @@
     "sv_global_clock_future_sample": {
       "title": "A property using the following global sample misses nonzero data on the next tick",
       "standard": "IEEE 1800-2023 16.9.4"
+    },
+    "sv_conditional_known_one": {
+      "title": "A multi-bit condition with a known one and an X merges the arms of an integral conditional",
+      "standard": "IEEE 1800-2023 11.4.7, 11.4.11"
     }
   },
   "cases": [
@@ -2214,13 +2218,6 @@
       "classification": "xezim_bug",
       "bug": "veryl-X3",
       "note": "result = sel ? set_two(q_output) : increment(q_output, q_output) with sel = 1 must only run set_two (q_output = 2); xezim runs both arms on every evaluation, so q_output = 3 whatever sel is (the x/z steps pass only by coincidence). Rewriting the ternary as an if/else chain (merging both arms only for unknown sel) passes."
-    },
-    {
-      "suite": "veryl",
-      "name": "four_state_expression_semantics::wide_ternary_unknown_condition_merges_every_arm_chunk",
-      "status": "mismatch",
-      "classification": "suite_issue",
-      "note": "With sel = x, the arms agree on bit 2 being z (a = b = z there). The expectation keeps z, xezim gives x; that bit is the only difference over all 130 bits. Per 11.4.11 the arms are compared with ==, which is x when a z is present (not true), so Table 11-20 applies and z combined with z gives x. xezim is right; the case expectation (and Icarus, which returns z) are wrong for z bits that agree."
     },
     {
       "suite": "veryl",
@@ -3296,13 +3293,6 @@
     },
     {
       "suite": "sv",
-      "name": "review_regressions::folds_compound_four_state_case_labels",
-      "status": "mismatch",
-      "classification": "lrm_ambiguous",
-      "note": "The only failing item is the label (1'bx ? 1'bz : 1'bz) when s=z (expected ~a, xezim keeps the old y=0). xezim folds the label to x per Table 11-20 (z,z -> x); the suite (and Icarus) read it as z because both operands are identical. 11.4.11 applies Table 11-20 only when the operands are 'not logically equivalent', and does not say whether z and z are logically equivalent (z==z is x), while the table explicitly lists z/z -> x."
-    },
-    {
-      "suite": "sv",
       "name": "review_regressions::normalizes_function_parameter_cast_dimensions",
       "status": "mismatch",
       "classification": "xezim_bug",
@@ -3316,13 +3306,6 @@
       "classification": "xezim_bug",
       "bug": "sv_rest-X65",
       "note": "Only y11 fails: case (+(2'b1z)) with label 2'bxx. Unary plus is an arithmetic operator, so any x/z operand bit makes the whole result x (xx). xezim (and Icarus) return 2'b1z unchanged, so the label does not match and y11 stays X. Replacing that selector by 2'bxx makes the case pass."
-    },
-    {
-      "suite": "sv",
-      "name": "review_regressions::preserves_four_state_equality_case_selectors",
-      "status": "mismatch",
-      "classification": "lrm_ambiguous",
-      "note": "Only y8 fails: case ((1'bx == 1'bx) ? 1'bz : 1'bz) with label 1'bz. The condition is x; xezim combines z and z per Table 11-20 into x, so the label 1'bz does not match (y8=X); the suite and Icarus treat identical operands as 'logically equivalent' and yield z. Same open reading of 11.4.11 as folds_compound_four_state_case_labels."
     },
     {
       "suite": "sv",
@@ -7390,10 +7373,11 @@
     },
     {
       "suite": "sv",
-      "name": "operators::two_state_case_equality_keeps_unknown_expression_bits",
+      "name": "operators::conditional_shared_z",
       "status": "mismatch",
-      "classification": "suite_issue",
-      "note": "Only q[15] differs (0x17ef6 instead of 0x1fef6 for b = 0, 0x139ed instead of 0x1b9ed for b = 1): q[15] = ((1'bx ? {b,1'bz} : {b,1'bz}) === {b,1'bz}). 11.4.11 compares the operands of an ambiguous condition 'for logical equivalence as described in 11.4.5' and returns an operand only if that comparison is true (1); the logical equality of operands with a z bit is x (11.4.5), so the operands are combined by Table 11-20, where z with z gives x. The result {b,1'bx} is what xezim 0.11.4 returns, and q[15] = 0. The case expects the operand itself, which follows only if the comparison is read as case equality (===); the text and its '(1)' point to ==."
+      "classification": "xezim_bug",
+      "bug": "sv_conditional_known_one",
+      "note": "With 2'b1x as the condition, both possible values are nonzero. The selected operand is 2'bz0. A standalone probe with operands 2'bz0 and 2'bz1 shows xezim 0.11.7 returns 2'bxx, the same as for an ambiguous selector. It gives the expected 2'bxx for 2'b0x and 2'b0z, and 2'bz1 for 2'b00."
     },
     {
       "suite": "sv",

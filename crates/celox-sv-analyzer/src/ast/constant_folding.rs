@@ -152,7 +152,8 @@ pub(super) fn simplify_constant_mux_conditions(
             // Repeated-condition mux folding is only valid for a condition
             // that cannot be X/Z. Procedural guards are explicitly coerced
             // to two state, but source-level ternaries need not be.
-            if expr_is_intrinsically_two_state(&condition, const_env) {
+            let known_condition = expr_is_intrinsically_two_state(&condition, const_env);
+            if known_condition {
                 if let Expr::Mux {
                     condition: nested_condition,
                     then_expr: nested_then,
@@ -172,7 +173,11 @@ pub(super) fn simplify_constant_mux_conditions(
                     else_expr = (**nested_else).clone();
                 }
             }
-            if then_expr == else_expr {
+            // Even identical arms can contain Z. An ambiguous condition
+            // converts those bits to X (IEEE 1800-2023 Table 11-20).
+            if then_expr == else_expr
+                && (known_condition || expr_is_intrinsically_two_state(&then_expr, const_env))
+            {
                 return then_expr;
             }
             if let Some(value) =
@@ -633,6 +638,10 @@ fn equivalent_constant_mux_value(
         const_env,
         &ir_parameter_types,
     )?;
+    // A Z bit in the common value still depends on the selector.
+    if (&then_value.value & &then_value.mask) != then_value.mask {
+        return None;
+    }
     let width = then_value.width.max(else_value.width);
     let signed = then_value.signed && else_value.signed;
     let then_value = resize_integral_literal_for_cast(then_value, width, signed);

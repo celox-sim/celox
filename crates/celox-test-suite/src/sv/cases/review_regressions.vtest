@@ -382,8 +382,8 @@
                         case (s)
                             (1'b0 & 1'b1): dynamic_y = a;
                             (1'b1 | 1'b0): dynamic_y = b;
-                            (1'bx | 1'b0): dynamic_y = a ^ b;
-                            (1'bx ? 1'bz : 1'bz): dynamic_y = ~a;
+                            (1'bx ? 1'bz : 1'bz): dynamic_y = a ^ b;
+                            (1'b1 ? 1'bz : 1'b0): dynamic_y = ~a;
                         endcase
                     end
                 endmodule
@@ -415,7 +415,7 @@
                         case ((1'bx != 1'bz) && 1'b1) 1'bx: y5 = a; endcase
                         case ((1'bx && 1'b1) == 1'bx) 1'bx: y6 = a; endcase
                         case ((1'bx == 1'bx) ? 1'b0 : 1'b1) 1'bx: y7 = a; endcase
-                        case ((1'bx == 1'bx) ? 1'bz : 1'bz) 1'bz: y8 = a; endcase
+                        case ((1'bx == 1'bx) ? 1'bz : 1'bz) 1'bx: y8 = a; endcase
                         case (1'sbx == 2'b1x) 1'b0: y9 = a; endcase
                         case (1'sbx != 2'sb1x) 1'bx: y10 = a; endcase
                         case (8'hff == '1) 1'b1: y11 = a; endcase
