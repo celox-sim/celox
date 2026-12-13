@@ -101,12 +101,13 @@ See [mixed-language designs](./systemverilog-reference#mixed-language).
 
 ## DPI-C imports
 
-Procedural code can call C functions. Register
+SystemVerilog code can call C functions. Register
 functions or shared libraries with `dpi_function` or `dpi_library`; these
 are `unsafe` APIs because the C signatures must match the SV imports. The
-`celox run` command links shared libraries with `--dpi-lib PATH`. See
+`celox run` command links shared libraries with `--dpi-lib PATH` and compiles C sources
+on POSIX hosts with `--dpi-source FILE.c`. See
 [DPI-C imports](./systemverilog-reference#dpi-c-imports) for the supported
-types and call sites.
+types, call sites and callbacks into SV.
 
 ## Read covergroup coverage
 

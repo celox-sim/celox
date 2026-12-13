@@ -1219,21 +1219,69 @@ elaborated without its C body. It is off unless requested; simulation and
 every other build keep the error.
 
 On POSIX hosts, pass each C source file to `celox run --dpi-source FILE.c`.
-Celox generates `sv_dpi.h` and uses `cc` to link the sources. Package
-tasks can pass `byte`, `shortint`, `int`, and `longint` by input, output,
-or inout. A context task can call an exported package task, wait for
-simulation time, and resume in C. Use `svGetScope`, `svSetScope`, or
-`svGetScopeFromName` to select the package. Disabling a pending C task
-and checkpointing its native stack are unsupported.
+Celox provides `svdpi.h` for the standard types and APIs and `sv_dpi.h` for
+design-specific callback prototypes. It compiles the sources with `cc`.
+On Linux, libraries passed to `celox run --dpi-lib` can also call back into SV.
+On Linux with glibc, each simulation loads its precompiled callback libraries
+and their dependencies in a separate loader namespace. On other Linux systems,
+run simulations that use the same callback library in separate processes.
 
-| Aspect | Supported | Not supported |
-| --- | --- | --- |
-| **Declaration and call site** | `import "DPI-C"` functions, including `context` imports (35.5.3), declared in a module, package, or `$unit` scope, called from `initial`, `always` (including `always @*`), `always_ff`, and subroutines they call | Calls from continuous assignments or `always_comb`; scope APIs and callbacks from imported functions |
-| **Arguments and return types** | Up to 16 arguments (`input`, `output`, or `inout`); `bit`, `logic` (`svBit` / `svLogic`), `byte`, `shortint`, `int`, `longint` (signed or unsigned), `chandle`, `string` (`const char *`), packed arrays of `bit`/`logic`/`reg`, `integer`, and `time` (`svBitVecVal` / `svLogicVecVal` words); results of the types before packed arrays, or `void` (35.5.5) | More than 16 arguments; `real`, `shortreal`, named types (`typedef`, enums, structs), and unpacked or open arrays |
-| **`export "DPI-C"` (35.7)** | Declarations checked; package task callbacks with `--dpi-source` | Calling exported SV functions from C |
+| Aspect | Support |
+| --- | --- |
+| Declarations and call sites | Function imports in a module, package or `$unit`. Calls in procedural statements, continuous assignments, `always_comb` and subroutines. Positional, named and default arguments |
+| Function types | `bit`, `logic`, integer types, `real`, `shortreal`, `chandle`, `string`, packed arrays, typedefs, enums, packed structs and unions, and fixed-layout unpacked structs. Results are small types or `void` under 35.5.5 |
+| Array arguments | Fixed-size unpacked arrays and open arrays (35.5.6.1). Pass an array variable. One-dimensional dynamic arrays and queues can hold wide packed vectors |
+| Callbacks | A `context` import can call an exported function or task. Functions can call only functions. Tasks can wait for simulation time to advance in SV before returning to C |
 
-An `output` or `inout` argument is a pointer to its C type (a pointer to
-`const char *` for `string`). A string or packed array passed to the
+For tasks and callbacks from Rust, pass preprocessed SV sources to
+`DpiSources::prepare`. It inserts wrappers into those sources and compiles
+the C code. Use the updated sources to build the simulation.
+
+```rust
+let model = celox::DpiSources::prepare(&mut sources, &[model_c], &[], &[])?;
+let files = sources.iter().map(|(sv, path)| (sv.as_str(), path.as_path())).collect();
+let builder = celox::Simulation::from_sv_sources(files, "Top");
+// SAFETY: model_c is trusted and matches the prepared SV declarations.
+let mut sim = unsafe { builder.dpi_sources(&model)? }.build()?;
+```
+
+Each builder gets its own callback scopes. Use `svGetScopeFromName` and
+`svSetScope` to select a package or module instance, `svGetTime` to read
+simulation time, and `svPutUserData` and `svGetUserData` to store data per
+scope. When `disable fork` kills the caller, a suspended C task receives
+a disable notification.
+
+Callbacks support built-in types, simple local typedefs, enums, packed
+structs and unions, and fixed-size arrays. For an unpacked struct, use a
+local typedef with scalar fields other than strings. The generated
+`sv_dpi.h` declares its C equivalent. Open arrays are permitted on imports.
+Dynamic arrays and queues are valid for `input` and `inout` open arrays.
+Nested containers and dynamic arrays of unpacked structs are unsupported.
+
+Call exports after scope registration, for example from an `initial` block.
+A module export can access its own module variables. Hierarchical references
+from an exported module subroutine are unsupported by the callback dispatcher.
+`svGetCallerInfo` returns 0 because the call location is unavailable. Run
+and drop a simulation on the same host thread while a C task is suspended.
+Checkpoints cannot capture a suspended C stack.
+With a prepared native DPI-C instance, `Differential` and `DifferentialRuns`
+run only the primary simulation. The shadow cannot restore C globals or
+suspended callbacks. See `scheduler_stats().unchecked` for the reason.
+
+Functions with floating-point signatures or more than 16 arguments use the
+host C compiler (`cl` on MSVC, otherwise `cc`) during simulator construction.
+On Linux, precompiled libraries referencing the array API also need `cc`.
+
+Fixed-size unpacked arrays use C layout, with the lowest index first along
+each dimension. Open arrays use `svOpenArrayHandle` for every direction.
+For `svLeft`, `svRight`, `svSize` and related queries, dimension 0 selects
+the packed part and dimension 1 selects the outermost unpacked dimension.
+For example, passing `int a[3:1]` to `input int a[]` gives `svLeft(a, 1)`
+equal to 3 and `svRight(a, 1)` equal to 1. The first element in memory is
+at `svGetArrElemPtr1(a, 1)`.
+
+A scalar `output` or `inout` argument is a pointer to its C type (a pointer
+to `const char *` for `string`). A string or packed array passed to the
 function is valid until it returns; a string it returns or writes to an
 `output` is copied when it returns. In two-state simulation, unknown bits a
 function writes to a `logic` argument read as zero. An `always @*` block

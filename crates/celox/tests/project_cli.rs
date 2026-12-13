@@ -1172,3 +1172,47 @@ fn dpi_libraries_link_from_the_project_the_target_and_the_command_line() {
     let output = invoke(root, &["vpi", "build", "-o", "sim"]);
     rejected(&output, "DPI-C libraries are linked by `celox run` only");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dpi_library_calls_an_exported_function_in_its_import_scope() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    fs::write(
+        root.join("top.sv"),
+        r#"
+        module Top;
+            int offset = 7;
+            import "DPI-C" context function int round_trip(input int x);
+            export "DPI-C" function add_offset;
+            function automatic int add_offset(input int x);
+                return x + offset;
+            endfunction
+            initial begin
+                int y;
+                y = round_trip(35);
+                $display("round trip %0d", y);
+                $finish;
+            end
+        endmodule
+    "#,
+    )
+    .unwrap();
+    c_library(
+        root,
+        "model.so",
+        r#"
+        void *svGetScope(void);
+        int add_offset(int);
+        int round_trip(int x) {
+            return svGetScope() ? add_offset(x) : -1;
+        }
+    "#,
+    );
+    let output = invoke(
+        root,
+        &["run", "top.sv", "--top", "Top", "--dpi-lib", "model.so"],
+    );
+    success(&output);
+    assert_eq!(output.stdout, b"round trip 42\n");
+}
