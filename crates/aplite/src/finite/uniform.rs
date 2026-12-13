@@ -11,6 +11,7 @@ mod distinct;
 mod dpll;
 mod functional;
 mod modular;
+mod replay;
 mod sum;
 use diagram::Diagram;
 
@@ -156,12 +157,17 @@ impl UniformSampler {
             )?;
             result.assignments.insert(name.clone(), value);
         }
-        result.context_values = replay_source(
-            &self.formula,
-            &self.projection,
-            &result.assignments,
-            &mut replay,
-        )?
+        result.context_values = match self.plan.as_ref() {
+            Plan::Dpll(tree) => tree
+                .replay
+                .run(&self.projection, &result.assignments, &mut replay),
+            _ => replay_source(
+                &self.formula,
+                &self.projection,
+                &result.assignments,
+                &mut replay,
+            ),
+        }?
         .ok_or("uniform model failed original-formula validation")?;
         result.original_formula_validated = true;
         result.stats.work = replay.work;
