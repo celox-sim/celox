@@ -346,7 +346,7 @@ o_data: inst_o,
 
 all_backends! {
     fn static_ff_array_slice_reads_multiple_elements(sim) {
-        @ignore_on(sv, veryl);
+        @ignore_on(sv);
         @setup { let code = r#"
 module Top (
     clk: input clock,

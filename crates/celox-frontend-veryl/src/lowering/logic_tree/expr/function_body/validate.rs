@@ -72,6 +72,7 @@ fn validate_function_body_system_function(
         | SystemFunctionKind::Size(input, _)
         | SystemFunctionKind::Clog2(input)
         | SystemFunctionKind::Onehot(input)
+        | SystemFunctionKind::IsUnknown(input)
         | SystemFunctionKind::Signed(input)
         | SystemFunctionKind::Unsigned(input) => {
             validate_function_body_expression(module, &input.0)

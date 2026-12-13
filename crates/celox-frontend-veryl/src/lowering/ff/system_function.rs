@@ -93,6 +93,18 @@ impl<'a> FfParser<'a> {
                 self.stack.push_back(result);
                 Ok(())
             }
+            SystemFunctionKind::IsUnknown(input) => {
+                self.parse_expression(
+                    &input.0, targets, domain, convert, sources, ir_builder, None,
+                )?;
+                let arg = self.stack.pop_back().expect("Invalid $isunknown input");
+                let bits = ir_builder.alloc_bit(ir_builder.register(&arg).width(), false);
+                ir_builder.emit(SIRInstruction::Unary(bits, UnaryOp::ToTwoState, arg));
+                let result = ir_builder.alloc_bit(1, false);
+                ir_builder.emit(SIRInstruction::Binary(result, arg, BinaryOp::NeCase, bits));
+                self.stack.push_back(result);
+                Ok(())
+            }
             SystemFunctionKind::Onehot(input) => {
                 self.parse_expression(
                     &input.0, targets, domain, convert, sources, ir_builder, None,

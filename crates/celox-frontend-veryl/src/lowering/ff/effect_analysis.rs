@@ -54,6 +54,7 @@ impl<'a> FfParser<'a> {
                     SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(..) => false,
                     SystemFunctionKind::Clog2(input)
                     | SystemFunctionKind::Onehot(input)
+                    | SystemFunctionKind::IsUnknown(input)
                     | SystemFunctionKind::Signed(input)
                     | SystemFunctionKind::Unsigned(input) => input_needs_snapshot(input),
                     SystemFunctionKind::Readmemh(_, _) | SystemFunctionKind::Finish => false,
@@ -211,6 +212,7 @@ impl<'a> FfParser<'a> {
                 SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(..) => false,
                 SystemFunctionKind::Clog2(input)
                 | SystemFunctionKind::Onehot(input)
+                | SystemFunctionKind::IsUnknown(input)
                 | SystemFunctionKind::Signed(input)
                 | SystemFunctionKind::Unsigned(input) => {
                     self.expression_needs_assignment_snapshot_inner(&input.0, visiting)
@@ -276,6 +278,7 @@ impl<'a> FfParser<'a> {
                         | veryl_analyzer::ir::SystemFunctionKind::Size(..) => false,
                         veryl_analyzer::ir::SystemFunctionKind::Clog2(input)
                         | veryl_analyzer::ir::SystemFunctionKind::Onehot(input)
+                        | veryl_analyzer::ir::SystemFunctionKind::IsUnknown(input)
                         | veryl_analyzer::ir::SystemFunctionKind::Signed(input)
                         | veryl_analyzer::ir::SystemFunctionKind::Unsigned(input) => {
                             self.expression_has_runtime_effect_inner(&input.0, visiting)

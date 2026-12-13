@@ -1694,31 +1694,31 @@ pub(crate) fn specialize_foreign_module(
                         veryl_analyzer::conv::utils::TypePosition::Variable,
                     )
                     .map_err(|_| invalid())?;
-                let mut expression =
-                    if let Some(value) = interface_values.get(&(*port, parameter.name)) {
-                        let width = ty.total_width().ok_or_else(invalid)?;
-                        let mut value = veryl_analyzer::value::Value::from_u128(
-                            value.bits,
-                            0,
-                            value.width,
-                            value.signed,
-                        )
-                        .expand(width, value.signed)
-                        .into_owned();
-                        value.trunc(width);
-                        value.set_signed(ty.signed);
-                        let mut comptime = Comptime::create_value(value.clone(), token);
-                        comptime.r#type = ty.clone();
-                        (comptime, Expression::create_value(value, token))
-                    } else {
-                        veryl_analyzer::conv::utils::eval_expr(
-                            &mut header,
-                            Some(ty.clone()),
-                            property.value.as_ref().ok_or_else(invalid)?,
-                            false,
-                        )
-                        .map_err(|_| invalid())?
-                    };
+                let override_value = interface_values.get(&(*port, parameter.name));
+                let mut expression = if let Some(value) = override_value {
+                    let width = ty.total_width().ok_or_else(invalid)?;
+                    let mut value = veryl_analyzer::value::Value::from_u128(
+                        value.bits,
+                        0,
+                        value.width,
+                        value.signed,
+                    )
+                    .expand(width, value.signed)
+                    .into_owned();
+                    value.trunc(width);
+                    value.set_signed(ty.signed);
+                    let mut comptime = Comptime::create_value(value.clone(), token);
+                    comptime.r#type = ty.clone();
+                    (comptime, Expression::create_value(value, token))
+                } else {
+                    veryl_analyzer::conv::utils::eval_expr(
+                        &mut header,
+                        Some(ty.clone()),
+                        property.value.as_ref().ok_or_else(invalid)?,
+                        false,
+                    )
+                    .map_err(|_| invalid())?
+                };
                 interface.add_parameter(parameter.name, expression.0.value.clone());
                 let destination = AssignDestination {
                     id: VarId::default(),
@@ -1737,6 +1737,7 @@ pub(crate) fn specialize_foreign_module(
                     (&property.kind).into(),
                     &destination,
                     &mut expression,
+                    override_value.is_some(),
                 )
                 .map_err(|_| invalid())?;
             }

@@ -458,8 +458,8 @@ fn test_selected_testbench_destinations_update_only_selected_targets() {
 
             #[test(t)]
             module t {{
-                inst dut: Driver (idx);
                 var idx: logic<2>;
+                inst dut: Driver (idx);
                 var values: logic<8>[4];
                 var r: $tb::random::<u8>;
 
@@ -3542,4 +3542,116 @@ fn assertion_messages_preserve_binary_character_output() {
         );
     }
     assert_eq!(detailed.error.as_deref(), Some(r"\xff\x00\x80\xfe\x00"));
+}
+
+#[test]
+fn veryl_023_runtime_arguments() {
+    let code = r#"
+        #[test(t)] module t {
+            var args: $tb::runtime_args;
+            var n: i64;
+            var text: string;
+            var flag: logic;
+            var wide: logic<100>;
+            initial {
+                wide = args.get_int("MASK", 0);
+                $assert(wide == 100'hf_0000_0000_0000_0000_0000_0001);
+                flag = args.exists("FLAG");
+                $assert(flag);
+                flag = args.exists("FL");
+                $assert(!flag);
+                n = args.get_int("N", 0);
+                $assert(n == -7);
+                n = args.get_int("OTHER", 12);
+                $assert(n == 12);
+                text = args.get_string("TEXT", "bad");
+                $assert(text == "a=b");
+                text = args.get_string("MISSING", "ok");
+                $assert(text == "ok");
+                $finish();
+            }
+        }
+    "#;
+    let run = |n: &str| {
+        Simulator::builder(code, "t")
+            .plusargs([
+                "+FLAG",
+                "+N=2",
+                n,
+                "+TEXT=a=b",
+                "+MASK=0xf000000000000000000000001",
+            ])
+            .run_test()
+            .unwrap()
+    };
+    assert_eq!(run("+N=-7"), TestResult::Pass);
+    assert!(matches!(run("+N"), TestResult::Fail(message) if message.contains("flag")));
+    assert!(matches!(run("+N=z"), TestResult::Fail(message) if message.contains("integer")));
+}
+
+#[test]
+fn veryl_023_clock_start_keeps_ticking_until_finish_or_limit() {
+    let code = r#"
+        #[test(t)] module t {
+            inst clk: $tb::clock_gen;
+            var n: u32;
+            always_ff (clk) {
+                n += 1;
+                if n == 2 { $finish(); }
+            }
+            initial { clk.start(3); }
+        }
+    "#;
+    let run = |code: &str| Simulator::builder(code, "t").run_test().unwrap();
+    assert_eq!(run(code), TestResult::Pass);
+    assert!(
+        matches!(run(&code.replace("start(3)", "start(1)")), TestResult::Fail(message) if message.contains("cycle limit"))
+    );
+}
+
+#[test]
+fn veryl_023_started_clock_runs_while_another_clock_is_awaited() {
+    let code = r#"
+        #[test(t)] module t {
+            inst a: $tb::clock_gen;
+            inst b: $tb::clock_gen;
+            var n: u32;
+            always_ff (a) { n += 1; }
+            initial {
+                a.start(5);
+                b.next(3);
+                $assert(n == 3);
+                $finish();
+            }
+        }
+    "#;
+    assert_eq!(
+        Simulator::builder(code, "t").run_test().unwrap(),
+        TestResult::Pass
+    );
+}
+
+#[test]
+fn veryl_023_testbench_isunknown() {
+    let code = r#"
+        #[test(t)] module t {
+            var a: logic<80>;
+            initial {
+                a = 'x;
+                $assert($isunknown(a));
+                a = 'z;
+                $assert($isunknown(a));
+                a = '1;
+                $assert(!$isunknown(a));
+                $finish();
+            }
+        }
+    "#;
+    assert_eq!(
+        Simulator::builder(code, "t")
+            .four_state(true)
+            .run_test()
+            .unwrap(),
+        TestResult::Pass
+    );
 }

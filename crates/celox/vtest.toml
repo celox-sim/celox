@@ -100,20 +100,10 @@ ignore = ["veryl"]
 [veryl.cases."basic::test_comb_effectful_case_after_dynamic_break_stays_inactive"]
 ignore = ["veryl"]
 
-# Veryl 0.22.0's simulator runs the call in the untaken `?:` arm and writes its output
-# back.
-[veryl.cases."basic::test_comb_function_call_expression_output_is_guarded_by_ternary"]
-ignore = ["veryl"]
-
-# Veryl 0.22.0's simulator runs the short-circuited operand of `&&` / `||` and writes
-# its output back.
-[veryl.cases."basic::test_comb_function_call_expression_output_respects_short_circuit"]
-ignore = ["veryl"]
-
 [veryl.cases."basic::test_comb_function_condition_output_is_guarded_after_early_return"]
 ignore = ["veryl"]
 
-# Veryl 0.22.0's simulator drops the output writeback of a call whose return value is
+# Veryl 0.23's simulator drops the output writeback of a call whose return value is
 # used inside a function body (0 instead of 0xb).
 [veryl.cases."basic::test_comb_nested_function_output_call_in_function_condition"]
 ignore = ["veryl"]
@@ -165,25 +155,6 @@ ignore = ["sv", "veryl"]
 [veryl.cases."comb_observer::test_comb_statement_function_direct_array_argument_converts_each_element"]
 ignore = ["sv", "veryl"]
 
-# Tests the compare matrix merger.
-# Two sorted ascending arrays in, one merged sorted ascending array out.
-[veryl.cases."compare_matrix::test_compare_matrix_merger"]
-ignore = ["veryl"]
-
-# Tests the compare matrix selector module (through wrapper, verifying parameter forwarding).
-[veryl.cases."compare_matrix::test_compare_matrix_selector"]
-ignore = ["veryl"]
-
-# Tests full sorting via CompareMatrixStage1 (scoring + selection through wrapper chain).
-# Input unsorted values, output sorted ascending.
-[veryl.cases."compare_matrix::test_compare_matrix_stage1_sort"]
-ignore = ["veryl"]
-
-# Tests the compare matrix scoring module (CompareMatrixStage1CM).
-# Input 4 values, verify scores reflect sorted order.
-[veryl.cases."compare_matrix::test_compare_matrix_stage1cm"]
-ignore = ["veryl"]
-
 # Veryl does not emit `#[test]` testbench modules, so the emitted SV has no `Top`.
 [veryl.cases."concurrent_initial::clock_periods"]
 omit = ["veryl"]
@@ -233,29 +204,6 @@ ignore = ["sv"]
 [veryl.cases."concurrent_initial::simultaneous_edges"]
 omit = ["veryl"]
 ignore = ["sv"]
-
-[veryl.cases."counter::test_phase_state_ssa_preserves_eval_before_apply_and_four_state"]
-ignore = ["veryl"]
-
-[veryl.cases."data_access::test_genvar_const_in_generate"]
-ignore = ["veryl"]
-
-[veryl.cases."data_access::test_genvar_dynamic_index_issue21"]
-ignore = ["veryl"]
-
-# Enum-typed variables can be assigned from logic inputs
-# and compared against enum members. Veryl emits the assignment of
-# the logic input to the enum without a cast, which SystemVerilog
-# requires (IEEE 1800-2023 6.19.3; the `sv_enum_conversion`
-# limitation), so the emitted design is not run.
-[veryl.cases."enum_type::test_enum_assign_and_compare"]
-omit = ["sv"]
-
-[veryl.cases."expression_semantics::short_circuit_operators_skip_effectful_operands"]
-omit = ["veryl"]
-
-[veryl.cases."flip_flop::test_ff_array_literal_default_expression"]
-ignore = ["veryl"]
 
 [veryl.cases."flip_flop::test_ff_assert_message_output_argument_is_eager"]
 omit = ["sv", "veryl"]
@@ -338,9 +286,6 @@ omit = ["sv", "veryl"]
 [veryl.cases."flip_flop::test_ff_function_call_expression_with_output_argument_and_return_value"]
 omit = ["sv", "veryl"]
 
-[veryl.cases."flip_flop::test_ff_function_call_indexed_argument_access"]
-ignore = ["veryl"]
-
 [veryl.cases."flip_flop::test_ff_function_call_keeps_array_view_active_for_output_index"]
 omit = ["sv", "veryl"]
 
@@ -389,7 +334,7 @@ omit = ["sv", "veryl"]
 [veryl.cases."flip_flop::test_ff_function_output_index_uses_final_nonlocal_state"]
 omit = ["sv", "veryl"]
 
-# Veryl 0.22.0's simulator evaluates a runtime loop bound wider than 64 bits as 0.
+# Veryl 0.23's simulator evaluates a runtime loop bound wider than 64 bits as 0.
 [veryl.cases."flip_flop::test_ff_i32_bitwise_steps_discard_bits_above_the_counter_width"]
 ignore = ["veryl"]
 
@@ -417,7 +362,7 @@ omit = ["sv", "veryl"]
 [veryl.cases."flip_flop::test_ff_pure_input_is_snapshotted_before_later_effectful_input"]
 omit = ["sv", "veryl"]
 
-# Veryl 0.22.0's simulator holds a master-gated clock's enable for the
+# Veryl 0.23's simulator holds a master-gated clock's enable for the
 # whole edge, as a clock-gating cell does: the enable register rising
 # with the edge does not raise `clk & en` until the next edge. Celox
 # follows the SystemVerilog Veryl emits (IEEE 1800-2023 4.4.2, 4.5), as
@@ -443,37 +388,37 @@ omit = ["sv", "veryl"]
 [veryl.cases."flip_flop::test_ff_statement_function_direct_nonlocal_assignment_is_observable"]
 omit = ["sv", "veryl"]
 
-# Veryl 0.22 simulator truncates 7.0 / 2.0 to 3 instead of rounding to 4.
+# Veryl 0.23 simulator truncates 7.0 / 2.0 to 3 instead of rounding to 4.
 [veryl.cases."floating_point::arithmetic_and_rounding"]
 ignore = ["veryl"]
 
-# Veryl 0.22 simulator returns the f32 IEEE payload instead of a numeric integer conversion.
+# Veryl 0.23 simulator returns the f32 IEEE payload instead of a numeric integer conversion.
 [veryl.cases."floating_point::f32_precision_and_conversion"]
 ignore = ["veryl"]
 
-# Veryl 0.22 prints the %0.2f format text literally; its adapter also
+# Veryl 0.23 prints the %0.2f format text literally. Its adapter also
 # has no byte-output capture API. External simulators check this case.
 [veryl.cases."floating_point::formatted_display_and_write"]
 ignore = ["veryl"]
 
-# Upstream Veryl 0.22 folds negative f32 constants incorrectly (#1657).
+# Upstream Veryl 0.23 folds negative f32 constants incorrectly (#1657).
 # https://github.com/celox-sim/celox/issues/1657
 [veryl.cases."floating_point::integral_constants_from_float"]
 ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm", "interp", "veryl"]
 
-# Veryl 0.22 simulator truncates the implicit 3.5 port conversion to 3 instead of 4.
+# Veryl 0.23 simulator truncates the implicit 3.5 port conversion to 3 instead of 4.
 [veryl.cases."floating_point::scalar_port_and_function_conversions"]
 ignore = ["veryl"]
 
-# Veryl 0.22 simulator returns zero for the clocked floating-point conversion.
+# Veryl 0.23 simulator returns zero for the clocked floating-point conversion.
 [veryl.cases."floating_point::sequential_float"]
 ignore = ["veryl"]
 
-# Veryl 0.22 simulator retains X/Z bits when converting an integer through a float.
+# Veryl 0.23 simulator retains X/Z bits when converting an integer through a float.
 [veryl.cases."floating_point::unknown_integer_conversion"]
 ignore = ["veryl"]
 
-# Veryl 0.22.0's simulator keeps X/Z when storing into a 2-state type.
+# Veryl 0.23's simulator keeps X/Z when storing into a 2-state type.
 [veryl.cases."four_state::test_ff_struct_logic_to_bit_coercion_clears_mask"]
 ignore = ["veryl"]
 
@@ -484,27 +429,23 @@ ignore = ["veryl"]
 [veryl.cases."four_state::test_four_state_case_x_in_selector"]
 ignore = ["veryl"]
 
-# Veryl 0.22.0's simulator misses edges through x and z, such as x -> 0.
+# Veryl 0.23's simulator misses edges through x and z, such as x -> 0.
 [veryl.cases."four_state::test_four_state_comb_clock_edges_follow_table_9_2"]
 ignore = ["veryl"]
 
-# Veryl 0.22.0's simulator gives an uninitialized 2-state variable X instead of 0.
+# Veryl 0.23's simulator gives an uninitialized 2-state variable X instead of 0.
 [veryl.cases."four_state::test_four_state_initial_and_set"]
 ignore = ["veryl"]
 
-# Veryl 0.22.0's simulator misses edges through x and z, such as x -> 0.
+# Veryl 0.23's simulator misses edges through x and z, such as x -> 0.
 [veryl.cases."four_state::test_four_state_internal_async_reset_edges_follow_table_9_2"]
 ignore = ["veryl"]
 
-# IEEE 1800 LogicAnd (&&) dominant-value: 0 && x = 0
-[veryl.cases."four_state::test_four_state_logic_and_dominant_zero"]
-ignore = ["veryl"]
-
-# Veryl 0.22.0's simulator keeps X/Z when storing into a 2-state type.
+# Veryl 0.23's simulator keeps X/Z when storing into a 2-state type.
 [veryl.cases."four_state::test_four_state_mixing"]
 ignore = ["veryl"]
 
-# Veryl 0.22.0's simulator keeps X/Z when storing into a 2-state type.
+# Veryl 0.23's simulator keeps X/Z when storing into a 2-state type.
 [veryl.cases."four_state::test_four_state_mixing_propagation"]
 ignore = ["veryl"]
 
@@ -512,16 +453,8 @@ ignore = ["veryl"]
 [veryl.cases."four_state::test_four_state_mux_x_condition"]
 ignore = ["veryl"]
 
-# Veryl 0.22.0's simulator misses edges through x and z, such as x -> 0.
+# Veryl 0.23's simulator misses edges through x and z, such as x -> 0.
 [veryl.cases."four_state::test_four_state_register_clock_edges_follow_table_9_2"]
-ignore = ["veryl"]
-
-# P1: Wide comparison + X
-[veryl.cases."four_state::test_four_state_wide_comparison_with_x"]
-ignore = ["veryl"]
-
-# Wide NE + X (128-bit)
-[veryl.cases."four_state::test_four_state_wide_ne_with_x"]
 ignore = ["veryl"]
 
 [veryl.cases."four_state_expression_semantics::effectful_ternary_takes_known_true_branch_despite_unknown_bits"]
@@ -540,7 +473,7 @@ ignore = ["veryl"]
 [veryl.cases."four_state_expression_semantics::ternary_unknown_condition_merges_branch_bits"]
 omit = ["veryl"]
 
-# Veryl 0.22.0's simulator picks the false arm for an X/Z condition instead of merging
+# Veryl 0.23's simulator picks the false arm for an X/Z condition instead of merging
 # the arms (IEEE 1800-2023 11.4.11).
 [veryl.cases."four_state_expression_semantics::wide_ternary_unknown_condition_merges_every_arm_chunk"]
 ignore = ["veryl"]
@@ -548,8 +481,8 @@ ignore = ["veryl"]
 [veryl.cases."function_arguments::test_comb_nested_output_copyout_stops_at_early_return"]
 ignore = ["veryl"]
 
-# Veryl 0.22.0's simulator copies the whole formal into each concatenated actual instead of
-# splitting it.
+# Veryl 0.23 reports UnsupportedDescription when building the simulator IR
+# for this concatenated output argument.
 [veryl.cases."function_arguments::test_comb_output_copyout_to_concat_preserves_unselected_bits_and_elements"]
 ignore = ["veryl"]
 
@@ -572,19 +505,17 @@ ignore = ["veryl"]
 [veryl.cases."function_arguments::test_ff_statement_output_copyout_freezes_all_inputs"]
 omit = ["sv", "veryl"]
 
-# Veryl 0.22.0 rejects the always_ff half (function_output_in_always_ff), and its simulator
-# ignores the formal's sign in the comb copy-out.
+# Veryl 0.23 rejects the always_ff call (function_output_in_always_ff).
 [veryl.cases."function_arguments::test_output_copyout_converts_formal_width_and_signedness_in_comb_and_ff"]
 omit = ["sv"]
 ignore = ["veryl"]
 
-# Veryl 0.22.0's simulator ignores concatenation offsets and dynamic selects when copying
+# Veryl 0.23's simulator ignores concatenation offsets and dynamic selects when copying
 # an output out.
 [veryl.cases."function_bodies::test_nested_output_to_concat_and_dynamic_local"]
 ignore = ["veryl"]
 
-# Veryl 0.22.0's simulator keeps the previous call's return value on a path without
-# `return` instead of X.
+# Veryl 0.23 returns a known value on a path without `return` instead of X.
 [veryl.cases."function_bodies::test_path_without_return_yields_unknown"]
 ignore = ["veryl"]
 
@@ -598,28 +529,7 @@ ignore = ["sv"]
 omit = ["veryl"]
 ignore = ["sv"]
 
-# Upstream veryl-simulator still accepts this invalid destination.
-[veryl.cases."hierarchy::test_dynamic_minus_colon_output_port_rmw"]
-ignore = ["veryl"]
-
-# Upstream veryl-simulator still accepts this invalid destination.
-[veryl.cases."hierarchy::test_dynamic_output_port_converts_four_state_child_to_two_state_parent"]
-ignore = ["veryl"]
-
-# Upstream veryl-simulator still accepts this invalid destination.
-# The SV analyzer stops at unsupported indexed part-select, before checking
-# the output destination. That limitation is not a successful rejection.
-[veryl.cases."hierarchy::test_dynamic_output_port_rmw_preserves_unselected_bits"]
-ignore = ["veryl"]
-
-[veryl.cases."hierarchy::test_dynamic_prefix_colon_output_port_allows_zero_lsb"]
-omit = ["veryl"]
-
-# Upstream veryl-simulator still accepts this invalid destination.
-[veryl.cases."hierarchy::test_dynamic_step_output_port_rmw"]
-ignore = ["veryl"]
-
-# Veryl 0.22.1 rejects function output arguments in port connections.
+# Veryl 0.23 rejects function output arguments in port connections.
 # Celox exercises copy-out with an explicit opt-in, and its SV frontend rejects it (#88).
 [veryl.cases."hierarchy::test_inactive_instance_input_output_call_adds_no_parent_driver"]
 ignore = ["sv", "veryl"]
@@ -635,32 +545,14 @@ ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm"
 [veryl.cases."hierarchy::test_instance_input_function_output_concat_dynamic_writeback"]
 ignore = ["sv", "veryl"]
 
-# Veryl 0.22.1 rejects function output arguments in port connections.
+# Veryl 0.23 rejects function output arguments in port connections.
 # Celox exercises copy-out with an explicit opt-in, and its SV frontend rejects it (#88).
 [veryl.cases."hierarchy::test_instance_input_function_output_writeback"]
 ignore = ["sv", "veryl"]
 
-# veryl-simulator 0.22.0 does not support a concatenation as an instance output
-# connection (UnsupportedDescription).
-[veryl.cases."hierarchy::test_instance_output_concat_advances_each_destination"]
-ignore = ["veryl"]
-
-# Veryl 0.22.0 accepts this dynamic select in an output port connection; veryl-
-# lang/veryl#3476 rejects it after 0.22.0.
-[veryl.cases."hierarchy::test_instance_output_dynamic_index_composes_aliasing_writeback"]
-ignore = ["veryl"]
-
-# Veryl 0.22.0 accepts this dynamic select in an output port connection; veryl-
-# lang/veryl#3476 rejects it after 0.22.0.
-[veryl.cases."hierarchy::test_instance_output_dynamic_index_function_output_writeback"]
-ignore = ["veryl"]
-
-# Generic `interface` and `interface::client` ports are not lowered from
-# the Veryl IR: Celox reports `Unsupported ... generic interface port
-# [tracking issue #1088]`; veryl-simulator: `build_ir failed:
-# UnsupportedDescription`. The `sv` arm binds them in the emitted SV.
+# Celox still rejects generic interface ports (#1088).
 [veryl.cases."interface::test_generic_interface_port"]
-ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm", "interp", "veryl"]
+ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm", "interp"]
 
 # Celox and veryl-simulator both build from the Veryl analyzer IR, whose
 # `ir::Interface` keeps only variables, functions and modports: logic
@@ -676,12 +568,6 @@ ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm"
 # emitted SystemVerilog keeps it, so the `sv` arm passes.
 # Observed on every other arm: `count` stays 0x0 instead of 0x3 (the interface `always_ff` never runs).
 [veryl.cases."interface::test_interface_always_ff_on_member_clock"]
-ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm", "interp", "veryl"]
-
-# Veryl 0.22 loses the selected interface element in native IR calls:
-# Celox reads lane 0 for both calls; veryl-simulator panics on lane 1.
-# The emitted SV preserves the selection and is the regression target.
-[veryl.cases."interface::test_interface_array_direct_function_calls"]
 ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm", "interp", "veryl"]
 
 # Celox and veryl-simulator both build from the Veryl analyzer IR, whose
@@ -700,44 +586,16 @@ ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm"
 [veryl.cases."interface::test_interface_param_and_const"]
 ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm", "interp", "veryl"]
 
-# veryl-simulator panics calling a modport-imported function:
-# `Option::unwrap()` on None (veryl-simulator ir/expression.rs:2506).
-[veryl.cases."interface::test_modport_import_function"]
-ignore = ["veryl"]
-
-# veryl-simulator panics calling a modport-imported function:
-# `Option::unwrap()` on None (veryl-simulator ir/expression.rs:2506).
-[veryl.cases."interface::test_modport_import_function_forwarded_from_instance_array"]
-ignore = ["veryl"]
-
-# veryl-simulator panics calling a modport-imported function:
-# `Option::unwrap()` on None (veryl-simulator ir/expression.rs:2506).
-[veryl.cases."interface::test_modport_import_function_in_always_ff"]
-ignore = ["veryl"]
-
-# Veryl 0.22 native IR drops interface body assignments and nested
+# Veryl 0.23 native IR drops interface body assignments and nested
 # instances: all native arms return 0 for a driven member.
 [veryl.cases."interface::test_nested_interface_instance"]
 ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm", "interp", "veryl"]
-
-# The Veryl reference simulator reads an existing element through an
-# invalid index.
-[veryl.cases."nba_dynamic_array::test_out_of_range_dynamic_comb_access"]
-ignore = ["veryl"]
-
-# The Veryl reference simulator writes through an unknown index instead
-# of ignoring the write (IEEE 1800-2023 7.4.6).
-[veryl.cases."nba_dynamic_array::test_out_of_range_dynamic_ff_access_four_state"]
-ignore = ["veryl"]
 
 [veryl.cases."nba_dynamic_array::test_unaligned_309_bit_dynamic_ff_round_trip"]
 ignore = ["wasm"]
 
 [veryl.cases."operators::test_pow_operator_runtime_exponent_comb_and_ff"]
 omit = ["sv", "veryl"]
-
-[veryl.cases."state_cast_semantics::constant_type_cast_clears_unknown_bits"]
-omit = ["veryl"]
 
 [veryl.cases."state_cast_semantics::function_formal_type_clears_unknown_bits"]
 omit = ["veryl"]
@@ -767,7 +625,7 @@ omit = ["veryl"]
 omit = ["native-baseline"]
 ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm", "interp", "sv", "veryl"]
 
-# Veryl 0.22.0's simulator evaluates a runtime loop bound wider than 64 bits as 0.
+# Veryl 0.23's simulator evaluates a runtime loop bound wider than 64 bits as 0.
 [veryl.cases."synth_dynamic_loop::test_i32_bitwise_steps_discard_bits_above_the_counter_width"]
 ignore = ["veryl"]
 
@@ -779,41 +637,21 @@ ignore = ["sv"]
 [veryl.cases."synth_dynamic_loop::test_signed_xor_step_uses_loop_counter_width"]
 ignore = ["veryl"]
 
-# Veryl 0.22.0 folds a runtime `$clog2` inside a function body from its unknown
-# argument, so its simulator gives 0.
-[veryl.cases."system_function::test_comb_function_body_clog2_system_function"]
-ignore = ["veryl"]
-
-# Veryl 0.22.0 folds a runtime `$onehot` inside a function body from its unknown
-# argument, so its simulator gives 0.
-[veryl.cases."system_function::test_comb_function_body_onehot_system_function"]
-ignore = ["veryl"]
-
 [veryl.cases."system_function::test_direct_comb_clog2_system_function"]
 ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm", "interp", "sv", "veryl"]
-reason = "direct $clog2 in always_comb is folded from X payload by Veryl analyzer before Celox comb lowering"
+reason = "Veryl 0.23 rejects nonconstant arguments to direct $clog2 calls (UnevaluableValue)"
 
 [veryl.cases."system_function::test_direct_comb_onehot_system_function"]
 ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm", "interp", "sv", "veryl"]
-reason = "direct $onehot in always_comb currently evaluates incorrectly before Celox system-function lowering"
+reason = "Veryl 0.23 rejects nonconstant arguments to direct $onehot calls (UnevaluableValue)"
 
 [veryl.cases."system_function::test_direct_ff_clog2_system_function"]
 ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm", "interp", "sv", "veryl"]
-reason = "direct $clog2 in always_ff is folded from X payload by Veryl analyzer before Celox FF lowering"
+reason = "Veryl 0.23 rejects nonconstant arguments to direct $clog2 calls (UnevaluableValue)"
 
 [veryl.cases."system_function::test_direct_ff_onehot_system_function"]
 ignore = ["native", "native-parallel", "cranelift", "cranelift-parallel", "wasm", "interp", "sv", "veryl"]
-reason = "direct $onehot in always_ff is folded to 1'h0 by Veryl analyzer before Celox FF lowering"
-
-# Veryl 0.22.0 folds a runtime `$clog2` inside a function body from its unknown
-# argument, so its simulator gives 0.
-[veryl.cases."system_function::test_ff_function_body_clog2_system_function"]
-ignore = ["veryl"]
-
-# Veryl 0.22.0 folds a runtime `$onehot` inside a function body from its unknown
-# argument, so its simulator gives 0.
-[veryl.cases."system_function::test_ff_function_body_onehot_system_function"]
-ignore = ["veryl"]
+reason = "Veryl 0.23 rejects nonconstant arguments to direct $onehot calls (UnevaluableValue)"
 
 [veryl.cases."tb_string::array_elements"]
 omit = ["veryl"]

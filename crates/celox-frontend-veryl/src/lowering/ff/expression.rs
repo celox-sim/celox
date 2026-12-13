@@ -38,6 +38,7 @@ pub(crate) fn expression_has_side_effect(expr: &Expression) -> bool {
                 SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(..) => false,
                 SystemFunctionKind::Clog2(input)
                 | SystemFunctionKind::Onehot(input)
+                | SystemFunctionKind::IsUnknown(input)
                 | SystemFunctionKind::Signed(input)
                 | SystemFunctionKind::Unsigned(input) => input_has_side_effect(input),
                 // These are rejected in expression position, but classifying

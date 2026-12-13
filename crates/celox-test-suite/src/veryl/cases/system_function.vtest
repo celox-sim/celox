@@ -510,3 +510,26 @@ module Top (
     (modify (set d value))
     (tick clk)
     (assert_eq (trunc 8 (get q)) (== (popcount value) 1))))
+
+(case isunknown_comb_and_ff
+  (four_state)
+  (source "test.veryl" #"
+module Top (
+    clk: input clock,
+    data: input logic<80>,
+    comb: output logic,
+    sampled: output logic,
+) {
+    assign comb = $isunknown(data);
+    always_ff (clk) {
+        sampled = $isunknown(data);
+    }
+}
+"#)
+  (top Top)
+  (for (value mask expected)
+    (list (0 0 0) (1 1 1) (0 (<< 1 79) 1) (0x55 0 0))
+    (modify (set data (fourstate value mask)))
+    (assert_eq comb expected)
+    (tick clk)
+    (assert_eq sampled expected)))

@@ -363,7 +363,7 @@ fn get_factor_width(factor: &Factor) -> Option<usize> {
             SystemFunctionKind::Bits(_)
             | SystemFunctionKind::Size(..)
             | SystemFunctionKind::Clog2(_) => Some(32),
-            SystemFunctionKind::Onehot(_) => Some(1),
+            SystemFunctionKind::Onehot(_) | SystemFunctionKind::IsUnknown(_) => Some(1),
             SystemFunctionKind::Signed(input) | SystemFunctionKind::Unsigned(input) => {
                 get_expr_width(&input.0)
                     .or_else(|| input.0.comptime().r#type.total_width())

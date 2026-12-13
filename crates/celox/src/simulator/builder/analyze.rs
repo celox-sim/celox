@@ -2,6 +2,19 @@
 
 use super::*;
 
+// Veryl 0.23 recursively converts nested expressions during elaboration.
+// Keep its thread-local symbol tables on the calling thread, including when
+// that thread has a small stack. Wasm uses the stack provided by its host.
+fn with_elaboration_stack<T>(elaborate: impl FnOnce() -> T) -> T {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        const MIB: usize = 1024 * 1024;
+        stacker::maybe_grow(4 * MIB, 16 * MIB, elaborate)
+    }
+    #[cfg(target_family = "wasm")]
+    elaborate()
+}
+
 pub(in crate::simulator) fn elaborate_parameterized_top(
     ir: &mut Ir,
     context: &mut Context,
@@ -94,7 +107,8 @@ pub(in crate::simulator) fn elaborate_parameterized_module(
                 .to_ir_type(&mut header, TypePosition::Variable)
                 .map_err(|_| invalid())?;
             let path = VarPath::new(parameter.name);
-            let mut expr = if let Some(value) = values.get(&parameter.name) {
+            let override_value = values.get(&parameter.name);
+            let mut expr = if let Some(value) = override_value {
                 let width = r#type.total_width().ok_or_else(invalid)?;
                 let mut value = value.expand(width, value.signed()).into_owned();
                 value.trunc(width);
@@ -122,8 +136,14 @@ pub(in crate::simulator) fn elaborate_parameterized_module(
                 comptime: Comptime::from_type(r#type, ClockDomain::None, token),
                 token,
             };
-            eval_const_assign(&mut header, (&property.kind).into(), &dst, &mut expr)
-                .map_err(|_| invalid())?;
+            eval_const_assign(
+                &mut header,
+                (&property.kind).into(),
+                &dst,
+                &mut expr,
+                override_value.is_some(),
+            )
+            .map_err(|_| invalid())?;
         }
         Ok::<_, ParserError>((signature, override_map))
     })();
@@ -132,13 +152,14 @@ pub(in crate::simulator) fn elaborate_parameterized_module(
     let (signature, override_map) = overrides?;
 
     context.push_override(symbol.found.inner_namespace(), override_map);
-    let component = get_component(context, &signature, top_token).map_err(|_| {
-        ParserError::illegal_context(
-            "top-level parameter override",
-            format!("unable to elaborate top module `{top}` with parameter overrides"),
-            Some(&top_token),
-        )
-    });
+    let component = with_elaboration_stack(|| get_component(context, &signature, top_token))
+        .map_err(|_| {
+            ParserError::illegal_context(
+                "top-level parameter override",
+                format!("unable to elaborate top module `{top}` with parameter overrides"),
+                Some(&top_token),
+            )
+        });
     let mut module = component.and_then(|component| match component.as_ref() {
         veryl_analyzer::ir::Component::Module(module) => Ok(module.clone()),
         _ => Err(ParserError::illegal_context(
@@ -336,9 +357,11 @@ pub(super) fn analyze(
 
     let mut ir = Ir::default();
 
-    for parsed in &parsers {
-        errors.append(&mut analyzer.analyze_pass2(&parsed.veryl, &mut context, Some(&mut ir)));
-    }
+    with_elaboration_stack(|| {
+        for parsed in &parsers {
+            errors.append(&mut analyzer.analyze_pass2(&parsed.veryl, &mut context, Some(&mut ir)));
+        }
+    });
     let native_top = ir.components.iter().any(|component| matches!(component, veryl_analyzer::ir::Component::Module(module) if module.name.to_string() == top));
     if !param_overrides.is_empty()
         && (sv_sources.is_none() || native_top)

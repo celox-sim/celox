@@ -514,6 +514,21 @@ impl<A: Clone> Expressions<'_, A> {
                         self.bits(*width, payload ^ (payload & mask))
                     }
                 }
+                ExprOpcode::IsUnknown => {
+                    let value = Self::pop(stack)?;
+                    let known = self.two_state(value);
+                    let register = self.builder.alloc_bit(1, false);
+                    self.builder.emit(Inst::Binary(
+                        register,
+                        value.register,
+                        BinaryOp::NeCase,
+                        known.register,
+                    ));
+                    Value {
+                        register,
+                        string: false,
+                    }
+                }
                 ExprOpcode::ToTwoState => {
                     let value = Self::pop(stack)?;
                     self.two_state(value)

@@ -89,6 +89,19 @@ pub(super) fn eval_system_function_call(
             )?;
             Ok(((result, sources), bounds))
         }
+        SystemFunctionKind::IsUnknown(input) => {
+            let ((arg, sources), bounds) =
+                eval_expression_in_context(module, store, &input.0, arena, None)?;
+            let bits = arena.alloc(SLTNode::Unary(UnaryOp::ToTwoState, arg))?;
+            let result = arena.alloc(SLTNode::Binary(arg, BinaryOp::NeCase, bits))?;
+            let result = coerce_node_width(
+                arena,
+                result,
+                context_width,
+                context.is_some_and(|x| x.signed),
+            )?;
+            Ok(((result, sources), bounds))
+        }
         SystemFunctionKind::Onehot(input) => {
             let ((arg, sources), bounds) =
                 eval_expression_in_context(module, store, &input.0, arena, None)?;

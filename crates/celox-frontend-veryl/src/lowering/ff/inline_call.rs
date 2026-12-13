@@ -164,6 +164,7 @@ impl<'a> FfParser<'a> {
             }
             SystemFunctionKind::Clog2(arg)
             | SystemFunctionKind::Onehot(arg)
+            | SystemFunctionKind::IsUnknown(arg)
             | SystemFunctionKind::Signed(arg)
             | SystemFunctionKind::Unsigned(arg) => input(arg),
             SystemFunctionKind::Bits(_)
@@ -638,6 +639,7 @@ fn collect_system_call_variables(call: &SystemFunctionCall, out: &mut HashSet<Va
         | SystemFunctionKind::Size(arg, _)
         | SystemFunctionKind::Clog2(arg)
         | SystemFunctionKind::Onehot(arg)
+        | SystemFunctionKind::IsUnknown(arg)
         | SystemFunctionKind::Signed(arg)
         | SystemFunctionKind::Unsigned(arg)
         | SystemFunctionKind::Readmemh(arg, _) => input(arg),

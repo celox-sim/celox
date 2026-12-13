@@ -47,14 +47,14 @@ impl<'a, B: SimBackend> Process<'a, B> {
         ctx: &mut DetailedExecContext,
         wait: &mut Option<ProcessWait<B::Event>>,
         reset_edges: &mut Vec<(B::Event, u8)>,
-        scheduled: bool,
+        mut schedule: Option<(&mut Vec<ProcessClock<B::Event>>, u64)>,
     ) -> Poll<ExecResult> {
         if !self.started {
             sim.backend.set(self.kernel.resume, 0u16);
             self.started = true;
         }
         loop {
-            if !scheduled && ctx.at_tick_limit() {
+            if schedule.is_none() && ctx.at_tick_limit() {
                 ctx.tick_limit_reached = true;
                 return Poll::Ready(ExecResult::Finished);
             }
@@ -95,8 +95,38 @@ impl<'a, B: SimBackend> Process<'a, B> {
                 }
                 KernelRequest::Statement(site) => {
                     let statement = self.sites[*site];
-                    if scheduled {
+                    if let Some((clocks, now)) = &mut schedule {
                         match statement {
+                            GenericTestbenchStatement::ClockStart {
+                                clock_event,
+                                name,
+                                period,
+                                max_cycles,
+                            } => {
+                                let free = super::exec::FreeClock {
+                                    name: name.clone(),
+                                    limit: max_cycles
+                                        .as_ref()
+                                        .map(|expr| eval_expr(sim, expr).to_u64()),
+                                    cycles: 0,
+                                };
+                                if let Some(clock) = clocks
+                                    .iter_mut()
+                                    .find(|clock| clock.event.id() == clock_event.id())
+                                {
+                                    clock.free.get_or_insert(free);
+                                    clock.next_edge = clock.next_edge.max(*now);
+                                } else {
+                                    clocks.push(ProcessClock {
+                                        event: *clock_event,
+                                        period: *period,
+                                        next_edge: *now,
+                                        falling_edge: None,
+                                        free: Some(free),
+                                    });
+                                }
+                                continue;
+                            }
                             GenericTestbenchStatement::ClockNext {
                                 clock_event,
                                 count,
@@ -157,7 +187,7 @@ impl<'a, B: SimBackend> Process<'a, B> {
                     }
                 }
             }
-            if !scheduled {
+            if schedule.is_none() {
                 sim.maybe_collect_heap([]);
             }
         }
