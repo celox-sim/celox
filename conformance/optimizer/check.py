@@ -32,6 +32,14 @@ MODULES = {
     "MirDce": ["mark_least", "mark_sound", "dce_sound", "dce_fixed"],
     "MirPipeline": ["pipeline_sound"],
     "Projected": ["arm64_eq", "x86_eq", "mux_eq", "extract_guard", "parity_guard"],
+    # Imports the generated rules, so this follows Projected.
+    "SirEquivalence": [
+        "valid_optimize",
+        "bypass_empty_jump",
+        "optimizer_correct",
+        "divergence",
+        "equivalent_of_simulations",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
