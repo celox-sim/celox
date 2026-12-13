@@ -3,6 +3,7 @@ use super::*;
 use std::{collections::BTreeMap, io::Write};
 
 pub(super) mod guards;
+mod ranges;
 mod research;
 mod sv_cases;
 
@@ -301,8 +302,9 @@ impl Coverage {
 pub(super) enum Corpus {
     Offline,
     Guards,
+    Ranges,
     Satlib(std::path::PathBuf),
-    Mc2024(std::path::PathBuf),
+    Mc2024(std::path::PathBuf, &'static str),
 }
 
 pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus, large: bool) {
@@ -314,7 +316,8 @@ pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus, larg
         Corpus::Offline => cases(),
         Corpus::Guards => guards::cases(),
         Corpus::Satlib(dir) => research::satlib(&dir),
-        Corpus::Mc2024(dir) => research::mc2024(&dir),
+        Corpus::Ranges => ranges::cases(),
+        Corpus::Mc2024(dir, manifest) => research::mc2024(&dir, manifest),
     };
     for (case, count) in inputs {
         if !case.name.contains(filter) {

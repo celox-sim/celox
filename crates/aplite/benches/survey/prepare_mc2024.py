@@ -22,6 +22,8 @@ ARCHIVES = {
 def prepare(directory: Path) -> None:
     with Path(__file__).with_name("mc2024.csv").open() as source:
         cases = list(csv.DictReader(source))
+    with Path(__file__).with_name("mc2024_extra.csv").open() as source:
+        cases.extend(csv.DictReader(source))
     for track, (name, digest) in ARCHIVES.items():
         path = directory / f"{name}.tar"
         with path.open("rb") as stream:
