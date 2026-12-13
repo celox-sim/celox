@@ -379,6 +379,20 @@ impl Parser<'_> {
                             "a `ref` port cannot have a net type (IEEE 1800-2023 23.2.2.3)",
                         ));
                     }
+                    // A type name can add packed dimensions even when
+                    // the written outer ranges are identical. Keep the
+                    // port range for comparison once the type is bound.
+                    let declared_type = if matches!(
+                        self.types[data_type.0].kind,
+                        DataTypeKind::Named(_) | DataTypeKind::TypeOf(_)
+                    ) && !self.types[declaration.data_type.0]
+                        .packed_dimensions
+                        .is_empty()
+                    {
+                        Some(declaration.data_type)
+                    } else {
+                        declared_type
+                    };
                     (net_type, variable, data_type, declared_type)
                 }
                 None => (None, false, declaration.data_type, None),
@@ -828,8 +842,8 @@ impl Parser<'_> {
     /// and `port_type` when both give a range in other words: the ranges
     /// must be identical (IEEE 1800-2023 23.2.2.1), so their bounds are
     /// compared once parameters have values. It is also `port_type` when the
-    /// object's type is a keyword or name without a range, whose width the
-    /// port declaration's range must give.
+    /// object's type is a keyword or name whose full shape will only be
+    /// known after binding.
     pub(super) fn merge_port_type(
         &mut self,
         port_type: TypeId,
@@ -844,8 +858,7 @@ impl Parser<'_> {
                 changed |= !port.packed_dimensions.is_empty();
                 object.packed_dimensions = port.packed_dimensions.clone();
             } else if !port.packed_dimensions.is_empty() {
-                // A type keyword or name without a range: the port
-                // declaration's range must give the type's width.
+                // The range can come from the type itself.
                 declared = Some(port_type);
             }
         } else {
