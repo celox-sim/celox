@@ -4,6 +4,7 @@
 use super::*;
 
 mod buckets;
+mod sift;
 pub(super) use buckets::Buckets;
 
 const NO: usize = 0;
