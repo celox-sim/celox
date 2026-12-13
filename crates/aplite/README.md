@@ -236,7 +236,15 @@ Decoding reverses the sums and products. Separators wider
 than 25 bits or tables that exceed the storage budget fall back to ordinary
 branching within the remaining limits.
 
-The compiler uses one, two or eight 128-bit words per polarity. It bounds
+For a fully projected CNF with more than 127 inputs or clauses with more
+than three literals, Aplite can instead assign bit positions locally
+within each table. A minimum-degree elimination order keeps at most
+18 neighbours per pivot on this path. Subtree counts can exceed 128
+bits even for narrow tables, so each entry uses an arbitrary-precision
+integer. This method and the parity method support up to 2,048 inputs.
+Recursive clause search supports up to 1,024.
+
+The compiler uses one, two, eight or sixteen 128-bit words per polarity. It bounds
 the live and cached clause buffers separately, charges stored assignments
 against the count-word budget and caps recursive decisions and splits at
 depth 128. An attempt spends at most a quarter of the remaining work budget,

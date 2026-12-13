@@ -781,6 +781,9 @@ fn clause_counting_matches_every_projection_after_propagation() {
         // Overlapping ternary clauses with both signs and binary neighbours.
         &[(3, 4), (8, 6), (16, 9), (5, 16), (10, 0)],
         &[(7, 0), (12, 2), (17, 8), (18, 4)],
+        // Four- and five-literal factors, including mixed polarities.
+        &[(3, 12), (16, 7), (11, 4), (0, 26), (21, 10)],
+        &[(15, 0), (0, 15), (17, 6), (26, 4), (0, 31)],
         // Binary cycles with a nontrivial separator and mixed signs.
         &[(3, 0), (2, 4), (8, 4), (0, 24), (17, 0)],
         &[(3, 0), (6, 0), (12, 0), (9, 0), (0, 3), (20, 0)],
@@ -1098,4 +1101,48 @@ fn narrow_sum_near_upper_bound_uses_reflected_offsets() {
             .into_iter()
             .collect(),
     );
+}
+
+#[test]
+fn local_tables_rank_large_counts_across_more_than_1024_variables() {
+    let env: Env = (0..1100)
+        .map(|i| {
+            let name = format!("b{i:04}");
+            (name.clone(), var(name, Sort::Bool))
+        })
+        .collect();
+    let literals = env
+        .values()
+        .cloned()
+        .enumerate()
+        .map(|(i, x)| if i % 2 == 0 { x } else { crate::not(x) })
+        .collect::<Vec<_>>();
+    let clauses = literals
+        .windows(4)
+        .map(|a| {
+            a.iter()
+                .cloned()
+                .reduce(|x, y| node(Sort::Bool, "or", vec![x, y]))
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let formula = clauses
+        .chunks(32)
+        .map(|chunk| chunk.iter().cloned().reduce(and).unwrap())
+        .reduce(and)
+        .unwrap();
+    // Negating every other input is a bijection. Count strings of literal
+    // truth values by the number of trailing false literals.
+    let mut states = [1u8, 0, 0, 0].map(BigUint::from);
+    for _ in &literals {
+        let next = states.iter().sum::<BigUint>();
+        states.rotate_right(1);
+        states[0] = next;
+    }
+    let count = states.iter().sum::<BigUint>();
+    let sampler = UniformSampler::new(&formula, &env, Limits::default()).unwrap();
+    assert_eq!(sampler.count(), &count);
+    for rank in [BigUint::ZERO, &count >> 1usize, &count - 1u8] {
+        assert!(sampler.model_at(&rank).unwrap().original_formula_validated);
+    }
 }
