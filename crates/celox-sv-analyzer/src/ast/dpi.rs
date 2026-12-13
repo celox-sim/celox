@@ -10,6 +10,7 @@
 //! a [`DpiBuiltin`], so UVM runs without `UVM_NO_DPI` or a C library.
 
 use super::*;
+pub(super) mod callbacks;
 use crate::ir::{
     DpiArgument, DpiBuiltin, DpiDirection, DpiField, DpiImport, DpiStructure, DpiType,
 };
@@ -338,7 +339,7 @@ fn export(
         if port.direction == Some(Direction::Ref) {
             return Err(invalid("a `ref` formal cannot be exported".to_owned()));
         }
-        let ty = port.declared_type.unwrap_or(port.data_type);
+        let ty = port.data_type;
         if port
             .dimensions
             .iter()
@@ -949,6 +950,9 @@ fn structure_layout(
             return None;
         }
         let (field, start) = if let Some(nested) = ty.unpacked_struct() {
+            if !ty.unpacked_ranges().is_empty() {
+                return None;
+            }
             let (inner, children) = structure_layout(nested, tree, context)?;
             let start = fields.len();
             fields.extend(children);
