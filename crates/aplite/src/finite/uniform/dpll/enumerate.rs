@@ -2,7 +2,7 @@
 //! at a time in a private SAT database, retaining one completion of each.
 use super::*;
 
-fn can_enumerate(size: usize, projected: usize) -> bool {
+pub(super) fn can_enumerate(size: usize, projected: usize) -> bool {
     size >= 256 && projected <= 64
 }
 
@@ -17,7 +17,7 @@ pub(in crate::finite::uniform) fn prefer_search(
     selected: &HashSet<&str>,
     b: &mut Budget,
 ) -> Res<bool> {
-    if size > 2048 || projected == 0 || !can_enumerate(size, projected) {
+    if projected == 0 || !can_enumerate(size, projected) {
         return Ok(false);
     }
     let mut pending = vec![formula];
@@ -76,27 +76,49 @@ fn block_tuple(solver: &mut Sat, mut clause: Vec<Lit>, b: &mut Budget) -> Res<bo
     Ok(top == second || solver.enqueue(first, Some(id)))
 }
 
-impl<const N: usize> Compiler<'_, N> {
-    pub(super) fn enumerate(&mut self, rows: &[Clause<N>], n: usize) -> Res<Option<usize>> {
-        if !can_enumerate(n, self.projected.len() as usize)
-            || rows.len() >= self.b.limits.max_clauses
-        {
+impl Dpll {
+    // SAT blockers only need the selected columns and the literals present
+    // in each clause. They can handle more inputs than the dense masks.
+    pub(super) fn sparse(
+        formula: &Term,
+        inputs: &[&str],
+        selected: &HashSet<&str>,
+        b: &mut Budget,
+    ) -> Res<Option<Self>> {
+        let projected = inputs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, name)| selected.contains(*name).then_some(i))
+            .collect::<Vec<_>>();
+        if !can_enumerate(inputs.len(), projected.len()) {
+            return Ok(None);
+        }
+        let Some(rows) = factors(formula, inputs, b)? else {
+            return Ok(None);
+        };
+        Self::enumerate(formula, inputs, rows, projected, b)
+    }
+
+    pub(super) fn enumerate(
+        formula: &Term,
+        inputs: &[&str],
+        rows: Vec<Literals>,
+        projected: Vec<usize>,
+        b: &mut Budget,
+    ) -> Res<Option<Self>> {
+        let n = inputs.len();
+        if rows.len() >= b.limits.max_clauses || b.limits.max_terms == 0 {
             return Ok(None);
         }
         let mut clauses = Vec::with_capacity(rows.len() + 1);
         clauses.push(vec![TRUE]);
-        for c in rows {
-            self.b.tick(1 + c.vars().len() as u64)?;
+        for row in rows {
+            b.tick(1 + row.len() as u64)?;
             clauses.push(
-                c.vars()
-                    .indices()
-                    .map(|i| {
+                row.into_iter()
+                    .map(|(i, pos)| {
                         let lit = i as Lit + 2;
-                        if c.pos.overlaps(Mask::bit(i)) {
-                            lit
-                        } else {
-                            -lit
-                        }
+                        if pos { lit } else { -lit }
                     })
                     .collect(),
             );
@@ -104,38 +126,52 @@ impl<const N: usize> Compiler<'_, N> {
         let mut solver = Sat::new(n + 1, clauses);
         let mut models = Vec::new();
         let words = n.div_ceil(64);
-        let limit = 256.min((self.b.limits.max_clauses - self.words) / words);
+        // Above the dense mask width there is no recursive search to
+        // reserve space for. Bound both the number of SAT calls and the
+        // retained full witnesses independently.
+        let cap = if n > 2048 { 4096 } else { 256 };
+        let limit = cap.min((b.limits.max_clauses - 1) / words);
         loop {
-            match solver.run_slice_assuming(self.b, u64::MAX, &[])? {
+            match solver.run_slice_assuming(b, u64::MAX, &[])? {
                 Search::Complete(Verdict::Unsat) => break,
                 Search::Complete(Verdict::Sat) if models.len() < limit => {}
                 // A truncated enumeration never supplies a count or a rank.
                 _ => return Ok(None),
             }
-            self.b.tick(n as u64)?;
+            b.tick(n as u64)?;
             let mut model = vec![0u64; words];
-            let mut blocking = Vec::new();
             for i in 0..n {
-                let lit = i as Lit + 2;
-                let set = truth(&solver.values, lit) > 0;
-                if set {
+                if truth(&solver.values, i as Lit + 2) > 0 {
                     model[i / 64] |= 1 << (i % 64);
                 }
-                if self.projected.overlaps(Mask::bit(i)) {
-                    blocking.push(if set { -lit } else { lit });
-                }
             }
+            let blocking = projected
+                .iter()
+                .map(|&i| {
+                    let lit = i as Lit + 2;
+                    if truth(&solver.values, lit) > 0 {
+                        -lit
+                    } else {
+                        lit
+                    }
+                })
+                .collect();
             models.push(model.into_boxed_slice());
-            if !block_tuple(&mut solver, blocking, self.b)? {
+            if !block_tuple(&mut solver, blocking, b)? {
                 break;
             }
         }
-        if models.is_empty() {
-            return Ok(Some(DEAD));
-        }
-        self.words += models.len() * words;
-        self.push(models.len().into(), Kind::Models(models))
-            .map(Some)
+        Ok(Some(Self {
+            replay: replay::Replay::new(formula, b)?,
+            names: inputs.iter().map(|x| x.to_string()).collect(),
+            definitions: Vec::new(),
+            words: 1 + models.len() * words,
+            root: 0,
+            nodes: vec![Node {
+                count: models.len().into(),
+                kind: Kind::Models(models),
+            }],
+        }))
     }
 }
 
@@ -199,7 +235,7 @@ mod tests {
 
     #[test]
     fn search_first_keeps_the_diagram_fallback_for_large_projections() {
-        for (size, shown, forced) in [(256, 2, 1), (1025, 15, 5)] {
+        for (size, shown, forced) in [(256, 2, 1), (1025, 15, 5), (3073, 2, 1)] {
             // Setting the last visible bit frees every hidden bit. Clearing
             // it admits just one completion, but carries the same mass.
             let vars = (0..size)
@@ -236,6 +272,47 @@ mod tests {
             let first = sampler.model_at(&BigUint::ZERO).unwrap();
             let last = sampler.model_at(&(count - 1).into()).unwrap();
             assert_ne!(first.context_values, last.context_values);
+        }
+    }
+
+    #[test]
+    fn sparse_enumeration_needs_space_for_every_witness() {
+        let labels = (0..2049).map(|i| format!("v{i}")).collect::<Vec<_>>();
+        let names = labels.iter().map(String::as_str).collect::<Vec<_>>();
+        let selected = HashSet::from([names[0], names[2048]]);
+        let first = crate::var(labels[0].clone(), Sort::Bool);
+        let last = crate::var(labels[2048].clone(), Sort::Bool);
+        let or = |x, y| crate::node(Sort::Bool, "or", vec![x, y]);
+        // Normalization must preserve both ends of the input range,
+        // remove duplicate literals and ignore the tautology.
+        let formula = crate::and(
+            or(first.clone(), or(last.clone(), last.clone())),
+            or(first.clone(), crate::not(first)),
+        );
+        let compile = |slots| {
+            let mut b = Budget {
+                limits: Limits {
+                    max_clauses: 1 + slots * names.len().div_ceil(64),
+                    ..Limits::default()
+                },
+                start: Instant::now(),
+                work: 0,
+                time_check_in: 0,
+            };
+            Dpll::sparse(&formula, &names, &selected, &mut b).unwrap()
+        };
+        assert!(compile(2).is_none());
+        let tree = compile(3).unwrap();
+        assert_eq!(tree.count(), &3u8.into());
+        let mut seen = HashSet::new();
+        for rank in 0..3u8 {
+            let m = tree.unrank(&rank.into());
+            let pair = (
+                m["v0"] == Scalar::Bool(true),
+                m["v2048"] == Scalar::Bool(true),
+            );
+            assert!(pair.0 || pair.1);
+            assert!(seen.insert(pair));
         }
     }
 
