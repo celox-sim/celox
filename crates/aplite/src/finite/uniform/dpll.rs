@@ -3,6 +3,7 @@
 use super::*;
 
 mod parity;
+mod reduce;
 
 // Specialize small components to one pair of 128-bit masks. Larger
 // components share the same compiler with additional words per mask.
@@ -68,13 +69,13 @@ impl<const N: usize> Clause<N> {
 // distribute arbitrary formulas or expand shared subexpressions into trees.
 fn clauses<const N: usize>(
     formula: &Term,
-    inputs: &[Input],
+    inputs: &[&str],
     b: &mut Budget,
 ) -> Res<Option<Vec<Clause<N>>>> {
     let ids: HashMap<_, _> = inputs
         .iter()
         .enumerate()
-        .map(|(i, v)| (v.name.as_str(), Mask::<N>::bit(i)))
+        .map(|(i, v)| (*v, Mask::<N>::bit(i)))
         .collect();
     let mut pending = vec![formula];
     let mut seen = HashSet::new();
@@ -144,6 +145,7 @@ const UNIT: usize = 1;
 pub(super) struct Dpll {
     pub(super) replay: replay::Replay,
     names: Vec<String>,
+    definitions: Vec<reduce::Definition>,
     nodes: Vec<Node>,
     root: usize,
     words: usize,
@@ -170,6 +172,42 @@ impl<const N: usize> Compiler<'_, N> {
         Ok(self.nodes.len() - 1)
     }
 
+    fn propagate(
+        &mut self,
+        rows: &mut Vec<Clause<N>>,
+        fixed: &mut Mask<N>,
+        ones: &mut Mask<N>,
+    ) -> Res<bool> {
+        loop {
+            self.b.tick(1 + rows.len() as u64)?;
+            let before = *fixed;
+            let mut keep = 0;
+            for i in 0..rows.len() {
+                let mut c = rows[i];
+                if c.pos.overlaps(*ones) || c.neg.overlaps(fixed.without(*ones)) {
+                    continue;
+                }
+                c.pos = c.pos.without(*fixed);
+                c.neg = c.neg.without(*fixed);
+                if c.vars() == Mask::EMPTY {
+                    return Ok(false);
+                }
+                if c.vars().len() == 1 {
+                    *fixed = fixed.union(c.vars());
+                    *ones = ones.union(c.pos);
+                } else {
+                    rows[keep] = c;
+                    keep += 1;
+                }
+            }
+            rows.truncate(keep);
+            if *fixed == before {
+                break;
+            }
+        }
+        Ok(true)
+    }
+
     fn solve(
         &mut self,
         mut rows: Vec<Clause<N>>,
@@ -183,34 +221,28 @@ impl<const N: usize> Compiler<'_, N> {
         if depth > self.b.limits.max_depth.min(128) {
             return Err("uniform counting depth limit exceeded".into());
         }
-        loop {
-            self.b.tick(1 + rows.len() as u64)?;
-            let before = fixed;
-            let mut keep = 0;
-            for i in 0..rows.len() {
-                let mut c = rows[i];
-                if c.pos.overlaps(ones) || c.neg.overlaps(fixed.without(ones)) {
-                    continue;
-                }
-                c.pos = c.pos.without(fixed);
-                c.neg = c.neg.without(fixed);
-                if c.vars() == Mask::EMPTY {
-                    return Ok(DEAD);
-                }
-                if c.vars().len() == 1 {
-                    fixed = fixed.union(c.vars());
-                    ones = ones.union(c.pos);
-                } else {
-                    rows[keep] = c;
-                    keep += 1;
-                }
-            }
-            rows.truncate(keep);
-            if fixed == before {
-                break;
-            }
+        if !self.propagate(&mut rows, &mut fixed, &mut ones)? {
+            return Ok(DEAD);
         }
-        let active = rows.iter().fold(Mask::EMPTY, |set, c| set.union(c.vars()));
+        let active = loop {
+            let mut pos = Mask::EMPTY;
+            let mut neg = Mask::EMPTY;
+            for c in &rows {
+                pos = pos.union(c.pos);
+                neg = neg.union(c.neg);
+            }
+            let active = pos.union(neg);
+            // A pure hidden literal can always be satisfied, independently
+            // of the projected tuple. Remove its clauses before splitting.
+            let pure = active.without(self.projected.union(pos.intersect(neg)));
+            if pure == Mask::EMPTY {
+                break active;
+            }
+            self.b.tick(1 + rows.len() as u64)?;
+            fixed = fixed.union(pure);
+            ones = ones.union(pure.intersect(pos));
+            rows.retain(|c| !c.vars().overlaps(pure));
+        };
         // Cache only the live clauses. The path's fixed values and variables
         // freed by satisfied clauses are attached outside the shared node.
         let child = if rows.is_empty() {
@@ -253,6 +285,7 @@ impl<const N: usize> Compiler<'_, N> {
             } else {
                 visible
             },
+            visible != active,
             self.b,
         )?;
         if part != active {
@@ -297,6 +330,7 @@ impl<const N: usize> Compiler<'_, N> {
 fn split<const N: usize>(
     rows: &[Clause<N>],
     candidates: Mask<N>,
+    projected_only: bool,
     b: &mut Budget,
 ) -> Res<(Mask<N>, Mask<N>)> {
     let mut groups = Vec::<Mask<N>>::new();
@@ -305,7 +339,13 @@ fn split<const N: usize>(
         let mut group = c.vars();
         let bits = group.intersect(candidates);
         b.tick(1 + groups.len() as u64 + bits.len() as u64)?;
-        let weight = 1 << 8u32.saturating_sub(group.len());
+        // A frequent projected bit can release many hidden literals
+        // at once, even if it mostly occurs in long clauses.
+        let weight = if projected_only {
+            1
+        } else {
+            1 << 8u32.saturating_sub(group.len())
+        };
         for i in bits.indices() {
             scores[i / 128][i % 128] += weight;
         }
@@ -332,14 +372,13 @@ fn split<const N: usize>(
 impl Dpll {
     pub(super) fn new(
         formula: &Term,
-        inputs: &[Input],
+        variables: &HashMap<String, Sort>,
         selected: &HashSet<&str>,
         b: &mut Budget,
     ) -> Res<Option<Self>> {
         if !matches!(formula.0.op.as_str(), "and" | "or")
-            || inputs.is_empty()
-            || inputs.len() > 1024
-            || inputs.iter().any(|x| x.sort != Sort::Bool)
+            || !(1..=1024).contains(&variables.len())
+            || variables.values().any(|s| *s != Sort::Bool)
         {
             return Ok(None);
         }
@@ -354,12 +393,14 @@ impl Dpll {
             work: 0,
             time_check_in: 0,
         };
+        let mut inputs = variables.keys().map(String::as_str).collect::<Vec<_>>();
+        inputs.sort_unstable();
         let compile = match inputs.len() {
             0..=128 => Self::compile::<1>,
             129..=256 => Self::compile::<2>,
             _ => Self::compile::<8>,
         };
-        let result = compile(formula, inputs, selected, &mut trial);
+        let result = compile(formula, &inputs, selected, &mut trial);
         b.tick(trial.work)?;
         b.check_time()?;
         // All failures here are local resource limits. A partial DAG never
@@ -369,7 +410,7 @@ impl Dpll {
 
     fn compile<const N: usize>(
         formula: &Term,
-        inputs: &[Input],
+        inputs: &[&str],
         selected: &HashSet<&str>,
         b: &mut Budget,
     ) -> Res<Option<Self>> {
@@ -379,7 +420,7 @@ impl Dpll {
         let projected = inputs
             .iter()
             .enumerate()
-            .filter(|(_, x)| selected.contains(x.name.as_str()))
+            .filter(|(_, x)| selected.contains(**x))
             .fold(Mask::EMPTY, |mask, (i, _)| mask.union(Mask::bit(i)));
         let mut compiler = Compiler {
             cache_left: b.limits.max_clauses / N,
@@ -392,13 +433,20 @@ impl Dpll {
         };
         compiler.push(BigUint::ZERO, Kind::Terminal)?;
         compiler.push(BigUint::from(1u8), Kind::Terminal)?;
+        let mut definitions = Vec::new();
         let root = match compiler.parity(&rows, inputs.len())? {
             Some(root) => root,
+            None if projected.len() as usize != inputs.len()
+                || rows.iter().any(|c| c.vars().len() <= 2) =>
+            {
+                compiler.reduced_root(rows, inputs.len(), &mut definitions)?
+            }
             None => compiler.solve(rows, projected, Mask::EMPTY, Mask::EMPTY, 0)?,
         };
         Ok(Some(Self {
             replay: replay::Replay::new(formula, compiler.b)?,
-            names: inputs.iter().map(|x| x.name.clone()).collect(),
+            names: inputs.iter().map(|x| x.to_string()).collect(),
+            definitions,
             nodes: compiler.nodes,
             root,
             words: compiler.words,
@@ -444,6 +492,9 @@ impl Dpll {
                     stack.push((b, r / radix));
                 }
             }
+        }
+        for def in self.definitions.iter().rev() {
+            def.restore(&mut bits);
         }
         self.names
             .iter()

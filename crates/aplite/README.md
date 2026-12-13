@@ -195,6 +195,15 @@ Each free projected bit doubles the count. A branch on a projected bit
 adds the two counts. Once only hidden variables remain, one satisfying
 completion suffices.
 
+Before branching, bounded resolution can eliminate hidden bits and record
+how to reconstruct a witness. For a projected bit, Aplite first tries to
+prove that the other projected bits determine its value. If both values
+were possible, deleting both signs of that bit from its incident clauses
+on the projection would leave a satisfiable formula. A propagation
+conflict proves uniqueness. Inconclusive checks retain the bit.
+A literal with only one polarity can also be satisfied directly during
+search when its variable is hidden.
+
 When every block of clauses encodes a parity equation, Gaussian elimination
 replaces branching. Each block must exclude every assignment of one parity
 and no assignment of the other. Eliminating hidden columns first leaves
