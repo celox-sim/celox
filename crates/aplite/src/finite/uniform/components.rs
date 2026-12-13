@@ -136,6 +136,7 @@ pub(super) fn compile(
         clauses -= local.clauses.len() - 1;
         let (nodes, words) = match &plan {
             Plan::Bits { diagram, .. } => diagram.storage(),
+            Plan::Sum(sum) => sum.storage(),
             Plan::Distinct(_) | Plan::Modular(_) => (0, plan.count().bits().div_ceil(64) as usize),
             Plan::Product { .. } => unreachable!("flat partition"),
         };

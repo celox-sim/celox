@@ -624,3 +624,140 @@ fn complemented_aliases_do_not_weight_hidden_witnesses() {
         check_ranks(&formula, &env, BTreeSet::from([vec![0], vec![1]]));
     }
 }
+
+#[test]
+fn bounded_sums_match_all_small_targets_and_projections() {
+    let vars = ["x", "y", "z"].map(|n| var(n.into(), Sort::Bv(3)));
+    let add = |a, b| node(Sort::Bv(3), "bvadd", vec![a, b]);
+    let sum = add(vars[0].clone(), add(vars[1].clone(), vars[2].clone()));
+    let cmp = |op, x, y| node(Sort::Bool, op, vec![x, y]);
+    // Signed x in -2..=1, unsigned y in 1..=2. The larger z cap
+    // admits multiple totals congruent to the same three-bit target.
+    for cap in [2, 7] {
+        let limits = and(
+            and(
+                cmp("bvslt", bv(3, 5), vars[0].clone()),
+                cmp("bvsle", vars[0].clone(), bv(3, 1)),
+            ),
+            and(
+                cmp("bvule", bv(3, 1), vars[1].clone()),
+                and(
+                    cmp("bvult", vars[1].clone(), bv(3, 3)),
+                    cmp("bvule", vars[2].clone(), bv(3, cap)),
+                ),
+            ),
+        );
+        for target in 0..8 {
+            let formula = and(limits.clone(), eq(bv(3, target), sum.clone()));
+            for mask in 0..8 {
+                let bits: Vec<_> = (0..3).filter(|i| mask & (1 << i) != 0).collect();
+                let projection = bits
+                    .iter()
+                    .map(|&i| (format!("out{i}"), vars[i].clone()))
+                    .collect();
+                let mut expected = BTreeSet::new();
+                for x in [6, 7, 0, 1] {
+                    for y in 1..=2 {
+                        for z in 0..=cap {
+                            if (x + y + z) % 8 == target {
+                                expected.insert(bits.iter().map(|&i| [x, y, z][i]).collect());
+                            }
+                        }
+                    }
+                }
+                check_ranks(&formula, &projection, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn bounded_sum_respects_other_predicates_and_repeated_variables() {
+    let [x, y] = ["x", "y"].map(|n| var(n.into(), Sort::Bv(3)));
+    let add = |a, b| node(Sort::Bv(3), "bvadd", vec![a, b]);
+    let env = Env::from([("x".into(), x.clone()), ("y".into(), y.clone())]);
+    let bound = node(Sort::Bool, "bvule", vec![x.clone(), bv(3, 3)]);
+    let sum = add(x.clone(), y.clone());
+    for (formula, expected) in [
+        (
+            eq(add(sum.clone(), x.clone()), bv(3, 4)),
+            vec![vec![0, 4], vec![1, 2], vec![2, 0], vec![3, 6]],
+        ),
+        (
+            and(
+                eq(sum.clone(), bv(3, 4)),
+                crate::not(eq(y.clone(), bv(3, 2))),
+            ),
+            vec![vec![0, 4], vec![1, 3], vec![3, 1]],
+        ),
+        (
+            and(
+                eq(sum.clone(), bv(3, 4)),
+                node(Sort::Bool, "bvsle", vec![x.clone(), bv(3, 7)]),
+            ),
+            vec![],
+        ),
+        (and(eq(sum.clone(), bv(3, 4)), eq(sum, bv(3, 5))), vec![]),
+    ] {
+        check_ranks(
+            &and(bound.clone(), formula),
+            &env,
+            expected.into_iter().collect(),
+        );
+    }
+}
+
+#[test]
+fn bounded_sum_handles_unsigned_endpoints_and_independent_components() {
+    let [x, y] = ["x", "y"].map(|n| var(n.into(), Sort::Bv(64)));
+    let flag = var("flag".into(), Sort::Bool);
+    let sum = node(Sort::Bv(64), "bvadd", vec![x.clone(), y.clone()]);
+    let env = Env::from([
+        ("x".into(), x.clone()),
+        ("y".into(), y.clone()),
+        ("z".into(), flag),
+    ]);
+    let bounds = and(
+        node(Sort::Bool, "bvule", vec![bv(64, u64::MAX - 2), x]),
+        node(Sort::Bool, "bvule", vec![y, bv(64, 4)]),
+    );
+    let formula = and(eq(sum, bv(64, 1)), bounds);
+    let expected = (0..=2)
+        .flat_map(|i| (0..2).map(move |f| vec![u64::MAX - i, 2 + i, f]))
+        .collect();
+    check_ranks(&formula, &env, expected);
+}
+
+#[test]
+fn large_budget_keeps_exact_ranks_beyond_a_machine_word() {
+    let slots: Env = (0..16)
+        .map(|i| {
+            let name = format!("slot{i:02}");
+            (name.clone(), var(name, Sort::Bv(32)))
+        })
+        .collect();
+    let sum = slots
+        .values()
+        .cloned()
+        .reduce(|x, y| node(Sort::Bv(32), "bvadd", vec![x, y]))
+        .unwrap();
+    let sv = |p| crate::not(eq(ite(p, bv(1, 1), bv(1, 0)), bv(1, 0)));
+    let mut formula = sv(eq(sum, bv(32, 1000)));
+    for x in slots.values() {
+        for (a, b) in [(bv(32, 10), x.clone()), (x.clone(), bv(32, 1000))] {
+            formula = and(formula, sv(node(Sort::Bool, "bvsle", vec![a, b])));
+        }
+    }
+    // C(840 + 15, 15) independent of any particular table layout.
+    let count = (1..=15u64).fold(BigUint::from(1u8), |c, i| c * (840 + i) / i);
+    let sampler = UniformSampler::new(&formula, &slots, Limits::default()).unwrap();
+    assert_eq!(sampler.count(), &count);
+    for rank in [BigUint::ZERO, BigUint::from(1u8) << 64usize, &count - 1u8] {
+        assert!(sampler.model_at(&rank).unwrap().original_formula_validated);
+    }
+    let limits = Limits {
+        max_work: sampler.preparation_work() - 1,
+        ..Limits::default()
+    };
+    assert!(UniformSampler::new(&formula, &slots, limits).is_err());
+}
