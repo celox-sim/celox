@@ -405,3 +405,74 @@ fn independent_components_charge_one_query_budget() {
         assert!(prepare(limits).is_err());
     }
 }
+
+#[test]
+fn modular_products_match_every_small_target_and_projection() {
+    for w in 1..=4 {
+        let n = 1u64 << w;
+        let x = var("x".into(), Sort::Bv(w));
+        let y = var("y".into(), Sort::Bv(w));
+        let mul = node(Sort::Bv(w), "bvmul", vec![x.clone(), y.clone()]);
+        for k in 0..n {
+            let predicate = eq(bv(w, k), mul.clone());
+            let formula = crate::not(eq(ite(predicate, bv(1, 1), bv(1, 0)), bv(1, 0)));
+            for bits in 0..4 {
+                let mut env = Env::new();
+                if bits & 1 != 0 {
+                    env.insert("a".into(), x.clone());
+                }
+                if bits & 2 != 0 {
+                    env.insert("b".into(), y.clone());
+                }
+                let mut expected = BTreeSet::new();
+                for a in 0..n {
+                    for b in 0..n {
+                        if a * b % n == k {
+                            expected.insert(match bits {
+                                0 => vec![],
+                                1 => vec![a],
+                                2 => vec![b],
+                                _ => vec![a, b],
+                            });
+                        }
+                    }
+                }
+                check_ranks(&formula, &env, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn modular_products_span_wide_classes_and_keep_square_constraints() {
+    let x = var("x".into(), Sort::Bv(64));
+    let y = var("y".into(), Sort::Bv(64));
+    let mul = node(Sort::Bv(64), "bvmul", vec![x.clone(), y.clone()]);
+    let env = Env::from([("x".into(), x.clone()), ("y".into(), y)]);
+    for (k, blocks) in [(3, 1u128), (1 << 63, 64), (0, 66)] {
+        let formula = eq(mul.clone(), bv(64, k));
+        let sampler = UniformSampler::new(&formula, &env, Limits::default()).unwrap();
+        assert_eq!(sampler.count(), &BigUint::from(blocks << 63));
+        for block in 0..blocks {
+            for r in [block << 63, ((block + 1) << 63) - 1] {
+                assert!(
+                    sampler
+                        .model_at(&r.into())
+                        .unwrap()
+                        .original_formula_validated
+                );
+            }
+        }
+    }
+    let z = var("z".into(), Sort::Bv(3));
+    let square = node(Sort::Bv(3), "bvmul", vec![z.clone(), z.clone()]);
+    let env = Env::from([
+        ("a".into(), z),
+        ("b".into(), var("free".into(), Sort::Bool)),
+    ]);
+    check_ranks(
+        &eq(square, bv(3, 1)),
+        &env,
+        (0..8).map(|i| vec![i | 1, i & 1]).collect(),
+    );
+}

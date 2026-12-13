@@ -145,6 +145,13 @@ reconstructs dependent words in dependency order before source replay.
 Cyclic equations, additional restrictions on an output and definitions
 with hidden operands remain constraints on the ranked relation.
 
+For an isolated fixed-width equation `x * y == k` with distinct word
+variables and a constant target, the sampler groups nonzero factors by
+their number of trailing zero bits. Dividing out that power of two leaves
+an odd factor with a modular inverse. The zero factor has its own block
+when the target is zero. Projecting one factor counts each feasible
+value once, even when it has many partners.
+
 The sampler partitions independent conjuncts using all source variables,
 including hidden ones. For up to 256 components it can choose a different
 representation for each and multiply their counts. Each global rank then
