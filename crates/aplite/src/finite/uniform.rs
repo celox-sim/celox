@@ -8,6 +8,7 @@ pub use cache::UniformCache;
 mod components;
 mod diagram;
 mod distinct;
+mod dpll;
 mod functional;
 mod modular;
 mod sum;
@@ -25,6 +26,7 @@ enum Plan {
         inputs: Vec<Input>,
     },
     Distinct(distinct::Distinct),
+    Dpll(dpll::Dpll),
     Modular(modular::Product),
     Sum(sum::Sum),
     Product {
@@ -35,8 +37,8 @@ enum Plan {
 
 /// An immutable, exactly counted distribution over distinct projected tuples.
 ///
-/// Preparation uses exact word-level ranking when possible and a reduced
-/// ordered binary decision diagram otherwise. Its size can be exponential.
+/// Preparation selects word-level ranking, counted Boolean clauses or
+/// a reduced ordered binary decision diagram. Its size can be exponential.
 /// If it exceeds the supplied limits, preparation fails before consuming
 /// randomness. No approximate or partial result is used.
 /// A draw decodes a projected rank, recovers a witness for hidden
@@ -69,7 +71,7 @@ fn projection_names<'a>(projection: &'a Env, budget: &mut Budget) -> Res<HashSet
 impl UniformSampler {
     /// Compile a fixed formula and distinct Boolean or bit-vector variables.
     /// Projection keys label the returned context. Other variables are hidden.
-    /// The limits bound preparation, including resident diagram nodes
+    /// The limits bound preparation, including resident decision nodes
     /// (`max_terms`), cached operations and count words (each `max_clauses`).
     pub fn new(formula: &Term, projection: &Env, limits: Limits) -> Res<Self> {
         let mut budget = Budget {
@@ -202,6 +204,7 @@ impl Plan {
             Self::Distinct(distinct) => &distinct.total,
             Self::Modular(product) => &product.total,
             Self::Sum(sum) => &sum.total,
+            Self::Dpll(tree) => tree.count(),
             Self::Product { total, .. } => total,
         }
     }
@@ -245,6 +248,9 @@ impl Plan {
             }
             if let Some(sum) = sum::Sum::new(formula, &inputs, selected, budget)? {
                 return Ok(Self::Sum(sum));
+            }
+            if let Some(tree) = dpll::Dpll::new(formula, &inputs, selected, budget)? {
+                return Ok(Self::Dpll(tree));
             }
         }
         let root = blast.term(formula, budget, 0)?.bits[0];
@@ -291,6 +297,7 @@ impl Plan {
             Self::Distinct(distinct) => return distinct.unrank(rank),
             Self::Modular(product) => return product.unrank(rank),
             Self::Sum(sum) => return sum.unrank(rank),
+            Self::Dpll(tree) => return tree.unrank(rank),
             Self::Bits { diagram, inputs } => (diagram, inputs),
         };
         let bits = diagram.unrank(rank.clone());

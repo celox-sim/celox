@@ -187,6 +187,19 @@ All prior choices remain in the larger domain, so the number of remaining
 choices is independent of the values already selected. Incomparable
 domains use the general path.
 
+For Boolean clauses on at most 128 inputs per component, Aplite can
+count with #DPLL. Unit propagation fixes forced values. If the remaining
+clauses separate, their counts multiply. A cache indexed by the complete
+residual clauses reuses the same subproblem across different decisions.
+Each free projected bit doubles the count. A branch on a projected bit
+adds the two counts. Once only hidden variables remain, one satisfying
+completion suffices.
+
+This path uses two 128-bit masks per clause and spends at most a quarter
+of the remaining work budget on the attempt, subject to the same deadline.
+Larger components, other expressions and unsuccessful attempts can use
+the decision diagram within the remaining limits.
+
 The general path builds a reduced ordered binary decision diagram from the
 bit-blasted circuit. It groups independent operands and reclaims
 intermediate nodes after their last use. Eliminating a hidden decision takes the union of its

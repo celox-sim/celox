@@ -761,3 +761,71 @@ fn large_budget_keeps_exact_ranks_beyond_a_machine_word() {
     };
     assert!(UniformSampler::new(&formula, &slots, limits).is_err());
 }
+
+#[test]
+fn clause_counting_matches_every_projection_after_propagation() {
+    let vars = ["a", "b", "c", "d", "z"].map(|n| var(n.into(), Sort::Bool));
+    let or = |a, b| node(Sort::Bool, "or", vec![a, b]);
+    // Branching on z leaves two disconnected clauses. Both branches
+    // reach the same residual subproblems. Varying the signs also tests
+    // forced values, overlap of witnesses and completely free variables.
+    for masks in [
+        [(19, 0), (3, 16), (28, 0), (12, 16)],
+        [(19, 0), (4, 16), (24, 0), (12, 0)],
+        [(16, 0), (1, 16), (0, 3), (0, 2)],
+        [(0, 16), (16, 0), (3, 4), (8, 1)],
+        [(1, 1), (2, 0), (12, 0), (16, 8)],
+    ] {
+        let formula = masks
+            .iter()
+            .map(|&(pos, neg)| {
+                let mut literals = Vec::new();
+                for (i, v) in vars.iter().enumerate() {
+                    if pos & (1 << i) != 0 {
+                        literals.push(v.clone());
+                    }
+                    if neg & (1 << i) != 0 {
+                        literals.push(crate::not(v.clone()));
+                    }
+                }
+                literals.into_iter().reduce(or).unwrap()
+            })
+            .reduce(and)
+            .unwrap();
+        for shown in 0..32 {
+            let indices: Vec<_> = (0..5).filter(|i| shown & (1 << i) != 0).collect();
+            let projection = indices
+                .iter()
+                .map(|&i| (format!("label{i}"), vars[i].clone()))
+                .collect();
+            let expected = (0..32u64)
+                .filter(|&v| masks.iter().all(|&(pos, neg)| (v & pos) | (!v & neg) != 0))
+                .map(|v| indices.iter().map(|i| (v >> i) & 1).collect())
+                .collect();
+            check_ranks(&formula, &projection, expected);
+        }
+    }
+}
+
+#[test]
+fn clause_counting_covers_the_top_bit_and_larger_diagrams() {
+    for n in [128, 129] {
+        let env: Env = (0..n)
+            .map(|i| {
+                let name = format!("v{i:03}");
+                (name.clone(), var(name, Sort::Bool))
+            })
+            .collect();
+        let formula = env
+            .values()
+            .cloned()
+            .reduce(|a, b| node(Sort::Bool, "or", vec![a, b]))
+            .unwrap();
+        let sampler = UniformSampler::new(&formula, &env, Limits::default()).unwrap();
+        let count = (BigUint::from(1u8) << n as usize) - 1u8;
+        assert_eq!(sampler.count(), &count);
+        for rank in [BigUint::ZERO, &count - 1u8] {
+            assert!(sampler.model_at(&rank).unwrap().original_formula_validated);
+        }
+    }
+}
