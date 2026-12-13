@@ -269,3 +269,59 @@ fn independent_relations_and_shared_popcount_selector() {
             .original_formula_validated
     );
 }
+
+#[test]
+fn dependent_products_with_residuals_preserve_every_projection() {
+    let vars = ["x", "y", "p", "q"].map(|s| var(s.into(), Sort::Bv(2)));
+    let [x, y, p, q] = vars.clone();
+    let product = eq(p.clone(), node(Sort::Bv(2), "bvmul", vec![x.clone(), y]));
+    let sum = eq(q.clone(), node(Sort::Bv(2), "bvadd", vec![p.clone(), x]));
+    let keep = node(Sort::Bool, "bvult", vec![q, bv(2, 3)]);
+    for mask in 0..16 {
+        let bits: Vec<usize> = (0..4).filter(|i| mask & (1 << i) != 0).collect();
+        let projection = bits
+            .iter()
+            .map(|&i| (format!("label{i}"), vars[i].clone()))
+            .collect();
+        let mut expected = BTreeSet::new();
+        for a in 0..4 {
+            for b in 0..4 {
+                let c = (a * b) % 4;
+                let d = (c + a) % 4;
+                if d < 3 {
+                    expected.insert(bits.iter().map(|&i| [a, b, c, d][i]).collect());
+                }
+            }
+        }
+        for pair in [
+            and(product.clone(), sum.clone()),
+            and(sum.clone(), product.clone()),
+        ] {
+            check_ranks(&and(pair, keep.clone()), &projection, expected.clone());
+        }
+    }
+}
+
+#[test]
+fn cyclic_and_competing_definitions_and_conditional_equalities() {
+    let x = var("x".into(), Sort::Bv(2));
+    let y = var("y".into(), Sort::Bv(2));
+    let projection = Env::from([("a".into(), x.clone()), ("b".into(), y.clone())]);
+    let plus = |t: &Term, n| node(Sort::Bv(2), "bvadd", vec![t.clone(), bv(2, n)]);
+    let relation = eq(x.clone(), plus(&y, 1));
+    let inverse = eq(y.clone(), plus(&x, 3));
+    let tuples = (0..4).map(|v| vec![(v + 1) % 4, v]).collect();
+    check_ranks(&and(relation.clone(), inverse), &projection, tuples);
+    check_ranks(
+        &and(relation.clone(), eq(x.clone(), plus(&y, 2))),
+        &projection,
+        BTreeSet::new(),
+    );
+    let guard = eq(y.clone(), bv(2, 0));
+    let conditional = node(Sort::Bool, "=>", vec![guard, relation]);
+    check_ranks(
+        &and(conditional, eq(x, bv(2, 2))),
+        &projection,
+        (1..4).map(|v| vec![2, v]).collect(),
+    );
+}

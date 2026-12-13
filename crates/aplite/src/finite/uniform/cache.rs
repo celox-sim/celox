@@ -19,6 +19,7 @@ struct Entry {
     limits: Limits,
     plan: Arc<Plan>,
     work: u64,
+    has_definitions: bool,
 }
 
 // Preorder plus arity fully describes a tree. Bound expansion of shared
@@ -70,19 +71,32 @@ impl UniformCache {
             && entry.limits == *limits
             && entry.key == *key
         {
+            // A matching key guarantees the same validated expression and
+            // projection. Rebuild just the local RHS references in the same
+            // deterministic order, keeping the shared plan free of Rc.
+            let derived = if entry.has_definitions {
+                let mut budget = Budget {
+                    limits: limits.clone(),
+                    start: Instant::now(),
+                    work: 0,
+                    time_check_in: 0,
+                };
+                let selected = projection_names(projection, &mut budget)?;
+                functional::eliminate(formula, &selected, &mut Blast::new(), &mut budget)?
+            } else {
+                Vec::new()
+            };
             return Ok(UniformSampler {
                 formula: formula.clone(),
                 projection: projection.clone(),
                 plan: Arc::clone(&entry.plan),
-                derived: None,
+                derived,
                 limits: limits.clone(),
                 preparation_work: entry.work,
             });
         }
         let sampler = UniformSampler::new(formula, projection, limits.clone())?;
-        // Derived expressions carry references to the local term graph.
         if let Some(key) = key
-            && sampler.derived.is_none()
             && sampler.preparation_work <= 100_000
         {
             self.0 = Some(Arc::new(Entry {
@@ -90,6 +104,7 @@ impl UniformCache {
                 limits: limits.clone(),
                 plan: Arc::clone(&sampler.plan),
                 work: sampler.preparation_work,
+                has_definitions: !sampler.derived.is_empty(),
             }));
         }
         Ok(sampler)
@@ -100,6 +115,43 @@ impl UniformCache {
 mod tests {
     use super::*;
     use crate::{and, bv, eq, var};
+
+    #[test]
+    fn cached_plan_recreates_dependent_words_in_order() {
+        let query = || {
+            let [a, b, p, q] = ["a", "b", "p", "q"].map(|s| var(s.into(), Sort::Bv(32)));
+            let env = Env::from([
+                ("a".into(), a.clone()),
+                ("b".into(), b.clone()),
+                ("p".into(), p.clone()),
+                ("q".into(), q.clone()),
+            ]);
+            let product = eq(p.clone(), crate::node(Sort::Bv(32), "bvmul", vec![a, b]));
+            let inverted = eq(q, crate::node(Sort::Bv(32), "bvnot", vec![p.clone()]));
+            let odd = eq(
+                crate::node(Sort::Bv(32), "bvand", vec![p, bv(32, 1)]),
+                bv(32, 1),
+            );
+            (and(inverted, and(product, odd)), env)
+        };
+        let mut cache = UniformCache::default();
+        let mut prepare = || {
+            let (formula, env) = query();
+            cache.prepare(&formula, &env, &Limits::default()).unwrap()
+        };
+        let first = prepare();
+        let hit = prepare();
+        assert!(Arc::ptr_eq(&first.plan, &hit.plan));
+        assert_eq!(hit.count(), &BigUint::from(1u64 << 62));
+        for rank in [0, 1, (1u64 << 62) - 1] {
+            let model = hit.model_at(&rank.into()).unwrap();
+            assert_eq!(
+                model.assignments,
+                first.model_at(&rank.into()).unwrap().assignments
+            );
+            assert!(model.original_formula_validated);
+        }
+    }
 
     #[test]
     fn cache_compares_literals_projection_labels_and_limits() {
