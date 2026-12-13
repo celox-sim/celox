@@ -85,7 +85,7 @@ over the projection. A fixed seed gives a reproducible pseudorandom stream.
 Aplite uses specialized algorithms for bounded sums, modular products
 and distinct words. For Boolean clauses, **#DPLL** propagates forced values,
 splits independent subproblems and caches their counts. It can use this
-path for up to 128 Boolean inputs per component. The general path uses
+path for up to 1,024 Boolean inputs per component. The general path uses
 binary decision diagrams.
 
 Counting can take exponential time or space. The scalar sampler supports
