@@ -575,7 +575,12 @@ fn prepare_external_hierarchy_collecting(
         .collect::<Result<HashMap<_, _>, FrontendError>>()?;
     resolve_inout_drivers(&module_ids, &mut lowered_modules);
     resolve_interconnects(&mut module_ids, &mut lowered_modules, HashMap::default())?;
-    validate_specialized_instance_net_drivers(&module_ids, &lowered_modules, four_state)?;
+    let port_drivers = validate_specialized_instance_net_drivers(
+        &module_ids,
+        &lowered_modules,
+        four_state,
+        false,
+    )?;
     let mut modules = HashMap::default();
     let design_waits = DesignWaits::of(&lowered_modules);
     for (key, &module_id) in &module_ids {
@@ -601,6 +606,7 @@ fn prepare_external_hierarchy_collecting(
             &module_ids,
             &lowered_modules,
             &design_waits,
+            &port_drivers,
             four_state,
             allow_inferred_latches,
             true,

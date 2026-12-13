@@ -84,13 +84,7 @@ pub(super) fn register(
             module
                 .ports()
                 .iter()
-                .filter(|p| {
-                    p.is_net()
-                        && matches!(
-                            p.direction(),
-                            sv::ir::PortDirection::Input | sv::ir::PortDirection::Inout
-                        )
-                })
+                .filter(|p| p.is_net())
                 .map(|p| p.name().to_owned()),
         );
         let nets = ports::net_names(module);
@@ -146,10 +140,9 @@ pub(super) fn register(
         let continuous = drivers.continuous(name);
         if mixed
             || is_hierarchical(name)
-            || continuous.is_empty()
-                && connected
-                    .get_or_insert_with(connection_names)
-                    .contains(name)
+            // Even an ordinary local driver may share a port with
+            // a stronger driver on the other side of the connection.
+            || connected.get_or_insert_with(connection_names).contains(name)
             || continuous
                 .iter()
                 .any(|(i, _)| special(&module.comb_processes()[*i]))

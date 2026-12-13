@@ -455,6 +455,7 @@ pub(super) fn resolve(
     modules: &mut HashMap<ModuleId, SimModule>,
     lowered: &HashMap<ModuleId, LoweredSvModule>,
     origins: &HashMap<ModuleId, DriverOrigins>,
+    shared: &HashSet<Net>,
     four_state: bool,
     warnings: &mut Vec<crate::warning::PendingWarning>,
 ) -> Result<(), ParserError> {
@@ -488,6 +489,15 @@ pub(super) fn resolve(
     }
     if nets.is_empty() {
         return Ok(());
+    }
+
+    // Both rewrites would otherwise claim the same local drivers and
+    // publish competing values to the net's strength sample.
+    if let Some(&(owner, id)) = nets.intersection(shared).next() {
+        let name = &lowered[&owner].variables[&id].path[0];
+        return Err(unsupported(format!(
+            "hierarchical drive of shared port net `{name}`"
+        )));
     }
 
     // Split unsigned output padding before tracing net drivers through ports.
@@ -774,7 +784,11 @@ pub(super) fn resolve(
         let sample = storage.as_ref().map(|(id, variable)| {
             let width = lowered[&owner].variables[&address.1].width;
             let id = root_reference(root, next, &(address.0, *id), owner, variable);
-            (id, width)
+            net_resolution::Observed {
+                strength: id,
+                width,
+                ports: &[],
+            }
         });
         let mut drivers = Vec::new();
         let mut ranges = Vec::new();
