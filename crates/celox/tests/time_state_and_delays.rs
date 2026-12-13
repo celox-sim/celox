@@ -150,6 +150,30 @@ fn unknown_scaled_delay_is_zero_before_the_overflow_check() {
 }
 
 #[test]
+fn negative_real_delay_is_rounded_before_conversion_to_unsigned_time() {
+    let source = r#"
+      module Fine;
+        timeunit 1ps / 1ps;
+        initial #1;
+      endmodule
+      module Top(output bit done);
+        timeunit 1ns / 100ps;
+        Fine fine();
+        real r = -6.06;
+        initial begin #6; #(r); done = 1; end
+      endmodule
+    "#;
+    fn check<B: SimBackend>(mut sim: Simulation<B>, _four_state: bool) {
+        // The local precision rounds -6.06 ns to -6.1 ns. At 6000 ps
+        // the unsigned delay of -6100 ps lands 100 ticks before wrap.
+        sim.run_until(7000).unwrap();
+        assert_eq!(sim.next_event_time(), Some(u64::MAX - 99));
+        assert_eq!(sim.get(sim.signal("done")), 0u8.into());
+    }
+    check_backends!(source, check);
+}
+
+#[test]
 fn negative_scaled_delay_is_checked_after_unsigned_time_conversion() {
     let source = r#"
       module Top(input int amount, output bit done);
