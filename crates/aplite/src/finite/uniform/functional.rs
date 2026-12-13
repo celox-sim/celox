@@ -108,22 +108,29 @@ pub(super) fn eliminate(
     Ok(derived)
 }
 
-/// Unwrap the one-bit truth conversion used by the SV heap.
 pub(super) fn equation<'a>(formula: &'a Term, b: &mut Budget) -> Res<Option<(&'a Term, &'a Term)>> {
+    let term = predicate(formula, b)?;
+    Ok(match (term.0.op.as_str(), term.0.args.as_slice()) {
+        ("=", [left, right]) => Some((left, right)),
+        _ => None,
+    })
+}
+
+/// Unwrap the one-bit truth conversion used by the SV heap.
+pub(super) fn predicate<'a>(formula: &'a Term, b: &mut Budget) -> Res<&'a Term> {
     let mut term = formula;
     loop {
         b.tick(1)?;
         term = match (operation(term)?, term.0.args.as_slice()) {
-            (Op::Eq, [left, right]) => return Ok(Some((left, right))),
             (Op::And, [x, y]) if x.0.op == "true" => y,
             (Op::And, [x, y]) if y.0.op == "true" => x,
             // SV truth(ite(predicate, 1'b1, 1'b0)).
             (Op::Not, [test]) => {
                 let [bit, zero] = test.0.args.as_slice() else {
-                    return Ok(None);
+                    return Ok(term);
                 };
                 let [predicate, yes, no] = bit.0.args.as_slice() else {
-                    return Ok(None);
+                    return Ok(term);
                 };
                 if test.0.op != "="
                     || bit.0.op != "ite"
@@ -131,11 +138,11 @@ pub(super) fn equation<'a>(formula: &'a Term, b: &mut Budget) -> Res<Option<(&'a
                     || *no != bv(1, 0)
                     || no != zero
                 {
-                    return Ok(None);
+                    return Ok(term);
                 }
                 predicate
             }
-            _ => return Ok(None),
+            _ => return Ok(term),
         };
     }
 }

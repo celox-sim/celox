@@ -10,6 +10,7 @@ mod diagram;
 mod distinct;
 mod functional;
 mod modular;
+mod sum;
 use diagram::Diagram;
 
 struct Input {
@@ -25,6 +26,7 @@ enum Plan {
     },
     Distinct(distinct::Distinct),
     Modular(modular::Product),
+    Sum(sum::Sum),
     Product {
         plans: Vec<Plan>,
         total: BigUint,
@@ -199,6 +201,7 @@ impl Plan {
             Self::Bits { diagram, .. } => &diagram.total,
             Self::Distinct(distinct) => &distinct.total,
             Self::Modular(product) => &product.total,
+            Self::Sum(sum) => &sum.total,
             Self::Product { total, .. } => total,
         }
     }
@@ -230,17 +233,19 @@ impl Plan {
                 levels: vec![0; bits.len()],
             });
         }
-        if blast.aliases.definitions.is_empty()
-            && let Some(distinct) = distinct::Distinct::new(formula, projection, budget)?
-        {
-            return Ok(Self::Distinct(distinct));
-        }
-        if inputs.len() == 2
-            && blast.aliases.definitions.is_empty()
-            && let Some(product) =
-                modular::Product::new(formula, projection.len(), selected, budget)?
-        {
-            return Ok(Self::Modular(product));
+        if blast.aliases.definitions.is_empty() {
+            if let Some(distinct) = distinct::Distinct::new(formula, projection, budget)? {
+                return Ok(Self::Distinct(distinct));
+            }
+            if inputs.len() == 2
+                && let Some(product) =
+                    modular::Product::new(formula, projection.len(), selected, budget)?
+            {
+                return Ok(Self::Modular(product));
+            }
+            if let Some(sum) = sum::Sum::new(formula, &inputs, selected, budget)? {
+                return Ok(Self::Sum(sum));
+            }
         }
         let root = blast.term(formula, budget, 0)?.bits[0];
         // Blast also records substituted words for SAT replay. Their bits
@@ -285,6 +290,7 @@ impl Plan {
             }
             Self::Distinct(distinct) => return distinct.unrank(rank),
             Self::Modular(product) => return product.unrank(rank),
+            Self::Sum(sum) => return sum.unrank(rank),
             Self::Bits { diagram, inputs } => (diagram, inputs),
         };
         let bits = diagram.unrank(rank.clone());
