@@ -1,0 +1,1 @@
+Publish celox-frontend-core after the new celox-testbench dependency as required by the CI publication-order test.
