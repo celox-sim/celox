@@ -175,6 +175,48 @@ projections, ranging from zero to 2^1024 legal tuples.
 cargo bench --locked -p aplite --bench constrained_random -- --uniform --samples=256
 ```
 
+### Coverage survey
+
+Use `--survey` to run 55 counted cases offline, including the original 18
+as controls. The first command compares cold CDCL and hybrid searches.
+The second measures exact sampling. A substring filters either mode.
+
+```sh
+cargo bench --locked -p aplite --bench constrained_random -- --survey --samples=8
+cargo bench --locked -p aplite --bench constrained_random -- --survey --uniform --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- --survey --uniform sv_tl
+```
+
+| Cases | Workload |
+| --- | --- |
+| `zen_` (13) | Nine DIMACS instances from [Heradio and Fernandez-Amoros](https://doi.org/10.5281/zenodo.4514919), including bit-blasted constraints, configurable systems and circuits. Four circuits also run with just the declared input support projected (`_inputs`). |
+| `sv_tl_` (3) | [OpenTitan TL-UL](https://github.com/lowRISC/opentitan/blob/b40178a90b2d36a46e62ee21d3e4729b7ee06b67/hw/dv/sv/tl_agent/tl_seq_item.sv) request opcode, size, 32-bit address, alignment, active lanes, contiguous mask and full-write rule. Also the opcode/size projection and a separate valid length/delay case. |
+| `sv_riscv_` (6) | [RISC-V DV](https://github.com/chipsalliance/riscv-dv/blob/f557b89ed6881a20515481a2585e9d004cd9642b/src/riscv_instr_gen_config.sv) register exclusions with free or fixed stack pointer, four distinct GPRs with x0 through x7 reserved, and the instruction budget of a main program plus three subprograms with totals 100, 40 and 39. |
+| `mul_`, `permutation_except_`, `mixed_components`, `pigeonhole_`, `skew_` (15) | Dense and sparse 8/16/32-bit products, permutations with one exclusion, independent arithmetic and alignment constraints, an impossible packing, and unequal numbers of hidden completions. |
+
+The SV cases model selected hard predicates in Aplite terms. They omit
+unrelated fields, class state, distribution directives and UVM execution.
+The research selection spans 14 to 205 Boolean variables. It is a compact
+subset for local comparisons. The CNF fixtures are licensed separately
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See
+`benches/survey/data/README.md` for attribution and count derivations.
+
+Survey CSV records one row per case and solver. `expected_models` is the
+reference projected count. Exact runs check the computed count and replay
+every rank for projections of at most 256 models to check uniqueness
+outside the timed region. `first_ns` includes preparation and the first
+draw, or the first cold solve. Mean and percentiles cover completed calls
+and exclude preparation. For UNSAT, a completed call returns the verdict.
+
+Only survey mode records resource exhaustion as `status=limit` and moves
+on. The row retains the number of completed calls, elapsed time of the
+failed operation and its reason. A failed preparation also appears in
+`preparation_ns`. Incorrect verdicts, invalid witnesses, wrong counts and
+unexpected errors fail the run. Standard error summarizes completed cases
+over all selected cases, including how many completed cases returned the
+first result within 10, 100, 1000 and 10000 ms. These thresholds classify
+measured latencies under default limits.
+
 ## Development and releases
 
 Aplite is a member of the Celox Cargo workspace, sharing the lockfile, build

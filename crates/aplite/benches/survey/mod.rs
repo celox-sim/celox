@@ -1,0 +1,272 @@
+//! Counted workloads for the opt-in coverage survey.
+use super::*;
+use std::{collections::BTreeMap, io::Write};
+
+mod research;
+mod sv_cases;
+
+type Counted = (Case, BigUint);
+
+fn counted(
+    name: &'static str,
+    vars: &[Term],
+    constraints: Vec<Term>,
+    count: impl Into<BigUint>,
+) -> Counted {
+    let count = count.into();
+    let context: Env = vars
+        .iter()
+        .map(|t| (t.0.op[1..].into(), t.clone()))
+        .collect();
+    assert_eq!(context.len(), vars.len(), "{name}");
+    let expected = if count == BigUint::ZERO {
+        Verdict::Unsat
+    } else {
+        Verdict::Sat
+    };
+    (
+        Case {
+            name,
+            formula: all(constraints),
+            context,
+            expected,
+        },
+        count,
+    )
+}
+
+fn distinct(vars: &[Term]) -> Vec<Term> {
+    let mut terms = Vec::new();
+    for (i, x) in vars.iter().enumerate() {
+        for y in &vars[..i] {
+            terms.push(not(eq(x.clone(), y.clone())));
+        }
+    }
+    terms
+}
+
+fn cases() -> Vec<Counted> {
+    let mut cases = uniform_cases();
+    research::add(&mut cases);
+    sv_cases::add(&mut cases);
+
+    // A single extra predicate can defeat functional elimination.
+    for (width, odd, nonzero, sparse) in [
+        (8, "mul_odd_8", "mul_nonzero_8", "mul_inverse_8"),
+        (16, "mul_odd_16", "mul_nonzero_16", "mul_inverse_16"),
+        (32, "mul_odd_32", "mul_nonzero_32", "mul_inverse_32"),
+    ] {
+        let [a, b, p] = ["a", "b", "p"].map(|n| word(n, width));
+        let product = binary("bvmul", &a, b.clone());
+        let definition = eq(p.clone(), product.clone());
+        let vars = [a.clone(), b.clone(), p.clone()];
+        let n = 1u64 << width;
+        cases.push(counted(
+            odd,
+            &vars,
+            vec![
+                definition.clone(),
+                eq(binary("bvand", &p, bv(width, 1)), bv(width, 1)),
+            ],
+            (n / 2).pow(2),
+        ));
+        cases.push(counted(
+            nonzero,
+            &vars,
+            vec![definition, not(eq(a.clone(), bv(width, 0)))],
+            (n - 1) * n,
+        ));
+        // Exactly the odd words have a unique multiplicative inverse.
+        cases.push(counted(
+            sparse,
+            &[a, b],
+            vec![eq(product, bv(width, 1))],
+            n / 2,
+        ));
+    }
+
+    for (name, bits) in [("permutation_except_8", 3), ("permutation_except_16", 4)] {
+        let n = 1u64 << bits;
+        let ids: Vec<_> = (0..n).map(|i| word(&format!("id{i}"), bits)).collect();
+        let mut terms = distinct(&ids);
+        terms.push(not(eq(ids[0].clone(), bv(bits, 0))));
+        cases.push(counted(
+            name,
+            &ids,
+            terms,
+            (n - 1) * (1..n).product::<u64>(),
+        ));
+    }
+    let holes: Vec<_> = (0..5).map(|i| word(&format!("hole{i}"), 2)).collect();
+    cases.push(counted("pigeonhole_5_4", &holes, distinct(&holes), 0u64));
+
+    // Independent components with very different preferred representations.
+    let [a, b, p, addr] = ["a", "b", "p", "addr"].map(|n| word(n, 32));
+    cases.push(counted(
+        "mixed_components",
+        &[a.clone(), b.clone(), p.clone(), addr.clone()],
+        vec![
+            eq(p, binary("bvmul", &a, b)),
+            eq(binary("bvand", &addr, bv(32, 4095)), bv(32, 0)),
+        ],
+        BigUint::from(1u8) << 84usize,
+    ));
+
+    // Branch m has 2^m extensions. Hiding the payload should leave eight choices.
+    let mode = word("mode", 3);
+    let data = word("data", 8);
+    let terms: Vec<_> = (0..8)
+        .map(|m| {
+            compare(
+                "=>",
+                eq(mode.clone(), bv(3, m)),
+                compare("bvult", data.clone(), bv(8, 1 << m)),
+            )
+        })
+        .collect();
+    cases.push(counted(
+        "skew_joint",
+        &[mode.clone(), data],
+        terms.clone(),
+        255u64,
+    ));
+    cases.push(counted("skew_projected", &[mode], terms, 8u64));
+    cases
+}
+
+impl Results {
+    // Only resource exhaustion is an expected observation in survey mode.
+    // Invalid queries, validation failures and unsupported operations stay fatal.
+    pub(super) fn record_limit(&mut self, case: &Case, reason: String, ns: u128) {
+        assert!(
+            reason.ends_with("budget exhausted") || reason.ends_with("limit exceeded"),
+            "{}: {reason}",
+            case.name
+        );
+        self.limit = Some((reason, ns));
+    }
+}
+
+// Check the complete rank map on small projections outside the timed draws.
+// A hidden witness cannot make a repeated projected tuple count as distinct.
+fn check_ranks(case: &Case, sampler: &UniformSampler) {
+    let Ok(n) = usize::try_from(sampler.count()) else {
+        return;
+    };
+    if n > 256 {
+        return;
+    }
+    let mut ranks = Results::default();
+    for rank in 0..n {
+        let model = sampler.model_at(&rank.into()).unwrap();
+        ranks.record(case, rank as u64, model, 0);
+    }
+    assert_eq!(ranks.models.len(), n, "{}", case.name);
+}
+
+fn exact_results(case: &Case, count: &BigUint, samples: usize) -> (Results, u128) {
+    let start = Instant::now();
+    let prepared = UniformSampler::new(&case.formula, &case.context, Limits::default());
+    let setup = start.elapsed().as_nanos();
+    let results = match prepared {
+        Ok(sampler) => {
+            assert_eq!(sampler.count(), count, "{}", case.name);
+            let results = draws(case, &sampler, samples);
+            check_ranks(case, &sampler);
+            results
+        }
+        Err(reason) => {
+            let mut results = Results::default();
+            results.record_limit(case, reason, setup);
+            results
+        }
+    };
+    (results, setup)
+}
+
+const DEADLINES_MS: [u128; 4] = [10, 100, 1000, 10000];
+
+#[derive(Default)]
+struct Coverage {
+    total: usize,
+    ok: usize,
+    within: [usize; 4],
+}
+
+impl Coverage {
+    fn report(
+        &mut self,
+        case: &Case,
+        count: &BigUint,
+        solver: &str,
+        samples: usize,
+        setup: u128,
+        mut results: Results,
+    ) {
+        self.total += 1;
+        let completed = results.ns.len();
+        let latency = if let Some(first) = results.ns.first().copied() {
+            let cold = setup + first;
+            if results.limit.is_none() {
+                self.ok += 1;
+                for (within, ms) in self.within.iter_mut().zip(DEADLINES_MS) {
+                    *within += usize::from(cold <= ms * 1_000_000);
+                }
+            }
+            let (mean, p50, p95) = results.latencies();
+            format!("{cold},{mean},{p50},{p95}")
+        } else {
+            ",,,".into()
+        };
+        let (status, failure) = match &results.limit {
+            Some((reason, ns)) => ("limit", format!("{ns},\"{}\"", reason.replace('"', "\"\""))),
+            None => ("ok", ",".to_owned()),
+        };
+        println!(
+            "{},{solver},{},{count},{status},{samples},{completed},{setup},{latency},{},{failure}",
+            case.name,
+            case.expected.as_str(),
+            results.models.len()
+        );
+    }
+}
+
+pub(super) fn run(samples: usize, filter: &str, exact: bool) {
+    let mut coverage = BTreeMap::<_, Coverage>::new();
+    println!(
+        "case,solver,expected,expected_models,status,requested,completed,preparation_ns,first_ns,mean_ns,p50_ns,p95_ns,distinct,limit_ns,reason"
+    );
+    for (case, count) in cases() {
+        if !case.name.contains(filter) {
+            continue;
+        }
+        if exact {
+            let (results, setup) = exact_results(&case, &count, samples);
+            coverage
+                .entry("uniform")
+                .or_default()
+                .report(&case, &count, "uniform", samples, setup, results);
+        } else {
+            for (name, results) in paired(&case, samples, true) {
+                coverage
+                    .entry(name)
+                    .or_default()
+                    .report(&case, &count, name, samples, 0, results);
+            }
+        }
+    }
+    assert!(!coverage.is_empty(), "no matching benchmarks");
+    let mut summary = std::io::stderr().lock();
+    for (solver, c) in coverage {
+        write!(
+            summary,
+            "{solver} completed {}/{} cases. First result within",
+            c.ok, c.total
+        )
+        .unwrap();
+        for (ms, n) in DEADLINES_MS.into_iter().zip(c.within) {
+            write!(summary, " {ms}ms={n}").unwrap();
+        }
+        writeln!(summary).unwrap();
+    }
+}
