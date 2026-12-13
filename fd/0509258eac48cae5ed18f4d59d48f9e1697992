@@ -1,6 +1,1 @@
-Revision history for #5575:
-
-rev 2 (content) 2026-12-13 07:14 UTC — Address both #5575 review findings with per-instance shared-library loading and packed typedef preservation, including regression tests. Sync after #5573 and #5574 merged.
-rev 1 (initial) 2026-12-13 07:14 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":5575,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"d76845543d4d5ff8e689f674527a7569d592f4fb","timestamp_iso":"2026-12-13T07:14:08Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"d76845543d4d5ff8e689f674527a7569d592f4fb","new_sha":"fd0509258eac48cae5ed18f4d59d48f9e1697992","timestamp_iso":"2026-12-13T07:14:08Z","reason":"Address both #5575 review findings with per-instance shared-library loading and packed typedef preservation, including regression tests. Sync after #5573 and #5574 merged.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/d76845543d4d5ff8e689f674527a7569d592f4fb...fd0509258eac48cae5ed18f4d59d48f9e1697992"}]} -->
+Keep the vector ABI for packed enum arrays and skip differential shadows for non-restorable native DPI-C state. Add regressions for both findings and the empty model.
