@@ -20,10 +20,12 @@ ARCHIVES = {
 
 
 def prepare(directory: Path) -> None:
-    with Path(__file__).with_name("mc2024.csv").open() as source:
-        cases = list(csv.DictReader(source))
-    with Path(__file__).with_name("mc2024_extra.csv").open() as source:
-        cases.extend(csv.DictReader(source))
+    cases = []
+    for filename in ("mc2024.csv", "mc2024_extra.csv", "mc2024_wide.csv"):
+        with Path(__file__).with_name(filename).open() as source:
+            cases.extend(csv.DictReader(source))
+    if len({(c["track"], c["id"]) for c in cases}) != len(cases):
+        raise SystemExit("Duplicate MC 2024 instance")
     for track, (name, digest) in ARCHIVES.items():
         path = directory / f"{name}.tar"
         with path.open("rb") as stream:

@@ -2,21 +2,30 @@
 
 ## What the benchmark measures
 
-The benchmark covers 40 MC 2024 problems. To finish one, Aplite must
-match the reference count and produce 32 valid samples. Ordinary counting treats every assignment
-as distinct. Projected counting treats assignments that agree on the
+The benchmark covers 61 MC 2024 problems. To finish one, Aplite must
+match the reference count and produce 32 valid samples. Ordinary counting
+treats every assignment as distinct. Projected counting treats assignments that agree on the
 requested variables as one tuple. For example, track 3 problem 131 has
 48 full solutions and 34 projected tuples. Each of the 34 tuples gets
 the same probability, regardless of how many full solutions it has.
 
 | Default limits | Find one witness | Count and sample |
 | --- | ---: | ---: |
-| Ordinary (track 1) | 20/20 | 16/20 |
-| Projected (track 3) | 20/20 | 18/20 |
+| Ordinary (track 1) | 28/28 | 17/28 |
+| Projected (track 3) | 33/33 | 24/33 |
 
-The [first manifest](mc2024.csv) and [second manifest](mc2024_extra.csv)
-each contain ten distinct cases per track. Selection used formula size,
-availability of independent reference counts and the structures below.
+Choose a suite by the kind of counting problem you want to measure.
+Each problem appears once across the three manifests.
+
+| Suite | Ordinary | Projected | Default | `--large-count` |
+| --- | ---: | ---: | ---: | ---: |
+| [`--mc2024`](mc2024.csv) | 10 | 10 | 16/20 | 20/20 |
+| [`--mc2024-extra`](mc2024_extra.csv) | 10 | 10 | 18/20 | 20/20 |
+| [`--mc2024-wide`](mc2024_wide.csv) | 8 | 13 | 7/21 | 8/21 |
+
+Selection used formula size, the availability of independent reference
+counts and the structures below. The wide suite includes dense clauses
+on as few as 101 variables and circuits with up to 3,637 variables.
 The sample covers public and formerly private instances from a corpus
 of 400. Its completion rates describe these workloads only.
 
@@ -32,7 +41,7 @@ the selected CNFs without changing them. The benchmark runs offline.
 
 ```sh
 python3 crates/aplite/benches/survey/prepare_mc2024.py work/mc2024
-for suite in mc2024 mc2024-extra; do
+for suite in mc2024 mc2024-extra mc2024-wide; do
   cargo bench --locked -p aplite --bench constrained_random -- \
     "--$suite=$PWD/work/mc2024" --uniform --samples=32
   cargo bench --locked -p aplite --bench constrained_random -- \
@@ -48,15 +57,20 @@ of resources. Include the completion rate when reporting timing results.
 
 | Track | IDs | What to check |
 | --- | --- | --- |
+| 1 | 010, 013, 055, 057 | Include free variables missing from the clauses in the full count |
 | 1 | 028–031 | Sparse three-literal clauses with very large solution sets |
 | 1 | 079–083 | Five-variable parity equations encoded as ordinary clauses |
-| 1 | 183 | The 256-variable boundary and unit propagation |
 | 1 | 118 | Six-literal clauses on 39 variables |
-| 3 | 047 | Propagate hidden circuit values from projected inputs |
-| 3 | 093, 096, 165 | Exhaustively check 10, 50 and 108 projected tuples |
-| 3 | 091, 183, 193 | 32 projected bits with different counts near powers of two |
-| 3 | 131, 153 | Exhaustive rank checks for 34 and 77 distinct tuples |
+| 1 | 183 | The 256-variable boundary and unit propagation |
+| 1 | 185, 190 | Dense clauses with fixed variables |
 | 3 | 039, 050, 054, 115, 138 | Large hidden supports and arbitrary-precision counts |
+| 3 | 047 | Propagate hidden circuit values from projected inputs |
+| 3 | 084, 090, 100, 104, 106 | Recover 10 or 45 tuples from more than 2,048 variables |
+| 3 | 091, 183, 193 | 32 projected bits with different counts near powers of two |
+| 3 | 093, 096, 165 | Exhaustively check 10, 50 and 108 projected tuples |
+| 3 | 114, 120, 191 | Prove that every projected assignment has a completion |
+| 3 | 131, 153 | Exhaustive rank checks for 34 and 77 distinct tuples |
+| 3 | 172 | Count 2,170 tuples on 31 projected variables |
 
 Reference integers were computed separately with
 [Ganak](https://github.com/meelgroup/ganak) via `pyganak` 2.10.1.
@@ -74,7 +88,8 @@ count, checks witnesses and visits every rank when the count is at most 256.
 Use [compare_counters.py](compare_counters.py) with either
 `pyganak==2.10.1` in your Python environment or the
 [d4v2 competition executable](https://github.com/crillab/d4v2/tree/main/demo/competition).
-The script reads both manifests and the same prepared CNFs as Aplite.
+The script reads all three manifests and the same prepared CNFs as Aplite.
+Use `--suite mc2024-wide` to time only the 21 problems in that suite.
 To try one case, append `--filter track3_131` to either command.
 
 ```sh
@@ -87,7 +102,8 @@ By default each case runs in three fresh processes with a ten-second
 timeout per process. Set `--runs` and `--timeout` to change these limits.
 The script checks each integer against the manifest and stops on a
 mismatch. A timeout leaves the median empty. Report completed cases
-out of 40 for each solver and compare medians only on common successes.
+out of 61 for each solver when running all three suites. Compare medians
+only on common successes.
 
 | Solver | Time to compare | Included work |
 | --- | --- | --- |
@@ -102,10 +118,11 @@ establish a competition ranking.
 
 ## Counting with a larger budget
 
-Start with the default limits. Retry the six cases marked `limit` with
+Start with the default limits. Retry cases marked `limit` with
 `--large-count`. A larger budget can slow down an otherwise easy case by
 allowing an expensive strategy to run longer before switching. Run each
-case in a separate process to measure peak memory.
+case in a separate process to measure peak memory. These commands
+retry the six unfinished cases from `--mc2024` and `--mc2024-extra`.
 
 ```sh
 for id in 028 029 030 031; do
@@ -121,13 +138,24 @@ done
 The optional profile sets `max_terms` to 2²², `max_clauses` to 2²⁷,
 `max_work` to 8 billion and the deadline to 120 seconds per case.
 The count-word budget alone allows 1 GiB of 64-bit words. Decision
-nodes, caches and other structures can take additional memory.
+nodes, caches and other structures can take additional memory. Allow
+several GiB for the wide suite, especially for ordinary problem 055.
 The CSV labels these rows `uniform_large` to keep the two budgets separate.
 
-With this profile all 40 cases matched their reference integers and
-validated 32 samples each. On a Linux host running concurrent builds,
-preparation took 27.5 seconds for 026 and 17.5 seconds for 037. The
-second suite peaked at 1,033 MiB of resident memory.
+With this profile, all 40 cases in `--mc2024` and `--mc2024-extra` matched
+their reference integers and validated 32 samples each. In a single
+Linux run with concurrent builds, preparation took 13.3 seconds for
+projected 026 and 11.4 seconds for 037. The `--mc2024-extra` process peaked
+at 620 MiB of resident memory.
+
+The wide suite peaked at 4.5 GiB. Ordinary problem 190 finished with the
+larger budget, bringing the total to 48 of 61. The 13 remaining cases
+reached the decision diagram node limit. To retry 190 alone, run
+
+```sh
+cargo bench --locked -p aplite --bench constrained_random -- \
+  --mc2024-wide="$PWD/work/mc2024" --uniform --large-count --samples=32 track1_190
+```
 
 On ordinary cases 028–031, the solver connects the three variables
 of each clause and searches for an elimination order that reduces the
