@@ -1,13 +1,19 @@
 use super::*;
 
-// Fixed, checked-in DIMACS subset. One clause per line, positive variable
+// Fixed DIMACS subset. One clause per line, positive variable
 // indices starting at 1. Keep declared variables even when unconstrained.
 fn parse(input: &str) -> (Vec<Term>, Vec<Term>, Vec<Term>) {
     let mut lines = input
         .lines()
-        .filter(|s| !s.starts_with("c ") || s.starts_with("c ind "));
+        .map(str::trim)
+        .take_while(|s| *s != "%")
+        .filter(|s| !s.is_empty())
+        .filter(|s| !s.starts_with('c') || s.starts_with("c ind "));
     let header = lines.next().unwrap().strip_prefix("p cnf ").unwrap();
-    let (n, m) = header.split_once(' ').unwrap();
+    let mut fields = header.split_whitespace();
+    let n = fields.next().unwrap();
+    let m = fields.next().unwrap();
+    assert!(fields.next().is_none());
     let vars: Vec<_> = (1..=n.parse::<usize>().unwrap())
         .map(|i| var(format!("v{i:03}"), Sort::Bool))
         .collect();
@@ -108,4 +114,25 @@ pub(super) fn add(cases: &mut Vec<Counted>) {
         }
         cases.push(counted(name, &vars, clauses, count));
     }
+}
+
+// The SATLIB archives number their files 01, 02, ..., 09, 010.
+// Counts independently checked with Ganak and SPUR on all variables.
+pub(super) fn satlib(dir: &std::path::Path) -> Vec<Counted> {
+    let mut cases = Vec::new();
+    for (prefix, subdir, counts) in [
+        ("uf20", "", [8u64, 29, 1, 3, 2, 4, 23, 4, 1, 9]),
+        ("uf50", "", [24, 6, 1362, 8, 5347, 4, 140, 2, 156, 156]),
+        ("uuf50", "UUF50.218.1000", [0; 10]),
+    ] {
+        for (i, count) in counts.into_iter().enumerate() {
+            let name = format!("{prefix}-0{}", i + 1);
+            let path = dir.join(subdir).join(format!("{name}.cnf"));
+            let input = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let (vars, _, clauses) = parse(&input);
+            cases.push(counted(name, &vars, clauses, count));
+        }
+    }
+    cases
 }
