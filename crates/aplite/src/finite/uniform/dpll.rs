@@ -2,6 +2,7 @@
 //! decisions add counts. An entirely hidden component needs one witness.
 use super::*;
 
+mod enumerate;
 mod local;
 mod parity;
 mod reduce;
@@ -150,6 +151,7 @@ pub(super) fn factors(
 }
 
 enum Kind {
+    Models(Vec<Box<[u64]>>),
     Local(Box<local::Tree>),
     Separate(Box<separate::Tables>),
     Parity(Box<parity::Parity>),
@@ -474,6 +476,7 @@ impl Dpll {
         let root = match compiler.parity(&rows, inputs.len())? {
             Some(root) => root,
             None if let Some(root) = compiler.local(&rows, inputs.len())? => root,
+            None if let Some(root) = compiler.enumerate(&rows, inputs.len())? => root,
             None if inputs.len() > 1024 => return Ok(None),
             None if projected.len() as usize != inputs.len()
                 || rows.iter().any(|c| c.vars().len() <= 2) =>
@@ -505,6 +508,12 @@ impl Dpll {
         let mut stack = vec![(self.root, rank.clone())];
         while let Some((id, mut r)) = stack.pop() {
             match self.nodes[id].kind {
+                Kind::Models(ref models) => {
+                    let model = &models[usize::try_from(r).unwrap()];
+                    for (i, bit) in bits.iter_mut().enumerate() {
+                        *bit = model[i / 64] & (1 << (i % 64)) != 0;
+                    }
+                }
                 Kind::Local(ref plan) => plan.unrank(&r, &mut bits),
                 Kind::Separate(ref plan) => plan.unrank(&r, &mut bits),
                 Kind::Parity(ref plan) => plan.unrank(&r, &mut bits),

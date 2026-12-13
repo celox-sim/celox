@@ -244,6 +244,12 @@ bits even for narrow tables, so each entry uses an arbitrary-precision
 integer. This method and the parity method support up to 2,048 inputs.
 Recursive clause search supports up to 1,024.
 
+For Boolean components with 256 to 2,048 inputs and at most 64 projected
+bits, the clause compiler can enumerate up to 256 tuples. Each private SAT
+blocker excludes a whole projected tuple. A rank selects its saved full
+witness. If a further tuple exists or the search stops early, Aplite
+discards the list and never samples a partial enumeration.
+
 The compiler uses one, two, eight or sixteen 128-bit words per polarity. It bounds
 the live and cached clause buffers separately, charges stored assignments
 against the count-word budget and caps recursive decisions and splits at
