@@ -6,3 +6,5 @@ rev 1 (initial) 2026-12-13 14:45 UTC
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":5649,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"2ee9ef422457949a7d6f84e83f636ae0fb1b07b5","timestamp_iso":"2026-12-13T14:45:16Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"2ee9ef422457949a7d6f84e83f636ae0fb1b07b5","new_sha":"a2267d6dad68a24b1579f2707656caf97edeca45","timestamp_iso":"2026-12-13T14:45:16Z","reason":"Address review of %v on instance connections and single-driver uwire nets.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/2ee9ef422457949a7d6f84e83f636ae0fb1b07b5...a2267d6dad68a24b1579f2707656caf97edeca45"}]} -->
 
 Propagate strength through selected input ports and exported switch terminals, including mixed and multidimensional packed vectors.
+
+Fix the integration test lint for the uwire rejection case.
