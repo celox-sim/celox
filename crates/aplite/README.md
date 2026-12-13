@@ -335,6 +335,20 @@ over all selected cases, including how many completed cases returned the
 first result within 10, 100, 1000 and 10000 ms. These thresholds classify
 measured latencies under default limits.
 
+### Aggregate constraints
+
+The optional `--ranges` suite adds 24 synthetic SV-style workloads.
+It varies the number of slots (4, 8, 12 or 16), the aggregate (a 32-bit
+credit ceiling, a signed sum between −6 and 6, or a wrapping six-bit sum
+between 8 and 12), and the projection (every slot or all but the last
+two). The reference uses direct convolution of 16 choices per visible
+slot and tests all reachable hidden totals for existence. This suite
+is separate from the 64 default offline cases.
+
+```sh
+cargo bench --locked -p aplite --bench constrained_random -- --ranges --uniform --samples=32
+```
+
 ### Veryl combinational loop guards
 
 The 13 optional `--guards` cases model two-state conditions on dependency
@@ -393,8 +407,9 @@ cargo bench --locked -p aplite --bench constrained_random -- --satlib="$PWD/work
 
 ### Model Counting Competition
 
-The [competition survey](benches/survey/competitions.md) adds 20 optional
-MC 2024 cases with independent reference counts. Use `--mc2024=DIR` for
+The [competition survey](benches/survey/competitions.md) adds two sets of 20 optional
+MC 2024 cases with independent reference counts. Use `--mc2024=DIR` or
+`--mc2024-extra=DIR` for
 ordinary and projected counts, including problems that exceed the default
 limits. The survey notes also map SAT, SMT and finite-domain techniques
 to constrained random generation.
