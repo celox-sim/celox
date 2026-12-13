@@ -1,0 +1,1 @@
+Preserve resolved packed bounds on builtin UVM imports to match equivalent native declarations (review #5668).
