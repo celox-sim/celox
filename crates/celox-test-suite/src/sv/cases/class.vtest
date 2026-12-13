@@ -254,6 +254,41 @@ endmodule
   (top Top) (run_until 0) (assert_eq done 1)
   (expect_output "5 1 5 1\n"))
 
+; Both forms of super select the hidden base properties (8.15, A.8.4).
+(case super_explicit_base_properties
+  (source "class.sv" #"
+class Base;
+    int x, y;
+endclass
+class Derived extends Base;
+    byte x = 3, y = 5;
+    task set_base();
+        super.x = 1000;
+        this.super.y = 2000;
+        this.super.x += 2;
+    endtask
+    function int base_sum();
+        return this.super.x + super.y;
+    endfunction
+endclass
+module Top(output int base_x, base_y, sum, own);
+    Derived d;
+    Base b;
+    initial begin
+        d = new;
+        b = d;
+        d.set_base();
+        base_x = b.x;
+        base_y = b.y;
+        sum = d.base_sum();
+        own = d.x * 10 + d.y;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq base_x 1002) (assert_eq base_y 2000)
+  (assert_eq sum 3002) (assert_eq own 35))
+
 (case inherited_properties_and_methods
   (source "class.sv" #"
 module Top(output int result, output bit same, output bit done);
