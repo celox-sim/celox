@@ -2362,3 +2362,51 @@ endmodule
   (eval)
   (assert_eq result 4654)
   (assert_eq from_body 9))
+
+; IEEE 1800-2023 23.10.1. The first override creates another generate
+; scope. Values bound in the parent must stay specific to each branch.
+(case defparam_descendant_generate
+  (source "nested.sv" #"
+module Leaf #(parameter V=1)(output wire [3:0] value);
+  assign value = V;
+endmodule
+module Branch #(parameter N=1)(output wire [N*4-1:0] values);
+  localparam OFFSET = 8;
+  for (genvar i=0; i<N; ++i) begin : lane
+    Leaf #(.V(2)) u(.value(values[i*4+:4]));
+  end
+endmodule
+module Top(output wire [7:0] x, y);
+  localparam OFFSET = 3;
+  if (1) begin : bank
+    Branch a(.values(x));
+    Branch #(.N(2)) b(.values(y));
+  end
+  defparam bank.a.N = 2;
+  defparam bank.a.lane[1].u.V = OFFSET + 1;
+  defparam bank.b.lane[0].u.V = OFFSET;
+endmodule
+"#)
+  (top Top) (eval)
+  (assert_eq x 0x42) (assert_eq y 0x23))
+
+; The index selects the declared element, independently of the order
+; in which the connection is split across the elements.
+(case defparam_instance_array_elements
+  (source "elements.sv" #"
+module Leaf(output wire [3:0] value);
+  parameter V = 1;
+  assign value = V;
+endmodule
+module Branch(output wire [7:0] x, y);
+  Leaf a[3:2](.value(x));
+  Leaf b[2:3](.value(y));
+endmodule
+module Top(output wire [7:0] x, y);
+  Branch branch(.x(x), .y(y));
+  defparam branch.a[2].V = 5;
+  defparam branch.b[2].V = 6;
+endmodule
+"#)
+  (top Top) (eval)
+  (assert_eq x 0x15) (assert_eq y 0x61))

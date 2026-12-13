@@ -58,12 +58,12 @@ impl ElaboratedModule {
     /// Project declarations and instance bindings without lowering executable bodies.
     pub(super) fn from_declarations(
         source: &sv::ir::Module,
-        force_signals: &[String],
+        key: &LoweredSvModuleKey,
     ) -> Result<Self, sv::AnalyzerError> {
         let parameter_types = module_parameter_types(source);
         let constants = module_constants_with_overrides(source, &[]);
-        let mut instances = lower_instances(source, &constants, &parameter_types)?;
-        propagate_force_signals(&mut instances, force_signals);
+        let mut instances = lower_instances(source, &constants, &parameter_types, &key.defparams)?;
+        propagate_force_signals(&mut instances, &key.force_signals);
         Ok(Self {
             name: source.name().to_string(),
             interface_handles: source.interface_handles().to_vec(),

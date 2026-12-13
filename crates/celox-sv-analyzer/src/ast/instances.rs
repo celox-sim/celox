@@ -2,6 +2,8 @@
 
 use super::*;
 mod connections;
+mod defparams;
+pub use defparams::{DefparamTarget, Defparams};
 
 /// Number of elements in an inclusive instance range, in either direction.
 pub(super) fn instance_count(left: i128, right: i128) -> Converted<usize> {
@@ -71,6 +73,10 @@ pub(super) fn instances_from_scope(
         )?;
         for (index, instance) in instances[start..].iter_mut().enumerate() {
             instance.name = item.instance_name(&instance.name);
+            if item.unnamed_scope_len != 0 {
+                instance.defparams.get_or_insert_default().unnamed_scope_len =
+                    item.unnamed_scope_len;
+            }
             if let Some(assignments) = interfaces.configuration_assignments(
                 (item.id, index),
                 native,
@@ -130,11 +136,9 @@ pub(super) fn instances_from_scope(
     Ok(instances)
 }
 
-/// Give the instance that `assignment` names the parameter value it assigns
-/// (IEEE 1800-2023 23.10.1). The value is evaluated in the scope of the
-/// `defparam` and takes precedence over a parameter assignment of the
-/// instantiation (23.10); the instance is one of this module, in the
-/// generate block of the `defparam` when it is in one.
+/// Resolve the first instance on the path. Evaluate the value in the
+/// declaring scope and either apply it here or forward it to a descendant
+/// selected during specialization (IEEE 1800-2023 23.10.1).
 fn apply_defparam<'a>(
     item: &'a generate::Item,
     assignment: &celox_sv_syntax::DefparamAssignment,
@@ -190,14 +194,6 @@ fn apply_defparam<'a>(
         };
         components.push((component, index));
     }
-    // The name may start at the module itself (23.6).
-    let module = tree
-        .root_unit()
-        .ok()
-        .map(|unit| normalize_identifier(&unit.name.spelling));
-    if components.len() > 1 && module.as_deref() == Some(components[0].0.as_str()) {
-        components.remove(0);
-    }
     if components.is_empty() {
         return Err(unsupported(format!(
             "defparam of `{}`, a parameter of its own scope",
@@ -206,35 +202,22 @@ fn apply_defparam<'a>(
     }
     // The scopes of the name are searched for from the scope of the
     // `defparam` outward (23.8); an instance of the name ends the search.
+    let find = |prefix: &str, path: &[_]| {
+        DefparamTarget::find(
+            prefix,
+            path,
+            assignment.tokens.start,
+            instances
+                .iter()
+                .map(|i| (i.name(), i.array_range(), i.defparams.as_deref())),
+        )
+    };
     let mut scope = Some(item.scope_name());
     let mut target = None;
-    let mut below = false;
-    let mut array_element = false;
-    'search: while let Some(prefix) = scope {
-        for length in (1..=components.len()).rev() {
-            let name = generate::scoped_instance_name(prefix, &components[..length]);
-            if let Some(index) = instances.iter().position(|instance| instance.name == name) {
-                if length == components.len() {
-                    target = Some(index);
-                } else {
-                    below = true;
-                }
-                break 'search;
-            }
-            // An indexed name whose base is an instance array selects an
-            // element of that array, stored under the base name alone.
-            if components[length - 1].1.is_some() {
-                let mut base = components[..length].to_vec();
-                base[length - 1].1 = None;
-                let name = generate::scoped_instance_name(prefix, &base);
-                if instances
-                    .iter()
-                    .any(|instance| instance.name == name && instance.array_range.is_some())
-                {
-                    array_element = true;
-                    break 'search;
-                }
-            }
+    while let Some(prefix) = scope {
+        target = find(prefix, &components)?;
+        if target.is_some() {
+            break;
         }
         scope = if prefix.is_empty() {
             None
@@ -242,31 +225,24 @@ fn apply_defparam<'a>(
             Some(generate::parent_scope(prefix))
         };
     }
-    if array_element {
-        return Err(unsupported(format!(
-            "defparam of `{}`, a parameter of an instance array",
-            spelled()
-        )));
+    // A module name qualifies the rest from that module's root. Looking
+    // again from the generate scope could instead select a local namesake
+    // and bypass the restriction on leaving the block (23.10.1).
+    if target.is_none()
+        && components.len() > 1
+        && components[0].1.is_none()
+        && let Ok(unit) = tree.root_unit()
+        && normalize_identifier(&unit.name.spelling) == components[0].0
+    {
+        target = find("", &components[1..])?;
     }
-    if below {
-        return Err(unsupported(format!(
-            "defparam of `{}`, a parameter below a child instance",
-            spelled()
-        )));
-    }
-    let Some(target) = target else {
+    let Some((index, target)) = target else {
         return Err(unsupported(format!(
             "defparam of `{}`, which names no module instance of this module",
             spelled()
         )));
     };
-    let instance = &mut instances[target];
-    if instance.array_range.is_some() {
-        return Err(unsupported(format!(
-            "defparam of `{}`, a parameter of an instance array",
-            spelled()
-        )));
-    }
+    let instance = &mut instances[index];
     // A `defparam` in a generate block changes no parameter outside the
     // block (23.10.1).
     let own = item.scope_name();
@@ -297,6 +273,24 @@ fn apply_defparam<'a>(
         )));
     }
     resolve_override(&mut value, tree, session, &item.env, dimensions)?;
+    let bindings = instance.defparams.get_or_insert_default();
+    if target.element.is_some() || !target.reached() {
+        // Carry the bound value, never a name to re-evaluate in the
+        // child. Its own specialization determines the rest of the path.
+        bindings.forwarded.push((
+            target,
+            crate::ir::ParameterOverride::new(
+                value.name,
+                value.value.map(Into::into),
+                None,
+                value.bound_pattern,
+            ),
+        ));
+        return Ok(());
+    }
+    bindings
+        .local
+        .push((parameter_name.clone(), target.position));
     match instance
         .parameter_overrides
         .iter_mut()

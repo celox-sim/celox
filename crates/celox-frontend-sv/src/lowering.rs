@@ -406,6 +406,7 @@ pub(crate) struct LoweredSvInstance {
     pub module_name: String,
     pub instance_name: String,
     pub force_signals: Vec<String>,
+    pub defparams: Vec<LoweredDefparam>,
     pub parameter_overrides: Vec<LoweredSvParameterOverride>,
     /// The merged types of the child's interconnect ports as this
     /// instance connects them (IEEE 1800-2023 23.3.3.7.1), filled in
@@ -420,6 +421,12 @@ pub(crate) struct LoweredSvInstance {
     pub array_index_base: usize,
     /// See [`sv::ir::Instance::interface_actuals`].
     pub interface_actuals: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct LoweredDefparam {
+    target: sv::ast::DefparamTarget,
+    value: LoweredSvParameterOverride,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -445,6 +452,7 @@ pub(crate) struct LoweredSvPortConnection {
 pub(crate) struct LoweredSvModuleKey {
     pub name: String,
     pub force_signals: Vec<String>,
+    pub defparams: Vec<LoweredDefparam>,
     pub parameter_overrides: Vec<LoweredSvParameterOverride>,
     /// See [`LoweredSvInstance::interconnect_descriptor`].
     pub interconnect_descriptor: Vec<(String, String)>,
@@ -455,6 +463,7 @@ impl LoweredSvModuleKey {
         Self {
             name,
             force_signals: Vec::new(),
+            defparams: Vec::new(),
             parameter_overrides: Vec::new(),
             interconnect_descriptor: Vec::new(),
         }
@@ -466,6 +475,7 @@ impl LoweredSvModuleKey {
         Self {
             name: instance.module_name.clone(),
             force_signals: instance.force_signals.clone(),
+            defparams: instance.defparams.clone(),
             parameter_overrides,
             interconnect_descriptor: instance.interconnect_descriptor.clone(),
         }

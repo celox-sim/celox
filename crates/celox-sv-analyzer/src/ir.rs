@@ -1215,6 +1215,7 @@ impl Port {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
+    defparams: Option<Box<ast::Defparams>>,
     module_name: String,
     name: String,
     parameter_names: Vec<String>,
@@ -1247,8 +1248,19 @@ impl Instance {
             port_names,
             port_connections,
             array_range,
+            defparams: None,
             interface_actuals: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_defparams(mut self, bindings: Option<Box<ast::Defparams>>) -> Self {
+        self.defparams = bindings;
+        self
+    }
+
+    /// Downward parameter overrides and their precedence (23.10.1, 33.4.3).
+    pub fn defparams(&self) -> Option<&ast::Defparams> {
+        self.defparams.as_deref()
     }
 
     pub(crate) fn with_interface_actuals(mut self, actuals: Vec<(String, String)>) -> Self {
