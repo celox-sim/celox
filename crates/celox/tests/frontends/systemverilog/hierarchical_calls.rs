@@ -251,3 +251,21 @@ fn unresolved_and_mutual_hierarchical_calls_are_rejected() {
         "{error}"
     );
 }
+
+#[test]
+fn hierarchical_calls_cannot_bypass_a_task_disable() {
+    let error = build_error(
+        r#"
+        module Worker;
+            task work; #5; endtask
+            initial work();
+            initial #1 disable work;
+        endmodule
+        module Top;
+            Worker w();
+            initial w.work();
+        endmodule
+    "#,
+    );
+    assert!(error.contains("task targeted by disable"), "{error}");
+}

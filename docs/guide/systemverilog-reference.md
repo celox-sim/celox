@@ -30,7 +30,7 @@ Measured conformance is published on the [verification page](/verification/).
 These constructs and clauses are not implemented and are always rejected at compile time:
 
 - **Verification and timing:** Procedural checker instances, edge-sensitive module paths, timing checks and pulse control.
-- **Control flow:** Task and cross-instance targets of `disable`. A `fork` inside a declaration initializer, `final`, `always_comb`, or `always_ff` also requires a process scheduler that these contexts lack.
+- **Control flow:** Cross-instance targets of `disable`. A `fork` inside a declaration initializer, `final`, `always_comb`, or `always_ff` also requires a process scheduler that these contexts lack.
 - **Set membership (11.4.13)** supports fixed-size unpacked arrays of packed integral or string elements, including selected rows of multidimensional variables, in `inside` expressions and `case inside` items (up to 65,536 elements per array). Open ranges can use `[$:high]` or `[low:$]`. Dynamic arrays, queues, associative arrays, array properties and effectful array expressions are unsupported in these sets outside constraints.
 - **System tasks and functions:** Unsupported IEEE 1800-2023 and Annex D calls are diagnosed by name, including in unused code.
 
@@ -129,7 +129,7 @@ Forcing an instance's input port forces that port rather than the connected net;
 
 | Construct | Not supported |
 | --- | --- |
-| **Named block exits (9.3.4, 9.3.5, 9.6.2, 23.8)** | Exiting an enclosing sequential block that contains a parallel block. Task targets, labels on statements other than blocks, and other hierarchical paths. Module-qualified targets in generate or subroutine scopes, under intervening named scopes, or with conflicting names |
+| **Named blocks and `disable` (9.3.4, 9.3.5, 9.6.2, 23.8)** | Exiting an enclosing sequential block that contains a parallel block. Task targets outside module scope or with indirect, reentrant, detached, or process-sensitive calls. Labels on non-block statements and other hierarchical paths. Module-qualified targets in generate or subroutine scopes, under intervening named scopes, or with conflicting names |
 | **General `@(...)` event expressions** | Impure function calls in event expressions, reading a static task argument, and named-event `iff` conditions that read class properties |
 | **Class properties in `@(...)`** | Class properties inside a larger expression, through a function, or in a container held by a property; an `iff` on a property item reading anything written outside the waiting process; an expression item, or an `iff` other than a 1-bit variable, in the same event list as a property item |
 | **`wait (condition)`** | Conditions reading a static task argument, `rand_mode()`, or `constraint_mode()`; conditions over class properties that call a task or effectful function, or read time, a random number, a mailbox, or a process |

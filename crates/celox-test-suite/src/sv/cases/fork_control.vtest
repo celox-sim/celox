@@ -774,6 +774,55 @@ endprogram"#)
  (top Top) (run_until 9)
  (assert_eq late 0) (assert_eq checks 3) (assert_eq ended_state 0))
 
+; IEEE 1800-2023 9.6.2. Stop both activations and all their children.
+; Each caller continues after the call and can enter the task again.
+(case disable_task_ends_all_activations
+  (source "disable_task.sv" #"
+module Top(output int left, right, joined, late);
+  task automatic worker;
+    fork
+      #5 late++;
+      #7 late++;
+    join
+  endtask
+  initial begin
+    #1;
+    fork
+      begin repeat (2) begin worker(); left++; end end
+      begin worker; right++; end
+    join
+    joined = 1;
+  end
+  initial begin
+    disable worker;
+    #2 disable worker;
+    #2 disable worker;
+    #2 disable worker;
+  end
+endmodule
+"#)
+  (top Top)
+  (run_until 3)
+  (assert_eq left 1) (assert_eq right 1) (assert_eq joined 0)
+  (run_until 12)
+  (assert_eq left 2) (assert_eq right 1) (assert_eq joined 1) (assert_eq late 0))
+
+(case disable_task_restarts_after_normal_completion
+  (source "disable_task_reenter.sv" #"
+module Top(output int entered, completed, resumed);
+  task worker;
+    entered++;
+    #3;
+    completed++;
+  endtask
+  initial repeat (3) begin worker(); resumed++; end
+  initial #4 disable worker;
+endmodule
+"#)
+  (top Top)
+  (run_until 8)
+  (assert_eq entered 3) (assert_eq completed 2) (assert_eq resumed 3))
+
 ; IEEE 1800-2023 9.6.2: a `disable` from another process ends the named
 ; block it names; the process of the block continues after it, and an
 ; `always` procedure starts again.
