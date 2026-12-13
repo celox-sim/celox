@@ -19,16 +19,17 @@ impl Layers {
     fn child(
         &mut self,
         node: Branch,
-        table: &mut HashMap<(usize, usize), usize>,
+        table: &mut HashMap<(u32, u32), usize>,
         b: &mut Budget,
     ) -> Res<usize> {
         if node.low == node.high {
             return Ok(node.low);
         }
-        if let Some(&id) = table.get(&(node.low, node.high)) {
-            return Ok(id);
-        }
-        if self.size() >= b.limits.max_terms {
+        let entry = match table.entry((node.low as u32, node.high as u32)) {
+            std::collections::hash_map::Entry::Occupied(e) => return Ok(*e.get()),
+            std::collections::hash_map::Entry::Vacant(e) => e,
+        };
+        if self.size() >= b.limits.max_terms || self.nodes.len() > u32::MAX as usize {
             return Err("uniform sift node limit exceeded".into());
         }
         let id = if let Some(id) = self.free.pop() {
@@ -41,7 +42,7 @@ impl Layers {
         };
         self.refs[node.low] += 1;
         self.refs[node.high] += 1;
-        table.insert((node.low, node.high), id);
+        entry.insert(id);
         self.levels[node.level].push(id);
         Ok(id)
     }
@@ -63,13 +64,13 @@ impl Layers {
         let lower = std::mem::take(&mut self.levels[j]);
         b.tick(1 + (upper.len() + lower.len()) as u64)?;
 
-        let mut table = HashMap::new();
+        let mut table = HashMap::with_capacity(upper.len());
         // Nodes skipping y keep their children and move down with x.
         for &id in &upper {
             let n = self.nodes[id];
             if self.nodes[n.low].level != j && self.nodes[n.high].level != j {
                 self.levels[i].push(id);
-                table.insert((n.low, n.high), id);
+                table.insert((n.low as u32, n.high as u32), id);
             }
         }
         // x ? h(y) : l(y) becomes y ? (x ? h(1) : l(1)) : (x ? h(0) : l(0)).
