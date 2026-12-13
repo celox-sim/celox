@@ -2,7 +2,7 @@
 use super::*;
 use std::{collections::BTreeMap, io::Write};
 
-mod guards;
+pub(super) mod guards;
 mod research;
 mod sv_cases;
 

@@ -397,6 +397,7 @@ fn main() {
     let mut samples = if cfg!(debug_assertions) { 1usize } else { 64 };
     let mut filter = String::new();
     let mut large = false;
+    let mut batches = false;
     let mut exact = false;
     let mut survey = false;
     let mut suite = survey::Corpus::Offline;
@@ -409,6 +410,8 @@ fn main() {
         } else if let Some(dir) = arg.strip_prefix("--mc2024=") {
             suite = survey::Corpus::Mc2024(dir.into());
             survey = true;
+        } else if arg == "--guard-batches" {
+            batches = true;
         } else if arg == "--guards" {
             suite = survey::Corpus::Guards;
             survey = true;
@@ -425,6 +428,13 @@ fn main() {
         }
     }
     assert!(samples > 0);
+    if batches {
+        assert!(
+            !survey && !large && !exact && filter.is_empty(),
+            "--guard-batches accepts only --samples"
+        );
+        return survey::guards::batches(samples);
+    }
     assert!(
         !large || survey && exact,
         "--large-count requires a survey and --uniform"
