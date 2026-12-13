@@ -91,17 +91,29 @@ pub(super) fn collect(
         let sources: HashSet<_> = paths.keys().copied().collect();
         let mut paths = paths.into_values();
         let ticks = paths.next().expect("at least one declared path");
+        // The most recent source, or any tie between sources, selects
+        // the same delay if every source has the same choices (30.5.3).
+        // Guards are unique per source above, and their order is immaterial.
         for other in paths {
-            if !ticks.conditions.is_empty() || !other.conditions.is_empty() {
-                return Err(unsupported(
-                    "conditional module paths from multiple sources to the same output",
-                ));
-            }
-            if ticks.unconditional.as_ref().or(ticks.ifnone.as_ref())
-                != other.unconditional.as_ref().or(other.ifnone.as_ref())
+            if ticks.conditions.is_empty() && other.conditions.is_empty() {
+                // Without conditions, ifnone is unconditional (30.4.4.4).
+                if ticks.unconditional.as_ref().or(ticks.ifnone.as_ref())
+                    != other.unconditional.as_ref().or(other.ifnone.as_ref())
+                {
+                    return Err(unsupported(
+                        "module paths with unequal delays to the same output",
+                    ));
+                }
+            } else if ticks.unconditional != other.unconditional
+                || ticks.ifnone != other.ifnone
+                || ticks.conditions.len() != other.conditions.len()
+                || !ticks
+                    .conditions
+                    .iter()
+                    .all(|pair| other.conditions.contains(pair))
             {
                 return Err(unsupported(
-                    "module paths with unequal delays to the same output",
+                    "conditional module paths from multiple sources with different guards or delays",
                 ));
             }
         }
