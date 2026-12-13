@@ -102,6 +102,35 @@ impl Comb<'_, '_> {
                 .any(|source| source.id == id && source.access.overlaps(&window))
         })
     }
+    /// Capture the enable and resolved input range of each MOS lane.
+    pub(in crate::lowering) fn passed_strength(
+        &mut self,
+        process: &sv::ir::CombProcess,
+    ) -> Result<Option<Value>, sv::AnalyzerError> {
+        let resistive = process.drive_strength() == Some(sv::ir::DriveStrength::PULL);
+        let lanes: Vec<_> = net_resolution::mos_inputs(process)
+            .map(|(enable, data)| (enable, data, strength_format::mos_range(self.m, data)))
+            .collect();
+        if lanes.iter().all(|(_, _, range)| range.is_none()) {
+            return Ok(None);
+        }
+        // An array can have both a resolved net and an ordinary logic
+        // input in its data concatenation. Only the latter is strong.
+        let mut ranges = Vec::with_capacity(lanes.len());
+        for (enable, data, range) in lanes {
+            let range = range.map(Into::into).unwrap_or_else(|| {
+                sv::ast::driven_strength(&data.clone().into(), sv::ir::DriveStrength::STRONG)
+            });
+            ranges.push(sv::ast::mos_strength(enable.clone().into(), range, resistive).into());
+        }
+        let expr = if ranges.len() == 1 {
+            ranges.pop().unwrap()
+        } else {
+            sv::ir::Expr::Concat(ranges)
+        };
+        self.eval(&mut Store::default(), &[], &expr, None).map(Some)
+    }
+
     /// Execute one combinational process and return the logic it defines.
     pub fn lower_process(
         &mut self,

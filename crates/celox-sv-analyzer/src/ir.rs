@@ -2124,7 +2124,8 @@ pub struct DriveStrength {
 impl DriveStrength {
     /// The strength of a driver that states none (28.3.2, 10.3.4).
     pub const STRONG: Self = Self { zero: 6, one: 6 };
-    pub(crate) const PULL: Self = Self { zero: 5, one: 5 };
+    /// Pull strength on both polarities (28.11, Table 28-7).
+    pub const PULL: Self = Self { zero: 5, one: 5 };
     pub(crate) const SUPPLY: Self = Self { zero: 7, one: 7 };
 }
 
