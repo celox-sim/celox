@@ -1,7 +1,7 @@
 //! Shared, bounded elaboration of generate scopes before collecting RTL objects.
 //!
 //! IEEE 1800-2023 sections 12.5 and 27.4–27.6 define the comparison and scope
-//! rules used here. Generate-local typedefs and functions in loop-generate
+//! rules used here. Generate-local typedefs in loop-generate
 //! remain unsupported; inactive branches are not lowered.
 use super::*;
 use celox_sv_syntax::ExprId;
@@ -657,7 +657,6 @@ struct Scope {
     /// The blocks of `path`, outermost first.
     blocks: Vec<String>,
     unnamed_scope_len: usize,
-    in_loop: bool,
     env: SharedEnv,
     literals: SharedMap<Expr>,
     parameters: Vec<Parameter>,

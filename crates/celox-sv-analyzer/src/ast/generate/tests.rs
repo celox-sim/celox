@@ -346,23 +346,18 @@ fn rejects_runtime_function_reads_even_when_generate_locals_shadow_them() {
 }
 
 #[test]
-fn retains_loop_ancestry_through_nested_conditional_blocks() {
+fn qualifies_functions_per_loop_iteration_through_nested_blocks() {
     let source = r#"
             module Top();
-                for (genvar i=0; i<1; i++) begin : g
+                for (genvar i=0; i<2; i++) begin : g
                     if (1) begin : nested
-                        function automatic bit f(); return 1; endfunction
+                        function automatic int f(); return i; endfunction
+                        initial if (f() != i) $fatal;
                     end
                 end
             endmodule
         "#;
-    let error = analyze(source).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("function declaration inside loop-generate"),
-        "{error}"
-    );
+    analyze(source).unwrap();
 }
 
 #[test]
@@ -752,10 +747,6 @@ fn rejects_invalid_generate_bindings_and_nonconstant_cases() {
             "if (1) begin parameter type T=logic; end",
             "generate-local type parameter",
         ),
-        (
-            "for (genvar i=0; i<1; i++) begin function automatic logic f(); return 0; endfunction end",
-            "function declaration inside loop-generate",
-        ),
     ] {
         let source = format!("module Top(input logic a, output logic y); {body} endmodule");
         let error = analyze(&source)
@@ -1086,7 +1077,7 @@ fn subroutine_projection_preserves_generate_diagnostics() {
     for body in [
         "if (UNKNOWN) begin : g logic x; end",
         "if (1) begin : g parameter type T=logic; end",
-        "for (genvar i=0; i<1; i++) begin : g function logic f(); return 0; endfunction end",
+        "for (genvar i=0; i<1; i++) begin : g parameter type T=logic; end",
         "if (1) begin : g localparam P=Q; localparam Q=P; end",
     ] {
         let code = format!("module Top; {body} endmodule");
