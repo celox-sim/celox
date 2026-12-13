@@ -97,6 +97,8 @@ pub use debug::{CompilationTrace, NativeProfileBlock, TraceOptions};
 #[doc(hidden)]
 pub use diagnostics::FunctionUnitTier;
 pub use diagnostics::RuntimeDiagnostics;
+#[cfg(feature = "host-runtime")]
+pub use dpi::DpiSources;
 pub use dpi::{DpiError, DpiSymbols};
 pub(crate) use fxhash::FxHashMap as HashMap;
 pub(crate) use fxhash::FxHashSet as HashSet;

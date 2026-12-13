@@ -622,6 +622,30 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         self
     }
 
+    /// Link a model prepared by [`crate::DpiSources::prepare`]. Each
+    /// builder gets a fresh instance, including its own callback scopes.
+    /// A native instance disables differential scheduler checks because
+    /// the shadow cannot restore C globals or suspended callback frames.
+    /// [`crate::Simulation::scheduler_stats`] reports the reason in `unchecked`.
+    ///
+    /// # Safety
+    ///
+    /// This loads the supplied native code and runs its initializers.
+    /// The sources supplied to the builder must be the prepared SV sources
+    /// (or their compiled image). All C functions must match their DPI-C
+    /// prototypes. On Linux without glibc, use a separate process for
+    /// each simulation using the same precompiled callback library, since
+    /// the loader can reuse its callback bindings. Run and drop the
+    /// simulation on the same host thread while a C task is suspended.
+    pub unsafe fn dpi_sources(
+        mut self,
+        model: &crate::DpiSources,
+    ) -> Result<Self, crate::DpiError> {
+        // SAFETY: the caller vouches for the model and its bindings.
+        unsafe { self.options.dpi.add_sources(model)? };
+        Ok(self)
+    }
+
     /// Link DPI-C imports to the C functions of a shared library.
     ///
     /// Libraries are searched in the order they are added, after the
