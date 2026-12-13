@@ -9,6 +9,7 @@ mod components;
 mod diagram;
 mod distinct;
 mod functional;
+mod modular;
 use diagram::Diagram;
 
 struct Input {
@@ -23,6 +24,7 @@ enum Plan {
         inputs: Vec<Input>,
     },
     Distinct(distinct::Distinct),
+    Modular(modular::Product),
     Product {
         plans: Vec<Plan>,
         total: BigUint,
@@ -196,6 +198,7 @@ impl Plan {
         match self {
             Self::Bits { diagram, .. } => &diagram.total,
             Self::Distinct(distinct) => &distinct.total,
+            Self::Modular(product) => &product.total,
             Self::Product { total, .. } => total,
         }
     }
@@ -231,6 +234,13 @@ impl Plan {
             && let Some(distinct) = distinct::Distinct::new(formula, projection, budget)?
         {
             return Ok(Self::Distinct(distinct));
+        }
+        if inputs.len() == 2
+            && blast.aliases.definitions.is_empty()
+            && let Some(product) =
+                modular::Product::new(formula, projection.len(), selected, budget)?
+        {
+            return Ok(Self::Modular(product));
         }
         let root = blast.term(formula, budget, 0)?.bits[0];
         // Blast also records substituted words for SAT replay. Their bits
@@ -274,6 +284,7 @@ impl Plan {
                 return model;
             }
             Self::Distinct(distinct) => return distinct.unrank(rank),
+            Self::Modular(product) => return product.unrank(rank),
             Self::Bits { diagram, inputs } => (diagram, inputs),
         };
         let bits = diagram.unrank(rank.clone());

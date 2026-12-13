@@ -90,17 +90,13 @@ pub(super) fn eliminate(
     Ok(derived)
 }
 
-// Hidden inputs can give a projected output more than one possible value.
-fn recoverable<'a>(
-    formula: &'a Term,
-    selected: &HashSet<&'a str>,
-    b: &mut Budget,
-) -> Res<Option<Definition<'a>>> {
+/// Unwrap the one-bit truth conversion used by the SV heap.
+pub(super) fn equation<'a>(formula: &'a Term, b: &mut Budget) -> Res<Option<(&'a Term, &'a Term)>> {
     let mut term = formula;
-    let (left, right) = loop {
+    loop {
         b.tick(1)?;
         term = match (operation(term)?, term.0.args.as_slice()) {
-            (Op::Eq, [left, right]) => break (left, right),
+            (Op::Eq, [left, right]) => return Ok(Some((left, right))),
             (Op::And, [x, y]) if x.0.op == "true" => y,
             (Op::And, [x, y]) if y.0.op == "true" => x,
             // SV truth(ite(predicate, 1'b1, 1'b0)).
@@ -123,6 +119,17 @@ fn recoverable<'a>(
             }
             _ => return Ok(None),
         };
+    }
+}
+
+// Hidden inputs can give a projected output more than one possible value.
+fn recoverable<'a>(
+    formula: &'a Term,
+    selected: &HashSet<&'a str>,
+    b: &mut Budget,
+) -> Res<Option<Definition<'a>>> {
+    let Some((left, right)) = equation(formula, b)? else {
+        return Ok(None);
     };
     for (lhs, rhs) in [(left, right), (right, left)] {
         let (output, value) = match (operation(lhs)?, lhs.0.args.as_slice()) {
