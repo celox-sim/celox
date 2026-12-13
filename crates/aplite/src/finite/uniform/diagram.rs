@@ -84,12 +84,12 @@ impl Circuit {
     ) -> Res<Vec<usize>> {
         // This union-find supplies ordering hints only. No logical
         // substitutions are made, including for aliases in the formula.
-        let mut groups = Aliases::default();
+        let mut groups = Groups::default();
         let mut supports = vec![None; self.gates.len()];
         let mut representatives = Vec::new();
-        for (name, bits) in &blast.inputs {
+        for bits in blast.inputs.values() {
             b.tick(1 + bits.bits.len() as u64)?;
-            let group = (bits.bits.len() > skip_width).then(|| groups.intern(name.clone()));
+            let group = (bits.bits.len() > skip_width).then(|| groups.push());
             for &lit in &bits.bits {
                 supports[lit as usize] = group;
             }
@@ -108,7 +108,7 @@ impl Circuit {
                     if let Some(prev) = supports[id]
                         && prev != group
                     {
-                        groups.join(groups.names[prev].clone(), groups.names[group].clone(), b)?;
+                        groups.join(prev, group, b)?;
                     }
                     supports[id] = Some(group);
                 }

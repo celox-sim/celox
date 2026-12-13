@@ -436,21 +436,24 @@ struct Aliases {
     guarded: HashMap<String, (Vec<Term>, Term)>,
     ids: HashMap<String, usize>,
     names: Vec<String>,
+    groups: Groups,
+}
+
+/// Dense indices let component discovery join conjuncts directly.
+#[derive(Default)]
+struct Groups {
     parents: Vec<usize>,
     sizes: Vec<usize>,
 }
-impl Aliases {
-    fn intern(&mut self, name: String) -> usize {
-        if let Some(&id) = self.ids.get(&name) {
-            return id;
-        }
+
+impl Groups {
+    fn push(&mut self) -> usize {
         let id = self.parents.len();
-        self.ids.insert(name.clone(), id);
-        self.names.push(name);
         self.parents.push(id);
         self.sizes.push(1);
         id
     }
+
     fn root(&self, mut id: usize, b: &mut Budget) -> Res<usize> {
         loop {
             b.tick(1)?;
@@ -460,9 +463,7 @@ impl Aliases {
             id = self.parents[id];
         }
     }
-    fn join(&mut self, x: String, y: String, b: &mut Budget) -> Res<()> {
-        let x = self.intern(x);
-        let y = self.intern(y);
+    fn join(&mut self, x: usize, y: usize, b: &mut Budget) -> Res<()> {
         let mut x = self.root(x, b)?;
         let mut y = self.root(y, b)?;
         if x != y {
@@ -474,9 +475,26 @@ impl Aliases {
         }
         Ok(())
     }
+}
+
+impl Aliases {
+    fn intern(&mut self, name: String) -> usize {
+        if let Some(&id) = self.ids.get(&name) {
+            return id;
+        }
+        let id = self.groups.push();
+        self.ids.insert(name.clone(), id);
+        self.names.push(name);
+        id
+    }
+    fn join(&mut self, x: String, y: String, b: &mut Budget) -> Res<()> {
+        let x = self.intern(x);
+        let y = self.intern(y);
+        self.groups.join(x, y, b)
+    }
     fn representative(&self, name: &str, b: &mut Budget) -> Res<String> {
         match self.ids.get(name) {
-            Some(&id) => Ok(self.names[self.root(id, b)?].clone()),
+            Some(&id) => Ok(self.names[self.groups.root(id, b)?].clone()),
             None => Ok(name.into()),
         }
     }
