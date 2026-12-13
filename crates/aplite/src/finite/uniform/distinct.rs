@@ -1,8 +1,11 @@
 //! Count and unrank an all-different constraint on whole projected words.
 use super::*;
+use std::collections::BTreeSet;
 
 pub(super) struct Distinct {
-    names: Vec<String>,
+    // Each step adds newly allowed values to the shrinking pool.
+    steps: Vec<(String, Vec<u64>)>,
+    gaps: Vec<u64>,
     width: u32,
     pub(super) total: BigUint,
 }
@@ -16,7 +19,8 @@ fn variable(term: &Term, width: u32) -> Option<&str> {
 
 impl Distinct {
     /// Recognize a complete graph of disequalities after source validation.
-    /// Every edge must join two different projected variables of equal width.
+    /// Each word can also exclude constants. Its remaining domain must
+    /// contain every earlier domain in the chosen ordering.
     pub(super) fn new(formula: &Term, projection: &Env, b: &mut Budget) -> Res<Option<Self>> {
         let n = projection.len();
         if !(2..=256).contains(&n) || !matches!(formula.0.op.as_str(), "and" | "not") {
@@ -40,6 +44,7 @@ impl Distinct {
         let mut pending = vec![formula];
         let mut seen = HashSet::new();
         let mut pairs = HashSet::new();
+        let mut excluded = vec![BTreeSet::new(); n];
         while let Some(term) = pending.pop() {
             b.tick(1)?;
             if !seen.insert(term.clone()) {
@@ -74,55 +79,83 @@ impl Distinct {
                 continue;
             }
             let index = |t| variable(t, width).and_then(|v| words.get(v)).copied();
-            let (Some(a), Some(b)) = (index(x), index(y)) else {
-                return Ok(None);
-            };
-            if a == b {
-                return Ok(None);
+            match (index(x), index(y)) {
+                (Some(a), Some(b)) if a != b => {
+                    pairs.insert((a.min(b), a.max(b)));
+                }
+                (Some(i), None) | (None, Some(i)) => {
+                    let other = if index(x).is_some() { y } else { x };
+                    let Op::Word(value) = operation(other)? else {
+                        return Ok(None);
+                    };
+                    excluded[i].insert(value);
+                }
+                _ => return Ok(None),
             }
-            pairs.insert((a.min(b), a.max(b)));
         }
         if pairs.len() != n * (n - 1) / 2 {
             return Ok(None);
         }
 
-        // The first word can take any value, the second any but the first,
-        // and so on. The radix of a 64-bit word can itself require 65 bits.
+        // With nested domains every previously selected value belongs to
+        // the current domain. Exactly i values are therefore unavailable
+        // at step i, independent of the rank prefix.
+        let mut order: Vec<_> = words.into_iter().collect();
+        order.sort_by_key(|&(_, i)| std::cmp::Reverse(excluded[i].len()));
+        let mut previous = &excluded[order[0].1];
+        // Shift each hole by the number of preceding holes, so a binary
+        // search translates a dense index into the initial allowed domain.
+        let gaps = previous
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| v - i as u64)
+            .collect();
+        let mut steps = Vec::with_capacity(n);
         let domain = 1u128 << width;
         let mut total = BigUint::from(1u8);
-        for i in 0..n {
-            b.tick(total.bits().div_ceil(64))?;
-            total *= domain - i as u128;
-            if total == BigUint::ZERO {
-                break;
+        for (i, (name, index)) in order.into_iter().enumerate() {
+            let blocked = &excluded[index];
+            b.tick(1 + previous.len() as u64 + total.bits().div_ceil(64))?;
+            if !blocked.is_subset(previous) {
+                return Ok(None);
             }
+            let added = previous.difference(blocked).copied().collect();
+            steps.push((name.to_owned(), added));
+            previous = blocked;
+            total *= (domain - blocked.len() as u128).saturating_sub(i as u128);
             if total.bits().div_ceil(64) as usize > b.limits.max_clauses {
                 return Err("uniform count storage limit exceeded".into());
             }
         }
         Ok(Some(Self {
-            names: words.into_keys().map(str::to_owned).collect(),
+            steps,
+            gaps,
             width,
             total,
         }))
     }
 
-    /// Mixed-radix digits select successive entries of a shrinking domain.
-    /// Sparse Fisher-Yates records only the positions changed by removals.
+    /// Mixed-radix digits select entries from the current allowed pool.
+    /// Sparse Fisher-Yates records the positions changed by removals or additions.
     pub(super) fn unrank(&self, rank: &BigUint) -> BTreeMap<String, Scalar> {
         debug_assert!(rank < &self.total);
         let mut rank = rank.clone();
-        let mut left = 1u128 << self.width;
+        let mut left = (1u128 << self.width) - self.gaps.len() as u128;
         let mut moved = HashMap::new();
+        let initial = |i| i + self.gaps.partition_point(|&gap| gap <= i) as u64;
         let mut assignments = BTreeMap::new();
-        for name in &self.names {
+        for (name, added) in &self.steps {
+            for &value in added {
+                moved.insert(left as u64, value);
+                left += 1;
+            }
             let index = u64::try_from(&rank % left).expect("digit fits the word width");
             rank /= left;
             left -= 1;
             let last = left as u64;
-            let value = moved.remove(&index).unwrap_or(index);
+            let value = moved.remove(&index).unwrap_or_else(|| initial(index));
             if index != last {
-                let tail = moved.remove(&last).unwrap_or(last);
+                let tail = moved.remove(&last).unwrap_or_else(|| initial(last));
                 moved.insert(index, tail);
             }
             assignments.insert(
@@ -218,7 +251,10 @@ mod tests {
                 all.clone(),
                 different(x, &var("hidden".into(), Sort::Bv(2))),
             ),
-            and(all.clone(), different(x, &bv(2, 0))),
+            and(
+                all.clone(),
+                and(different(x, &bv(2, 0)), different(y, &bv(2, 1))),
+            ),
             and(all.clone(), different(&inverted, &bv(1, 0))),
             and(all.clone(), eq(x.clone(), y.clone())),
         ] {
