@@ -110,7 +110,7 @@ uniform over the projection.
 ## Benchmarks {#benchmarks}
 
 Finding one solution can cost much less than counting all solutions for
-uniform sampling. For example, Aplite found a witness for all 40 selected
+uniform sampling. For example, Aplite found a witness for all 61 selected
 [MC 2024](https://doi.org/10.5281/zenodo.14249068) problems at default
 limits. The table shows which workloads finished exact sampling at those limits.
 
@@ -119,15 +119,18 @@ limits. The table shows which workloads finished exact sampling at those limits.
 | Bundled constraints | OpenTitan, RISC-V DV and [research CNFs](https://zenodo.org/records/4514919) | 64/64 |
 | Aggregate constraints | Credit limits, signed ranges and wrapping sums over 4–16 fields | 24/24 |
 | Veryl combinational loop examples | Whether branch conditions along a path can hold together | 13/13 |
-| [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) | Random 3-SAT and infeasible formulas | 30/30 |
-| MC 2024 ordinary | Count assignments to all variables | 16/20 |
-| MC 2024 projected | Count distinct values of selected variables | 18/20 |
+| [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) | Random 3-SAT and infeasible formulas | 150/150 |
+| MC 2024 ordinary | Count assignments to all variables | 17/28 |
+| MC 2024 projected | Count distinct values of selected variables | 24/33 |
 
 Completion requires a matching reference count and, for satisfiable
 inputs, 32 draws checked against the original formula. Start with the
 default limits and retry cases marked `limit` with `--large-count`.
-The larger profile completed all 40 selected cases. It can use more
-than 1 GiB of memory and gives each case up to 120 seconds. See the [selection criteria and commands](https://github.com/celox-sim/celox/blob/master/crates/aplite/benches/survey/competitions.md).
+The larger profile completed **48 of 61** competition problems, including
+all 40 in `--mc2024` and `--mc2024-extra`. On the 21 problems in
+`--mc2024-wide`, it completed eight compared with seven at default limits.
+The wide suite peaked at 4.5 GiB with a 120-second deadline per problem.
+See the [selection criteria and commands](https://github.com/celox-sim/celox/blob/master/crates/aplite/benches/survey/competitions.md).
 These measurements exclude simulator overhead.
 
 ### Cost of repeated sampling

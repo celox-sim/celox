@@ -424,7 +424,7 @@ For a separate test of unstructured clauses, extract the
 [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) archives
 `uf20-91.tar.gz`, `uf50-218.tar.gz` and `uuf50-218.tar.gz` into the
 same directory, preserving the `UUF50.218.1000` subdirectory. Pass that
-directory to select instances 1 through 10 of each series. The benchmark
+directory to select instances 1 through 50 of each series. The benchmark
 reads local files only. Reference counts were cross-checked with Ganak
 and SPUR. Omit `--uniform` to compare seeded witness searches.
 
@@ -434,11 +434,12 @@ cargo bench --locked -p aplite --bench constrained_random -- --satlib="$PWD/work
 
 ### Model Counting Competition
 
-The [competition survey](benches/survey/competitions.md) covers 40 MC 2024
-cases with independent reference counts. Run both `--mc2024=DIR` and
-`--mc2024-extra=DIR` separately. Each set contains ten ordinary and ten
-projected problems, including some that exceed the default limits. The survey notes also map SAT, SMT and finite-domain techniques
-to constrained random generation.
+The [competition survey](benches/survey/competitions.md) covers 61 MC 2024
+cases with independent reference counts. Run `--mc2024=DIR` and
+`--mc2024-extra=DIR` for ten ordinary and ten projected problems each.
+Use `--mc2024-wide=DIR` for eight ordinary and thirteen projected problems
+with up to 3,637 variables. The survey explains how to compare completion
+rates and preparation time with Ganak and d4.
 
 ## Development and releases
 

@@ -79,6 +79,10 @@ def main() -> None:
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--timeout", type=float, default=10, help="seconds per process")
     parser.add_argument("--filter", default="", help="substring of the case name")
+    parser.add_argument(
+        "--suite", choices=("mc2024", "mc2024-extra", "mc2024-wide"),
+        help="restrict comparison to one Aplite suite (default: all three)",
+    )
     args = parser.parse_args()
     if args.runs < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("runs and timeout must be positive")
@@ -86,7 +90,10 @@ def main() -> None:
     writer = csv.writer(sys.stdout)
     writer.writerow(["case", "solver", "status", "verified_runs", "median_ns"])
     matched = False
-    for filename in ("mc2024.csv", "mc2024_extra.csv"):
+    for suite in ("mc2024", "mc2024-extra", "mc2024-wide"):
+        if args.suite and args.suite != suite:
+            continue
+        filename = suite.replace("-", "_") + ".csv"
         with Path(__file__).with_name(filename).open() as manifest:
             for case in csv.DictReader(manifest):
                 name = "mc2024_track{track}_{id}".format(**case)

@@ -119,14 +119,29 @@ pub(super) fn add(cases: &mut Vec<Counted>) {
     }
 }
 
-// The SATLIB archives number their files 01, 02, ..., 09, 010.
+// The SATLIB archives number their files 01, 02, ..., 09, 010, ..., 050.
 // Counts independently checked with Ganak and SPUR on all variables.
 pub(super) fn satlib(dir: &std::path::Path) -> Vec<Counted> {
     let mut cases = Vec::new();
     for (prefix, subdir, counts) in [
-        ("uf20", "", [8u64, 29, 1, 3, 2, 4, 23, 4, 1, 9]),
-        ("uf50", "", [24, 6, 1362, 8, 5347, 4, 140, 2, 156, 156]),
-        ("uuf50", "UUF50.218.1000", [0; 10]),
+        (
+            "uf20",
+            "",
+            [
+                8u64, 29, 1, 3, 2, 4, 23, 4, 1, 9, 30, 83, 4, 6, 17, 5, 4, 1, 2, 7, 2, 4, 8, 2, 1,
+                2, 9, 6, 1, 30, 1, 1, 11, 30, 5, 4, 1, 55, 3, 3, 1, 4, 2, 8, 6, 15, 8, 1, 2, 1,
+            ],
+        ),
+        (
+            "uf50",
+            "",
+            [
+                24, 6, 1362, 8, 5347, 4, 140, 2, 156, 156, 8, 350, 175, 77, 264, 115, 33, 1714, 12,
+                195, 388, 7, 558, 18, 6, 68, 1414, 443, 18, 2, 96, 122, 151, 181, 98, 32, 31, 28,
+                979, 857, 12, 8, 38, 95, 35, 607, 27, 16, 31, 64,
+            ],
+        ),
+        ("uuf50", "UUF50.218.1000", [0; 50]),
     ] {
         for (i, count) in counts.into_iter().enumerate() {
             let name = format!("{prefix}-0{}", i + 1);
