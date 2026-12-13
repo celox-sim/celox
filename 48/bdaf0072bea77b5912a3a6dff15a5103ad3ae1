@@ -1,0 +1,1 @@
+Keep a bare $fatal in always_comb visible during a host settle so waveform, event drain and checkpoint paths finalize immediately.
