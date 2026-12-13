@@ -297,12 +297,23 @@ impl Coverage {
     }
 }
 
-pub(super) fn run(samples: usize, filter: &str, exact: bool, satlib: Option<&std::path::Path>) {
+pub(super) enum Corpus {
+    Offline,
+    Satlib(std::path::PathBuf),
+    Mc2024(std::path::PathBuf),
+}
+
+pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus) {
     let mut coverage = BTreeMap::<_, Coverage>::new();
     println!(
         "case,solver,expected,expected_models,status,requested,completed,preparation_ns,first_ns,mean_ns,p50_ns,p95_ns,distinct,limit_ns,reason"
     );
-    for (case, count) in satlib.map_or_else(cases, research::satlib) {
+    let inputs = match suite {
+        Corpus::Offline => cases(),
+        Corpus::Satlib(dir) => research::satlib(&dir),
+        Corpus::Mc2024(dir) => research::mc2024(&dir),
+    };
+    for (case, count) in inputs {
         if !case.name.contains(filter) {
             continue;
         }
