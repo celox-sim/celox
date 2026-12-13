@@ -299,6 +299,14 @@ and SPUR. Omit `--uniform` to compare seeded witness searches.
 cargo bench --locked -p aplite --bench constrained_random -- --satlib="$PWD/work/satlib" --uniform --samples=32
 ```
 
+### Model Counting Competition
+
+The [competition survey](benches/survey/competitions.md) adds 20 optional
+MC 2024 cases with independent reference counts. Use `--mc2024=DIR` for
+ordinary and projected counts, including problems that exceed the default
+limits. The survey notes also map SAT, SMT and finite-domain techniques
+to constrained random generation.
+
 ## Development and releases
 
 Aplite is a member of the Celox Cargo workspace, sharing the lockfile, build

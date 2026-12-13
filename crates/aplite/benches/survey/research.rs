@@ -8,7 +8,7 @@ fn parse(input: &str) -> (Vec<Term>, Vec<Term>, Vec<Term>) {
         .map(str::trim)
         .take_while(|s| *s != "%")
         .filter(|s| !s.is_empty())
-        .filter(|s| !s.starts_with('c') || s.starts_with("c ind "));
+        .filter(|s| !s.starts_with('c') || s.starts_with("c ind ") || s.starts_with("c p show "));
     let header = lines.next().unwrap().strip_prefix("p cnf ").unwrap();
     let mut fields = header.split_whitespace();
     let n = fields.next().unwrap();
@@ -20,7 +20,10 @@ fn parse(input: &str) -> (Vec<Term>, Vec<Term>, Vec<Term>) {
     let mut clauses = Vec::new();
     let mut support = Vec::new();
     for line in lines {
-        let (ind, row) = match line.strip_prefix("c ind ") {
+        let (ind, row) = match line
+            .strip_prefix("c ind ")
+            .or_else(|| line.strip_prefix("c p show "))
+        {
             Some(row) => (true, row),
             None => (false, line),
         };
@@ -135,4 +138,32 @@ pub(super) fn satlib(dir: &std::path::Path) -> Vec<Counted> {
         }
     }
     cases
+}
+
+// Track 1 counts every declared variable. Track 3 counts exactly the
+// variables on the show line, even when a tuple has many completions.
+pub(super) fn mc2024(dir: &std::path::Path) -> Vec<Counted> {
+    include_str!("mc2024.csv")
+        .lines()
+        .skip(1)
+        .map(|row| {
+            let fields: Vec<_> = row.split(',').collect();
+            let &[track, id, n, shown, count] = fields.as_slice() else {
+                panic!("bad MC 2024 reference row {row}");
+            };
+            let name = format!("mc2024_track{track}_{id}");
+            let path = dir.join(format!("{name}.cnf"));
+            let input = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let (vars, support, clauses) = parse(&input);
+            assert_eq!(vars.len(), n.parse::<usize>().unwrap(), "{name}");
+            assert_eq!(support.len(), shown.parse::<usize>().unwrap(), "{name}");
+            let projection = match track {
+                "1" if support.is_empty() => &vars,
+                "3" if !support.is_empty() => &support,
+                _ => panic!("unexpected projection in {name}"),
+            };
+            counted(name, projection, clauses, count.parse::<BigUint>().unwrap())
+        })
+        .collect()
 }
