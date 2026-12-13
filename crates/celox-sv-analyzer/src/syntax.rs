@@ -402,6 +402,11 @@ mod tests {
                 "(a=>y)=2;",
                 "inputs outside its declared paths",
             ),
+            (
+                "assign y=a|b;",
+                "if (en) (a=>y)=2; if (en) (en=>y)=2;",
+                "inputs outside its declared paths",
+            ),
             ("assign y=a|b;", "(a=>y)=2; (b=>y)=3;", "unequal delays"),
             (
                 "assign y=a|b;",
@@ -426,12 +431,33 @@ mod tests {
             ("assign #1 y=a;", "(a=>y)=2;", "distributed driver delay"),
         ] {
             let code = format!(
-                "module M(input wire a,b, output wire y); {driver} specify {paths} endspecify endmodule"
+                "module M(input wire a,b,en, output wire y); {driver} specify {paths} endspecify endmodule"
             );
             let err = crate::analyze_source(&code, Path::new("paths.sv")).unwrap_err();
             assert!(
                 matches!(&err, AnalyzerError::Unsupported(text) if text.contains(reason)),
                 "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn conditional_module_paths_require_matching_choices_for_every_source() {
+        for paths in [
+            "if (en) (a=>y)=2; if (~en) (b=>y)=2;",
+            "if (en) (a=>y)=(2,3); if (en) (b=>y)=(2,4);",
+            "if (en) (a=>y)=2; if (en) (b=>y)=2; if (~en) (b=>y)=4;",
+            "if (en) (a=>y)=2; if (en) (b=>y)=2; ifnone (a=>y)=1; (b=>y)=1;",
+            "if (en) (a=>y)=2; if (en) (b=>y)=2; ifnone (a=>y)=3; ifnone (b=>y)=4;",
+        ] {
+            let code = format!(
+                "module M(input wire a,b,en, output wire y); assign y=a^b;
+                 specify {paths} endspecify endmodule"
+            );
+            let err = crate::analyze_source(&code, Path::new("paths.sv")).unwrap_err();
+            assert!(
+                matches!(&err, AnalyzerError::Unsupported(text) if text.contains("different guards or delays")),
+                "{paths} {err}"
             );
         }
     }

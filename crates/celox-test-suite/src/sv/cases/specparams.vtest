@@ -340,6 +340,42 @@ endmodule
 "#)
   (top Top) (run_until 46) (assert_eq ok 1))
 
+(case conditional_module_paths_from_multiple_sources
+  (source "multiple_sources.sv" #"
+module Cell(input wire a, b, fast, output wire y);
+  xor g(y, a, b);
+  specify
+    if (fast)  (a=>y)=(2,3);
+    if (~fast) (a=>y)=(5,6);
+    if (~fast) (b=>y)=(5,6);
+    if (fast)  (b=>y)=(2,3);
+  endspecify
+endmodule
+module Top(output bit ok);
+  logic a, b, fast;
+  wire y;
+  Cell c(.*);
+  initial begin
+    a=0; b=0; fast=0;
+    #8 ok=!y;
+    a=1;
+    #4 ok &= !y;
+    #2 ok &= y;
+    b=1;
+    #5 ok &= y;
+    #2 ok &= !y;
+    fast=1;
+    #1 b=0;
+    #1 ok &= !y;
+    #2 ok &= y;
+    a=0;
+    #2 ok &= y;
+    #2 ok &= !y;
+  end
+endmodule
+"#)
+  (top Top) (run_until 30) (assert_eq ok 1))
+
 (case conditional_module_path_unknown_guard
   (source "unknown-guard.sv" #"
 module Cell(input wire a, mode, output wire y);
