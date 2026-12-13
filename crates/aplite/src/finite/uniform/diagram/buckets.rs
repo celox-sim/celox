@@ -1,6 +1,7 @@
 //! Eliminate hidden CNF inputs before joining all clauses. The Boolean
 //! union of the two cofactors accepts each visible assignment once.
 use super::*;
+use std::collections::BTreeSet;
 
 pub(in crate::finite::uniform) struct Buckets {
     pub(in crate::finite::uniform) replay: replay::Replay,
@@ -68,9 +69,16 @@ fn variable_order(
     // interleaves corresponding operands of bitwise comparisons.
     let mut adjacent = vec![[0u128; 16]; projected];
     for row in rows {
-        for &(x, _) in row.iter().take_while(|&&(x, _)| x < projected) {
-            b.tick(row.len() as u64)?;
-            for &(y, _) in row.iter().take_while(|&&(y, _)| y < projected) {
+        // A wide disjunction makes a clique of unrelated positions.
+        // Let only short clauses suggest the order. Every clause is
+        // still included when building the actual factors below.
+        let end = row.partition_point(|&(x, _)| x < projected);
+        b.tick(1 + end as u64)?;
+        if end > 4 {
+            continue;
+        }
+        for &(x, _) in &row[..end] {
+            for &(y, _) in &row[..end] {
                 adjacent[x][y / 128] |= 1 << (y % 128);
             }
         }
@@ -96,34 +104,75 @@ fn variable_order(
     Ok(order)
 }
 
-fn pivot(factors: &[Factor], live: &[bool], projected: usize, b: &mut Budget) -> Res<usize> {
-    let size = live.len();
-    // Prefer the smallest union of supports. Count only variables
-    // that survive reduction of each factor's decision diagram.
-    let mut scopes = vec![[0u128; 16]; size - projected];
-    b.tick((size - projected) as u64 + factors.len() as u64)?;
-    for f in factors {
-        let mut mask = [0u128; 16];
-        b.tick(f.support.len() as u64)?;
-        for &x in &f.support {
-            mask[x / 128] |= 1 << (x % 128);
-        }
-        for &x in f.support.iter().rev().take_while(|&&x| x >= projected) {
-            for (w, part) in scopes[x - projected].iter_mut().zip(mask) {
-                *w |= part;
-            }
+// Stable factor IDs preserve the join order during diagram collection.
+// Only hidden bits in a changed factor need a fresh support size.
+struct Index {
+    projected: usize,
+    factors: Vec<Option<Factor>>,
+    incident: Vec<BTreeSet<usize>>,
+    degrees: Vec<Option<u32>>,
+}
+
+impl Index {
+    fn new(size: usize, projected: usize) -> Self {
+        Self {
+            projected,
+            factors: Vec::new(),
+            incident: vec![Default::default(); size],
+            degrees: vec![None; size],
         }
     }
-    let x = (projected..size)
-        .filter(|&x| live[x])
-        .min_by_key(|&x| {
-            scopes[x - projected]
-                .iter()
-                .map(|w| w.count_ones())
-                .sum::<u32>()
-        })
-        .unwrap();
-    Ok(x)
+
+    fn insert(&mut self, f: Factor, b: &mut Budget) -> Res<()> {
+        b.tick(1 + f.support.len() as u64)?;
+        for &x in &f.support {
+            if x >= self.projected {
+                self.incident[x].insert(self.factors.len());
+                self.degrees[x] = None;
+            }
+        }
+        self.factors.push(Some(f));
+        Ok(())
+    }
+
+    fn pivot(&mut self, b: &mut Budget) -> Res<usize> {
+        b.tick((self.incident.len() - self.projected) as u64)?;
+        let mut best = (u32::MAX, usize::MAX);
+        for x in self.projected..self.incident.len() {
+            if self.degrees[x].is_none() {
+                let mut mask = [0u128; 16];
+                for &id in &self.incident[x] {
+                    let f = self.factors[id].as_ref().unwrap();
+                    b.tick(1 + f.support.len() as u64)?;
+                    for &y in &f.support {
+                        mask[y / 128] |= 1 << (y % 128);
+                    }
+                }
+                self.degrees[x] = Some(mask.iter().map(|w| w.count_ones()).sum());
+            }
+            best = best.min((self.degrees[x].unwrap(), x));
+        }
+        Ok(best.1)
+    }
+
+    fn take(&mut self, x: usize, b: &mut Budget) -> Res<Vec<(usize, usize)>> {
+        let mut group = Vec::new();
+        for id in std::mem::take(&mut self.incident[x]) {
+            let f = self.factors[id].take().unwrap();
+            b.tick(1 + f.support.len() as u64)?;
+            group.push((f.support.len(), f.root));
+            for y in f.support {
+                if y >= self.projected && y != x {
+                    self.incident[y].remove(&id);
+                    self.degrees[y] = None;
+                }
+            }
+        }
+        // The new factor has already quantified x. It cannot reappear.
+        self.degrees[x] = Some(u32::MAX);
+        group.sort_unstable();
+        Ok(group)
+    }
 }
 
 impl Buckets {
@@ -178,7 +227,7 @@ impl Buckets {
             level[x] = i;
         }
         let mut builder = Builder::new(size);
-        let mut factors = Vec::new();
+        let mut index = Index::new(size, projected);
         for row in rows {
             let mut terms = row
                 .into_iter()
@@ -193,27 +242,19 @@ impl Buckets {
                     builder.branch(x, YES, root, b)?
                 };
             }
-            factors.push(Factor {
-                root,
-                support: terms.into_iter().map(|p| p.0).collect(),
-            });
+            index.insert(
+                Factor {
+                    root,
+                    support: terms.into_iter().map(|p| p.0).collect(),
+                },
+                b,
+            )?;
         }
         let mut choices = Vec::new();
-        let mut live = vec![true; size];
         let mut collect_at = b.limits.max_terms / 2;
         for _ in projected..size {
-            let x = pivot(&factors, &live, projected, b)?;
-            live[x] = false;
-            let mut group = Vec::new();
-            factors.retain(|f| {
-                if f.support.binary_search(&x).is_ok() {
-                    group.push((f.support.len(), f.root));
-                    false
-                } else {
-                    true
-                }
-            });
-            group.sort_unstable();
+            let x = index.pivot(b)?;
+            let group = index.take(x, b)?;
             let mut root = YES;
             for (_, id) in group {
                 root = builder.ite([root, id, NO], b)?;
@@ -221,18 +262,22 @@ impl Buckets {
             choices.push((x, root));
             let reduced = builder.forget(root, x, b)?;
             if reduced.root != YES {
-                factors.push(reduced);
+                index.insert(reduced, b)?;
             }
             if builder.unique.len() >= collect_at {
-                let mut roots = factors
+                let mut roots = index
+                    .factors
                     .iter()
+                    .flatten()
                     .map(|f| Some(f.root))
                     .chain(choices.iter().map(|p| Some(p.1)))
                     .collect::<Vec<_>>();
                 builder.collect(&mut roots, b)?;
                 collect_at = collect_at.max(builder.unique.len() + b.limits.max_terms / 4);
-                for (id, r) in factors
+                for (id, r) in index
+                    .factors
                     .iter_mut()
+                    .flatten()
                     .map(|f| &mut f.root)
                     .chain(choices.iter_mut().map(|p| &mut p.1))
                     .zip(roots)
@@ -242,7 +287,7 @@ impl Buckets {
             }
         }
         let mut root = YES;
-        for f in factors {
+        for f in index.factors.into_iter().flatten() {
             root = builder.ite([root, f.root, NO], b)?;
         }
         let graph = Graph::compact(&builder.nodes, root, &(0..size).collect::<Vec<_>>(), b)?;
