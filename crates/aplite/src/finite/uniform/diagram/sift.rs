@@ -147,7 +147,10 @@ impl Layers {
         candidates.sort_unstable_by_key(|&x| (std::cmp::Reverse(self.levels[x].len()), x));
         // Try the widest layers first. Stop a sweep after 25% growth,
         // then return to the smallest diagram encountered in either direction.
-        for x in candidates.into_iter().take(128) {
+        // Spend larger work budgets on a wider sweep. A variable missed
+        // here can dominate the next join of two independent circuits.
+        let cap = (b.limits.max_work / 1_000_000).clamp(128, 512) as usize;
+        for x in candidates.into_iter().take(cap) {
             b.tick(n as u64)?;
             let start = self.order.iter().position(|&y| x == y).unwrap();
             let mut best = (self.size(), start);

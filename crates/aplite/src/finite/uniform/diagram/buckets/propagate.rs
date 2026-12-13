@@ -41,19 +41,7 @@ impl Buckets {
                         continue 'row;
                     }
                 }
-                let mut residual = NO;
-                for &(x, pos) in row {
-                    if let Some(id) = roots[x] {
-                        residual = builder.ite(
-                            if pos {
-                                [id, residual, YES]
-                            } else {
-                                [id, YES, residual]
-                            },
-                            b,
-                        )?;
-                    }
-                }
+                let residual = known_literals(&mut builder, &roots, row, b)?;
                 if residual == YES {
                     continue;
                 }
@@ -68,7 +56,7 @@ impl Buckets {
                 }
             }
             let mut progress = false;
-            for (x, [low, high]) in allowed.into_iter().enumerate().skip(projected) {
+            for (x, [low, high]) in allowed.iter().copied().enumerate().skip(projected) {
                 if low == YES && high == YES {
                     continue;
                 }
@@ -88,7 +76,10 @@ impl Buckets {
             );
             // Remaining ambiguity must go to a complete solver. Only
             // unconstrained hidden bits may keep the default false value.
-            if !progress && !next.is_empty() {
+            if !progress
+                && !next.is_empty()
+                && !propagate_pairs(&mut builder, &mut roots, &mut allowed, &next, b)?
+            {
                 return Ok(None);
             }
             pending = next;
@@ -122,10 +113,137 @@ impl Buckets {
     }
 }
 
+fn known_literals(
+    builder: &mut Builder,
+    roots: &[Option<usize>],
+    row: &dpll::Literals,
+    b: &mut Budget,
+) -> Res<usize> {
+    let mut residual = NO;
+    for &(x, pos) in row {
+        if let Some(id) = roots[x] {
+            residual = builder.ite(
+                if pos {
+                    [id, residual, YES]
+                } else {
+                    [id, YES, residual]
+                },
+                b,
+            )?;
+        }
+    }
+    Ok(residual)
+}
+
+// For a clause (r OR x OR y), setting x false requires r or
+// permission to set y true. These are necessary conditions. Keep the
+// original rows to check them again after assigning any forced bits.
+fn propagate_pairs(
+    builder: &mut Builder,
+    roots: &mut [Option<usize>],
+    allowed: &mut [[usize; 2]],
+    rows: &[&dpll::Literals],
+    b: &mut Budget,
+) -> Res<bool> {
+    let mut pairs = Vec::new();
+    for row in rows {
+        b.tick(1 + row.len() as u64)?;
+        let mut unknown = row.iter().copied().filter(|&(x, _)| roots[x].is_none());
+        let (Some(x), Some(y), None) = (unknown.next(), unknown.next(), unknown.next()) else {
+            continue;
+        };
+        let residual = known_literals(builder, roots, row, b)?;
+        pairs.push((x, y, residual));
+    }
+    // Prefer smaller root IDs, which precede their parents in the DAG.
+    pairs.sort_by_key(|&(_, _, r)| r);
+    loop {
+        // Use one snapshot per pass. Chaining updates in clause order
+        // can build enormous functions before discovering a forced bit.
+        b.tick((pairs.len() + allowed.len()) as u64)?;
+        let old = allowed.to_vec();
+        let mut changed = false;
+        for &(left, right, residual) in &pairs {
+            for ((x, pos), (y, sign)) in [(left, right), (right, left)] {
+                let req = old[y][usize::from(sign)];
+                if req == YES {
+                    continue;
+                }
+                let needed = builder.ite([residual, YES, req], b)?;
+                let side = &mut allowed[x][usize::from(!pos)];
+                let id = builder.ite([*side, needed, NO], b)?;
+                changed |= id != *side;
+                *side = id;
+            }
+        }
+        if !changed {
+            return Ok(false);
+        }
+        let mut progress = false;
+        for (x, &[low, high]) in allowed.iter().enumerate() {
+            if roots[x].is_none() && builder.ite([low, high, NO], b)? == NO {
+                roots[x] = Some(low);
+                progress = true;
+            }
+        }
+        if progress {
+            return Ok(true);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{and, node, not, var};
+
+    #[test]
+    fn implications_force_hidden_pairs_but_do_not_hide_conflicts() {
+        let names = ["a", "b", "x", "y"];
+        let [a, d, x, y] = names.map(|s| var(s.into(), Sort::Bool));
+        let or = |p, q| node(Sort::Bool, "or", vec![p, q]);
+        let mut b = Budget {
+            limits: Limits::default(),
+            work: 0,
+            time_check_in: 0,
+            start: Instant::now(),
+        };
+        // a => x => y => a. Each one-bit condition alone leaves
+        // its hidden bit undetermined for one polarity of a.
+        let chain = [
+            or(not(a.clone()), x.clone()),
+            or(not(x.clone()), y.clone()),
+            or(not(y.clone()), a.clone()),
+        ]
+        .into_iter()
+        .reduce(and)
+        .unwrap();
+        let plan = Buckets::propagate(&chain, &names, 2, &mut b)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.count(), &4u8.into());
+        for rank in 0..4u8 {
+            let m = plan.unrank(&rank.into());
+            assert_eq!(m["x"], m["a"]);
+            assert_eq!(m["y"], m["a"]);
+        }
+        // Neither x nor y can satisfy the extra row if a is true
+        // and b is false. It must survive even if a bit was forced.
+        let formula = and(chain, or(d, or(not(x), not(y))));
+        let plan = Buckets::propagate(&formula, &names, 2, &mut b)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.count(), &3u8.into());
+        let mut seen = HashSet::new();
+        for rank in 0..3u8 {
+            let m = plan.unrank(&rank.into());
+            assert_eq!(m["x"], m["a"]);
+            assert_eq!(m["y"], m["a"]);
+            let pair = (m["a"] == Scalar::Bool(true), m["b"] == Scalar::Bool(true));
+            assert_ne!(pair, (true, false));
+            assert!(seen.insert(pair));
+        }
+    }
 
     #[test]
     fn propagate_forced_bits_only_and_check_every_constraint() {
