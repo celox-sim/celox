@@ -45,10 +45,63 @@ fn distinct(vars: &[Term]) -> Vec<Term> {
     terms
 }
 
+fn word_sum(fields: &[Term]) -> Term {
+    fields
+        .iter()
+        .cloned()
+        .reduce(|x, y| binary("bvadd", &x, y))
+        .unwrap()
+}
+
+// Eight independent four-bit quantities accumulated at different widths.
+// For a nonwrapping sum s of n fields, inclusion-exclusion gives
+// sum_j (-1)^j C(n,j) C(s - 16j + n - 1, n - 1).
+fn budgets(cases: &mut Vec<Counted>) {
+    let fields: Vec<_> = (0..8).map(|i| word(&format!("slot{i}"), 32)).collect();
+    let mut terms = vec![eq(word_sum(&fields), bv(32, 60))];
+    for field in &fields {
+        terms.push(compare("bvule", field.clone(), bv(32, 15)));
+    }
+    // The first six slots must total 30..=60 to leave 0..=30 for the last two.
+    cases.push(counted(
+        "budget_capped",
+        &fields,
+        terms.clone(),
+        128_912_240u64,
+    ));
+    cases.push(counted(
+        "budget_capped_prefix",
+        &fields[..6],
+        terms,
+        13_856_480u64,
+    ));
+
+    // Center each slot at a different signed offset. Translating by its
+    // minimum preserves the count even though intermediate sums can wrap.
+    let mut terms = Vec::new();
+    for (i, field) in fields.iter().enumerate() {
+        let lo = i as i32 - 11;
+        terms.push(compare("bvsle", bv(32, lo as u32 as u64), field.clone()));
+        terms.push(compare("bvsle", field.clone(), bv(32, (lo + 15) as u64)));
+    }
+    terms.push(eq(word_sum(&fields), bv(32, 0)));
+    cases.push(counted("budget_signed", &fields, terms, 128_912_240u64));
+
+    // With a four-bit accumulator every prefix fixes one final nibble.
+    let fields: Vec<_> = (0..8).map(|i| word(&format!("slot{i}"), 4)).collect();
+    cases.push(counted(
+        "budget_wrapping",
+        &fields,
+        vec![eq(word_sum(&fields), bv(4, 12))],
+        1u64 << 28,
+    ));
+}
+
 fn cases() -> Vec<Counted> {
     let mut cases = uniform_cases();
     research::add(&mut cases);
     sv_cases::add(&mut cases);
+    budgets(&mut cases);
 
     // A single extra predicate can defeat functional elimination.
     for (width, odd, nonzero, sparse) in [
