@@ -1,5 +1,6 @@
 //! Eliminate hidden CNF inputs before joining all clauses. The Boolean
 //! union of the two cofactors accepts each visible assignment once.
+mod gates;
 mod propagate;
 use super::*;
 use std::collections::BTreeSet;
@@ -227,6 +228,11 @@ impl Buckets {
             return Ok(None);
         };
         let size = names.len();
+        if projected >= 64
+            && let Some(plan) = Self::gates(formula, names, projected, &rows, b)?
+        {
+            return Ok(Some(plan));
+        }
         let order = variable_order(&rows, size, projected, b)?;
         let mut level = vec![0; size];
         for (i, &x) in order.iter().enumerate() {
