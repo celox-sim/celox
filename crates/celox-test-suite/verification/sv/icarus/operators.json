@@ -192,6 +192,17 @@
     },
     {
       "category": "Operators",
+      "detail": "operators::conditional_shared_z at 2610:3: assert_eq same: expected 0xX, got 0xZ",
+      "expectation": "Simulation",
+      "name": "operators::conditional_shared_z",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "",
       "expectation": "Simulation",
       "name": "operators::converts_function_arguments_using_actual_signedness",
@@ -594,6 +605,17 @@
       "name": "operators::tracks_nested_function_slice_dependencies",
       "phase": "execute",
       "status": "passed",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
+      "detail": "operators::two_state_case_equality_keeps_unknown_expression_bits at 2064:3: assert_eq q: expected 0x17ef6, got 0x1fef6",
+      "expectation": "Simulation",
+      "name": "operators::two_state_case_equality_keeps_unknown_expression_bits",
+      "phase": "execute",
+      "status": "mismatch",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

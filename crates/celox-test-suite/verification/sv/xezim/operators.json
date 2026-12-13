@@ -112,6 +112,17 @@
     },
     {
       "category": "Operators",
+      "detail": "operators::conditional_shared_z at 2623:3: assert_eq y: expected 0xZ, got 0xX",
+      "expectation": "Simulation",
+      "name": "operators::conditional_shared_z",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Operators",
       "detail": "",
       "expectation": "Simulation",
       "name": "operators::constant_function_case_context",
@@ -827,11 +838,11 @@
     },
     {
       "category": "Operators",
-      "detail": "operators::two_state_case_equality_keeps_unknown_expression_bits at 2064:3: assert_eq q: expected 0x1fef6, got 0x17ef6",
+      "detail": "",
       "expectation": "Simulation",
       "name": "operators::two_state_case_equality_keeps_unknown_expression_bits",
       "phase": "execute",
-      "status": "mismatch",
+      "status": "passed",
       "stronger_than_sv": false,
       "tag_reasons": {},
       "tags": []

@@ -1232,15 +1232,16 @@ fn merge_unknown_integral_literals(
     else_literal = resize_integral_literal(else_literal, width, signed, else_extension);
 
     let width_mask = (BigUint::from(1u8) << width) - BigUint::from(1u8);
-    let different = ((&then_literal.value ^ &else_literal.value)
-        | (&then_literal.mask ^ &else_literal.mask))
-        & &width_mask;
-    let matching = &width_mask ^ &different;
+    // IEEE 1800-2023 11.4.11, Table 11-20. Only matching known
+    // bits survive. Even Z in both operands becomes X.
+    let mask =
+        ((&then_literal.value ^ &else_literal.value) | then_literal.mask | else_literal.mask)
+            & &width_mask;
     IntegralLiteral {
         width,
         signed,
-        value: (&then_literal.value & &matching) | &different,
-        mask: (&then_literal.mask & matching) | different,
+        value: (then_literal.value & width_mask) | &mask,
+        mask,
     }
 }
 
@@ -3546,32 +3547,34 @@ mod literal_tests {
     }
 
     #[test]
-    fn merges_constant_mux_arms_without_losing_four_state_masks() {
-        let merged = ConstExpr::Mux {
-            condition: Box::new(ConstExpr::Literal("1'bx".to_string())),
-            then_expr: Box::new(ConstExpr::Literal("1'b0".to_string())),
-            else_expr: Box::new(ConstExpr::Literal("1'b1".to_string())),
-        };
-        let identical_z = ConstExpr::Mux {
-            condition: Box::new(ConstExpr::Literal("1'bx".to_string())),
-            then_expr: Box::new(ConstExpr::Literal("1'bz".to_string())),
-            else_expr: Box::new(ConstExpr::Literal("1'bz".to_string())),
-        };
-
-        let merged = eval_const_integral_literal_with_types(
-            &merged,
-            &ConstEnv::default(),
-            &HashMap::default(),
-        )
-        .unwrap();
-        assert_eq!(format_integral_literal_binary(&merged), "1'bx");
-        let identical_z = eval_const_integral_literal_with_types(
-            &identical_z,
-            &ConstEnv::default(),
-            &HashMap::default(),
-        )
-        .unwrap();
-        assert_eq!(format_integral_literal_binary(&identical_z), "1'bz");
+    fn ambiguous_integral_conditional_uses_table_11_20() {
+        for condition in ["1'bx", "1'bz"] {
+            for a in ['0', '1', 'x', 'z'] {
+                for b in ['0', '1', 'x', 'z'] {
+                    let expr = ConstExpr::Mux {
+                        condition: Box::new(ConstExpr::Literal(condition.into())),
+                        then_expr: Box::new(ConstExpr::Literal(format!("1'b{a}"))),
+                        else_expr: Box::new(ConstExpr::Literal(format!("1'b{b}"))),
+                    };
+                    let result = eval_const_integral_literal_with_types(
+                        &expr,
+                        &ConstEnv::default(),
+                        &HashMap::default(),
+                    )
+                    .unwrap();
+                    let expected = match (a, b) {
+                        ('0', '0') => "1'b0",
+                        ('1', '1') => "1'b1",
+                        _ => "1'bx",
+                    };
+                    assert_eq!(
+                        format_integral_literal_binary(&result),
+                        expected,
+                        "{expr:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -912,6 +912,32 @@ fn systemverilog_retained_reports_explain_exclusions_and_executed_failures() {
                             "compile",
                             "packed array parameters are not supported yet",
                         ),
+                        // Icarus 13.0 preserves Z in identical arms with an
+                        // ambiguous selector. IEEE 1800-2023 Table 11-20 gives X.
+                        ("icarus", "review_regressions::folds_compound_four_state_case_labels") => {
+                            (
+                                "mismatch",
+                                "execute",
+                                "assert_eq dynamic_y: expected 0x1, got 0x0",
+                            )
+                        }
+                        (
+                            "icarus",
+                            "review_regressions::preserves_four_state_equality_case_selectors",
+                        ) => ("mismatch", "execute", "assert_eq y8: expected 0x1, got 0xX"),
+                        ("icarus", "operators::conditional_shared_z") => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq same: expected 0xX, got 0xZ",
+                        ),
+                        (
+                            "icarus",
+                            "operators::two_state_case_equality_keeps_unknown_expression_bits",
+                        ) => (
+                            "mismatch",
+                            "execute",
+                            "assert_eq q: expected 0x17ef6, got 0x1fef6",
+                        ),
                         (
                             "verilator",
                             "operators::two_state_case_equality_compares_literal_structure"

@@ -8,10 +8,10 @@ See [investigation notes](../VERIFICATION_REPORT.md) for limitations and unresol
 
 | Result | Verilator | Icarus |
 | --- | ---: | ---: |
-| `passed` | 528 | 499 |
+| `passed` | 528 | 498 |
 | `rejected` | 1 | 8 |
 | `unexpected_accept` | 0 | 0 |
-| `mismatch` | 0 | 0 |
+| `mismatch` | 0 | 1 |
 | `emission_error` | 0 | 0 |
 | `compile_error` | 1 | 11 |
 | `runtime_error` | 0 | 0 |
@@ -19,12 +19,13 @@ See [investigation notes](../VERIFICATION_REPORT.md) for limitations and unresol
 | `ignored` | 91 | 219 |
 | Total | 737 | 737 |
 
-389 cases pass both simulators; 638 pass at least one. A pass in one tool does not resolve a disagreement with the other.
+389 cases pass both simulators; 637 pass at least one. A pass in one tool does not resolve a disagreement with the other.
 
 ## Assertion disagreements and execution errors
 
 | Case | Verilator | Icarus |
 | --- | --- | --- |
+| `four_state_expression_semantics::wide_ternary_unknown_condition_merges_every_arm_chunk` | `unsupported` | `mismatch` |
 
 ## Known tool discrepancies
 

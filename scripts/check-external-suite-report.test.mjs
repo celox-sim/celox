@@ -568,11 +568,13 @@ test("every retained baseline accepts only its existing failures", () => {
                 "mixed_array_dimensions::fixed_arrays_of_associative_arrays",
                 "mixed_array_dimensions::fixed_dynamic_fixed_dimensions",
                 "mixed_array_dimensions::multiple_fixed_outer_dimensions",
+                "operators::conditional_shared_z",
                 "operators::let_captures_generate_parameters_and_signals",
                 "operators::let_captures_module_signals_in_shadowing_blocks",
                 "operators::let_captures_specialized_module_parameters",
                 "operators::let_in_subroutines_and_procedural_blocks",
                 "operators::one_bit_casts",
+                "operators::two_state_case_equality_keeps_unknown_expression_bits",
                 "operators::unbounded_inside_ranges",
                 "packed_structs::packed_struct_parameter_member_constants",
                 "procedural::disable_block_after_wait_fork",
@@ -599,6 +601,8 @@ test("every retained baseline accepts only its existing failures", () => {
                 "references::ref_task_keeps_a_property_while_suspended",
                 "references::ref_task_keeps_the_reference_while_suspended",
                 "references::ref_writes_are_seen_before_the_return",
+                "review_regressions::folds_compound_four_state_case_labels",
+                "review_regressions::preserves_four_state_equality_case_selectors",
                 "scan::sscanf_byte_sequences_and_properties",
                 "scan::sscanf_class_property_outputs",
                 "scan::sscanf_fixed_byte_array_words",
@@ -1018,7 +1022,7 @@ test("every retained baseline accepts only its existing failures", () => {
               ],
         );
       } else {
-        assert.equal(result.accepted_failures.length, tool === "icarus" ? 12 : 3);
+        assert.equal(result.accepted_failures.length, tool === "icarus" ? 13 : 3);
       }
     }
   }

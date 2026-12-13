@@ -7,30 +7,30 @@ Execution Unit 0:
   Entry Block: 0
   Registers:
     r0: logic<1>
-    r1: logic<1>
-    r2: logic<1>
-    r3: logic<1>
-    r4: logic<1>
+    r5: logic<1>
     r6: logic<1>
-    r8: logic<1>
-    r10: logic<1>
-    r11: logic<2>
-    r12: logic<2>
-    r13: logic<2>
-    r14: bit<2>
+    r7: logic<1>
+    r11: logic<1>
+    r13: logic<1>
+    r17: logic<1>
+    r21: logic<1>
+    r24: logic<2>
+    r25: logic<2>
+    r26: logic<2>
+    r27: bit<2>
   b0:
     r0 = Load(addr=sel (region=0), offset=0, bits=1)
-    r1 = Load(addr=v (region=0), offset=0, bits=1)
-    r12 = Load(addr=i (region=0), offset=0, bits=2)
-    r2 = Slice(r12, offset=1, width=1)
-    r3 = Mux(cond=r0, then=r1, else=r2)
-    r4 = Slice(r12, offset=0, width=1)
-    r6 = Mux(cond=r0, then=r4, else=r3)
-    r14 = Concat(r3, r6)
-    Store(addr=v (region=0), offset=0, bits=2, src_reg = 14)
-    r8 = Mux(cond=r0, then=r6, else=r2)
-    r10 = Mux(cond=r0, then=r4, else=r8)
-    r13 = Concat(r8, r10)
-    Store(addr=v (region=0), offset=0, bits=2, src_reg = 13)
-    Store(addr=o (region=0), offset=0, bits=2, src_reg = 13)
+    r5 = Load(addr=v (region=0), offset=0, bits=1)
+    r25 = Load(addr=i (region=0), offset=0, bits=2)
+    r6 = Slice(r25, offset=1, width=1)
+    r7 = Mux(cond=r0, then=r5, else=r6)
+    r11 = Slice(r25, offset=0, width=1)
+    r13 = Mux(cond=r0, then=r11, else=r7)
+    r27 = Concat(r7, r13)
+    Store(addr=v (region=0), offset=0, bits=2, src_reg = 27)
+    r17 = Mux(cond=r0, then=r13, else=r6)
+    r21 = Mux(cond=r0, then=r11, else=r17)
+    r26 = Concat(r17, r21)
+    Store(addr=v (region=0), offset=0, bits=2, src_reg = 26)
+    Store(addr=o (region=0), offset=0, bits=2, src_reg = 26)
     Return
