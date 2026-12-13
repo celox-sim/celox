@@ -129,7 +129,7 @@ Forcing an instance's input port forces that port rather than the connected net;
 
 | Construct | Not supported |
 | --- | --- |
-| **Named blocks and `disable` (9.3.4, 9.3.5, 9.6.2, 23.8)** | Exiting an enclosing sequential block that contains a parallel block. Task targets outside module scope or with indirect, reentrant, detached, or process-sensitive calls. Labels on non-block statements and other hierarchical paths. Module-qualified targets in generate or subroutine scopes, under intervening named scopes, or with conflicting names |
+| **Named blocks and `disable` (9.3.4, 9.3.5, 9.6.2, 23.8)** | Forks in subroutines and blocks with `join_none`, overlapping activations or process-sensitive operations. Task targets outside module scope or with indirect, reentrant, detached, or process-sensitive calls. Labels on non-block statements and other hierarchical paths. Module-qualified targets in generate or subroutine scopes, under intervening named scopes, or with conflicting names |
 | **General `@(...)` event expressions** | Impure function calls in event expressions, reading a static task argument, and named-event `iff` conditions that read class properties |
 | **Class properties in `@(...)`** | Class properties inside a larger expression, through a function, or in a container held by a property; an `iff` on a property item reading anything written outside the waiting process; an expression item, or an `iff` other than a 1-bit variable, in the same event list as a property item |
 | **`wait (condition)`** | Conditions reading a static task argument, `rand_mode()`, or `constraint_mode()`; conditions over class properties that call a task or effectful function, or read time, a random number, a mailbox, or a process |

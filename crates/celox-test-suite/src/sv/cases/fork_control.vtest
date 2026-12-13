@@ -850,6 +850,79 @@ endmodule
   (run_until 9)
   (assert_eq count 2) (assert_eq resumed 102) (assert_eq hits 1))
 
+; An exit from a fork branch cancels the other branches and resumes the
+; caller after the join. The same fork can run again (9.3.2, 9.6.2).
+(case disable_enclosing_named_fork
+  (source "disable_enclosing_fork.sv" #"
+module Top(output int entered, resumed, late);
+  initial repeat (2) begin
+    fork : group_job
+      begin #1; entered++; disable group_job; late++; end
+      begin forever begin #5; late++; end end
+    join
+    resumed++;
+  end
+endmodule
+"#)
+  (top Top)
+  (run_until 3) (assert_eq entered 2) (assert_eq resumed 2)
+  (run_until 12) (assert_eq late 0))
+
+(case disable_enclosing_block_from_nested_fork
+  (source "disable_parallel_block.sv" #"
+module Top(output int count, late);
+  initial begin
+    begin : work
+      fork
+        begin
+          fork
+            begin #1; disable work; end
+            begin #4; late++; end
+          join
+          late++;
+        end
+        begin #3; late++; end
+      join
+      late++;
+    end
+    count++;
+  end
+endmodule
+"#)
+  (top Top)
+  (run_until 2) (assert_eq count 1)
+  (run_until 6) (assert_eq late 0))
+
+; A lexical disable after join_any reaches the remaining children, even
+; after their parent has finished. Other detached work stays alive.
+(case disable_named_block_after_join_any
+  (source "disable_after_join_any.sv" #"
+module Top(output int finished, late, other);
+  initial begin
+    fork : jobs
+      begin #1; finished++; end
+      begin #5; late++; end
+    join_any
+    disable jobs;
+  end
+  initial begin : work
+    fork #1; begin #4; late++; end join_any
+  end
+  initial begin : local_work
+    fork #1; begin #4; late++; end join_any
+    disable local_work;
+    late++;
+  end
+  initial begin
+    fork #1; begin #4; other++; end join_any
+  end
+  initial #2 disable Top.work;
+endmodule
+"#)
+  (top Top)
+  (run_until 6)
+  (assert_eq finished 1) (assert_eq late 0) (assert_eq other 1))
+
 ; A block disabled again and again starts again each time, on an
 ; activation the runtime reclaims once its handle is invalidated.
 (case repeatedly_disabled_block_starts_again
