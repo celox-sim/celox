@@ -202,30 +202,27 @@ impl ScopeElaboration<'_> {
             own,
             body_state.counter,
         )?;
-        // A subroutine a branch calls may need the process that runs the
-        // block, which only the lowered subroutines show (9.6.1, 9.6.3).
-        let (needs_their_process, spawns_detached, randomizes) =
-            procedural::external_disables::subroutine_process_effects(
-                self.subroutines.iter().chain(
-                    self.imported
-                        .subroutines
-                        .iter()
-                        .map(|subroutine| &**subroutine),
-                ),
-            );
-        if let Some(target) = disables.targets.iter().find(|target| {
-            disables.ambiguous.contains(*target) || !disables.blocks.contains(*target)
-        }) {
-            return Err(unsupported(format!(
-                "disable statement targeting `{target}` outside a supported named block"
-            )));
-        }
-        if procedural::external_disables::calls_subroutine_that_needs_its_process(
-            &disables,
-            &needs_their_process,
-        ) || procedural::external_disables::pending_children_may_precede(
-            &disables,
-            self.comb_processes
+        if !disables.targets.is_empty() {
+            // A subroutine a branch calls may need the process that runs the
+            // block, which only the lowered subroutines show (9.6.1, 9.6.3).
+            let (needs_their_process, spawns_detached, randomizes) =
+                procedural::external_disables::subroutine_process_effects(
+                    self.subroutines.iter().chain(
+                        self.imported
+                            .subroutines
+                            .iter()
+                            .map(|subroutine| &**subroutine),
+                    ),
+                );
+            if let Some(target) = disables.targets.iter().find(|target| {
+                disables.ambiguous.contains(*target) || !disables.blocks.contains(*target)
+            }) {
+                return Err(unsupported(format!(
+                    "disable statement targeting `{target}` outside a supported named block"
+                )));
+            }
+            let bodies = self
+                .comb_processes
                 .iter()
                 .map(|process| process.body.as_slice())
                 .chain(
@@ -237,42 +234,25 @@ impl ScopeElaboration<'_> {
                     self.initial_processes
                         .iter()
                         .map(|process| process.body.as_slice()),
-                ),
-            &spawns_detached,
-        ) || procedural::external_disables::own_process_may_be_named(
-            &disables,
-            self.comb_processes
-                .iter()
-                .map(|process| process.body.as_slice())
-                .chain(
-                    self.ff_processes
-                        .iter()
-                        .map(|process| process.body.as_slice()),
-                )
-                .chain(
-                    self.initial_processes
-                        .iter()
-                        .map(|process| process.body.as_slice()),
-                ),
-            &needs_their_process,
-        ) || procedural::external_disables::random_state_may_change(
-            &disables,
-            self.comb_processes
-                .iter()
-                .map(|process| process.body.as_slice())
-                .chain(
-                    self.ff_processes
-                        .iter()
-                        .map(|process| process.body.as_slice()),
-                )
-                .chain(
-                    self.initial_processes
-                        .iter()
-                        .map(|process| process.body.as_slice()),
-                ),
-            &randomizes,
-        ) {
-            return Err(unsupported("disable statement"));
+                );
+            if procedural::external_disables::calls_subroutine_that_needs_its_process(
+                &disables,
+                &needs_their_process,
+            ) || procedural::external_disables::pending_children_may_precede(
+                &disables,
+                bodies.clone(),
+                &spawns_detached,
+            ) || procedural::external_disables::own_process_may_be_named(
+                &disables,
+                bodies.clone(),
+                &needs_their_process,
+            ) || procedural::external_disables::random_state_may_change(
+                &disables,
+                bodies,
+                &randomizes,
+            ) {
+                return Err(unsupported("disable statement"));
+            }
         }
         let mut blocks: Vec<_> = disables.blocks.into_iter().collect();
         blocks.sort_unstable();
@@ -614,27 +594,34 @@ impl ScopeElaboration<'_> {
     /// Checks the references of the bodies and classifies the processes that call
     /// timed tasks.
     pub(super) fn validate_bodies(&mut self, session: &mut Session) -> Result<(), AnalyzerError> {
-        let nets = self
-            .signals
-            .iter()
-            .filter(|signal| signal.is_net())
-            .map(Signal::name)
-            .chain(self.ports.iter().filter(|port| port.is_net).map(Port::name))
-            .collect();
-        procedural::references::validate(
-            self.subroutines.iter().chain(
-                self.imported
-                    .subroutines
-                    .iter()
-                    .map(|subroutine| &**subroutine),
-            ),
-            &self.comb_processes,
-            &self.ff_processes,
-            &self.initial_processes,
-            &self.subroutine_directions,
-            &self.subroutine_params,
-            &nets,
-        )?;
+        // Reference and argument checks require formals. A scope may
+        // know a signature even when it doesn't carry the body.
+        if !self.subroutines.is_empty()
+            || !self.imported.subroutines.is_empty()
+            || !self.subroutine_directions.is_empty()
+        {
+            let nets = self
+                .signals
+                .iter()
+                .filter(|signal| signal.is_net())
+                .map(Signal::name)
+                .chain(self.ports.iter().filter(|port| port.is_net).map(Port::name))
+                .collect();
+            procedural::references::validate(
+                self.subroutines.iter().chain(
+                    self.imported
+                        .subroutines
+                        .iter()
+                        .map(|subroutine| &**subroutine),
+                ),
+                &self.comb_processes,
+                &self.ff_processes,
+                &self.initial_processes,
+                &self.subroutine_directions,
+                &self.subroutine_params,
+                &nets,
+            )?;
+        }
         procedural::references::validate_const_ref_ports(
             &self.name,
             &self.ports,

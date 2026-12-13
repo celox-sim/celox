@@ -11,37 +11,54 @@ use celox_sv_syntax::{Declarations, ExprId, TokenRange, TypeId};
 /// Arena entries ordered by their first token.
 #[derive(Debug)]
 pub(crate) struct Starts<I = usize> {
-    /// First token, arena position and handle of each entry.
-    sorted: Vec<(usize, usize, I)>,
+    /// First token and arena position of each entry.
+    sorted: Vec<(usize, usize)>,
+    /// Retain arena order for queries covering the whole file.
+    ids: Vec<I>,
 }
 
 impl<I: Copy> Starts<I> {
     pub(crate) fn new(entries: impl Iterator<Item = (I, TokenRange)>) -> Self {
-        let mut sorted = entries
+        let (mut sorted, ids): (Vec<_>, Vec<_>) = entries
             .enumerate()
-            .map(|(index, (id, tokens))| (tokens.start, index, id))
-            .collect::<Vec<_>>();
-        sorted.sort_unstable_by_key(|(start, index, _)| (*start, *index));
-        Self { sorted }
+            .map(|(index, (id, tokens))| ((tokens.start, index), id))
+            .unzip();
+        sorted.sort_unstable();
+        Self { sorted, ids }
     }
 
     /// The entries whose first token lies in one of `ranges`, in arena
     /// order. Every entry a range contains is among them.
     pub(crate) fn within(&self, ranges: &[TokenRange]) -> Vec<I> {
+        if self.sorted.is_empty() {
+            return Vec::new();
+        }
+        // An elaborated item usually has one contiguous range. Only a
+        // selection of multiple ranges needs sorting and merging.
+        let merged;
+        let ranges = if ranges.windows(2).any(|pair| pair[0].end >= pair[1].start) {
+            merged = merge(ranges);
+            merged.as_slice()
+        } else {
+            ranges
+        };
+        if let [range] = ranges
+            && range.start <= self.sorted[0].0
+            && self.sorted.last().unwrap().0 <= range.end
+        {
+            return self.ids.clone();
+        }
         let mut entries = Vec::new();
-        for range in merge(ranges) {
+        for range in ranges {
             let first = self
                 .sorted
-                .partition_point(|(start, ..)| *start < range.start);
-            entries.extend(
-                self.sorted[first..]
-                    .iter()
-                    .take_while(|(start, ..)| *start <= range.end)
-                    .map(|(_, index, id)| (*index, *id)),
-            );
+                .partition_point(|(start, _)| *start < range.start);
+            let rest = &self.sorted[first..];
+            let count = rest.partition_point(|(start, _)| *start <= range.end);
+            entries.extend(rest[..count].iter().map(|&(_, index)| index));
         }
-        entries.sort_unstable_by_key(|(index, _)| *index);
-        entries.into_iter().map(|(_, id)| id).collect()
+        entries.sort_unstable();
+        entries.into_iter().map(|index| self.ids[index]).collect()
     }
 }
 
@@ -49,8 +66,12 @@ impl<I: Copy> Starts<I> {
 fn merge(ranges: &[TokenRange]) -> Vec<TokenRange> {
     let mut sorted = ranges.to_vec();
     sorted.sort_unstable_by_key(|range| range.start);
-    let mut merged = Vec::<TokenRange>::with_capacity(sorted.len());
-    for range in sorted {
+    merge_sorted(sorted)
+}
+
+fn merge_sorted(ranges: impl IntoIterator<Item = TokenRange>) -> Vec<TokenRange> {
+    let mut merged = Vec::<TokenRange>::new();
+    for range in ranges {
         match merged.last_mut() {
             Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
             _ => merged.push(range),
@@ -81,6 +102,12 @@ impl Ranges {
                 })
                 .collect(),
         }
+    }
+
+    /// Scope queries on first tokens can merge adjacent items once.
+    /// Containment checks must still use the separate item bounds.
+    pub(crate) fn union(&self) -> Vec<TokenRange> {
+        merge_sorted(self.sorted.iter().map(|&(range, _, _)| range))
     }
 
     /// Whether there is no range.
@@ -353,6 +380,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             let within = starts.within(&scope);
+            assert_eq!(within, starts.within(&Ranges::new(scope).union()));
             assert!(within.is_sorted(), "{scope:?}");
             assert!(
                 contained.iter().all(|index| within.contains(index)),
@@ -382,6 +410,13 @@ mod tests {
             assert_eq!(ranges.covering(at), covering, "{at}");
             assert_eq!(ranges.covers(at), !covering.is_empty(), "{at}");
         }
+    }
+
+    #[test]
+    fn single_range_keeps_arena_order_and_boundary_entries() {
+        let entries = [range(5, 7), range(1, 3), range(3, 4), range(0, 1)];
+        let starts = Starts::new(entries.into_iter().enumerate());
+        assert_eq!(starts.within(&[range(1, 5)]), vec![0, 1, 2]);
     }
 
     #[test]

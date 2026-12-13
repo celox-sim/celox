@@ -1418,7 +1418,7 @@ pub(super) fn unary_expr_from_text(text: &str, expr: Expr) -> Option<Expr> {
     })
 }
 
-pub(super) fn binary_op_from_text(text: &str) -> Option<BinaryOp> {
+pub(crate) fn binary_op_from_text(text: &str) -> Option<BinaryOp> {
     match text {
         "+" => Some(BinaryOp::Add),
         "-" => Some(BinaryOp::Sub),

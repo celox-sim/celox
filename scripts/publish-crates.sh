@@ -31,10 +31,10 @@ crates=(
   celox-slt
   celox-backend-cranelift
   celox-backend-wasm
-  celox-frontend-core
   celox-sir-opt
   celox-backend-x86
   celox-testbench
+  celox-frontend-core
   celox-runtime
   celox-backend-arm64
   celox-frontend-sv

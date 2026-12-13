@@ -20,7 +20,7 @@ pub(super) fn finish_value(
             if strings::string_value(&operand, dimensions) {
                 return Err(unsupported(format!("operator `{op}` on a string operand")));
             }
-            if real_value(&operand, dimensions) && !matches!(op.as_str(), "+" | "-" | "!") {
+            if !matches!(op.as_str(), "+" | "-" | "!") && real_value(&operand, dimensions) {
                 return Err(AnalyzerError::IllegalOperand {
                     operator: op,
                     operand: "real",
@@ -370,25 +370,26 @@ fn finish_binary(
     if strings::string_value(&left, dimensions) || strings::string_value(&right, dimensions) {
         return strings::binary(&op, left, right, dimensions);
     }
-    if (real_value(&left, dimensions) || real_value(&right, dimensions))
-        && !matches!(
-            op.as_str(),
-            "+" | "-"
-                | "*"
-                | "/"
-                | "**"
-                | "=="
-                | "!="
-                | "<"
-                | "<="
-                | ">"
-                | ">="
-                | "&&"
-                | "||"
-                | "->"
-                | "<->"
-        )
-    {
+    // Checking the operands of every addition for real values would walk
+    // every prefix of a long sum, even though addition accepts real values.
+    let accepts_real = matches!(
+        op.as_str(),
+        "+" | "-"
+            | "*"
+            | "/"
+            | "**"
+            | "=="
+            | "!="
+            | "<"
+            | "<="
+            | ">"
+            | ">="
+            | "&&"
+            | "||"
+            | "->"
+            | "<->"
+    );
+    if !accepts_real && (real_value(&left, dimensions) || real_value(&right, dimensions)) {
         return Err(AnalyzerError::IllegalOperand {
             operator: op,
             operand: "real",

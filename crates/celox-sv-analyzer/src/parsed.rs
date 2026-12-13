@@ -38,6 +38,31 @@ enum ModuleAnalysis<'a> {
 }
 
 impl ParsedSource {
+    /// Bind a standalone scope with fixed integral declarations directly.
+    /// The resulting module is for execution only, with no exported symbols.
+    #[doc(hidden)]
+    pub fn flat_module(
+        &self,
+        top: &str,
+        options: &crate::AnalysisOptions,
+    ) -> Option<(ir::Module, celox_design::TimeScale)> {
+        if self.declarations().source_items.len() != 1
+            || self.declarations().units.len() != 1
+            || !self.duplicate_modules.is_empty()
+            || self.warnings.get(top).is_some_and(|w| !w.is_empty())
+            || !ast::warnings::packages(&self.tree).is_empty()
+        {
+            return None;
+        }
+        let (unit, precision) = ast::timescales::standalone(&self.tree, top, options)?;
+        let ticks = 10u64.checked_pow((unit - precision).try_into().ok()?)?;
+        let scale = celox_design::TimeScale {
+            unit: unit.try_into().ok()?,
+            precision: precision.try_into().ok()?,
+        };
+        Some((ir::flat::bind(&self.tree, top, ticks)?, scale))
+    }
+
     /// Parse separate compilation units of one design, resolving module and
     /// interface bind targets after all units have been parsed (23.11).
     pub fn parse_units(

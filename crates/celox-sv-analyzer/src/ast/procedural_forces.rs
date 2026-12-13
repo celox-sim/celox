@@ -754,6 +754,22 @@ pub(super) fn lower(
     subroutines: &mut [Subroutine],
     external: &[String],
 ) -> Converted<HashMap<String, String>> {
+    // Only the process and subroutine bodies can contain force/release
+    // statements (see BodyBuilder::force_target). Most modules need no
+    // controls, so check before copying the active combinational drivers.
+    let bodies = initial
+        .iter()
+        .map(|process| &process.body)
+        .chain(subroutines.iter().map(|subroutine| &subroutine.body));
+    if external.is_empty()
+        && !bodies.clone().flatten().any(|stmt| {
+            let mut found = false;
+            stmt.walk(&mut |s| found |= matches!(s, Stmt::Force { .. } | Stmt::Release { .. }));
+            found
+        })
+    {
+        return Ok(HashMap::default());
+    }
     let functions = &tree.functions;
     let types = &mut session.types;
     // A procedure of a generate block whose condition is false never runs
@@ -773,8 +789,6 @@ pub(super) fn lower(
         .map(|signal| signal.name().to_string())
         .chain(ports.iter().map(|port| port.name().to_string()))
         .collect();
-    // The statements are in the processes only (see
-    // `BodyBuilder::force_target`).
     let mut names: Vec<String> = Vec::new();
     // The ranges each statement names, and whether a force of them has a
     // varying expression.
@@ -807,10 +821,6 @@ pub(super) fn lower(
             None => ranges.push((name.to_string(), bits, varying)),
         }
     };
-    let bodies = initial
-        .iter()
-        .map(|process| &process.body)
-        .chain(subroutines.iter().map(|subroutine| &subroutine.body));
     for body in bodies {
         for stmt in body {
             stmt.walk(&mut |stmt| match stmt {

@@ -683,7 +683,7 @@ pub(in crate::ast) fn written_names<'s>(
 }
 
 /// Where the first token of a native token range was invoked.
-pub(in crate::ast) fn process_site(
+pub(crate) fn process_site(
     construct: &'static str,
     tokens: celox_sv_syntax::TokenRange,
     tree: &SyntaxTree,

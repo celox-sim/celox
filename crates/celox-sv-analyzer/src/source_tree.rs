@@ -322,29 +322,31 @@ fn first_module_declarations(
         includes: celox_sv_syntax::IncludePolicy::Ignore,
         ..celox_sv_syntax::Options::default()
     });
-    let source = preprocessor.preprocess(code, path).map_err(|diagnostic| {
-        parse_error(celox_sv_syntax::ParseError {
-            kind: celox_sv_syntax::ParseErrorKind::MalformedHeader,
-            diagnostic,
-        })
-    })?;
+    let tokens = preprocessor
+        .parser_tokens(code, path)
+        .map_err(|diagnostic| {
+            parse_error(celox_sv_syntax::ParseError {
+                kind: celox_sv_syntax::ParseErrorKind::MalformedHeader,
+                diagnostic,
+            })
+        })?;
     // The declarations are found on the tokens, before anything is parsed,
     // so a declaration left out is not checked either, such as for the
     // implicit nets of its `default_nettype`.
-    let (dropped, mut names) = later_module_declarations(&source.tokens, declared);
+    let (dropped, mut names) = later_module_declarations(&tokens, declared);
     names.sort();
     names.dedup();
     let tokens = if dropped.is_empty() {
-        source.tokens
+        tokens
     } else {
-        let mut tokens = Vec::with_capacity(source.tokens.len());
+        let mut retained = Vec::with_capacity(tokens.len());
         let mut kept = 0;
         for range in dropped {
-            tokens.extend_from_slice(&source.tokens[kept..range.start]);
+            retained.extend_from_slice(&tokens[kept..range.start]);
             kept = range.end;
         }
-        tokens.extend_from_slice(&source.tokens[kept..]);
-        tokens
+        retained.extend_from_slice(&tokens[kept..]);
+        retained
     };
     let declarations = celox_sv_syntax::Declarations::from_tokens(preprocessor.sources, tokens)
         .map_err(parse_error)?;
