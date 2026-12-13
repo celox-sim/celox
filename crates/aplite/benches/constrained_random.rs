@@ -398,12 +398,15 @@ fn main() {
     let mut filter = String::new();
     let mut exact = false;
     let mut survey = false;
-    let mut satlib = None;
+    let mut suite = survey::Corpus::Offline;
     for arg in std::env::args().skip(1) {
         if let Some(value) = arg.strip_prefix("--samples=") {
             samples = value.parse().expect("positive sample count");
         } else if let Some(dir) = arg.strip_prefix("--satlib=") {
-            satlib = Some(std::path::PathBuf::from(dir));
+            suite = survey::Corpus::Satlib(dir.into());
+            survey = true;
+        } else if let Some(dir) = arg.strip_prefix("--mc2024=") {
+            suite = survey::Corpus::Mc2024(dir.into());
             survey = true;
         } else if arg == "--test" {
             samples = 1;
@@ -417,7 +420,7 @@ fn main() {
     }
     assert!(samples > 0);
     if survey {
-        return survey::run(samples, &filter, exact, satlib.as_deref());
+        return survey::run(samples, &filter, exact, suite);
     }
     if exact {
         return uniform(samples, &filter);
