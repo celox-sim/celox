@@ -2,6 +2,8 @@
 //! decisions add counts. An entirely hidden component needs one witness.
 use super::*;
 
+mod parity;
+
 // Specialize small components to one pair of 128-bit masks. Larger
 // components share the same compiler with additional words per mask.
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
@@ -119,6 +121,7 @@ fn clauses<const N: usize>(
 }
 
 enum Kind {
+    Parity(Box<parity::Parity>),
     Terminal,
     // Free projected bits and true literals fixed by propagation or a branch.
     Assign {
@@ -389,7 +392,10 @@ impl Dpll {
         };
         compiler.push(BigUint::ZERO, Kind::Terminal)?;
         compiler.push(BigUint::from(1u8), Kind::Terminal)?;
-        let root = compiler.solve(rows, projected, Mask::EMPTY, Mask::EMPTY, 0)?;
+        let root = match compiler.parity(&rows, inputs.len())? {
+            Some(root) => root,
+            None => compiler.solve(rows, projected, Mask::EMPTY, Mask::EMPTY, 0)?,
+        };
         Ok(Some(Self {
             replay: replay::Replay::new(formula, compiler.b)?,
             names: inputs.iter().map(|x| x.name.clone()).collect(),
@@ -412,6 +418,7 @@ impl Dpll {
         let mut stack = vec![(self.root, rank.clone())];
         while let Some((id, mut r)) = stack.pop() {
             match self.nodes[id].kind {
+                Kind::Parity(ref plan) => plan.unrank(&r, &mut bits),
                 Kind::Terminal => debug_assert_eq!(id, UNIT),
                 Kind::Assign {
                     child,

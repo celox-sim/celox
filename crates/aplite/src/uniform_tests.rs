@@ -769,12 +769,23 @@ fn clause_counting_matches_every_projection_after_propagation() {
     // Branching on z leaves two disconnected clauses. Both branches
     // reach the same residual subproblems. Varying the signs also tests
     // forced values, overlap of witnesses and completely free variables.
+    let odd_abc = [(7, 0), (1, 6), (2, 5), (4, 3)];
+    let even_bcd = [(6, 8), (10, 4), (12, 2), (0, 14)];
+    let system = [odd_abc, even_bcd].concat();
     for masks in [
-        [(19, 0), (3, 16), (28, 0), (12, 16)],
-        [(19, 0), (4, 16), (24, 0), (12, 0)],
-        [(16, 0), (1, 16), (0, 3), (0, 2)],
-        [(0, 16), (16, 0), (3, 4), (8, 1)],
-        [(1, 1), (2, 0), (12, 0), (16, 8)],
+        &[(19, 0), (3, 16), (28, 0), (12, 16)][..],
+        &[(19, 0), (4, 16), (24, 0), (12, 0)],
+        &[(16, 0), (1, 16), (0, 3), (0, 2)],
+        &[(0, 16), (16, 0), (3, 4), (8, 1)],
+        &[(1, 1), (2, 0), (12, 0), (16, 8)],
+        // The two parity blocks imply a != d. Add a redundant equation
+        // and then its opposite to exercise dependent and inconsistent rows.
+        &system,
+        &[&system[..], &[(9, 0), (0, 9)]].concat(),
+        &[&system[..], &[(1, 8), (8, 1)]].concat(),
+        // Missing pattern replaced by a duplicate or the wrong parity.
+        &[(7, 0), (1, 6), (2, 5), (2, 5)],
+        &[(7, 0), (1, 6), (2, 5), (0, 7)],
     ] {
         let formula = masks
             .iter()
