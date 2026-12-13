@@ -414,23 +414,36 @@ fn logic_gate_processes(
                 let data = bit(&rhs, index);
                 // A high-impedance drive strength releases this data level
                 // even when the enable is unknown (28.6, 28.11).
-                let data = match high_z {
-                    Some(level) => Expr::Mux {
-                        condition: Box::new(binary(
-                            BinaryOp::EqCase,
-                            data.clone(),
-                            Expr::Literal(level.into()),
-                        )),
-                        then_expr: Box::new(Expr::Literal("1'bz".into())),
-                        else_expr: Box::new(data),
-                    },
-                    None => data,
+                let enable = bit(&control, index);
+                let enable = match high_z {
+                    Some(level) => binary(
+                        BinaryOp::BitAnd,
+                        enable,
+                        binary(BinaryOp::NeCase, data.clone(), Expr::Literal(level.into())),
+                    ),
+                    None => enable,
                 };
-                lanes.push(pass_switches::switch_value(
-                    bit(&control, index),
-                    data,
-                    Expr::Literal("1'bz".into()),
-                ));
+                let off = Expr::Literal("1'bz".into());
+                // A buffer or inverter already maps Z data to X. Keep its
+                // enable visible to net resolution so it can distinguish
+                // H and L. A MOS switch can pass Z, and a delayed output
+                // has already reduced H/L to X when the driver runs.
+                lanes.push(
+                    if gate.delay.is_none()
+                        && matches!(
+                            gate.kind.as_str(),
+                            "bufif0" | "bufif1" | "notif0" | "notif1"
+                        )
+                    {
+                        Expr::Mux {
+                            condition: Box::new(enable),
+                            then_expr: Box::new(data),
+                            else_expr: Box::new(off),
+                        }
+                    } else {
+                        pass_switches::switch_value(enable, data, off)
+                    },
+                );
             }
             rhs = if count == 1 {
                 lanes.pop().unwrap()
@@ -536,11 +549,8 @@ fn connect_gate_output(
     Ok(())
 }
 
-/// Whether a gate is a three-state gate, whose net keeps the
-/// single-driver rule. A three-state gate outputs L or H while its
-/// control input is x or z (IEEE 1800-2023 28.6): with another driver of
-/// the net they resolve by strength (28.12.2), which nets do not model
-/// for such a gate until L and H are modelled.
+/// Three-state logic gates and MOS switches have a control terminal and
+/// can release their output (IEEE 1800-2023 28.6, 28.7, 28.9).
 fn is_three_state_gate(gate: &celox_sv_syntax::LogicGate) -> bool {
     !gate.user_defined
         && matches!(
