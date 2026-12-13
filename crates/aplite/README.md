@@ -137,9 +137,16 @@ assert_eq!(gate_only.count(), &2u8.into());
 ```
 
 For a total equation such as `c == a * b` over projected words, each
-pair of operands gives exactly one result. The sampler ranks the free
-operands, then reconstructs the result. For a complete set of pairwise
-disequalities it ranks choices without replacement, multiplying the
+pair of operands gives exactly one result. The sampler finds acyclic
+definitions in mandatory conjuncts and ranks the remaining variables.
+A predicate such as `c & 1 == 1` observes the necessary product bits.
+An independent address constraint needs no product bits. Each draw
+reconstructs dependent words in dependency order before source replay.
+Cyclic equations, additional restrictions on an output and definitions
+with hidden operands remain constraints on the ranked relation.
+
+For a complete set of pairwise disequalities the sampler ranks choices
+without replacement, multiplying the
 remaining domain sizes to obtain the count.
 
 The general path builds a reduced ordered binary decision diagram from the
