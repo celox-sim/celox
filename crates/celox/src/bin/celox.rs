@@ -27,8 +27,6 @@ mod cdsp;
 mod checkpoint_fs;
 #[path = "celox/counters.rs"]
 mod counters;
-#[path = "celox/dpi_tasks.rs"]
-mod dpi_tasks;
 #[path = "celox/project.rs"]
 mod project;
 #[path = "celox/runner.rs"]
@@ -296,15 +294,13 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
         });
     arguments.execution.report_jit(force_signals, hotspot);
     let mut sources = arguments.design.sv_sources()?;
-    let native = if arguments.dpi_sources.is_empty() {
-        None
-    } else {
-        Some(dpi_tasks::NativeSources::build(
-            &mut sources,
-            &arguments.dpi_sources,
-            &arguments.design.include_dirs,
-        )?)
-    };
+    let native = celox::DpiSources::prepare(
+        &mut sources,
+        &arguments.dpi_sources,
+        &arguments.design.include_dirs,
+        &arguments.design.dpi_libraries,
+    )
+    .map_err(|error| error.to_string())?;
     let source_refs = sources
         .iter()
         .map(|(text, path)| (text.as_str(), path.as_path()))
@@ -332,20 +328,9 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
     } else {
         builder
     };
-    let instance = native
-        .as_ref()
-        .map(dpi_tasks::NativeSources::instance)
-        .transpose()?;
-    let builder = dpi_tasks::Instance::link(instance.as_ref(), builder);
-    let builder = arguments
-        .design
-        .dpi_libraries
-        .iter()
-        .fold(builder, |builder, library| {
-            // SAFETY: the user names the libraries that implement the
-            // design's DPI-C imports, as for any simulator that links C.
-            unsafe { builder.dpi_library(library) }
-        });
+    // SAFETY: the user supplies trusted C implementations of the
+    // prepared design's imports.
+    let builder = unsafe { builder.dpi_sources(&native) }.map_err(|error| error.to_string())?;
     let builder =
         arguments
             .execution

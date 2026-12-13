@@ -21,6 +21,10 @@ use thiserror::Error;
 
 #[cfg(feature = "host-runtime")]
 mod adapters;
+#[cfg(feature = "host-runtime")]
+mod sources;
+#[cfg(feature = "host-runtime")]
+pub use sources::DpiSources;
 
 /// Where the C functions of DPI-C imports are found.
 ///
@@ -30,6 +34,8 @@ mod adapters;
 pub struct DpiSymbols {
     functions: Vec<(String, usize)>,
     libraries: Vec<PathBuf>,
+    #[cfg(feature = "host-runtime")]
+    instance: Option<Arc<sources::Instance>>,
     /// An import nothing provides is not linked: its calls are a run-time
     /// error, which only an elaboration that never runs the design may
     /// accept (see
@@ -68,6 +74,9 @@ pub enum DpiError {
     /// An imported prototype requires a typed C calling convention.
     #[error("cannot build DPI-C call adapter: {0}")]
     Adapter(String),
+    /// Compiling a model or binding its generated callbacks failed.
+    #[error("cannot prepare DPI-C sources: {0}")]
+    Sources(String),
     /// Shared libraries cannot be loaded on this target.
     #[error("DPI-C libraries cannot be loaded on this target")]
     LibrariesUnsupported,
@@ -86,6 +95,25 @@ impl DpiSymbols {
     pub(crate) fn add_library(&mut self, path: PathBuf) {
         self.resolved = None;
         self.libraries.push(path);
+    }
+
+    #[cfg(feature = "host-runtime")]
+    pub(crate) fn has_prepared_instance(&self) -> bool {
+        self.instance.is_some()
+    }
+
+    /// Install a private runtime for one simulation. It owns both the C
+    /// model and any suspended callback frames.
+    #[cfg(feature = "host-runtime")]
+    pub(crate) unsafe fn add_sources(&mut self, model: &DpiSources) -> Result<(), DpiError> {
+        if self.instance.is_some() {
+            return Err(DpiError::Sources("DPI-C sources already linked".to_owned()));
+        }
+        // SAFETY: the caller trusts this native model and its initializers.
+        self.instance = unsafe { model.instance()? }.map(Arc::new);
+        self.libraries.extend_from_slice(&model.libraries);
+        self.resolved = None;
+        Ok(())
     }
 
     pub(crate) fn allow_unlinked(&mut self) {
@@ -134,6 +162,7 @@ impl DpiSymbols {
         #[cfg(feature = "host-runtime")]
         let table = ExternFunctionTable {
             _adapters: adapters.map(Arc::new),
+            _instance: self.instance.clone(),
             ..table
         };
         Ok(table)
@@ -172,6 +201,12 @@ impl DpiSymbols {
         }
 
         if let Some(&(_, address)) = self.functions.iter().find(|(known, _)| known == name) {
+            return Ok(address);
+        }
+        #[cfg(feature = "host-runtime")]
+        if let Some(instance) = &self.instance
+            && let Some(address) = instance.address(name)
+        {
             return Ok(address);
         }
         for path in &self.libraries {
@@ -326,6 +361,8 @@ pub(crate) struct ExternFunctionTable {
     // Keep generated wrappers loaded until the last user of any slot exits.
     #[cfg(feature = "host-runtime")]
     _adapters: Option<Arc<adapters::Library>>,
+    #[cfg(feature = "host-runtime")]
+    _instance: Option<Arc<sources::Instance>>,
 }
 
 impl Default for ExternFunctionTable {
@@ -344,6 +381,8 @@ impl ExternFunctionTable {
             addresses: addresses.into_iter().map(AtomicUsize::new).collect(),
             #[cfg(feature = "host-runtime")]
             _adapters: None,
+            #[cfg(feature = "host-runtime")]
+            _instance: None,
         }
     }
 

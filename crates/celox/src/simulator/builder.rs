@@ -170,6 +170,7 @@ mod component_library_tests {
 mod parallel_option_tests;
 
 /// The report `build_plan` returns for `program`.
+#[cfg(feature = "host-runtime")]
 #[cfg(any(
     all(target_arch = "x86_64", not(feature = "arm64-codegen")),
     all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
