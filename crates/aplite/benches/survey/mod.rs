@@ -329,6 +329,7 @@ pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus, larg
                     "uniform_large",
                     Limits {
                         max_clauses: 1 << 27,
+                        max_terms: 1 << 22,
                         max_work: 8_000_000_000,
                         timeout_ms: 120_000,
                         ..Limits::default()

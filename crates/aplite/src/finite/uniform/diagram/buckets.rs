@@ -207,11 +207,22 @@ impl Buckets {
             time_check_in: 0,
             start: b.start,
         };
+        // Probe bucket elimination before committing a large node budget
+        // to it. Reserve the expanded space for forward propagation first.
+        let full = trial.limits.max_terms;
+        if projected >= 64 {
+            trial.limits.max_terms = full.min(Limits::default().max_terms);
+        }
+        let capped = trial.limits.max_terms < full;
         let mut result = Self::compile(formula, &names, projected, &mut trial);
+        trial.limits.max_terms = full;
         // A large projection may drive a circuit of hidden gates. On a
         // diagram limit try the opposite direction in the same budget.
         if result.is_err() && projected >= 64 && trial.work < trial.limits.max_work {
             result = Self::propagate(formula, &names, projected, &mut trial);
+            if capped && !matches!(result, Ok(Some(_))) && trial.work < trial.limits.max_work {
+                result = Self::compile(formula, &names, projected, &mut trial);
+            }
         }
         b.tick(trial.work)?;
         b.check_time()?;
