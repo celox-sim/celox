@@ -70,7 +70,7 @@ pub(in crate::ast) struct Registry {
     /// What each scope of the analysis of the packages would hand over to
     /// the specializations when it finishes, by scope, in the order the
     /// scopes were first analyzed (see `keep_finish`).
-    kept: Vec<(Option<String>, Kept)>,
+    kept: Vec<(Option<String>, Arc<ScopeSymbols>)>,
     /// Of each package that declares class templates, what its last
     /// analysis made of its classes (see [`record_facts`]).
     facts: HashMap<String, Arc<OwnerFacts>>,
@@ -122,14 +122,6 @@ impl std::fmt::Debug for OwnerFacts {
             .field("class_specializations", &self.class_specializations.len())
             .finish_non_exhaustive()
     }
-}
-
-/// What a scope hands over to the specializations when it finishes (see
-/// `finish`): the declarations it exports and its symbols.
-#[derive(Clone, Debug)]
-struct Kept {
-    declarations: HashMap<String, Arc<DeclarationScope>>,
-    symbols: Arc<ScopeSymbols>,
 }
 
 impl Registry {
@@ -1482,13 +1474,15 @@ pub(in crate::ast) fn finish(
     let declarations =
         specializations::export_declarations(tree, session, &caller.class_member_types);
     let package_owner = package_owner(tree);
-    record(session, declarations, caller, package_owner.as_deref());
+    session.foreign.declarations.extend(declarations);
+    record_symbols(session, caller, package_owner.as_deref());
     complete(session)
 }
 
-/// Keep what scope `tree`, analyzed in the analysis of the packages, would
-/// hand over when it finishes, in place of what an earlier pass kept of
-/// it: [`finish_kept`] hands it over once all packages are analyzed.
+/// Publish the class declarations as each package finishes. A specialization
+/// request from a later package can clear the session's local class tables
+/// before its derived methods bind inherited names (IEEE 1800-2023 8.13).
+/// Only the handover of argument symbols waits for [`finish_kept`].
 pub(in crate::ast) fn keep_finish(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -1497,11 +1491,9 @@ pub(in crate::ast) fn keep_finish(
     let declarations =
         specializations::export_declarations(tree, session, &caller.class_member_types);
     let owner = package_owner(tree);
-    let kept = Kept {
-        declarations,
-        symbols: Arc::new(caller.clone()),
-    };
+    let kept = Arc::new(caller.clone());
     let registry = &mut session.foreign;
+    registry.declarations.extend(declarations);
     match registry.kept.iter_mut().find(|(known, _)| *known == owner) {
         Some((_, known)) => *known = kept,
         None => registry.kept.push((owner, kept)),
@@ -1513,20 +1505,13 @@ pub(in crate::ast) fn keep_finish(
 /// made, once for all of them (see [`keep_finish`]).
 pub(in crate::ast) fn finish_kept(session: &mut Session) -> Converted<()> {
     for (owner, kept) in std::mem::take(&mut session.foreign.kept) {
-        record(session, kept.declarations, &kept.symbols, owner.as_deref());
+        record_symbols(session, &kept, owner.as_deref());
     }
     complete(session)
 }
 
-/// Record the declarations scope `package_owner` (none for a scope other
-/// than a package) exports, and hand its symbols `caller` over.
-fn record(
-    session: &mut Session,
-    declarations: HashMap<String, Arc<DeclarationScope>>,
-    caller: &ScopeSymbols,
-    package_owner: Option<&str>,
-) {
-    session.foreign.declarations.extend(declarations);
+/// Hand over the argument symbols of a scope (possibly a package).
+fn record_symbols(session: &mut Session, caller: &ScopeSymbols, package_owner: Option<&str>) {
     #[cfg(debug_assertions)]
     let mut by_scans = (*session.foreign.argument_symbols).clone();
     hand_over(
