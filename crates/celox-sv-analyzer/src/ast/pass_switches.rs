@@ -322,6 +322,13 @@ impl Circuit<'_> {
     }
 }
 
+/// Pass a resolved strength through a MOS switch, merging both
+/// possibilities for an uncertain enable (28.7, 28.9, 28.13, 28.14).
+pub fn mos_strength(enable: Expr, data: Expr, resistive: bool) -> Expr {
+    let passed = strength_call(SystemFunction::PassStrength { resistive }, vec![data]);
+    strength::select(enable, passed, encoded(7, 8))
+}
+
 fn strength_call(function: SystemFunction, args: Vec<Expr>) -> Expr {
     Expr::Call {
         callee: Callee::System(function),

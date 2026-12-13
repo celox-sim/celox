@@ -123,8 +123,14 @@ fn comb_processes_from_item(
                     .drive_strength
                     .or(drive_strength(gate.strength.as_ref())?)
                     .or_else(|| {
-                        (!gate.user_defined && matches!(gate.kind.as_str(), "pullup" | "pulldown"))
-                            .then_some(crate::ir::DriveStrength::PULL)
+                        // A resistive MOS with ordinary logic data passes a
+                        // strong input at pull strength (28.14, Table 28-8).
+                        (!gate.user_defined
+                            && matches!(
+                                gate.kind.as_str(),
+                                "pullup" | "pulldown" | "rnmos" | "rpmos" | "rcmos"
+                            ))
+                        .then_some(crate::ir::DriveStrength::PULL)
                     });
                 process.three_state_gate = is_three_state_gate(gate);
                 processes.push(substitute_process_constants_with_parameter_literals(

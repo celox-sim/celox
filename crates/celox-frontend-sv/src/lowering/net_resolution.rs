@@ -37,9 +37,9 @@ impl ResolvedNets {
     /// driver is not a plain continuous assignment or assigns a bit twice
     /// by itself, or when one of several drivers of a `wand`, `wor`,
     /// `triand` or `trior` states a drive strength (10.3.4, 28.12.4), or
-    /// when a switch or delayed gate has lost the distinction between
-    /// L, H and X. Separate the polarities of undelayed buffers and
-    /// inverters, and of literal Z bits in two-state wire drivers.
+    /// when a delayed gate has lost the distinction between L, H and X.
+    /// Separate the polarities of undelayed buffers, inverters and MOS
+    /// switches, and of literal Z bits in two-state wire drivers.
     pub(super) fn of(
         module: &sv::ir::Module,
         drivers: &ModuleDrivers,
@@ -193,6 +193,43 @@ impl ResolvedNets {
     }
 }
 
+/// Undelayed MOS gates use switch_value to preserve floating data.
+/// The outer case-equality guard releases Z even for an X/Z enable.
+/// The inner mux carries the conducting condition and the data.
+fn mos_lane(expr: &sv::ir::Expr) -> Option<(&sv::ir::Expr, &sv::ir::Expr)> {
+    use sv::ir::Expr;
+    if let Expr::Mux {
+        then_expr: off,
+        else_expr,
+        ..
+    } = expr
+        && matches!(&**off, Expr::Literal(text) if text == "1'bz")
+        && let Expr::Mux {
+            condition,
+            then_expr,
+            else_expr,
+        } = &**else_expr
+        && else_expr == off
+    {
+        return Some((condition, then_expr));
+    }
+    None
+}
+
+pub(super) fn mos_inputs(
+    process: &sv::ir::CombProcess,
+) -> impl Iterator<Item = (&sv::ir::Expr, &sv::ir::Expr)> {
+    use sv::ir::{Expr, Stmt};
+    let lanes = match process.body() {
+        [Stmt::Assign { rhs, .. }] if process.is_three_state_gate() => match rhs {
+            Expr::Concat(parts) => parts.as_slice(),
+            _ => std::slice::from_ref(rhs),
+        },
+        _ => &[],
+    };
+    lanes.iter().filter_map(mos_lane)
+}
+
 /// Table 28-5: an unknown enable with known data drives L (0 or Z)
 /// or H (1 or Z), not both polarities of X. With highz1, the 0 driver
 /// uses an inactive value of 1. With highz0, the 1 driver uses 0.
@@ -217,8 +254,23 @@ fn split_gate(process: &sv::ir::CombProcess, four_state: bool) -> Option<SplitDr
             lane => std::slice::from_mut(lane),
         };
         for lane in lanes {
-            // Only the undelayed logic gates have this form. Switches
-            // also handle floating data, and delayed drivers read a signal.
+            // A MOS passes floating data as Z. Turn off both polarity
+            // drivers in this case, also when the enable is unknown.
+            if let Some((enable, data)) = mos_lane(lane) {
+                *lane = Expr::Mux {
+                    condition: Box::new(Expr::Binary {
+                        op: sv::ir::BinaryOp::BitAnd,
+                        left: Box::new(enable.clone()),
+                        right: Box::new(Expr::Binary {
+                            op: sv::ir::BinaryOp::NeCase,
+                            left: Box::new(data.clone()),
+                            right: Box::new(Expr::Literal("1'bz".into())),
+                        }),
+                    }),
+                    then_expr: Box::new(data.clone()),
+                    else_expr: Box::new(Expr::Literal("1'bz".into())),
+                };
+            }
             let Expr::Mux {
                 condition,
                 then_expr,
@@ -321,7 +373,7 @@ pub(super) fn join(
     id: SourceVarId,
     resolution: NetResolution,
     drivers: Vec<LogicPath<SourceVarId>>,
-    strengths: Option<&[sv::ir::DriveStrength]>,
+    strengths: Option<&[net_strength::Drive]>,
     planes: bool,
     two_state: bool,
     observed: Option<(SourceVarId, usize)>,
@@ -357,7 +409,13 @@ pub(super) fn join(
         let covering_strengths: Option<Vec<_>> = strengths.map(|strengths| {
             covering
                 .iter()
-                .map(|&(index, _)| strengths[index])
+                .map(|&(index, driver)| match strengths[index] {
+                    net_strength::Drive::Passed { node, .. } => net_strength::Drive::Passed {
+                        node,
+                        offset: lsb - range(driver).lsb,
+                    },
+                    fixed => fixed,
+                })
                 .collect()
         });
         let covering: Vec<_> = covering.into_iter().map(|(_, path)| path).collect();
@@ -427,9 +485,7 @@ pub(super) fn join(
             (_, Some(strengths))
                 if strength_target.is_some()
                     || (strengths.len() > 1 && resolution == NetResolution::Wire)
-                    || strengths
-                        .iter()
-                        .any(|strength| strength.zero == 0 || strength.one == 0) =>
+                    || strengths.iter().any(|strength| strength.needs_resolution()) =>
             {
                 let (value, ranges) = net_strength::resolve(
                     arena,

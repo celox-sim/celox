@@ -157,6 +157,15 @@ pub(super) fn register(
             names.insert(name.to_string());
         }
     };
+    // A MOS transmits the resolved input drive, including a change of
+    // strength alone. Keep those ranges for the downstream resolution.
+    for process in module.comb_processes() {
+        for (_, data) in net_resolution::mos_inputs(process) {
+            if let Some(bit) = mos_bit(pm, data) {
+                record(&bit);
+            }
+        }
+    }
     let mut calls = Vec::new();
     for stmt in module
         .initial_processes()
@@ -241,6 +250,99 @@ pub(super) fn register(
         }
     }
     Ok(())
+}
+
+/// The gate binder widens a vector to the array width or replicates
+/// a scalar, then selects one zero-based lane per instance (28.3.6).
+fn mos_source(data: &Expr) -> (&Expr, Option<&ConstExpr>) {
+    if let Expr::Select { expr, msb, lsb, .. } = data
+        && msb == lsb
+    {
+        match &**expr {
+            Expr::Resize { expr, .. } => return (expr, Some(lsb)),
+            Expr::RepeatConcat { parts, .. } if parts.len() == 1 => return (&parts[0], None),
+            _ => {}
+        }
+    }
+    (data, None)
+}
+
+/// Select one source bit before deciding if the lane transmits a net
+/// strength. Expressions in other concatenation members have no effect
+/// on a direct net connection (28.3.6, 28.13).
+fn mos_bit(pm: &ProcModule<'_>, data: &Expr) -> Option<Expr> {
+    let (mut source, offset) = mos_source(data);
+    let Some(offset) = offset else {
+        // A one-bit data terminal is shared by all instances. Peel its
+        // concatenations without converting a dynamic select to a
+        // static part-select.
+        while let Expr::Concat(parts) | Expr::RepeatConcat { parts, .. } = source
+            && let [part] = parts.as_slice()
+        {
+            source = part;
+        }
+        return Some(source.clone());
+    };
+    let mut pos = usize::try_from(sv::typecheck::eval_const_expr_with_types(
+        offset,
+        pm.constants,
+        pm.parameter_types,
+    )?)
+    .ok()?;
+    while let Expr::Concat(parts) | Expr::RepeatConcat { parts, .. } = source {
+        let mut selected = None;
+        let mut width = 0;
+        for part in parts.iter().rev() {
+            let size = sv_expr_natural_width(
+                part,
+                pm.variables,
+                pm.name_to_id,
+                pm.constants,
+                pm.parameter_types,
+            )?;
+            width += size;
+            if pos < size {
+                selected = Some(part);
+                break;
+            }
+            pos -= size;
+        }
+        if let Some(part) = selected {
+            source = part;
+        } else if matches!(source, Expr::RepeatConcat { .. }) && width != 0 {
+            pos %= width;
+        } else {
+            return None;
+        }
+    }
+    let parts = ports::input_parts(
+        source,
+        pm.variables,
+        pm.name_to_id,
+        pm.constants,
+        pm.parameter_types,
+    )?;
+    let [part] = parts.as_slice() else {
+        return None;
+    };
+    let var = pm.var(part.signal);
+    let bit = (part.access.lsb + pos) as i128;
+    let index = match var.packed_ranges.as_slice() {
+        [(left, right)] if left < right => right.checked_sub(bit)?,
+        [(_, right)] => right.checked_add(bit)?,
+        _ => bit,
+    };
+    let index = const_expr_from_i128(index);
+    Some(Expr::Select {
+        expr: Box::new(Expr::Ident(var.path[0].clone())),
+        msb: index.clone(),
+        lsb: index,
+        signed: false,
+    })
+}
+
+pub(super) fn mos_range(pm: &ProcModule<'_>, data: &Expr) -> Option<Expr> {
+    operand(pm, &mos_bit(pm, data)?, false)
 }
 
 /// The packed strength range of a scalar or one selected bit. Its low

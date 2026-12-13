@@ -239,7 +239,7 @@ fn strong(
     net_strength::resolve(
         arena,
         &[node],
-        &[sv::ir::DriveStrength::STRONG],
+        &[net_strength::Drive::Fixed(sv::ir::DriveStrength::STRONG)],
         width,
         four_state,
         true,

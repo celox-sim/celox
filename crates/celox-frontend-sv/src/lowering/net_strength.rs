@@ -24,6 +24,23 @@ use super::*;
 use num_bigint::BigUint;
 use sv::ir::DriveStrength;
 
+/// A gate drives a fixed pair of strengths. A conducting MOS switch
+/// can instead pass a range resolved on its input net.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Drive {
+    Fixed(DriveStrength),
+    Passed { node: NodeId, offset: usize },
+}
+
+impl Drive {
+    pub(super) fn needs_resolution(self) -> bool {
+        match self {
+            Self::Fixed(pair) => pair.zero == 0 || pair.one == 0,
+            Self::Passed { .. } => true,
+        }
+    }
+}
+
 /// A level of each bit: four planes, the binary digits of the level.
 #[derive(Clone, Copy)]
 struct Level([NodeId; 4]);
@@ -217,6 +234,40 @@ impl<A: std::hash::Hash + Eq + Clone> Planes<'_, A> {
         Ok((low, high))
     }
 
+    /// Expand the selected range bytes into planes for resolution.
+    fn unpack(
+        &mut self,
+        input: NodeId,
+        offset: usize,
+        width: usize,
+    ) -> Result<(Level, Level), sv::AnalyzerError> {
+        let mut endpoint = |base: usize| {
+            let mut level = [NodeId(0); 4];
+            for (i, bit) in level.iter_mut().enumerate() {
+                let mut at = |lane: usize| {
+                    let position = 8 * lane + base + i;
+                    self.node(SLTNode::Slice {
+                        expr: input,
+                        access: BitAccess::new(position, position),
+                    })
+                };
+                let digit = if width == 1 {
+                    at(offset)?
+                } else {
+                    let parts = (offset..offset + width)
+                        .rev()
+                        .map(|lane| at(lane).map(|node| (node, 1)))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    self.node(SLTNode::Concat(parts))?
+                };
+                *bit = coerce_node_width(self.arena, digit, Some(self.width), false)
+                    .map_err(slt_error)?;
+            }
+            Ok::<_, sv::AnalyzerError>(Level(level))
+        };
+        Ok((endpoint(0)?, endpoint(4)?))
+    }
+
     /// One byte per observed bit, least significant bit first. Keep the
     /// endpoints in the same nibbles as a switch channel. In particular,
     /// don't collapse L and H to X or drop a range such as 651 (21.2.1.4).
@@ -251,7 +302,7 @@ impl<A: std::hash::Hash + Eq + Clone> Planes<'_, A> {
 pub(super) fn resolve(
     arena: &mut SLTNodeArena<SourceVarId>,
     values: &[NodeId],
-    strengths: &[DriveStrength],
+    strengths: &[Drive],
     width: usize,
     planes: bool,
     observed: bool,
@@ -267,23 +318,28 @@ pub(super) fn resolve(
     };
     let mut resolved = None;
     for (&value, &strength) in values.iter().zip(strengths) {
-        let value =
-            coerce_node_width(builder.arena, value, Some(padded), false).map_err(slt_error)?;
-        let (value, mask) = if planes {
-            let both = builder.node(SLTNode::Unary(UnaryOp::ToPlanes, value))?;
-            let value = builder.node(SLTNode::Slice {
-                expr: both,
-                access: BitAccess::new(0, padded - 1),
-            })?;
-            let mask = builder.node(SLTNode::Slice {
-                expr: both,
-                access: BitAccess::new(padded, 2 * padded - 1),
-            })?;
-            (value, Some(mask))
-        } else {
-            (value, None)
+        let driven = match strength {
+            Drive::Passed { node, offset } => builder.unpack(node, offset, width)?,
+            Drive::Fixed(strength) => {
+                let value = coerce_node_width(builder.arena, value, Some(padded), false)
+                    .map_err(slt_error)?;
+                let (value, mask) = if planes {
+                    let both = builder.node(SLTNode::Unary(UnaryOp::ToPlanes, value))?;
+                    let value = builder.node(SLTNode::Slice {
+                        expr: both,
+                        access: BitAccess::new(0, padded - 1),
+                    })?;
+                    let mask = builder.node(SLTNode::Slice {
+                        expr: both,
+                        access: BitAccess::new(padded, 2 * padded - 1),
+                    })?;
+                    (value, Some(mask))
+                } else {
+                    (value, None)
+                };
+                builder.driven(value, mask, strength)?
+            }
         };
-        let driven = builder.driven(value, mask, strength)?;
         resolved = Some(match resolved {
             Some(previous) => builder.combine(previous, driven)?,
             None => driven,
@@ -296,8 +352,7 @@ pub(super) fn resolve(
     // Observing an ordinary single driver must leave the value path a
     // transparent copy. Only a high-impedance polarity changes its value.
     if let [strength] = strengths
-        && strength.zero != 0
-        && strength.one != 0
+        && !strength.needs_resolution()
     {
         return Ok((values[0], ranges));
     }
@@ -341,25 +396,9 @@ pub(super) fn channel<A: std::hash::Hash + Eq + Clone>(
     resistive: bool,
 ) -> Result<NodeId, sv::AnalyzerError> {
     let mut planes = Planes { arena, width: 1 };
-    let unpack = |planes: &mut Planes<'_, A>,
-                  input: NodeId,
-                  base: usize|
-     -> Result<Level, sv::AnalyzerError> {
-        let mut level = [NodeId(0); 4];
-        for (i, bit) in level.iter_mut().enumerate() {
-            *bit = planes.node(SLTNode::Slice {
-                expr: input,
-                access: BitAccess::new(base + i, base + i),
-            })?;
-        }
-        Ok(Level(level))
-    };
-    let endpoints = (unpack(&mut planes, left, 0)?, unpack(&mut planes, left, 4)?);
+    let endpoints = planes.unpack(left, 0, 1)?;
     let (low, high) = if let Some(right) = right {
-        let right = (
-            unpack(&mut planes, right, 0)?,
-            unpack(&mut planes, right, 4)?,
-        );
+        let right = planes.unpack(right, 0, 1)?;
         planes.combine(endpoints, right)?
     } else {
         let mut pass = |level: Level| -> Result<Level, sv::AnalyzerError> {

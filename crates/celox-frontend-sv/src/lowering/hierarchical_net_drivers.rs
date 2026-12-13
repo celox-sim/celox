@@ -821,12 +821,18 @@ pub(super) fn resolve(
                 pre_lower_nodes: Vec::new(),
             });
         }
+        let strengths = (explicit || sample.is_some()).then(|| {
+            strengths
+                .into_iter()
+                .map(net_strength::Drive::Fixed)
+                .collect::<Vec<_>>()
+        });
         let joined = net_resolution::join(
             &mut root.arena,
             target,
             resolution,
             drivers,
-            (explicit || sample.is_some()).then_some(strengths.as_slice()),
+            strengths.as_deref(),
             four_state,
             !metadata.metadata.is_4state,
             sample,
