@@ -13,6 +13,10 @@ Aplite is the Rust constraint solver behind Celox's constrained class
 [standalone crate](https://github.com/celox-sim/celox/tree/master/crates/aplite)
 to find a satisfying assignment, count legal tuples or sample them repeatedly.
 
+Use `solve_seeded` to **find one legal assignment**. Use `UniformSampler`
+to **give each legal tuple equal probability**. Start by deciding which
+variables make two tuples distinct.
+
 ## What gets equal probability?
 
 Suppose a packet has a one-bit `gate` and three data bits. A single
@@ -27,8 +31,8 @@ endclass
 ```
 
 There are nine legal pairs. Eight have `gate = 0`. Only one has
-`gate = 1`. Select **gate only** below to see what changes when the
-sampler counts distinct values of just that field.
+`gate = 1`. Sampling pairs uniformly gives `gate = 1` a probability of **1/9**.
+Select **gate only** below and the probability becomes **1/2**.
 
 <ApliteProjection />
 
@@ -38,11 +42,18 @@ projected tuple more chances to be picked. In SystemVerilog, `solve before`,
 `dist` and `randc` can change the distribution. See the
 [randomization rules](./systemverilog-reference#random-numbers).
 
-## Try it in Rust
+## Generate packets in Rust
 
-From a Rust project next to a Celox checkout, run
-`cargo add aplite --path ../celox/crates/aplite`. This example uses the
-same packet constraint. It checks both counts and draws only the gate.
+Run these commands in a Rust project next to a Celox checkout.
+
+```sh
+cargo add aplite --path ../celox/crates/aplite
+cargo add rand@0.10
+```
+
+Save the following as `src/main.rs` and run `cargo run`. The example
+checks the two counts and draws ten gate values. To sample whole
+packets uniformly, change `flags` to `pairs` inside the loop.
 
 ```rust
 use aplite::{Env, Limits, Sort, UniformSampler, Verdict, bv, eq, node, var};
@@ -59,19 +70,18 @@ fn main() {
     assert_eq!(pairs.count(), &9u8.into());
     assert_eq!(flags.count(), &2u8.into());
 
-    // Fixed input for this example. Use independent uniform u64 words in production.
-    let draw = flags.sample_with(|| 0);
-    assert_eq!(draw.verdict, Verdict::Sat);
-    assert!(draw.original_formula_validated);
-    println!("{:?}", draw.context_values);
+    for _ in 0..10 {
+        let draw = flags.sample_with(rand::random);
+        assert_eq!(draw.verdict, Verdict::Sat);
+        assert!(draw.original_formula_validated);
+        println!("{:?}", draw.context_values);
+    }
 }
 ```
 
-Reuse the sampler while the formula and projection stay fixed. Each
-distinct tuple has one integer rank. Aplite rejects out-of-range random
-ranks and checks each reconstructed assignment against the original
-formula. Given independent uniform words, each successful draw is uniform
-over the projection. A fixed seed gives a reproducible pseudorandom stream.
+Read the selected values from `context_values` and the full assignment
+from `assignments`. Keep the sampler outside the loop to reuse the counts
+while the constraints and the projection stay the same.
 
 ## Choosing a solver
 
@@ -82,27 +92,53 @@ over the projection. A fixed seed gives a reproducible pseudorandom stream.
 | Generate test inputs | `sample_with` | A draw with replacement. Hidden values supply a witness. |
 | Inspect a particular solution | `model_at` | The tuple at a zero-based rank. Rank order can change between versions. |
 
-Aplite uses specialized algorithms for bounded sums, modular products
-and distinct words. For Boolean clauses, **#DPLL** propagates forced values,
-splits independent subproblems and caches their counts. It can use this
-path for up to 1,024 Boolean inputs per component. The general path uses
-binary decision diagrams.
+Each distinct tuple has one integer rank. Aplite rejects out-of-range
+random ranks and checks each reconstructed assignment against the original
+formula. Given independent uniform `u64` words, each successful draw is
+uniform over the projection.
 
-Counting can take exponential time or space. The scalar sampler supports
-Booleans and bit vectors up to 64 bits. Preparation can return an error
-when limits are reached. A draw can return `Unknown` after 128 rejected
-ranks. Neither outcome proves infeasibility. Celox reports a runtime
-error if constrained class randomization exhausts its solver budget.
+### When there is no result
+
+- A count of zero or `Unsat` means no assignment satisfies the constraints.
+- If `UniformSampler::new` fails, check the returned reason. Select distinct
+  Boolean or bit-vector variables up to 64 bits wide. Counting can also
+  exhaust the time or memory budget in `Limits`.
+- `Unknown` leaves feasibility undecided. One possible cause is drawing
+  128 out-of-range ranks in a row. Celox reports a runtime error if
+  constrained class randomization exhausts its solver budget.
 
 ## Benchmarks {#benchmarks}
 
-The offline survey contains 64 cases, including constraints adapted from
-OpenTitan and RISC-V DV and [research CNFs](https://zenodo.org/records/4514919).
-A separate [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) survey
-uses the first ten instances of each of three random 3-SAT series.
-Aplite completed all 64 offline cases and all 30 SATLIB cases at default
-limits. Before #DPLL, the decision diagram reached its node limit on
-all 20 of the 50-variable instances.
+Finding one solution can cost much less than counting all solutions for
+uniform sampling. For example, Aplite found a witness for all 40 selected
+[MC 2024](https://doi.org/10.5281/zenodo.14249068) problems at default
+limits. The table shows which workloads finished exact sampling at those limits.
+
+| Workload | What it tests | Completed |
+| --- | --- | ---: |
+| Bundled constraints | OpenTitan, RISC-V DV and [research CNFs](https://zenodo.org/records/4514919) | 64/64 |
+| Aggregate constraints | Credit limits, signed ranges and wrapping sums over 4–16 fields | 24/24 |
+| Veryl combinational loop examples | Whether branch conditions along a path can hold together | 13/13 |
+| [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) | Random 3-SAT and infeasible formulas | 30/30 |
+| MC 2024 ordinary | Count assignments to all variables | 16/20 |
+| MC 2024 projected | Count distinct values of selected variables | 16/20 |
+
+Completion requires a matching reference count and, for satisfiable
+inputs, 32 draws checked against the original formula. With the larger
+memory, work and time budgets of `--large-count`, all 20 ordinary cases
+finish. See the [selection criteria and commands](https://github.com/celox-sim/celox/blob/master/crates/aplite/benches/survey/competitions.md).
+These measurements exclude simulator overhead.
+
+### Cost of repeated sampling
+
+Across the 24 aggregate cases, median preparation took **98 µs** and
+the median draw took **15 µs**. We ran each case once on a Ryzen 7 9800X3D
+under WSL Linux and took the median across cases for preparation time
+and for each case's median of 32 draws.
+
+### SATLIB comparison
+
+We used the first ten instances of each series.
 
 | SATLIB series | Task | Aplite | [SPUR](https://github.com/ZaydH/spur) |
 | --- | --- | ---: | ---: |
@@ -119,51 +155,20 @@ reported internal execution time and can leave unconstrained bits
 unspecified. These times exclude simulator overhead. Counts agreed with
 SPUR and [Ganak](https://github.com/meelgroup/ganak) on all 30 instances.
 
-Run the following from the Celox workspace. For the second command,
-extract `uf20-91.tar.gz`, `uf50-218.tar.gz` and `uuf50-218.tar.gz` from
-SATLIB under `work/satlib`, keeping the original directory structure.
+### Run the benchmarks
+
+From the Celox workspace, run the first three commands offline. For the
+last command, extract `uf20-91.tar.gz`, `uf50-218.tar.gz` and `uuf50-218.tar.gz`
+from SATLIB under `work/satlib`, keeping the original directory structure.
 
 ```sh
 cargo bench --locked -p aplite --bench constrained_random -- --survey --uniform --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- --ranges --uniform --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- --guards --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --satlib="$PWD/work/satlib" --uniform --samples=32
 ```
 
-The CSV separates preparation from individual draws. `first_ns` includes
-preparation. A row marked `limit` records an unfinished case. Omit
-`--uniform` to compare seeded search with CDCL for a single witness.
-
-### Model Counting Competition
-
-We selected ten ordinary and ten projected problems from
-[MC 2024](https://doi.org/10.5281/zenodo.14249068) for solver development.
-For example, track 3 problem 131 has 48 full solutions but only 34
-distinct tuples on the six requested bits. Each tuple gets one rank.
-
-| Task at default limits | Ordinary | Projected |
-| --- | ---: | ---: |
-| Find one witness | 10/10 | 10/10 |
-| Count and draw 32 samples | 6/10 | 9/10 |
-
-For problems 079–083 in track 1, Aplite detects complete XOR encodings
-and solves the resulting equations by Gaussian elimination over GF(2).
-In track 1 problem 183, it splits the remaining binary clauses into
-subproblems and reuses counts when the variables connecting them have
-the same values. In track 3 problems 115 and 138, it eliminates hidden
-bits and restores them after the draw. A projected bit can be removed
-only after proving that the remaining projection fixes its value.
-
-For projected problems 039 and 054, Aplite combines only the constraints
-that mention a particular hidden bit, then eliminates it. After drawing
-a tuple it uses the saved constraints to recover the hidden bits in
-reverse order. Problem 050 still exceeds the diagram budget.
-
-Five problems reached the decision diagram node limit at default settings.
-We reran the four ordinary problems (028–031) with `--large-count`, which
-allows up to 1 GiB of count words and increases the work and time limits.
-All four matched the reference counts and passed 32 draws each. Aplite
-searches for a variable order that keeps the tables small enough to fit.
-
-These figures describe a
-[development subset](https://github.com/celox-sim/celox/blob/master/crates/aplite/benches/survey/competitions.md)
-with independently computed counts. The competition measures counting,
-while the Aplite benchmark also generates and checks witnesses.
+In the CSV, read `first_ns` for time to first result, `preparation_ns`
+for setup alone and `p50_ns` for median draw time after setup. A row
+marked `limit` records an unfinished case. Omit `--uniform` to measure
+search for one witness.
