@@ -851,3 +851,37 @@ fn clause_counting_covers_the_top_bit_and_larger_diagrams() {
         }
     }
 }
+
+#[test]
+fn resolution_preserves_projected_dependencies_and_hidden_extensions() {
+    let [a, b, x, y, z] = ["a", "b", "x", "y", "z"].map(|n| var(n.into(), Sort::Bool));
+    let or = |a, b| node(Sort::Bool, "or", vec![a, b]);
+    // x = a OR b, x implies y, y implies z. Depending on the
+    // projection, y and z can be free, forced, or witnesses only.
+    let formula = [
+        or(crate::not(a.clone()), x.clone()),
+        or(crate::not(b.clone()), x.clone()),
+        or(or(a.clone(), b.clone()), crate::not(x.clone())),
+        or(crate::not(x.clone()), y.clone()),
+        or(crate::not(y.clone()), z.clone()),
+    ]
+    .into_iter()
+    .reduce(and)
+    .unwrap();
+    let vars = [a, b, x, y, z];
+    for shown in 0..32 {
+        let ids = (0..5).filter(|i| shown & (1 << i) != 0).collect::<Vec<_>>();
+        let projection = ids
+            .iter()
+            .map(|&i| (format!("label{i}"), vars[i].clone()))
+            .collect();
+        let expected = (0..32u64)
+            .filter(|v| {
+                let [a, b, x, y, z] = std::array::from_fn(|i| (v >> i) & 1 != 0);
+                x == (a || b) && (!x || y) && (!y || z)
+            })
+            .map(|v| ids.iter().map(|&i| (v >> i) & 1).collect())
+            .collect();
+        check_ranks(&formula, &projection, expected);
+    }
+}
