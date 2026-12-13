@@ -126,8 +126,10 @@ impl Circuit {
 
 struct Builder {
     nodes: Vec<Branch>,
-    unique: HashMap<Branch, usize>,
-    memo: HashMap<Ite, usize>,
+    // Each index duplicates millions of node IDs on large circuits.
+    // Only branch() issues new IDs, checking both indices before packing.
+    unique: HashMap<[u32; 3], u32>,
+    memo: HashMap<[u32; 3], u32>,
 }
 
 impl Builder {
@@ -149,16 +151,19 @@ impl Builder {
         if low == high {
             return Ok(low);
         }
-        let node = Branch { level, low, high };
-        if let Some(&id) = self.unique.get(&node) {
-            return Ok(id);
-        }
-        if self.unique.len() >= b.limits.max_terms {
+        let level_id = u32::try_from(level).map_err(|_| "uniform diagram level overflow")?;
+        let key = [level_id, low as u32, high as u32];
+        let full = self.unique.len() >= b.limits.max_terms;
+        let entry = match self.unique.entry(key) {
+            std::collections::hash_map::Entry::Occupied(e) => return Ok(*e.get() as usize),
+            std::collections::hash_map::Entry::Vacant(e) => e,
+        };
+        if full {
             return Err("uniform decision diagram node limit exceeded".into());
         }
         let id = self.nodes.len();
-        self.nodes.push(node);
-        self.unique.insert(node, id);
+        entry.insert(u32::try_from(id).map_err(|_| "uniform diagram ID overflow")?);
+        self.nodes.push(Branch { level, low, high });
         Ok(id)
     }
 
@@ -168,18 +173,44 @@ impl Builder {
             [YES, x, _] => Some(x),
             [g, YES, NO] => Some(g),
             [_, x, y] if x == y => Some(x),
-            _ => self.memo.get(&test).copied(),
+            _ => self.memo.get(&test.map(|x| x as u32)).map(|&x| x as usize),
         }
     }
 
     // Iterative Shannon expansion. The number of input bits can far exceed
     // the source expression depth, even for a shallow conjunction.
     fn ite(&mut self, test: Ite, b: &mut Budget) -> Res<usize> {
-        let mut stack = vec![test];
-        while let Some(&args) = stack.last() {
+        // A suspended operation owns the unvisited high cofactor or the
+        // completed low result. Resume it directly, without recomputing
+        // either cofactor or looking up the parent and child again.
+        enum Pending {
+            High(Ite),
+            Join(usize),
+        }
+        let mut stack = Vec::new();
+        let mut args = test;
+        loop {
             b.tick(1)?;
-            if self.lookup(args).is_some() {
-                stack.pop();
+            if let Some(mut value) = self.lookup(args) {
+                loop {
+                    let Some((parent, level, pending)) = stack.pop() else {
+                        return Ok(value);
+                    };
+                    match pending {
+                        Pending::High(high) => {
+                            stack.push((parent, level, Pending::Join(value)));
+                            args = high;
+                            break;
+                        }
+                        Pending::Join(low) => {
+                            if self.memo.len() >= b.limits.max_clauses {
+                                return Err("uniform decision diagram cache limit exceeded".into());
+                            }
+                            value = self.branch(level, low, value, b)?;
+                            self.memo.insert(parent, value as u32);
+                        }
+                    }
+                }
                 continue;
             }
             let level = args
@@ -199,24 +230,9 @@ impl Builder {
                     }
                 })
             };
-            let low = cofactor(false);
-            let high = cofactor(true);
-            let Some(low) = self.lookup(low) else {
-                stack.push(low);
-                continue;
-            };
-            let Some(high) = self.lookup(high) else {
-                stack.push(high);
-                continue;
-            };
-            if self.memo.len() >= b.limits.max_clauses {
-                return Err("uniform decision diagram cache limit exceeded".into());
-            }
-            let id = self.branch(level, low, high, b)?;
-            self.memo.insert(args, id);
-            stack.pop();
+            stack.push((args.map(|x| x as u32), level, Pending::High(cofactor(true))));
+            args = cofactor(false);
         }
-        Ok(self.lookup(test).unwrap())
     }
 
     fn circuit(
@@ -291,7 +307,11 @@ impl Builder {
         self.memo.clear();
         self.unique.clear();
         for (id, &node) in self.nodes.iter().enumerate().skip(2) {
-            self.unique.insert(node, id);
+            // Compaction preserves levels and can only decrease IDs.
+            self.unique.insert(
+                [node.level as u32, node.low as u32, node.high as u32],
+                id as u32,
+            );
         }
         Ok(())
     }
