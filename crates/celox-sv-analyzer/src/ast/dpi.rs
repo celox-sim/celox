@@ -187,8 +187,8 @@ impl OpenArray {
                             "dynamic array or queue passed to an output DPI-C open array",
                         ));
                     }
-                    // The heap can unpack wide vectors stored in records,
-                    // but not arbitrary nested containers or structures.
+                    // Each element must have a fixed C representation.
+                    // Nested dynamic containers carry no element stride.
                     let simple = matches!(
                         session.types.data(*element),
                         TyData::Packed(_)
@@ -197,7 +197,7 @@ impl OpenArray {
                             | TyData::Real
                             | TyData::Shortreal
                     );
-                    if self.rank != 1 || !simple {
+                    if self.rank != 1 || !(simple || session.types.is_unpacked_struct(*element)) {
                         return Err(mismatch());
                     }
                 }

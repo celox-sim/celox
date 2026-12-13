@@ -8,6 +8,7 @@
 //! use them (H.10.1.2).
 
 use super::*;
+use crate::containers::Element;
 use std::ffi::{CStr, CString, c_char};
 
 /// The storage one DPI-C call passes pointers into.
@@ -31,23 +32,71 @@ impl Heap {
         format: u64,
         handle: Handle,
     ) -> Handle {
-        let logic = format & (1 << 33) != 0;
         let record_logic = format & (1 << 35) != 0;
-        let complemented = record_logic && format & (1 << 36) != 0;
         let bytes = width.div_ceil(8);
         let record = if store {
             handle
         } else {
             self.new_object(RECORD_CLASS, bytes << usize::from(record_logic))
         };
+        self.dpi_record_field(
+            store,
+            offset,
+            (format & !0xffff_ffff) | width as u64,
+            record,
+            0,
+        );
+        if store {
+            record
+        } else {
+            self.finish_record(record)
+        }
+    }
+
+    // SV stores record fields in separate value and mask planes. For
+    // logic vectors the C representation interleaves 32-bit words.
+    fn dpi_record_field(
+        &mut self,
+        store: bool,
+        offset: u64,
+        format: u64,
+        record: Handle,
+        start: usize,
+    ) {
+        let width = format as u32 as usize;
+        let bytes = width.div_ceil(8);
+        let vector = format & (1 << 32) != 0;
+        let logic = format & (1 << 33) != 0;
+        let complemented = format & (1 << 35) != 0 && format & (1 << 36) != 0;
+        if format & (1 << 34) != 0 {
+            if store {
+                let value = if record == 0 {
+                    0
+                } else {
+                    self.load(record, start, bytes)
+                };
+                let ptr = self.dpi_call(ops::DPI_C_STRING, 0, value, 0);
+                self.dpi_call(ops::DPI_STORE, 8, offset, ptr);
+            } else {
+                let ptr = self.dpi_call(ops::DPI_LOAD, 8, offset, 0);
+                let value = self.dpi_call(ops::DPI_FROM_C_STRING, 0, ptr, 0);
+                self.declare_handle(record, start as u32, HandleKind::String);
+                self.store(record, start, bytes, value);
+            }
+            return;
+        }
         for i in 0..bytes {
-            let index = if logic { 8 * (i / 4) + i % 4 } else { i };
+            let index = if logic && vector {
+                8 * (i / 4) + i % 4
+            } else {
+                i
+            };
             let at = offset + index as u64;
             let bits = 0xffu64 >> (8 - (width - 8 * i).min(8));
             let (value, mask) = if store {
                 let byte = |j| {
                     self.object_bytes(record)
-                        .and_then(|raw| raw.get(j))
+                        .and_then(|raw| raw.get(start + j))
                         .copied()
                         .unwrap_or(0) as u64
                 };
@@ -58,7 +107,9 @@ impl Heap {
                 }
             } else {
                 let value = self.dpi_call(ops::DPI_LOAD, 1, at, 0);
-                let mask = if logic {
+                let mask = if logic && !vector {
+                    value >> 1
+                } else if logic {
                     self.dpi_call(ops::DPI_LOAD, 1, at + 4, 0)
                 } else {
                     0
@@ -67,21 +118,122 @@ impl Heap {
             };
             if store {
                 let value = if logic { value } else { value & !mask };
-                self.dpi_call(ops::DPI_STORE, 1, at, value & bits);
-                if logic {
+                let scalar_mask = if logic && !vector { (mask & 1) << 1 } else { 0 };
+                self.dpi_call(ops::DPI_STORE, 1, at, (value & bits) | scalar_mask);
+                if logic && vector {
                     self.dpi_call(ops::DPI_STORE, 1, at + 4, mask & bits);
                 }
             } else if complemented {
-                self.store(record, i, 1, !value & bits);
-                self.store(record, i + bytes, 1, !mask & bits);
+                self.store(record, start + i, 1, !value & bits);
+                self.store(record, start + i + bytes, 1, !mask & bits);
             } else {
-                self.store(record, i, 1, value & !mask & bits);
+                self.store(record, start + i, 1, value & !mask & bits);
             }
         }
-        if store {
-            record
+    }
+
+    fn dpi_struct_element(
+        &mut self,
+        store: bool,
+        slot: usize,
+        offset: u64,
+        element: Element,
+    ) -> Element {
+        let size = self.dpi.words[slot + 2] as usize;
+        let count = self.dpi.words[slot + 3] as usize;
+        let record = if size != 0 && !store {
+            self.new_object(RECORD_CLASS, size)
         } else {
-            self.finish_record(record)
+            element.value as Handle
+        };
+        let mut result = Element { value: 0, mask: 0 };
+        for i in 0..count {
+            let index = slot + 4 + i * 3;
+            let start = self.dpi.words[index] as usize;
+            let at = offset + self.dpi.words[index + 1];
+            let format = self.dpi.words[index + 2];
+            if size != 0 {
+                self.dpi_record_field(store, at, format, record, start);
+            } else {
+                let width = format as u32 as usize;
+                let bits = u64::MAX >> (64 - width);
+                let field = Element {
+                    value: (element.value >> start) & bits,
+                    mask: (element.mask >> start) & bits,
+                };
+                let field = self.dpi_small(store, at, format, width, field);
+                result.value |= field.value << start;
+                result.mask |= field.mask << start;
+            }
+        }
+        if size != 0 && !store {
+            result.value = self.finish_record(record).into();
+        }
+        result
+    }
+
+    fn dpi_small(
+        &mut self,
+        store: bool,
+        offset: u64,
+        format: u64,
+        width: usize,
+        element: Element,
+    ) -> Element {
+        let vector = format & (1 << 32) != 0;
+        let logic = format & (1 << 33) != 0;
+        let string = format & (1 << 34) != 0;
+        let stride = if string {
+            8
+        } else if vector {
+            width.div_ceil(32) * if logic { 8 } else { 4 }
+        } else {
+            width.div_ceil(8)
+        };
+        if store {
+            let value = if string {
+                self.dpi_call(ops::DPI_C_STRING, 0, element.value, 0)
+            } else if logic && vector {
+                if stride == 16 {
+                    self.dpi_call(
+                        ops::DPI_STORE,
+                        8,
+                        offset + 8,
+                        (element.value >> 32) | (element.mask & 0xffff_ffff_0000_0000),
+                    );
+                }
+                (element.value & 0xffff_ffff) | (element.mask << 32)
+            } else if logic {
+                element.value | (element.mask << 1)
+            } else {
+                element.value & !element.mask
+            };
+            self.dpi_call(ops::DPI_STORE, stride.min(8) as u64, offset, value);
+            element
+        } else {
+            let word = self.dpi_call(ops::DPI_LOAD, stride.min(8) as u64, offset, 0);
+            let (value, mask) = if string {
+                (self.dpi_call(ops::DPI_FROM_C_STRING, 0, word, 0), 0)
+            } else if logic && vector {
+                let high = if stride == 16 {
+                    self.dpi_call(ops::DPI_LOAD, 8, offset + 8, 0)
+                } else {
+                    0
+                };
+                (
+                    (word & 0xffff_ffff) | (high << 32),
+                    (word >> 32) | (high & 0xffff_ffff_0000_0000),
+                )
+            } else if logic {
+                (word & 1, word >> 1)
+            } else {
+                (word, 0)
+            };
+            let bits = u64::MAX >> (64 - width);
+            Element {
+                value: value & bits,
+                mask: mask & bits,
+            }
         }
     }
 
@@ -89,7 +241,7 @@ impl Heap {
     /// as fixed-size arguments. Pointers are formed only after the final
     /// append, so vector growth here cannot invalidate earlier arguments.
     fn dpi_sequence(&mut self, op: u64, format: u64, slot: usize, handle: Handle) -> u64 {
-        use crate::containers::{Contents, Element};
+        use crate::containers::Contents;
         let mut array = self.container(handle).map(|c| c.into_owned());
         let layout = array.as_ref().map(|c| c.layout());
         let values = array.as_mut().and_then(|c| match &mut c.contents {
@@ -104,7 +256,10 @@ impl Heap {
             0 => layout.map_or(1, |l| l.width() as usize),
             n => n as usize,
         };
-        let stride = if string {
+        let structure = format & ops::DPI_STRUCT != 0;
+        let stride = if structure {
+            self.dpi.words[slot + 1] as usize
+        } else if string {
             8
         } else if vector {
             width.div_ceil(32) * if logic { 8 } else { 4 }
@@ -135,62 +290,18 @@ impl Heap {
         };
         for (index, element) in values.iter_mut().enumerate() {
             let offset = (base + 48 + index * stride) as u64;
-            if width > 64 {
+            if structure {
+                *element = self.dpi_struct_element(store, slot, offset, *element);
+            } else if width > 64 {
                 element.value = self
                     .dpi_wide_element(store, offset, width, format, element.value as Handle)
                     .into();
-                continue;
-            }
-            if store {
-                let value = if string {
-                    self.dpi_call(ops::DPI_C_STRING, 0, element.value, 0)
-                } else if logic && vector {
-                    if stride == 16 {
-                        self.dpi_call(
-                            ops::DPI_STORE,
-                            8,
-                            offset + 8,
-                            (element.value >> 32) | (element.mask & 0xffff_ffff_0000_0000),
-                        );
-                    }
-                    (element.value & 0xffff_ffff) | (element.mask << 32)
-                } else if logic {
-                    element.value | (element.mask << 1)
-                } else {
-                    element.value & !element.mask
-                };
-                self.dpi_call(ops::DPI_STORE, stride.min(8) as u64, offset, value);
             } else {
-                let word = self.dpi_call(ops::DPI_LOAD, stride.min(8) as u64, offset, 0);
-                let (value, mask) = if string {
-                    (self.dpi_call(ops::DPI_FROM_C_STRING, 0, word, 0), 0)
-                } else if logic && vector {
-                    let high = if stride == 16 {
-                        self.dpi_call(ops::DPI_LOAD, 8, offset + 8, 0)
-                    } else {
-                        0
-                    };
-                    (
-                        (word & 0xffff_ffff) | (high << 32),
-                        (word >> 32) | (high & 0xffff_ffff_0000_0000),
-                    )
-                } else if logic {
-                    (word & 1, word >> 1)
-                } else {
-                    (word, 0)
-                };
-                let bits = u64::MAX >> (64 - layout.width());
-                *element = if layout.two_state() {
-                    Element {
-                        value: value & !mask & bits,
-                        mask: 0,
-                    }
-                } else {
-                    Element {
-                        value: value & bits,
-                        mask: mask & bits,
-                    }
-                };
+                *element = self.dpi_small(store, offset, format, width, *element);
+            }
+            if !store && layout.two_state() {
+                element.value &= !element.mask;
+                element.mask = 0;
             }
         }
         if store {
@@ -274,6 +385,21 @@ impl Heap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_string_fields_survive_collection_with_their_record() {
+        let mut heap = Heap::new();
+        heap.call(ops::DPI_AREA, 1, 0, 0);
+        heap.dpi_call(ops::DPI_STORE, 8, 0, c"returned".as_ptr() as u64);
+        let record = heap.new_object(RECORD_CLASS, 8);
+        heap.dpi_record_field(false, 0, 32 | (1 << 34), record, 4);
+        let record = heap.finish_record(record);
+        let string = heap.load(record, 4, 4) as Handle;
+        heap.collect([Root::object(record)]);
+        assert_eq!(heap.string(string), b"returned");
+        heap.collect([]);
+        assert!(!heap.contains(string));
+    }
 
     #[test]
     fn the_call_area_holds_words_and_c_strings() {
