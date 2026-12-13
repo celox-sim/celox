@@ -10,6 +10,7 @@ There is no per-compilation solver or fallback.
 
 | Theorem | Domain and guarantee |
 | --- | --- |
+| [Sir.Execution.optimizer_correct](SirEquivalence.lean) | For the three projected rules, sequential observation and update roots preserve event prefixes, completed traces, requested state snapshots, errors and divergence. |
 | [Sir.pipeline_sound](SirPipeline.lean) | Any finite sequence of the three modeled passes, any choice of sites, any initial state. Events and final state agree after every number of region steps. |
 | [Mir.pipeline_sound](MirPipeline.lean) | Immediate identities followed by target-specific scalar dead code elimination. All block prefixes have the same control and external state. Dead virtual registers may differ. |
 
@@ -84,6 +85,28 @@ function calls, process suspension and parallel execution. The structural
 CFG condition covers entries, successors, argument counts and widths.
 The full Rust verifier has additional obligations.
 
+### Lifting the Rust decisions to sequential programs
+
+[SirEquivalence.lean](SirEquivalence.lean) imports the generated `Projected`
+module. Run the proof runner to build it. The modeled optimizer calls the
+projected Mux rule and the projected extraction and XOR guard functions.
+Extraction uses a 64-bit `usize` limit and leaves unrepresentable widths
+alone. The Rust matcher, mask construction and region replacement are still
+modeled by hand.
+
+For any finite list of stages, the selector at each stage may inspect the
+current unit, block ID and instruction. `optimizer_correct` lifts the local
+proofs through instruction lists, control flow, execution units and request
+dispatch. It quantifies over memory projections, including the identity.
+`valid_optimize` separately proves preservation of the structural CFG
+condition. Both results apply only to the three listed transformations.
+
+For future passes that change block boundaries, `equivalent_of_simulations`
+reduces equivalence to two simulations starting from the same memory and
+inputs. `bypass_empty_jump` shows that skipping a parameter-free empty jump
+at the current cursor preserves observations for arbitrary continuations.
+It does not verify the Rust CFG simplifier.
+
 ### Connection to the Rust implementation
 
 [check.py](check.py) invokes `cargo rustc --locked --lib` for the SIR optimizer
@@ -128,10 +151,9 @@ scalar definitions and observable roots without scalar destinations.
 
 These results leave open the other optimizer passes, the full Rust pass
 dispatch and the correspondence of the models with the executable IR.
-In particular, transformations that change scheduling, block boundaries
-or loop structure need a relation between executions with different step
-counts and a progress argument. The Z3 tests below exercise the Rust
-implementation on selected programs.
+Transformations that change scheduling, block boundaries or loop structure
+still need pass-specific simulations or another proof of equivalence.
+The Z3 tests below exercise the Rust implementation on selected programs.
 
 ## Z3 checks
 
