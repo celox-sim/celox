@@ -142,8 +142,8 @@ pub(super) fn satlib(dir: &std::path::Path) -> Vec<Counted> {
 
 // Track 1 counts every declared variable. Track 3 counts exactly the
 // variables on the show line, even when a tuple has many completions.
-pub(super) fn mc2024(dir: &std::path::Path) -> Vec<Counted> {
-    include_str!("mc2024.csv")
+pub(super) fn mc2024(dir: &std::path::Path, manifest: &str) -> Vec<Counted> {
+    manifest
         .lines()
         .skip(1)
         .map(|row| {
