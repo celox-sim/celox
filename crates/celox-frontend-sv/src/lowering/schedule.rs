@@ -1202,6 +1202,11 @@ fn schedule_sources_collecting(
         checkpoint!("specialize_modules");
         resolve_inout_drivers(&module_ids, &mut lowered_modules);
         resolve_interconnects(&mut module_ids, &mut lowered_modules, clone_lowerings)?;
+        strength_format::ports::propagate(
+            &module_ids,
+            &mut lowered_modules,
+            references.iter().chain(&virtual_references),
+        )?;
         validate_specialized_instance_net_drivers(&module_ids, &lowered_modules, four_state)?;
         validate_forced_interface_members(&module_ids, &lowered_modules, &forced)?;
         let root = &lowered_modules[&root_id];
@@ -1358,6 +1363,7 @@ fn schedule_sources_collecting(
             modules.insert(module_id, sim_module);
         }
 
+        strength_format::ports::complete(root_id, &mut modules, &lowered_modules, four_state)?;
         hierarchical_net_drivers::resolve(
             root_id,
             &mut modules,

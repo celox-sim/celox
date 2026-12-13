@@ -87,10 +87,12 @@ pub(super) fn lower(
                 false
             }
         };
-        let mut drive = |lhs: &mut LValue| -> Converted<()> {
+        let mut has_strength = false;
+        let mut drive = |lhs: &mut LValue, special| -> Converted<()> {
             if lhs.name() != name {
                 return Ok(());
             }
+            has_strength |= special;
             ranges.push(match lhs {
                 LValue::Object { .. } => lowered_object(),
                 LValue::Ident(_) => None,
@@ -113,12 +115,13 @@ pub(super) fn lower(
             for assignment in &mut process.assignments {
                 retarget(&mut assignment.lhs);
             }
+            let special = process.drive_strength.is_some() || process.three_state_gate;
             for stmt in &mut process.body {
                 match stmt {
-                    Stmt::Assign { lhs, .. } => drive(lhs)?,
+                    Stmt::Assign { lhs, .. } => drive(lhs, special)?,
                     Stmt::AssignConcat { parts, .. } => {
                         for lhs in parts {
-                            drive(lhs)?;
+                            drive(lhs, special)?;
                         }
                     }
                     _ => {}
@@ -168,13 +171,28 @@ pub(super) fn lower(
         dimensions
             .expression_signedness
             .insert(raw.clone(), shape.signed);
+        // A net delay preserves the resolved strength (6.7.1, 10.3.3).
+        // Request the same per-bit range that the frontend's continuous
+        // driver resolution produces for a direct strength observation.
+        let strength = if has_strength && (resolution == NetResolution::Wire || unresolved) {
+            let name = format!("@strength:{raw}");
+            let ty =
+                classes::unsigned_type(width.checked_mul(8).ok_or_else(|| {
+                    unsupported("net strength storage exceeds addressable memory")
+                })?);
+            dimensions.insert(name.clone(), procedural::dimensions_from_type(&ty));
+            signals.push(Signal::new(name.clone(), ty));
+            Some(name)
+        } else {
+            None
+        };
         // Net delays act on individual bits. A vector assignment delay instead
         // compares and reschedules the entire destination-sized vector.
-        for bit in 0..width {
+        for offset in 0..width {
             let bit = match range {
-                Some((left, right)) if left >= right => right + bit as i128,
-                Some((_, right)) => right - bit as i128,
-                None => bit as i128,
+                Some((left, right)) if left >= right => right + offset as i128,
+                Some((_, right)) => right - offset as i128,
+                None => offset as i128,
             };
             // Statically undriven bits remain Z immediately, even when other
             // bits of the same vector have delayed drivers.
@@ -196,11 +214,42 @@ pub(super) fn lower(
             };
             let lhs = select(name.into());
             let rhs = expr_from_lvalue(tree, table, &select(raw.clone()), dimensions);
-            let mut process = CombProcess::new(
-                CombProcessKind::ContinuousAssign,
-                delay.condition.clone(),
-                vec![Assignment::new(lhs, rhs)],
-            );
+            let mut process = if let Some(strength) = &strength {
+                // Keep the logic bit and range on a single inertial event.
+                // A change of strength alone also has to traverse the delay.
+                let sample = format!("%pass_strength:{bit}:{name}");
+                let ty = procedural::vector_type(8, false);
+                dimensions.insert(sample.clone(), procedural::dimensions_from_type(&ty));
+                signals.push(Signal::new_net(sample.clone(), ty));
+                let range = Expr::Select {
+                    expr: Box::new(Expr::Ident(strength.clone())),
+                    msb: ConstExpr::Literal((offset * 8 + 7).to_string()),
+                    lsb: ConstExpr::Literal((offset * 8).to_string()),
+                    signed: false,
+                };
+                let mut p = CombProcess::procedural(
+                    CombProcessKind::ContinuousAssign,
+                    delay.condition.clone(),
+                    vec![Stmt::AssignConcat {
+                        parts: vec![LValue::Ident(sample), lhs],
+                        rhs: Expr::Concat(vec![range, rhs]),
+                        nonblocking: false,
+                    }],
+                );
+                p.net_delay = true;
+                let unknown = Expr::Literal("1'bx".into());
+                p.delay_initial = Some(Expr::Concat(vec![
+                    driven_strength(&unknown, crate::ir::DriveStrength::STRONG),
+                    unknown,
+                ]));
+                p
+            } else {
+                CombProcess::new(
+                    CombProcessKind::ContinuousAssign,
+                    delay.condition.clone(),
+                    vec![Assignment::new(lhs, rhs)],
+                )
+            };
             process.delay = delay.delay.clone();
             process.creation_order = delay.creation_order;
             process.site = delay.site.clone();

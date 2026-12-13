@@ -78,6 +78,107 @@ fn display(source: &str, four_state: bool) -> Vec<String> {
         .collect()
 }
 
+/// A force replaces just the selected bits. On release, the underlying
+/// drivers determine both the value and the range again (10.6.2).
+#[test]
+fn strength_format_respects_force_and_release() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire [1:0] y;
+        assign (weak0, weak1) y = 2'b11;
+        initial begin
+          #1 $display("%v %v", y[1], y[0]);
+          force y[0] = 1'b0;
+          #1 $display("%b %v %v", y, y[1], y[0]);
+          force y[1] = 1'b1;
+          #1 $display("%v %v", y[1], y[0]);
+          release y[0];
+          #1 $display("%v %v", y[1], y[0]);
+          release y[1];
+          #1 $display("%v %v", y[1], y[0]);
+        end
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(
+            display(source, state),
+            ["We1 We1", "10 We1 St0", "St1 St0", "St1 We1", "We1 We1"]
+        );
+    }
+}
+
+#[test]
+fn strength_format_overrides_captured_ranges() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire #1 y;
+        assign (weak0, weak1) y = 1'b1;
+        initial begin
+          #2 $display("%v", y);
+          force y = 1'bx;
+          #1 $display("%v", y);
+          force y = 1'bz;
+          #1 $display("%v", y);
+          release y;
+          #1 $display("%v", y);
+        end
+      endmodule"#;
+    assert_eq!(display(source, true), ["We1", "StX", "HiZ", "We1"]);
+}
+
+#[test]
+fn strength_format_overrides_incoming_net_strength() {
+    let source = r#"`timescale 1ns/1ns
+      module Child(input wire y);
+        initial begin
+          #1 $display("%v", y);
+          force y = 1'b0;
+          #1 $display("%b %v", y, y);
+          release y;
+          #1 $display("%v", y);
+        end
+      endmodule
+      module Top;
+        wire w;
+        assign (weak0, weak1) w = 1'b1;
+        Child c(w);
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(display(source, state), ["We1", "0 St0", "We1"]);
+    }
+}
+
+/// A net delay applies to the resolved value and its strength (10.3.3).
+/// The scalar transition still selects the rise or fall delay (28.16).
+#[test]
+fn strength_format_delays_resolved_ranges_per_bit() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        bit enable, data;
+        wire #1 y;
+        wire [2:3] #(2,4) bus;
+        assign (weak0,weak1) y = 1'b1;
+        assign (weak0,weak1) bus = {data,1'b0};
+        assign (highz0,pull1) bus[2] = enable;
+        initial begin
+          data = 1;
+          #5 $display("%v %v %v", y, bus[2], bus[3]);
+          enable = 1;
+          #1 $display("%v", bus[2]);
+          #2 $display("%v", bus[2]);
+          enable = 0;
+          data = 0;
+          #3 $display("%b %v", bus[2], bus[2]);
+          #2 $display("%b %v", bus[2], bus[2]);
+        end
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(
+            display(source, state),
+            ["We1 We1 We0", "We1", "Pu1", "1 Pu1", "0 We0"]
+        );
+    }
+}
+
 /// Part-selects that overlap on some bits only: each range of bits has its
 /// own set of drivers, and a bit with one driver takes its value.
 #[test]
@@ -278,10 +379,492 @@ fn three_state_gates_share_a_wire() {
     );
 }
 
+/// A uwire can have a different driver on each bit (6.6.2).
+#[test]
+fn strength_format_preserves_uwire_drives_per_bit() {
+    let source = r#"`timescale 1ns/1ns
+      module Top(output uwire [3:1] bus);
+        uwire y, released;
+        assign (weak0, weak1) y = 1'b1;
+        assign (strong0, highz1) released = 1'b1;
+        assign (pull0, pull1) bus[3] = 1'b0;
+        assign (weak0, weak1) bus[1] = 1'b1;
+        initial #1 $display("%v %v %v %v %b", y, bus[3], bus[2], bus[1], released);
+      endmodule"#;
+    assert_eq!(display(source, true), ["We1 Pu0 HiZ We1 z"]);
+    assert_eq!(display(source, false), ["We1 Pu0 HiZ We1 0"]);
+}
+
+#[test]
+fn strength_format_rejects_overlapping_uwire_drives() {
+    let source = r#"module Top;
+        uwire [1:0] y;
+        assign (weak0, weak1) y = 2'b11;
+        assign y[0] = 1'b0;
+        initial $display("%v", y[0]);
+      endmodule"#;
+    let Err(error) =
+        Simulation::from_sv_sources(vec![(source, Path::new("uwire.sv"))], "Top").build()
+    else {
+        panic!("overlapping uwire drivers were accepted");
+    };
+    assert!(
+        error.to_string().contains("multiple net drivers"),
+        "{error}"
+    );
+}
+
+/// Both spellings consume one scalar reference. Escaped percent signs
+/// consume none (IEEE 1800-2023 21.2.1.1, 21.2.1.4).
+#[test]
+fn strength_format_displays_default_explicit_and_implicit_drives() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire data, bias;
+        tri1 up;
+        supply0 ground;
+        assign data = 1'b0;
+        assign (weak1, weak0) bias = 1'b1;
+        initial #1 $display("%%v %v %V %v %v %0d", data, bias, up, ground, 42);
+      endmodule"#;
+    for four_state in [false, true] {
+        assert_eq!(display(source, four_state), ["%v St0 We1 Pu1 Su0 42"]);
+    }
+}
+
+#[test]
+fn strength_format_resolves_hierarchical_drivers_at_each_instance() {
+    let source = r#"`timescale 1ns/1ns
+      module Child;
+        wire w;
+        initial #1 $display("%v", w);
+      endmodule
+      module Top;
+        Child c();
+        assign (weak0, weak1) c.w = 1'b1;
+        initial #2 $display("%v", c.w);
+      endmodule"#;
+    for four_state in [false, true] {
+        assert_eq!(display(source, four_state), ["We1", "We1"]);
+    }
+}
+
+#[test]
+fn strength_format_preserves_disjoint_locally_resolved_drives() {
+    let source = r#"`timescale 1ns/1ns
+      module Child;
+        wire [1:0] w;
+        assign (weak0, weak1) w[0] = 1'b1;
+        assign (pull0, pull1) w[0] = 1'b1;
+        initial #1 $display("%v %v", w[1], w[0]);
+      endmodule
+      module Top;
+        Child c();
+        assign (weak0, weak1) c.w[1] = 1'b0;
+        assign (pull0, pull1) c.w[1] = 1'b0;
+        initial #2 $display("%v %v", c.w[1], c.w[0]);
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(display(source, state), ["Pu0 Pu1", "Pu0 Pu1"]);
+    }
+}
+
+#[test]
+fn strength_format_keeps_hierarchical_driver_ranges_seen_only_in_child() {
+    let source = r#"`timescale 1ns/1ns
+      module Child;
+        wire w;
+        initial #1 $display("%v", w);
+      endmodule
+      module Top;
+        Child c();
+        assign (weak0, weak1) c.w = 1'b1;
+        assign (pull0, pull1) c.w = 1'b1;
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(display(source, state), ["Pu1"]);
+    }
+}
+
+#[test]
+fn strength_format_keeps_local_and_foreign_ranges_per_instance() {
+    let source = r#"`timescale 1ns/1ns
+      module Child;
+        wire [1:0] w;
+        assign (weak0, weak1) w[0] = 1'b1;
+      endmodule
+      module Top;
+        Child c(), d();
+        assign (pull0, pull1) c.w = 2'b10;
+        initial #1 $display("%v %v %v %v", c.w[1], c.w[0], d.w[1], d.w[0]);
+      endmodule"#;
+    assert_eq!(display(source, true), ["Pu1 Pu0 HiZ We1"]);
+}
+
+#[test]
+fn strength_format_follows_hierarchical_references() {
+    let source = r#"`timescale 1ns/1ns
+      module Child(input wire x);
+        wire y, a, b;
+        assign a = x;
+        rtran (a, b);
+        assign (weak0, weak1) y = x;
+      endmodule
+      module Top;
+        wire a;
+        assign (pull0, pull1) a = 1'b1;
+        Child c(a), d(1'b0);
+        initial #1 $display("%v %V %v %v", c.y, d.y, c.x, d.b);
+      endmodule"#;
+    for four_state in [false, true] {
+        assert_eq!(display(source, four_state), ["We1 We0 Pu1 Pu0"]);
+    }
+}
+
+/// A direct net connection carries drive strength (23.3.3). A new
+/// continuous assignment drives at its own default strength.
+#[test]
+fn strength_format_follows_nested_wire_ports() {
+    let source = r#"`timescale 1ns/1ns
+      module Source(output wire y);
+        assign (weak0, weak1) y = 1'b1;
+      endmodule
+      module Relay(output wire y);
+        Source source(.y(y));
+      endmodule
+      module Sink(input wire x);
+        initial #2 $display("%v", x);
+      endmodule
+      module Top;
+        wire y, copy;
+        Relay relay(.y(y));
+        Sink sink(.x(y));
+        assign copy = y;
+        initial #1 $display("%v %v", y, copy);
+      endmodule"#;
+    for four_state in [false, true] {
+        assert_eq!(display(source, four_state), ["We1 St1", "We1"]);
+    }
+}
+
+#[test]
+fn strength_format_follows_inout_drives_in_both_directions() {
+    let source = r#"`timescale 1ns/1ns
+      module Source(inout wire y);
+        assign (weak0, weak1) y = 1'b1;
+      endmodule
+      module Sink(inout wire x);
+        initial #2 $display("%v", x);
+      endmodule
+      module Top;
+        wire y;
+        Source source(.y(y));
+        Sink sink(.x(y));
+        initial #1 $display("%v", y);
+      endmodule"#;
+    for four_state in [false, true] {
+        assert_eq!(display(source, four_state), ["We1", "We1"]);
+    }
+}
+
+#[test]
+fn strength_format_monitors_child_port_strength_changes() {
+    let source = r#"`timescale 1ns/1ns
+      module Child(input logic en, output wire y);
+        assign (weak0, weak1) y = 1'b0;
+        bufif1 (y, 1'b0, en);
+      endmodule
+      module Top;
+        wire y;
+        reg en;
+        Child c(en, y);
+        initial begin
+          en=0;
+          $monitor("%v %b", y, y);
+          #1 en = 1;
+          #1 en = 0;
+        end
+      endmodule"#;
+    assert_eq!(display(source, true), ["We0 0", "St0 0", "We0 0"]);
+}
+
+#[test]
+fn strength_format_keeps_floating_bits_around_a_port() {
+    let source = r#"`timescale 1ns/1ns
+      module Child(output wire [1:0] y);
+        assign (pull1,weak0) y = 2'b10;
+      endmodule
+      module Top;
+        wire [3:0] y;
+        Child c(y[2:1]);
+        initial #1 $display("%v %v %v %v", y[3],y[2],y[1],y[0]);
+      endmodule"#;
+    assert_eq!(display(source, true), ["HiZ Pu1 We0 HiZ"]);
+}
+
+#[test]
+fn strength_format_follows_selected_net_inputs() {
+    let source = r#"`timescale 1ns/1ns
+      module Sink(input wire x, input wire [1:0] pair);
+        initial #1 $display("%v %v %v", x, pair[1], pair[0]);
+      endmodule
+      module Top;
+        wire [0:3] y;
+        assign (weak1, pull0) y = 4'b1100;
+        Sink sink(.x(y[0]), .pair(y[1:2]));
+      endmodule"#;
+    for four in [false, true] {
+        assert_eq!(display(source, four), ["We1 We1 Pu0"]);
+    }
+}
+
+#[test]
+fn strength_format_preserves_switch_outputs_observed_in_parent() {
+    let source = r#"`timescale 1ns/1ns
+      module Child(output wire y);
+        wire a;
+        assign a = 1'b1;
+        rtran(y, a);
+      endmodule
+      module Top;
+        wire y;
+        Child c(y);
+        initial #1 $display("%v", y);
+      endmodule"#;
+    for four in [false, true] {
+        assert_eq!(display(source, four), ["Pu1"]);
+    }
+}
+
+#[test]
+fn strength_format_selects_mixed_switch_and_ordinary_drives() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire [1:0] y;
+        wire a;
+        reg i;
+        string fmt;
+        assign a = 1'b1;
+        assign y[0] = 1'b0;
+        rtran(y[1], a);
+        initial begin
+          fmt = "%v"; i = 1;
+          #1 $display("%v %s", y[i], $sformatf(fmt,y[i]));
+          i=0;
+          #1 $display("%v %s", y[i], $sformatf(fmt,y[i]));
+        end
+      endmodule"#;
+    for four in [false, true] {
+        assert_eq!(display(source, four), ["Pu1 Pu1", "St0 St0"]);
+    }
+}
+
+#[test]
+fn strength_format_selects_bits_of_multidimensional_packed_nets() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire [1:0][1:0] y;
+        assign (weak0, weak1) y = 4'b1010;
+        initial #1 $display("%v %v",y[0][0],y[1][1]);
+      endmodule"#;
+    for four in [false, true] {
+        assert_eq!(display(source, four), ["We0 We1"]);
+    }
+}
+
+/// A bit-select reads the strength at its own position, including the
+/// undriven bits on either side of a part-select.
+#[test]
+fn strength_format_reads_partially_driven_vector_bits() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire [3:0] n;
+        assign (pull1, pull0) n[2:1] = 2'b10;
+        initial #1 $display("%v %v %v %v", n[3], n[2], n[1], n[0]);
+      endmodule"#;
+    assert_eq!(display(source, true), ["HiZ Pu1 Pu0 HiZ"]);
+}
+
+/// In the vector extension a byte of logic is eight separate drives.
+#[test]
+fn strength_format_distinguishes_raw_bytes_from_ranges() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        reg [7:0] value;
+        string fmt;
+        initial begin
+          value = 8'b0xz11001;
+          fmt = "%v";
+          #1 $display("%V", value);
+          $display("%s", $sformatf(fmt, value));
+        end
+      endmodule"#;
+    let expected = "St0_StX_HiZ_St1_St1_St0_St0_St1";
+    assert_eq!(display(source, true), [expected, expected]);
+}
+
+/// A run-time format can swap the strength and logic arguments at the
+/// same call site. Both must preserve the following time field (21.3.3).
+#[test]
+fn strength_format_in_literal_and_dynamic_sformatf() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        reg data;
+        wire y;
+        assign (pull1, pull0) y = data;
+        string fmt, text;
+        initial begin
+          $timeformat(-9, 0, "ns", 0);
+          data = 0;
+          repeat (2) begin
+            #1;
+            text = $sformatf("%v %b", y, y);
+            $display("%s", text);
+            if (data) fmt = "%V %b %t";
+            else fmt = "%b %v %t";
+            text = $sformatf(fmt, y, y, $time);
+            $display("%s", text);
+            data = 1;
+          end
+        end
+      endmodule"#;
+    assert_eq!(
+        display(source, true),
+        ["Pu0 0", "0 Pu0 1ns", "Pu1 1", "Pu1 1 2ns"]
+    );
+}
+
+#[test]
+fn strength_format_evaluates_dynamic_bit_select_once() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire [3:0] y;
+        assign (weak0, weak1) y = 4'b1001;
+        int calls;
+        string fmt, text;
+        function automatic int next_index();
+          next_index = calls;
+          calls++;
+        endfunction
+        initial begin
+          calls = 0;
+          #1;
+          repeat (4) begin
+            if (calls[0]) fmt = "%b";
+            else fmt = "%v";
+            text = $sformatf(fmt, y[next_index()]);
+            $display("%s %0d", text, calls);
+          end
+        end
+      endmodule"#;
+    for four_state in [false, true] {
+        assert_eq!(
+            display(source, four_state),
+            ["We1 1", "0 2", "We0 3", "1 4"]
+        );
+    }
+}
+
+/// An uncertain enable preserves which side can drive the wire. Reading
+/// the same signal as a logic value still gives X (28.12.2).
+#[test]
+fn strength_format_keeps_ambiguous_gate_outputs_and_following_arguments() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        reg data, en, off;
+        wire shared_bus, lone;
+        bufif1 (shared_bus, data, en);
+        bufif0 (shared_bus, data, off);
+        bufif0 (lone, data, off);
+        initial begin
+          data=0; en=0; off=1'bx;
+          $monitor("%b(%v) %b(%V) %b%b%b", shared_bus, shared_bus, lone, lone, data, en, off);
+          #1 en=1'bx;
+          #1 data=1;
+        end
+      endmodule"#;
+    assert_eq!(
+        display(source, true),
+        [
+            "x(StL) x(StL) 00x",
+            "x(StL) x(StL) 0xx",
+            "x(StH) x(StH) 1xx"
+        ]
+    );
+}
+
+/// A change of strength alone changes the monitored argument (21.2.3).
+/// Changes to a masked driver leave the resolved strength unchanged.
+/// Digits give max/min for a known value and the 0/1 strengths for X.
+#[test]
+fn strength_format_monitors_resolved_strength_ranges() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        reg p, pe, s, se;
+        wire y;
+        bufif1 (pull0, pull1) (y, p, pe);
+        bufif1 (y, s, se);
+        initial begin
+          {p,pe,s,se}=4'b0000;
+          $monitor("%b %v", y, y);
+          #1 {p,pe,s,se}=4'b0x00;
+          #1 {p,pe,s,se}=4'b000x;
+          #1 {p,pe,s,se}=4'b0100;
+          #1 {p,pe,s,se}=4'b010x;
+          #1 {p,pe,s,se}=4'b0101;
+          #1 {p,pe,s,se}=4'b1101;
+          #1 {p,pe,s,se}=4'bx10x;
+          #1 {p,pe,s,se}=4'bx11x;
+          #1 {p,pe,s,se}=4'b111x;
+          #1 {p,pe,s,se}=4'b00x1;
+        end
+      endmodule"#;
+    assert_eq!(
+        display(source, true),
+        [
+            "z HiZ", "x PuL", "x StL", "0 Pu0", "0 650", "0 St0", "x 65X", "x 56X", "1 651",
+            "x StX"
+        ]
+    );
+}
+
+/// A non-resistive switch reduces supply to strong. Resistive switches
+/// attenuate the incoming drive, also when the enable is uncertain.
+#[test]
+fn strength_format_retains_switch_terminal_ranges() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        reg en;
+        supply1 a;
+        wire b, c, d, x;
+        tri1 y;
+        tran (a, b);
+        rtran (b, c);
+        rtranif1 (d, c, en);
+        assign x = 1'b0;
+        tranif1 (x, y, en);
+        initial begin
+          en = 1;
+          $monitor("%v %v %V %v %v %b", a, b, c, d, y, y);
+          #1 en = 1'bx;
+          #1 en = 0;
+        end
+      endmodule"#;
+    assert_eq!(
+        display(source, true),
+        [
+            "Su1 St1 Pu1 We1 St0 0",
+            "Su1 St1 Pu1 WeH 65X x",
+            "Su1 St1 Pu1 HiZ Pu1 1"
+        ]
+    );
+}
+
 /// What the resolution does not cover keeps the single-driver rule.
 #[test]
 fn other_drivers_stay_rejected() {
     for (source, diagnostic) in [
+        (r#"module Top; initial $display("%v", 1'b0); endmodule"#, "scalar reference"),
         // An unresolved net has one driver (6.6.2).
         (
             "module Top(input logic a, b, output uwire y); assign y = a; assign y = b; endmodule",

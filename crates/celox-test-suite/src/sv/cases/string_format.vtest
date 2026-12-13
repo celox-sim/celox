@@ -975,3 +975,45 @@ module Top(output bit ok);
 endmodule
 "#)
   (four_state) (top Top) (run_until 0) (assert_eq ok 1))
+
+; IEEE 1800-2023 21.2.1.4 and 21.2.2. A postponed display reads the
+; settled strength. Each conversion consumes one scalar reference.
+(case strength_strobe
+  (source "strength_strobe.sv" #"
+module Top(output bit done);
+    reg drive;
+    wire y;
+    assign (weak0, weak1) y = drive;
+    initial begin
+        drive = 0;
+        #1;
+        $display("%v %b", y, y);
+        $strobe("%V %b", y, y);
+        drive <= 1;
+        #1 done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 3) (assert_eq done 1)
+  (expect_output "We0 0\nWe1 1\n"))
+
+; A gate with an unknown enable can drive either a particular logic
+; value or Z. A change from L to H leaves the ordinary logic value X.
+(case strength_monitor
+  (source "strength_monitor.sv" #"
+module Top(output bit done);
+    reg d, en;
+    wire y;
+    bufif1 (y, d, en);
+    initial begin
+        d = 0;
+        en = 1'bx;
+        $monitor("%v %b", y, y);
+        #1 d = 1;
+        #1 en = 0;
+        #1 done = 1;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 4) (assert_eq done 1)
+  (expect_output "StL x\nStH x\nHiZ z\n"))

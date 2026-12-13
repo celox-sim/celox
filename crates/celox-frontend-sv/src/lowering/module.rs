@@ -697,6 +697,7 @@ fn lower_module_with_overrides(
             .out_of_line()
             .map(|functions| std::mem::take(&mut functions.foreign))
             .unwrap_or_default();
+        strength_format::register(&mut pm, module, &drivers, foreign_writes)?;
         pm.mark_recursive(module);
         pm.observe_storage(module, &foreign);
         let blocks = lower_ff_processes(

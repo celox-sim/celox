@@ -54,7 +54,7 @@ impl Ff<'_, '_> {
             // As the analyzer does for `$display`, scale each value that a
             // `%t` converts to simulation time units.
             scale_time_values(template, &mut values, ticks_per_unit);
-            prepare_time_operands(self.m, Some(template), &mut values)?;
+            prepare_format_operands(self.m, Some(template), &mut values, None)?;
         }
         // Each value is captured where it is evaluated, so that a later
         // argument's call or host request cannot change it.
@@ -62,12 +62,30 @@ impl Ff<'_, '_> {
         if template.is_none() {
             inputs.push(self.format_input(format)?);
         }
-        for value in &values {
+        // A dynamic format may use the same net with %b or %v. Capture
+        // both values together, before a later argument can change them.
+        let mut strengths = Vec::new();
+        for (index, value) in values.iter_mut().enumerate() {
             let sv::ir::SystemTaskArg::Expr(value) = value else {
                 unreachable!("format values are expressions");
             };
+            // A bit-select and its strength must use the same subscript,
+            // even when evaluating it changes the next index.
+            if template.is_none()
+                && let sv::ir::Expr::Select { msb, lsb, .. } = value
+                && msb == lsb
+                && self.m.const_calls(lsb)
+            {
+                *value = self.hoist(value)?;
+            }
             inputs.push(self.format_input(value)?);
+            if template.is_none()
+                && let Some(bits) = strength_format::operand(self.m, value, true)
+            {
+                strengths.push((index.to_string(), self.format_input(&bits)?));
+            }
         }
+        inputs.extend(strengths.iter().map(|(_, input)| input.clone()));
         // The format of `%t`, for a format that converts a time or is read
         // at run time (IEEE 1800-2023 20.4.3).
         let time_format =
@@ -119,6 +137,7 @@ impl Ff<'_, '_> {
                         .is_some()
                         .then(|| celox_design::TIME_FORMAT_ARGUMENT.to_string()),
                 )
+                .chain(strengths.into_iter().map(|(index, _)| index))
                 .collect(),
             // The scope a run-time format's `%m` names.
             scope: options.scope.clone(),
@@ -170,7 +189,7 @@ impl Ff<'_, '_> {
 
 /// The text of a literal format: its bytes, most significant first, without
 /// NUL bytes, as a string literal holds them (IEEE 1800-2023 5.9).
-pub(super) fn literal_text(format: &sv::ir::Expr) -> Option<String> {
+pub(in crate::lowering) fn literal_text(format: &sv::ir::Expr) -> Option<String> {
     let sv::ir::Expr::Literal(text) = format else {
         return None;
     };
@@ -209,31 +228,4 @@ fn scale_time_values(
             };
         }
     }
-}
-
-/// The conversions of `template` that take an argument, in order
-/// (IEEE 1800-2023 21.2.1.2): flags, a width and a precision may precede
-/// each.
-fn format_conversions(template: &str) -> Vec<char> {
-    let mut conversions = Vec::new();
-    let mut chars = template.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch != '%' {
-            continue;
-        }
-        while chars
-            .next_if(|ch| matches!(ch, '-' | '+' | ' ' | '#' | '0'))
-            .is_some()
-        {}
-        while chars.next_if(char::is_ascii_digit).is_some() {}
-        if chars.next_if_eq(&'.').is_some() {
-            while chars.next_if(char::is_ascii_digit).is_some() {}
-        }
-        if let Some(spec) = chars.next()
-            && "bBoOhHxXdDiIcCsStTeEfFgGpPuUzZ".contains(spec)
-        {
-            conversions.push(spec);
-        }
-    }
-    conversions
 }

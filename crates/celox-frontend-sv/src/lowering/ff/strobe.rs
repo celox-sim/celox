@@ -124,10 +124,18 @@ impl Ff<'_, '_> {
             // Thus a transient write still triggers output when its final
             // value returns to the preceding slot's value.
             let mut watched = Vec::new();
-            for arg in args.iter_mut().skip(usize::from(file)) {
+            let strength_args = strength_format::indices(&args);
+            for (i, arg) in args.iter_mut().enumerate().skip(usize::from(file)) {
                 let SystemTaskArg::Expr(expr) = arg else {
                     continue;
                 };
+                // A strength change can leave the logic value unchanged
+                // (21.2.3). Watch the same range the postponed print reads.
+                let mut sample = strength_args
+                    .binary_search(&i)
+                    .ok()
+                    .and_then(|_| strength_format::operand(self.m, expr, false));
+                let expr = sample.as_mut().unwrap_or(expr);
                 // A time query, also as a `%t` argument scaled to the time
                 // unit or the operand of a pure call, changes in every slot
                 // without triggering the monitor (IEEE 1800-2023 21.2.3).

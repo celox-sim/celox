@@ -137,6 +137,8 @@ pub enum FrontendWarningKind {
     NonstandardForceTarget,
     #[error("`$isunbounded` of an integer literal returns 0 as a language extension")]
     IsunboundedLiteral,
+    #[error("formatting a vector with `%v` or `%V` is a language extension")]
+    VectorStrengthFormat,
     #[error("`$psprintf` is a vendor alias for the standard system function `$sformatf`")]
     PsprintfAlias,
     /// A call of `$set_coverage_db_name` or `$load_coverage_db` (`task`):
@@ -356,6 +358,7 @@ impl miette::Diagnostic for FrontendWarning {
             FrontendWarningKind::PackedToUnpackedAssignment => "packed_to_unpacked_assignment",
             FrontendWarningKind::NonstandardForceTarget => "nonstandard_force_target",
             FrontendWarningKind::IsunboundedLiteral => "isunbounded_literal",
+            FrontendWarningKind::VectorStrengthFormat => "vector_strength_format",
             FrontendWarningKind::PsprintfAlias => "psprintf_alias",
             FrontendWarningKind::ForcedSpecialization { .. } => "forced_specialization",
             FrontendWarningKind::ForcedArray { .. } => "forced_array",
@@ -425,6 +428,9 @@ impl miette::Diagnostic for FrontendWarning {
             }
             FrontendWarningKind::IsunboundedLiteral => {
                 "pass a value parameter name as required by IEEE 1800-2023 20.6.3"
+            }
+            FrontendWarningKind::VectorStrengthFormat => {
+                "pass a scalar net or a single bit of a vector net as required by IEEE 1800-2023 21.2.1.4"
             }
             FrontendWarningKind::PsprintfAlias => {
                 "use `$sformatf` as defined by IEEE 1800-2023 21.3.3"
