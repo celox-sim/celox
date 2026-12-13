@@ -656,6 +656,11 @@ impl BodyBuilder<'_, '_, '_> {
                     ..
                 } if separator == "." => {
                     let receiver = *expression;
+                    // `super` qualifies the member on the current object (8.15).
+                    // The implicit receiver is fixed throughout the method.
+                    if expression_binding::objects::is_super(receiver, native) {
+                        break;
+                    }
                     if expression_binding::object_native_class(
                         &self.tree,
                         self.session,

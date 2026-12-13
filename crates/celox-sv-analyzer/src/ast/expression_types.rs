@@ -129,6 +129,10 @@ fn resolve(
         session.types.intern(TyData::Class(decl))
     };
     let id = ungroup(id, native);
+    if objects::is_super(id, native) {
+        let base = objects::super_class(tree, dims, session)?;
+        return Some(class(session, &base));
+    }
     // An iterator over a container whose elements are kept as records has
     // the container's element type (7.12.1); its members are typed from it.
     if !dims.locator_iterators.is_empty()
@@ -243,10 +247,6 @@ fn resolve(
             let name = instances::normalize_identifier(&name.spelling);
             if let Some(shape) = dims.get(&name) {
                 return of_shape(session, shape);
-            }
-            if name == "super" {
-                let base = objects::super_class(tree, dims, session)?;
-                return Some(class(session, &base));
             }
             property_type(tree, session, id, native, dims)
                 .or_else(|| enum_constant(tree, session, id, native, dims))
