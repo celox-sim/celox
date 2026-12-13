@@ -224,7 +224,13 @@ deterministic and consumes no random bits from the sampler.
 
 The first variable removed from a clause checks that clause. Each table
 entry sums the two pivot choices, multiplying independent subtree counts
-within a choice. Decoding reverses these sums and products. Separators wider
+within a choice. Twice the product of the child maxima bounds every
+entry, so the table can use the smallest sufficient unsigned type from
+8 to 128 bits. After the parent scans a large child table, the compiler
+can release it if all of its own children remain resident. A draw then
+reconstructs only the required row with one level of lookups.
+
+Decoding reverses the sums and products. Separators wider
 than 25 bits or tables that exceed the storage budget fall back to ordinary
 branching within the remaining limits.
 

@@ -71,6 +71,34 @@ total table size. Measure `preparation_ns` separately from `p50_ns`.
 The former includes finding the order and filling the tables, while
 each subsequent draw reuses those counts.
 
+### Memory and preparation time
+
+To measure peak resident memory separately from compilation, build with
+`cargo bench --locked -p aplite --bench constrained_random --no-run`.
+Pass the reported executable path as `BENCH` and time one process per
+case with GNU time.
+
+```sh
+/usr/bin/time -f 'peak KiB %M' "$BENCH" --mc2024="$PWD/work/mc2024" \
+  --uniform --large-count --samples=32 track1_029
+```
+
+A local comparison on Linux measured the following process peaks,
+including loading the corpus. The original tables stored 32-bit entries
+and placed large values in a side array. The new tables choose an integer
+width per table and release some intermediate tables. Reconstructing
+a row on demand trades work for storage.
+
+| Track 1 | Original peak MiB | New peak MiB | Original preparation s | New preparation s |
+| --- | ---: | ---: | ---: | ---: |
+| 028 | 49.8 | 40.3 | 0.36 | 0.53 |
+| 029 | 723.5 | 339.1 | 1.68 | 2.76 |
+| 030 | 54.8 | 35.8 | 0.33 | 0.42 |
+| 031 | 543.4 | 256.9 | 1.43 | 1.66 |
+
+These are single runs with other builds active. The timings include
+machine load and are unsuitable for estimating a stable slowdown.
+
 ## What can tensor methods contribute?
 
 A clause is a Boolean table indexed by its variables. In ordinary counting

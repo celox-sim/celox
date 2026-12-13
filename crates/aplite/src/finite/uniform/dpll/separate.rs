@@ -13,17 +13,72 @@ struct Bag {
     // Each ternary clause is checked when its first variable is removed.
     ternary: Vec<(u128, u128)>,
     children: Vec<usize>,
-    counts: Vec<u32>,
+    counts: Counts,
+    maximum: u128,
 }
 
 pub(super) struct Tables {
     names: Vec<usize>,
     bags: Vec<Bag>,
-    large: Vec<u128>,
 }
 
-// Store small counts inline. The high bit marks an index into large.
-const INDIRECT: u32 = 1 << 31;
+// A whole table shares one width. A row has at most two pivot choices
+// times the product of the children's maxima. Each child counts disjoint
+// bits, so even this upper bound fits in 128 bits.
+enum Counts {
+    Released,
+    Byte(Vec<u8>),
+    Short(Vec<u16>),
+    Word(Vec<u32>),
+    Wide(Vec<u64>),
+    Full(Vec<u128>),
+}
+
+impl Counts {
+    fn new(bits: u32, size: usize) -> Self {
+        match bits {
+            0..=8 => Self::Byte(Vec::with_capacity(size)),
+            9..=16 => Self::Short(Vec::with_capacity(size)),
+            17..=32 => Self::Word(Vec::with_capacity(size)),
+            33..=64 => Self::Wide(Vec::with_capacity(size)),
+            _ => Self::Full(Vec::with_capacity(size)),
+        }
+    }
+
+    fn push(&mut self, count: u128) {
+        match self {
+            Self::Released => unreachable!(),
+            Self::Byte(t) => t.push(count as u8),
+            Self::Short(t) => t.push(count as u16),
+            Self::Word(t) => t.push(count as u32),
+            Self::Wide(t) => t.push(count as u64),
+            Self::Full(t) => t.push(count),
+        }
+    }
+
+    fn get(&self, i: usize) -> u128 {
+        match self {
+            Self::Released => unreachable!(),
+            Self::Byte(t) => t[i] as u128,
+            Self::Short(t) => t[i] as u128,
+            Self::Word(t) => t[i] as u128,
+            Self::Wide(t) => t[i] as u128,
+            Self::Full(t) => t[i],
+        }
+    }
+
+    fn words(&self) -> usize {
+        match self {
+            Self::Released => 0,
+            Self::Byte(t) => t.len().div_ceil(8),
+            Self::Short(t) => t.len().div_ceil(4),
+            Self::Word(t) => t.len().div_ceil(2),
+            Self::Wide(t) => t.len(),
+            Self::Full(t) => t.len() * 2,
+        }
+    }
+}
+
 const MAX_WIDTH: usize = 25;
 
 impl Bag {
@@ -77,15 +132,31 @@ impl<'a> Cursor<'a> {
 impl Tables {
     fn count(&self, index: usize, assignment: u128) -> u128 {
         let bag = &self.bags[index];
-        self.decode(bag.counts[bag.slot(assignment)])
-    }
-
-    fn decode(&self, value: u32) -> u128 {
-        if value < INDIRECT {
-            value.into()
-        } else {
-            self.large[(value - INDIRECT) as usize]
+        if !matches!(bag.counts, Counts::Released) {
+            return bag.counts.get(bag.slot(assignment));
         }
+        // Released tables have only resident children. Rebuild one row
+        // for the selected assignment without recursively expanding a tree.
+        [false, true]
+            .into_iter()
+            .map(|high| {
+                let value = if high {
+                    assignment | bag.bit
+                } else {
+                    assignment & !bag.bit
+                };
+                if !bag.allows(value, high) {
+                    return 0;
+                }
+                bag.children
+                    .iter()
+                    .map(|&i| {
+                        let child = &self.bags[i];
+                        child.counts.get(child.slot(value))
+                    })
+                    .product::<u128>()
+            })
+            .sum()
     }
 
     pub(super) fn unrank(&self, rank: &BigUint, bits: &mut [bool]) {
@@ -119,13 +190,14 @@ impl Tables {
     fn fill(&mut self, b: &mut Budget, mut words: usize) -> Res<Option<(u128, usize)>> {
         // Reject a wide decomposition before spending work on any of
         // its tables. At most 2^25 compact entries per separator.
-        let mut left = b.limits.max_clauses.saturating_sub(words);
+        let mut left = b.limits.max_work - b.work;
         for bag in &self.bags {
             let width = bag.separator.count_ones();
             if width as usize > MAX_WIDTH {
                 return Ok(None);
             }
-            let Some(rest) = left.checked_sub((1usize << width).div_ceil(2)) else {
+            let cost = 1 + 2 * (bag.children.len() + bag.ternary.len()) as u64;
+            let Some(rest) = left.checked_sub(cost << width) else {
                 return Ok(None);
             };
             left = rest;
@@ -135,12 +207,19 @@ impl Tables {
             let bag = &self.bags[index];
             let separator = bag.separator;
             let size = 1usize << separator.count_ones();
-            words += size.div_ceil(2);
+            let bound = bag
+                .children
+                .iter()
+                .fold(2u128, |p, &i| p * self.bags[i].maximum);
+            let bits = 128 - bound.leading_zeros();
+            let bytes = bits.div_ceil(8).max(1).next_power_of_two() as usize;
+            words += (size * bytes).div_ceil(8);
             let cost = 1 + 2 * (bag.children.len() + bag.ternary.len()) as u64;
             if words > b.limits.max_clauses || size as u64 > (b.limits.max_work - b.work) / cost {
                 return Ok(None);
             }
-            let mut counts = Vec::with_capacity(size);
+            let mut counts = Counts::new(bits, size);
+            let mut maximum = 0;
             // Enumerate subsets in the same order as count's packed index.
             let mut assignment = 0u128;
             // Project each prefix and the pivot through the child's slot map.
@@ -165,26 +244,37 @@ impl Tables {
                     }
                     let table = &cursor.child.counts;
                     if low != 0 {
-                        low *= self.decode(table[cursor.slot]);
+                        low *= table.get(cursor.slot);
                     }
                     if high != 0 {
-                        high *= self.decode(table[cursor.slot | cursor.pivot]);
+                        high *= table.get(cursor.slot | cursor.pivot);
                     }
                 }
                 let count = low + high;
-                counts.push(if count < INDIRECT as u128 {
-                    count as u32
-                } else {
-                    words += 2;
-                    if words > b.limits.max_clauses || self.large.len() >= INDIRECT as usize {
-                        return Ok(None);
-                    }
-                    self.large.push(count);
-                    INDIRECT | (self.large.len() - 1) as u32
-                });
+                debug_assert!(count <= bound);
+                maximum = maximum.max(count);
+                counts.push(count);
                 assignment = assignment.wrapping_sub(separator) & separator;
             }
+            // A child table has just had its last full scan. Release large
+            // ones unless doing so would require more than one level of
+            // recomputation on a draw.
+            for k in 0..self.bags[index].children.len() {
+                let i = self.bags[index].children[k];
+                let child = &self.bags[i];
+                let saved = child.counts.words();
+                if saved >= 512
+                    && child
+                        .children
+                        .iter()
+                        .all(|&j| !matches!(self.bags[j].counts, Counts::Released))
+                {
+                    words -= saved;
+                    self.bags[i].counts = Counts::Released;
+                }
+            }
             self.bags[index].counts = counts;
+            self.bags[index].maximum = maximum;
         }
         Ok(Some((self.count(self.bags.len() - 1, 0), words - start)))
     }
@@ -231,7 +321,8 @@ impl<const N: usize> Compiler<'_, N> {
                 require: [(0, 0); 2],
                 ternary: Vec::new(),
                 children: Vec::new(),
-                counts: Vec::new(),
+                counts: Counts::Released,
+                maximum: 0,
             });
         }
         // Give each clause to its earliest pivot. Its other variables
@@ -257,11 +348,7 @@ impl<const N: usize> Compiler<'_, N> {
                 .unwrap();
             bags[parent].children.push(i);
         }
-        let mut tables = Tables {
-            names,
-            bags,
-            large: Vec::new(),
-        };
+        let mut tables = Tables { names, bags };
         let Some((count, words)) = tables.fill(self.b, self.words)? else {
             return Ok(None);
         };
