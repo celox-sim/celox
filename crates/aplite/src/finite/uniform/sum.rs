@@ -1,4 +1,4 @@
-//! Exact sampling for one fixed sum of independently bounded words.
+//! Exact sampling for an interval of sums of independently bounded words.
 use super::*;
 
 struct Slot {
@@ -10,6 +10,10 @@ struct Slot {
 #[derive(Default)]
 pub(super) struct Sum {
     width: u32,
+    // The allowed residues start at first and run through first + span.
+    first: u64,
+    span: u64,
+    reverse: bool,
     target: usize,
     visible: Vec<Slot>,
     hidden: Vec<Slot>,
@@ -56,7 +60,7 @@ impl Sum {
             return Ok(None);
         }
         let mut bounds = HashMap::new();
-        let mut target = None;
+
         let mut pending = vec![formula];
         let mut seen = HashSet::new();
         while let Some(t) = pending.pop() {
@@ -78,26 +82,28 @@ impl Sum {
                 _ => return Ok(None),
             };
             let op = pred.0.op.as_str();
-            if op == "=" && target.is_none() && sums_each_input_once(expr, inputs.len(), b)? {
-                target = Some(k);
-                continue;
-            }
             let sign = match op {
-                "bvule" | "bvult" => 0,
+                "=" | "bvule" | "bvult" => 0,
                 "bvsle" | "bvslt" => 1u64 << (width - 1),
                 _ => return Ok(None),
             };
-            let Some(name) = expr.0.op.strip_prefix('@') else {
+            // None keys the aggregate. Every accepted addition has the same
+            // modular value even if its arguments appear in another order.
+            let key = expr.0.op.strip_prefix('@');
+            if key.is_none() && !sums_each_input_once(expr, inputs.len(), b)? {
                 return Ok(None);
-            };
+            }
             // Flipping the sign bit maps signed order to unsigned order.
-            let (order, lo, hi) = bounds.entry(name).or_insert((sign, 0, mask(width)));
+            let (order, lo, hi) = bounds.entry(key).or_insert((sign, 0, mask(width)));
             if *order != sign {
                 return Ok(None);
             }
             let k = k ^ sign;
             let strict = u64::from(op.ends_with("lt"));
-            if lower {
+            if op == "=" {
+                *lo = (*lo).max(k);
+                *hi = (*hi).min(k);
+            } else if lower {
                 let Some(v) = k.checked_add(strict) else {
                     return Ok(None);
                 };
@@ -109,25 +115,29 @@ impl Sum {
                 *hi = (*hi).min(v);
             }
         }
-        let Some(mut remaining) = target else {
+        let Some((sign, lo, hi)) = bounds.remove(&None) else {
             return Ok(None);
         };
         let mut plan = Self {
             width,
             ..Self::default()
         };
-        let mut capacity = 0u128;
+        let Some(span) = hi.checked_sub(lo) else {
+            return Ok(Some(plan));
+        };
+        plan.first = lo ^ sign;
+        plan.span = span;
         for input in inputs {
             b.tick(1)?;
-            let (sign, lo, hi) = bounds
-                .remove(input.name.as_str())
-                .unwrap_or((0, 0, mask(width)));
+            let (sign, lo, hi) =
+                bounds
+                    .remove(&Some(input.name.as_str()))
+                    .unwrap_or((0, 0, mask(width)));
             let Some(span) = hi.checked_sub(lo) else {
                 return Ok(Some(plan));
             };
             let start = lo ^ sign;
-            remaining = remaining.wrapping_sub(start) & mask(width);
-            capacity += u128::from(span);
+            plan.first = plan.first.wrapping_sub(start) & mask(width);
             let slots = if selected.contains(input.name.as_str()) {
                 &mut plan.visible
             } else {
@@ -139,25 +149,58 @@ impl Sum {
                 span,
             });
         }
-        // After subtracting minima every integer in 0..=capacity is
-        // reachable. Only use a single sum if no second residue fits.
-        if u128::from(remaining) > capacity {
+        let visible: u128 = plan.visible.iter().map(|s| u128::from(s.span)).sum();
+        let slack: u128 = plan.hidden.iter().map(|s| u128::from(s.span)).sum();
+        let Some(mut remaining) = plan.last_prefix(visible, slack) else {
             return Ok(Some(plan));
-        }
-        if u128::from(remaining) + (1u128 << width) <= capacity {
-            return Ok(None);
+        };
+        // Counting down from the maxima gives the reflected residue window.
+        // Choose the smaller table, e.g. for a lower bound near capacity.
+        let reflected = ((visible + slack) as u64)
+            .wrapping_sub(plan.first)
+            .wrapping_sub(plan.span)
+            & mask(width);
+        let first = plan.first;
+        plan.first = reflected;
+        let backwards = plan.last_prefix(visible, slack).unwrap();
+        if backwards < remaining {
+            plan.reverse = true;
+            remaining = backwards;
+        } else {
+            plan.first = first;
         }
         let Ok(target) = usize::try_from(remaining) else {
             return Ok(None);
         };
         plan.target = target;
-        if !plan.prepare(b)? {
+        if !plan.prepare(slack, b)? {
             return Ok(None);
         }
         Ok(Some(plan))
     }
 
-    fn prepare(&mut self, b: &mut Budget) -> Res<bool> {
+    // A hidden sum can be any integer from zero through slack. Either
+    // the visible total is already accepted or the first reachable
+    // residue is the start of the next window.
+    fn required(&self, visible: u64) -> u64 {
+        let m = mask(self.width);
+        if visible.wrapping_sub(self.first) & m <= self.span {
+            0
+        } else {
+            self.first.wrapping_sub(visible) & m
+        }
+    }
+
+    fn last_prefix(&self, capacity: u128, slack: u128) -> Option<u128> {
+        if u128::from(self.required(capacity as u64)) <= slack {
+            return Some(capacity);
+        }
+        // The next window is out of reach. Move to the preceding end.
+        let offset = (capacity as u64).wrapping_sub(self.first) & mask(self.width);
+        capacity.checked_sub(u128::from(offset - self.span))
+    }
+
+    fn prepare(&mut self, slack: u128, b: &mut Budget) -> Res<bool> {
         // Check table size before allocating, including on 32-bit hosts.
         // A suffix has at most (target+1)^n choices including hidden slack.
         let n = self.visible.len();
@@ -178,7 +221,6 @@ impl Sum {
             self.words = 1;
             return Ok(true);
         }
-        let slack: u128 = self.hidden.iter().map(|s| u128::from(s.span)).sum();
         // The empty visible suffix has exactly one tuple per achievable
         // hidden sum, however many hidden witnesses that sum admits.
         for i in (0..n).rev() {
@@ -188,7 +230,7 @@ impl Sum {
                 b.tick(1 + 2 * max_words as u64)?;
                 if let Some(next) = self.suffix.last() {
                     cumulative += ways(next, t, self.visible[i + 1].span);
-                } else if t as u128 <= slack {
+                } else if u128::from(self.required((self.target - t) as u64)) <= slack {
                     cumulative += 1u8;
                 }
                 self.words += cumulative.bits().div_ceil(64) as usize;
@@ -210,8 +252,13 @@ impl Sum {
         let mut remaining = self.target;
         let mut rank = rank.clone();
         let mut model = BTreeMap::new();
-        let mut assign = |s: &Slot, offset: usize| {
-            let value = s.start.wrapping_add(offset as u64) & mask(self.width);
+        let mut assign = |s: &Slot, offset: u64| {
+            let offset = if self.reverse {
+                s.span - offset
+            } else {
+                offset
+            };
+            let value = s.start.wrapping_add(offset) & mask(self.width);
             model.insert(
                 s.name.clone(),
                 Scalar::Bv {
@@ -230,11 +277,12 @@ impl Sum {
             if next > 0 {
                 rank -= &row[next - 1];
             }
-            assign(slot, remaining - next);
+            assign(slot, (remaining - next) as u64);
             remaining = next;
         }
+        let mut remaining = self.required((self.target - remaining) as u64);
         for slot in &self.hidden {
-            let offset = slot.span.min(remaining as u64) as usize;
+            let offset = slot.span.min(remaining);
             assign(slot, offset);
             remaining -= offset;
         }
