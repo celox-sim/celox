@@ -84,6 +84,7 @@ const DEAD: usize = 0;
 const UNIT: usize = 1;
 
 pub(super) struct Dpll {
+    pub(super) replay: replay::Replay,
     names: Vec<String>,
     nodes: Vec<Node>,
     root: usize,
@@ -295,6 +296,7 @@ impl Dpll {
         compiler.push(BigUint::from(1u8), Kind::Terminal)?;
         let root = compiler.solve(rows, projected, 0, 0, 0)?;
         Ok(Some(Self {
+            replay: replay::Replay::new(formula, compiler.b)?,
             names: inputs.iter().map(|x| x.name.clone()).collect(),
             nodes: compiler.nodes,
             root,
