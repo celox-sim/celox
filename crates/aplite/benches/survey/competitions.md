@@ -69,6 +69,37 @@ Treat these numbers as regression references. Ganak supports
 alone cannot prove correctness. The benchmark compares every completed
 count, checks witnesses and visits every rank when the count is at most 256.
 
+## Comparing Aplite with Ganak and d4
+
+Use [compare_counters.py](compare_counters.py) with either
+`pyganak==2.10.1` in your Python environment or the
+[d4v2 competition executable](https://github.com/crillab/d4v2/tree/main/demo/competition).
+The script reads both manifests and the same prepared CNFs as Aplite.
+To try one case, append `--filter track3_131` to either command.
+
+```sh
+script=crates/aplite/benches/survey/compare_counters.py
+python3 "$script" work/mc2024 --ganak > work/ganak.csv
+python3 "$script" work/mc2024 --d4 /path/to/d4 > work/d4.csv
+```
+
+By default each case runs in three fresh processes with a ten-second
+timeout per process. Set `--runs` and `--timeout` to change these limits.
+The script checks each integer against the manifest and stops on a
+mismatch. A timeout leaves the median empty. Report completed cases
+out of 40 for each solver and compare medians only on common successes.
+
+| Solver | Time to compare | Included work |
+| --- | --- | --- |
+| Aplite | Median of `preparation_ns` across runs | Compile the parsed formula, count tuples and prepare rank decoding |
+| pyganak | `median_ns` | Construct the counter, register variables, clauses and projection, then count |
+| d4 | `median_ns` | Competition executable's internal elapsed timer, including CNF parsing |
+
+Only Aplite prepares a sampler. Its subsequent draws are measured
+separately. Record solver versions, machine load and resource limits.
+These local measurements use different input interfaces and cannot
+establish a competition ranking.
+
 ## Sparse three-literal problems with larger tables
 
 Use the following command to allocate more space for conditional counts
