@@ -1,0 +1,72 @@
+# Solver competitions and exact sampling
+
+## Running the MC 2024 subset
+
+Download `mc2024-track1-mc_competition.tar` and
+`mc2024-track3-pmc_competition.tar` from
+[Instances for the Model Counting Competition 2024](https://doi.org/10.5281/zenodo.14249068)
+into `work/mc2024`. The dataset is by Johannes Fichte, Markus Hecher and
+Arijit Shaw, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The Python 3.11+ helper checks the SHA-256 of each archive and decompresses
+the selected CNFs without changing them. The benchmark runs offline.
+
+```sh
+python3 crates/aplite/benches/survey/prepare_mc2024.py work/mc2024
+cargo bench --locked -p aplite --bench constrained_random -- --mc2024="$PWD/work/mc2024" --uniform --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- --mc2024="$PWD/work/mc2024" --samples=1
+```
+
+The first run counts and samples. The second measures seeded witness search
+and CDCL. Keep the number of completed cases alongside timing statistics.
+A `limit` row means the solver did not finish within the default limits.
+
+[The manifest](mc2024.csv) selects ten cases per track for development.
+Selection used the size of the formula, availability of an independent
+reference count and the structures below. It includes both public and
+formerly private instances. This is a targeted regression set drawn from
+400 inputs, unsuitable for inferring contest standings.
+
+| Track | IDs | What to check |
+| --- | --- | --- |
+| 1 | 028–031 | Sparse three-literal clauses with very large solution sets |
+| 1 | 079–083 | Five-variable parity equations encoded as ordinary clauses |
+| 1 | 183 | The 256-variable boundary and unit propagation |
+| 3 | 091, 183, 193 | 32 projected bits with different counts near powers of two |
+| 3 | 131, 153 | Exhaustive rank checks for 34 and 77 distinct tuples |
+| 3 | 039, 050, 054, 115, 138 | Large hidden supports and arbitrary-precision counts |
+
+Reference integers were computed separately with
+[Ganak](https://github.com/meelgroup/ganak) via `pyganak` 2.10.1.
+Declare all variables with `new_vars(n)`, add the clauses without their
+trailing zeros and call `count()`. For track 3 call `set_sampling_set`
+first with exactly the IDs on the `c p show` line. A zero in the manifest's
+`projected` column denotes track 1, which counts all declared variables.
+Treat these numbers as regression references. Ganak supports
+[probabilistic counting](https://www.msoos.org/tools/ganak/), so agreement
+alone cannot prove correctness. The benchmark compares every completed
+count, checks witnesses and visits every rank when the count is at most 256.
+
+## Which techniques transfer?
+
+* [Model Counting Competition](https://mccompetition.org/2026/mc_description)
+  track 3 matches the sampler's requirement to count each visible tuple once.
+  [Arjun](https://www.msoos.org/tools/arjun/) finds independent supports.
+  To drop a projected bit, prove the retained bits determine it and recover
+  it in the witness. [d4](https://ijcai.org/proceedings/2017/93) partitions
+  a hypergraph selectively. Try separator decisions on 028–031 and measure
+  component sizes and cache reuse against the short-clause heuristic.
+* [SAT Competition](https://satcompetition.github.io/2025/downloads.html)
+  provides CNFs for feasibility and conflict learning.
+  [CryptoMiniSat](https://github.com/msoos/cryptominisat#gauss-jordan-elimination)
+  uses Gaussian elimination on XORs. For 079–083 a complete parity encoding
+  can yield an exact count and a rank decoder by solving over GF(2).
+* [SMT-COMP QF_BV](https://smt-comp.github.io/2025/results/qf_bv-single-query/)
+  targets fixed-width arithmetic. [Bitwuzla](https://bitwuzla.github.io/data/smtcomp2021/paper.pdf)
+  combines bit-blasting and local search. Test word-level simplification on
+  modular multiplication and shifts. A local search hit supplies a witness
+  but gives no probability for that tuple.
+* [MiniZinc Challenge](https://github.com/MiniZinc/mzn-challenge) provides
+  finite-domain workloads. [Chuffed](https://github.com/chuffed/chuffed)
+  combines propagators with clause learning. For SV-style allocations,
+  test propagation of distinct values and cumulative capacity before
+  counting. Every pruning step must preserve all feasible projected tuples.
