@@ -121,12 +121,13 @@ limits. The table shows which workloads finished exact sampling at those limits.
 | Veryl combinational loop examples | Whether branch conditions along a path can hold together | 13/13 |
 | [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) | Random 3-SAT and infeasible formulas | 30/30 |
 | MC 2024 ordinary | Count assignments to all variables | 16/20 |
-| MC 2024 projected | Count distinct values of selected variables | 17/20 |
+| MC 2024 projected | Count distinct values of selected variables | 18/20 |
 
 Completion requires a matching reference count and, for satisfiable
-inputs, 32 draws checked against the original formula. With the larger
-memory, work and time budgets of `--large-count`, all 20 ordinary cases
-finish. See the [selection criteria and commands](https://github.com/celox-sim/celox/blob/master/crates/aplite/benches/survey/competitions.md).
+inputs, 32 draws checked against the original formula. Start with the
+default limits and retry cases marked `limit` with `--large-count`.
+The larger profile completed all 40 selected cases. It can use more
+than 1 GiB of memory and gives each case up to 120 seconds. See the [selection criteria and commands](https://github.com/celox-sim/celox/blob/master/crates/aplite/benches/survey/competitions.md).
 These measurements exclude simulator overhead.
 
 ### Cost of repeated sampling
