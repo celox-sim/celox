@@ -240,6 +240,27 @@ pub(super) fn lower_comb_processes(
             if !comb.events.observers.is_empty() || !comb.events.sites.is_empty() {
                 return Err(driver_error(process));
             }
+            let mut strength = process
+                .drive_strength()
+                .unwrap_or(sv::ir::DriveStrength::STRONG);
+            if let Some(zero) = resolved_nets.zero_driver(index) {
+                let zero_paths = comb
+                    .lower_process(std::slice::from_ref(zero))
+                    .map_err(|_| driver_error(process))?;
+                for path in zero_paths {
+                    let Some(target) = path.target.var() else {
+                        return Err(driver_error(process));
+                    };
+                    if !resolved_ids.contains_key(&target.id) || !net_resolution::joinable(&path) {
+                        return Err(driver_error(process));
+                    }
+                    net_drivers
+                        .entry(target.id)
+                        .or_default()
+                        .push((path, sv::ir::DriveStrength { one: 0, ..strength }));
+                }
+                strength.zero = 0;
+            }
             drop(comb);
             for path in paths {
                 let target = match &path.target {
@@ -249,12 +270,7 @@ pub(super) fn lower_comb_processes(
                 let net = target.filter(|id| resolved_ids.contains_key(id));
                 match net {
                     Some(id) if net_resolution::joinable(&path) => {
-                        net_drivers.entry(id).or_default().push((
-                            path,
-                            process
-                                .drive_strength()
-                                .unwrap_or(sv::ir::DriveStrength::STRONG),
-                        ))
+                        net_drivers.entry(id).or_default().push((path, strength))
                     }
                     Some(_) => return Err(driver_error(process)),
                     None => {

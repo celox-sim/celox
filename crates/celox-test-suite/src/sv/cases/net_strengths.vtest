@@ -170,3 +170,22 @@ endmodule
  end
 endmodule"#)
  (top Top) (run_until 6) (assert_eq passed 6))
+
+; Resolve before converting the result to two states (6.6.1, 6.11.2,
+; 28.12). A disabled driver yields to a pull on each released bit.
+(case released_drivers_yield_to_pulls
+  (source "released.sv" #"
+module Top(input logic en, input logic [3:0] data,
+           output wire [3:0] y, mixed, reverse);
+  assign (pull0,pull1) y = 4'b1010;
+  assign y = en ? data : 'z;
+  assign (pull0,pull1) reverse = 4'b0101;
+  assign reverse = en ? 4'hz : data;
+  assign (weak0,weak1) mixed = 4'b1111;
+  assign mixed = en ? 4'bz01z : 4'b0zz0;
+endmodule
+"#)
+  (top Top)
+  (for (enable d a b c) (list (0 3 10 3 6) (1 3 3 5 11) (1 12 12 5 11) (0 0 10 0 6))
+    (modify (set en enable) (set data d))
+    (assert_eq y a) (assert_eq reverse b) (assert_eq mixed c)))
