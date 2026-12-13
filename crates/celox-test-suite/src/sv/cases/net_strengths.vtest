@@ -189,3 +189,43 @@ endmodule
   (for (enable d a b c) (list (0 3 10 3 6) (1 3 3 5 11) (1 12 12 5 11) (0 0 10 0 6))
     (modify (set en enable) (set data d))
     (assert_eq y a) (assert_eq reverse b) (assert_eq mixed c)))
+
+; Each gate in an array can release its own bit to the pull driver.
+(case three_state_gate_arrays_with_pulls
+  (source "gate_pulls.sv" #"
+module Top(input logic [1:0] data, en, p, output wire [1:0] y, n);
+  bufif0 buffers[1:0](y,data,en);
+  notif1 inverters[1:0](n,data,en);
+  assign (pull0,pull1) y=p;
+  assign (pull0,pull1) n=p;
+endmodule
+"#)
+  (top Top)
+  (for (d e pull_value direct inverted)
+    (list (1 0 2 1 2) (2 3 1 1 1) (3 1 0 2 0) (0 2 3 2 3) (0 1 3 1 3))
+    (modify (set data d) (set en e) (set p pull_value))
+    (assert_eq y direct) (assert_eq n inverted)))
+
+; Table 28-5 and 28.12.2. A pull in the same direction resolves L/H to
+; a known value. The opposite pull leaves a possible conflict.
+(case three_state_gate_ambiguous_enables
+  (four_state)
+  (source "ambiguous.sv" #"
+module Top(input logic [1:0] data, en, p, output wire [1:0] y, n);
+  bufif1 buffers[1:0](y,data,en);
+  notif0 inverters[1:0](n,data,en);
+  assign (pull0,pull1) y=p;
+  assign (pull0,pull1) n=~p;
+endmodule
+"#)
+  (top Top)
+  (modify (set data 1) (set en (fourstate 2 3)) (set p 1))
+  (assert_eq y 1) (assert_eq n 2)
+  (modify (set p 2))
+  (assert_eq y (fourstate 3 3)) (assert_eq n (fourstate 3 3))
+  (modify (set p 1) (set data 0))
+  (assert_eq y (fourstate 1 1)) (assert_eq n (fourstate 3 1))
+  (modify (set data (fourstate 2 3)) (set en 3))
+  (assert_eq y (fourstate 3 3)) (assert_eq n 2)
+  (modify (set en 0))
+  (assert_eq y 1) (assert_eq n (fourstate 3 3)))

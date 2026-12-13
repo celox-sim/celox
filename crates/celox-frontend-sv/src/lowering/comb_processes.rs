@@ -204,7 +204,10 @@ pub(super) fn lower_comb_processes(
                     process.kind(),
                     sv::ir::CombProcessKind::AlwaysLatch | sv::ir::CombProcessKind::AlwaysStar
                 ));
-        let lowered = comb.lower_process(process.body());
+        let body = resolved_nets
+            .one_driver(index)
+            .map_or(process.body(), std::slice::from_ref);
+        let lowered = comb.lower_process(body);
         if lowered.is_ok() && comb.held && process.kind() == sv::ir::CombProcessKind::AlwaysComb {
             comb.m
                 .warn(crate::FrontendWarningKind::InferredLatch, process.site());
