@@ -106,9 +106,9 @@ all 20 of the 50-variable instances.
 
 | SATLIB series | Task | Aplite | [SPUR](https://github.com/ZaydH/spur) |
 | --- | --- | ---: | ---: |
-| UF20-91 | Prepare and draw 32 samples | 1.14 ms | 1.63 ms |
-| UF50-218 | Prepare and draw 32 samples | 2.93 ms | 1.95 ms |
-| UUF50-218 | Establish infeasibility | 0.49 ms | 1.63 ms |
+| UF20-91 | Prepare and draw 32 samples | 0.25 ms | 1.63 ms |
+| UF50-218 | Prepare and draw 32 samples | 0.87 ms | 1.95 ms |
+| UUF50-218 | Establish infeasibility | 0.61 ms | 1.63 ms |
 
 These are local measurements on a Ryzen 7 9800X3D running Linux under
 WSL. Each cell is the median across ten instances of the median of seven
@@ -131,3 +131,23 @@ cargo bench --locked -p aplite --bench constrained_random -- --satlib="$PWD/work
 The CSV separates preparation from individual draws. `first_ns` includes
 preparation. A row marked `limit` records an unfinished case. Omit
 `--uniform` to compare seeded search with CDCL for a single witness.
+
+### Model Counting Competition
+
+We selected ten ordinary and ten projected problems from
+[MC 2024](https://doi.org/10.5281/zenodo.14249068) for solver development.
+For example, track 3 problem 131 has 48 full solutions but only 34
+distinct tuples on the six requested bits. Each tuple gets one rank.
+
+| Task at default limits | Ordinary | Projected |
+| --- | ---: | ---: |
+| Find one witness | 10/10 | 10/10 |
+| Count and draw 32 samples | 5/10 | 5/10 |
+
+For problems 079–083 in track 1, Aplite detects complete XOR encodings
+and solves the resulting equations by Gaussian elimination over GF(2).
+This brought exact sampling from 5 to 10 completed cases. The other ten
+reached the decision diagram node limit. These figures describe a
+[development subset](https://github.com/celox-sim/celox/blob/master/crates/aplite/benches/survey/competitions.md)
+with independently computed counts. The competition measures counting,
+while the Aplite benchmark also generates and checks witnesses.
