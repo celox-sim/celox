@@ -408,7 +408,13 @@ fn main() {
             suite = survey::Corpus::Satlib(dir.into());
             survey = true;
         } else if let Some(dir) = arg.strip_prefix("--mc2024=") {
-            suite = survey::Corpus::Mc2024(dir.into());
+            suite = survey::Corpus::Mc2024(dir.into(), include_str!("survey/mc2024.csv"));
+            survey = true;
+        } else if let Some(dir) = arg.strip_prefix("--mc2024-extra=") {
+            suite = survey::Corpus::Mc2024(dir.into(), include_str!("survey/mc2024_extra.csv"));
+            survey = true;
+        } else if arg == "--ranges" {
+            suite = survey::Corpus::Ranges;
             survey = true;
         } else if arg == "--guard-batches" {
             batches = true;
