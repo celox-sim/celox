@@ -997,3 +997,17 @@ fn wide_separator_can_fall_back_to_branching() {
         assert!(zeros.insert(zero.map(|(label, _)| label.clone())));
     }
 }
+
+#[test]
+fn bucket_projection_keeps_free_bits_and_merges_overlapping_witnesses() {
+    let [a, b, h, free] = ["a", "b", "h", "free"].map(|name| var(name.into(), Sort::Bool));
+    let or = |x, y| node(Sort::Bool, "or", vec![x, y]);
+    // If both a and b hold either h works. A free projection bit belongs
+    // to a separate component and must double the count exactly once.
+    let formula = and(or(a.clone(), h.clone()), or(b.clone(), crate::not(h)));
+    let projection = Env::from([("a".into(), a), ("b".into(), b), ("free".into(), free)]);
+    let tuples = (2..8u64)
+        .map(|v| vec![v >> 2, (v >> 1) & 1, v & 1])
+        .collect();
+    check_ranks(&formula, &projection, tuples);
+}
