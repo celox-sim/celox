@@ -1,0 +1,6 @@
+Revision history for #5566:
+
+rev 2 (content) 2026-12-12 21:43 UTC — Address the review on #5566 by accepting axiom-free Lean reports and testing both report formats and the rejection paths.
+rev 1 (initial) 2026-12-12 21:43 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5566,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"a56f15bdbfeb286fb190cd83bf0d667ef773b152","timestamp_iso":"2026-12-12T21:43:44Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"a56f15bdbfeb286fb190cd83bf0d667ef773b152","new_sha":"74a9a87de225398e2af5fb81ce62bd3112c3b636","timestamp_iso":"2026-12-12T21:43:44Z","reason":"Address the review on #5566 by accepting axiom-free Lean reports and testing both report formats and the rejection paths.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/a56f15bdbfeb286fb190cd83bf0d667ef773b152...74a9a87de225398e2af5fb81ce62bd3112c3b636"}]} -->
