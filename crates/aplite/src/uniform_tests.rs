@@ -561,3 +561,66 @@ fn wide_injection_releases_the_last_value() {
         }
     );
 }
+
+#[test]
+fn inferred_boolean_gates_match_every_polarity_and_projection() {
+    let vars = ["a", "b", "c"].map(|name| var(name.into(), Sort::Bool));
+    let or = |x, y| node(Sort::Bool, "or", vec![x, y]);
+    for polarity in 0..8u64 {
+        let [a, b, c] = [0, 1, 2].map(|i| {
+            let term = vars[i].clone();
+            if polarity & (1 << i) == 0 {
+                term
+            } else {
+                crate::not(term)
+            }
+        });
+        let clause = or(a.clone(), or(c.clone(), b.clone()));
+        let ab = or(crate::not(b.clone()), crate::not(a.clone()));
+        let ac = or(crate::not(a), crate::not(c));
+        for pairs in 0..4 {
+            let mut relation = clause.clone();
+            if pairs & 1 != 0 {
+                relation = and(relation, ab.clone());
+            }
+            if pairs & 2 != 0 {
+                relation = and(relation, ac.clone());
+            }
+            for mask in 0..8 {
+                let bits: Vec<usize> = (0..3).filter(|i| mask & (1 << i) != 0).collect();
+                let projection = bits
+                    .iter()
+                    .map(|&i| (format!("out{i}"), vars[i].clone()))
+                    .collect();
+                let expected = (0..8u64)
+                    .filter(|row| {
+                        let lit = row ^ polarity;
+                        lit != 0
+                            && (pairs & 1 == 0 || lit & 3 != 3)
+                            && (pairs & 2 == 0 || lit & 5 != 5)
+                    })
+                    .map(|row| bits.iter().map(|i| (row >> i) & 1).collect())
+                    .collect();
+                check_ranks(&relation, &projection, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn complemented_aliases_do_not_weight_hidden_witnesses() {
+    let x = var("x".into(), Sort::Bool);
+    let y = var("y".into(), Sort::Bool);
+    let z = var("z".into(), Sort::Bool);
+    let or = |x, y| node(Sort::Bool, "or", vec![x, y]);
+    let opposite = and(
+        or(x.clone(), y.clone()),
+        or(crate::not(y.clone()), crate::not(x.clone())),
+    );
+    let formula = and(opposite, or(y.clone(), z));
+    // x=0 allows both z values. x=1 requires z=1.
+    for v in [x, y] {
+        let env = Env::from([("shown".into(), v)]);
+        check_ranks(&formula, &env, BTreeSet::from([vec![0], vec![1]]));
+    }
+}
