@@ -1146,3 +1146,39 @@ fn local_tables_rank_large_counts_across_more_than_1024_variables() {
         assert!(sampler.model_at(&rank).unwrap().original_formula_validated);
     }
 }
+
+#[test]
+fn projected_pairs_stay_interleaved_under_wide_disjunctions() {
+    // Each hidden bit represents the shared value of one pair. A wide
+    // clause excludes just the all-zero tuple. Putting every left bit
+    // before every right bit would require an exponential equality test.
+    let mut env = Env::new();
+    let mut left = Vec::new();
+    let mut clauses = Vec::new();
+    let or = |a, b| node(Sort::Bool, "or", vec![a, b]);
+    for i in 0..24 {
+        let h = var(format!("h{i:02}"), Sort::Bool);
+        for side in ["a", "b"] {
+            let name = format!("{side}{i:02}");
+            let v = var(name.clone(), Sort::Bool);
+            env.insert(name, v.clone());
+            if side == "a" {
+                left.push(v.clone());
+            }
+            clauses.push(or(v.clone(), crate::not(h.clone())));
+            clauses.push(or(crate::not(v), h.clone()));
+        }
+        clauses.push(or(
+            env[&format!("a{i:02}")].clone(),
+            crate::not(env[&format!("b{i:02}")].clone()),
+        ));
+    }
+    clauses.push(left.into_iter().reduce(or).unwrap());
+    let f = clauses.into_iter().reduce(and).unwrap();
+    let sampler = UniformSampler::new(&f, &env, Limits::default()).unwrap();
+    let count = BigUint::from((1u32 << 24) - 1);
+    assert_eq!(sampler.count(), &count);
+    for rank in [BigUint::ZERO, &count >> 1usize, &count - 1u8] {
+        assert!(sampler.model_at(&rank).unwrap().original_formula_validated);
+    }
+}
