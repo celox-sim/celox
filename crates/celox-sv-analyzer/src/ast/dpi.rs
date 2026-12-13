@@ -580,79 +580,39 @@ fn kind(id: celox_sv_syntax::TypeId, syntax: &celox_sv_syntax::Declarations) -> 
     }
 }
 
-fn builtin_type(kind: Kind) -> DpiType {
-    match kind {
-        Kind::String => DpiType::String,
-        Kind::Chandle => DpiType::Chandle,
-        Kind::Bit => DpiType::Bit,
-        Kind::Int => DpiType::Integer {
-            width: 32,
-            signed: true,
-        },
-        Kind::HdlData => unreachable!("the declaration supplies the HDL data width"),
-    }
-}
-
-/// The builtin that a UVM import with C name `c_name` binds to, when it
-/// declares UVM's prototype.
+/// Match UVM's prototypes after normal import binding so builtin and native
+/// declarations retain the same type information for linkage checks.
 fn builtin(
     declaration: &celox_sv_syntax::DpiDeclaration,
-    c_name: &str,
     syntax: &celox_sv_syntax::Declarations,
-    width: &mut dyn FnMut(celox_sv_syntax::TypeId) -> Option<usize>,
-) -> Option<DpiImport> {
-    use celox_sv_syntax::{DataTypeKind, Direction, DpiKind};
-    let &(_, builtin, result, arguments) = BUILTINS.iter().find(|(name, ..)| *name == c_name)?;
-    if !declaration.import || declaration.kind != DpiKind::Function {
-        return None;
-    }
-    let declared_result = declaration.return_type?;
-    let declared_result = match &syntax.data_type(declared_result).kind {
-        DataTypeKind::Builtin(name) if name == "void" => None,
-        _ => Some(kind(declared_result, syntax)?),
+    import: &DpiImport,
+) -> Option<DpiBuiltin> {
+    let &(_, builtin, result, arguments) = BUILTINS
+        .iter()
+        .find(|(name, ..)| *name == import.c_name())?;
+    let declared_result = match import.return_type() {
+        Some(_) => Some(kind(declaration.return_type?, syntax)?),
+        None => None,
     };
-    if declared_result != result || declaration.ports.len() != arguments.len() {
+    if declared_result != result || import.arguments().len() != arguments.len() {
         return None;
     }
-    let mut written = false;
-    let mut lowered = Vec::with_capacity(arguments.len());
-    for (port, &(expected, output)) in declaration.ports.iter().zip(arguments) {
-        if let Some(direction) = port.direction {
-            written = direction != Direction::Input;
-        }
-        if written != output
-            || port.constant
-            || !port.dimensions.is_empty()
-            || port.default.is_some()
+    for ((port, argument), &(expected, output)) in declaration
+        .ports
+        .iter()
+        .zip(import.arguments())
+        .zip(arguments)
+    {
+        if argument.is_output() != output
+            || argument.is_array()
+            || argument.has_default
+            || port.name.is_none()
             || kind(port.data_type, syntax) != Some(expected)
         {
             return None;
         }
-        let name = port.name.as_ref()?.spelling.clone();
-        let ty = if expected == Kind::HdlData {
-            DpiType::LogicVector {
-                width: width(port.data_type)?,
-                signed: false,
-            }
-        } else {
-            builtin_type(expected)
-        };
-        lowered.push(if output {
-            DpiArgument::output(name, ty)
-        } else {
-            DpiArgument::new(name, ty)
-        });
     }
-    Some(
-        DpiImport::new(
-            declaration.name.spelling.clone(),
-            c_name.to_owned(),
-            false,
-            result.map(builtin_type),
-            lowered,
-        )
-        .with_builtin(builtin),
-    )
+    Some(builtin)
 }
 
 /// The import that declaration `id` of `tree` makes, with the packed
@@ -675,20 +635,6 @@ pub(super) fn import(
     let c_name = linkage(declaration)?;
     let name = instances::normalize_identifier(&declaration.name.spelling);
     let pure = declaration.property == Some(DpiProperty::Pure);
-    if let Some(import) = builtin(declaration, &c_name, syntax, &mut |id| {
-        let bound = type_binding::bind(id, tree, session, context).ok()??;
-        Some(expr_type_from_type(&tree.functions, &bound, &context.const_env)?.width)
-    }) {
-        if pure
-            && (import.return_type().is_none()
-                || import.arguments().iter().any(DpiArgument::is_output))
-        {
-            return Err(unsupported(
-                "DPI-C pure import must be nonvoid with input arguments only",
-            ));
-        }
-        return Ok(import);
-    }
     let result = declaration
         .return_type
         .ok_or_else(|| unsupported("DPI-C import without a result type"))?;
@@ -758,13 +704,35 @@ pub(super) fn import(
         }
         let mut argument = DpiArgument::with_direction(name, previous.abi, direction)
             .with_dimensions(dimensions, previous.open_packed);
+        if let Some(ty) = previous.element.as_deref() {
+            argument.packed_bounds = packed_bounds(ty, tree, context)?;
+        }
         argument.element = previous.element.clone();
         argument.structure = previous.structure.clone();
         argument.has_default = port.default.is_some();
         arguments.push(argument);
     }
-    Ok(DpiImport::new(name, c_name, pure, return_type, arguments)
-        .with_context(declaration.property == Some(DpiProperty::Context)))
+    let import = DpiImport::new(name, c_name, pure, return_type, arguments)
+        .with_context(declaration.property == Some(DpiProperty::Context));
+    Ok(match builtin(declaration, syntax, &import) {
+        Some(builtin) => import.with_builtin(builtin),
+        None => import,
+    })
+}
+
+fn packed_bounds(
+    ty: &Type,
+    tree: &AnalysisContext<'_>,
+    context: &PackedDimensions,
+) -> Converted<Vec<(i128, i128)>> {
+    let bound = |expr| {
+        eval_ast_const_expr(&tree.functions, expr, &context.const_env)
+            .ok_or_else(|| unsupported("DPI-C packed bound"))
+    };
+    ty.packed_ranges
+        .iter()
+        .map(|range| Ok((bound(range.left())?, bound(range.right())?)))
+        .collect()
 }
 
 fn dpi_dimensions(
@@ -1034,7 +1002,7 @@ mod tests {
         let code = "module M;
             import \"DPI-C\" function chandle uvm_re_comp(string re, bit deglob);
             import \"DPI-C\" function bit uvm_re_compexecfree(string re, string str, bit deglob, output int exec_ret);
-            import \"DPI-C\" context function int uvm_hdl_read(string path, output logic [1023:0] value);
+            import \"DPI-C\" context function int uvm_hdl_read(string path, output logic [1:1024] value);
             import \"DPI-C\" mine = function void uvm_re_free(chandle rexp);
             import \"DPI-C\" function int uvm_re_exec(int other);
         endmodule";
@@ -1045,6 +1013,7 @@ mod tests {
         assert!(imports[1].arguments()[3].is_output());
         assert_eq!(imports[2].builtin(), Some(DpiBuiltin::HdlRead));
         assert_eq!(imports[2].arguments()[1].r#type().width(), 1024);
+        assert_eq!(imports[2].arguments()[1].packed_bounds, [(1, 1024)]);
         // Another C name, or another prototype, is an ordinary import.
         assert_eq!(imports[3].builtin(), None);
         assert_eq!(imports[4].builtin(), None);
