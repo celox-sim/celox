@@ -1,0 +1,1 @@
+Address #5586 CI failures: keep floating switch outcomes, align SV case labels and Veryl conditional lowering with Table 11-20, and avoid re-projecting unrolled loops.
