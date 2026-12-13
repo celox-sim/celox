@@ -7,7 +7,7 @@ use celox_frontend_core::{
 };
 use sv::ir::{CombProcessKind, Expr as SourceExpr, Stmt as SourceStmt};
 
-mod access;
+pub(super) mod access;
 mod arrays;
 mod calls;
 mod cases;
@@ -19,14 +19,33 @@ mod nets;
 pub(super) use nets::join_references;
 mod objects;
 mod real;
-mod stateful;
+pub(super) mod stateful;
 mod streams;
 mod strings;
 
+#[derive(Default)]
+pub(super) struct Diagnostics {
+    pub error: Option<sv::AnalyzerError>,
+    pub failure: Option<String>,
+    pub warnings: Vec<crate::warning::PendingWarning>,
+}
+
+#[cfg(test)]
 pub(super) fn lower(
     module: &sv::ir::Module,
     four_state: bool,
     mode: Interpretation,
+) -> Option<Plan> {
+    // Exercise the strict policy in structural coverage tests.
+    lower_flat(module, four_state, mode, false, &mut Diagnostics::default())
+}
+
+pub(super) fn lower_flat(
+    module: &sv::ir::Module,
+    four_state: bool,
+    mode: Interpretation,
+    allow_inferred_latches: bool,
+    diagnostic: &mut Diagnostics,
 ) -> Option<Plan> {
     // Virtual handles need the elaborated instance identities. Ref
     // ports require hierarchy validation even on a single module.
@@ -44,10 +63,12 @@ pub(super) fn lower(
         module,
         four_state,
         mode,
-        false,
+        allow_inferred_latches,
+        SharedAlways::default(),
         &[],
+        ff::shared_tasks(module).dump_ports,
         None,
-        &mut None,
+        diagnostic,
         |_, _| Some(()),
     )?;
     if !plan.report_homes.is_empty() {
@@ -62,34 +83,37 @@ pub(super) fn lower_with(
     four_state: bool,
     mode: Interpretation,
     allow_inferred_latches: bool,
+    shared: SharedAlways<'_>,
     shared_properties: &[u32],
+    dump_ports: bool,
     nets: Option<&NetModule<ModuleId>>,
-    diagnostic: &mut Option<sv::AnalyzerError>,
+    diagnostic: &mut Diagnostics,
     connections: impl FnOnce(&mut Context<'_>, &mut Plan) -> Option<()>,
 ) -> Option<Plan> {
     if module
         .locals()
         .iter()
         .any(|local| !supported_type(&local.r#type))
-        || !module.dpi_imports().is_empty()
         || module.ports().iter().any(|port| {
             use sv::ast::NetResolution::*;
             use sv::ir::PortDirection::*;
             let driver = port.direction() == Inout
                 && (nets.is_some()
                     || port.is_net() && port.net_resolution() == Wire && !port.is_interconnect());
-            let resolved = nets.is_some()
-                && (port.is_interconnect()
-                    || driver && matches!(port.net_resolution(), And | Or)
-                    || port.direction() == Output && port.is_unresolved_net());
+            let resolved = port.direction() == Output && matches!(port.net_resolution(), And | Or)
+                || nets.is_some()
+                    && (port.is_interconnect()
+                        || driver && matches!(port.net_resolution(), And | Or)
+                        || port.direction() == Output && port.is_unresolved_net());
             !(driver || matches!(port.direction(), Input | Output | Ref))
                 || !supported_type(port.r#type())
                 || port.is_const() && port.direction() != Ref
                 || port.is_net() && port.net_resolution() != Wire && !resolved
         })
         || module.signals().iter().any(|signal| {
-            signal.force_control().is_some()
-                || signal.is_const()
+            signal.force_control().is_some_and(|c| {
+                c.role == sv::ir::ForceRole::Hold || signal.hierarchical().is_some()
+            }) || signal.is_const()
                 || !supported_type(signal.r#type())
                 || signal.is_net()
                     && !matches!(
@@ -107,6 +131,27 @@ pub(super) fn lower_with(
     let constants = module_constants_with_overrides(module, &[]);
     let parameters = module_parameter_types(module);
     let mut warnings = Vec::new();
+    // Two wildcard blocks can write the same loop variable. Preserve
+    // Active-region rearming and the explicit temporary compatibility mode.
+    let shared_module = (mode == Interpretation::Timed
+        && module
+            .comb_processes()
+            .iter()
+            .filter(|p| p.kind() == CombProcessKind::AlwaysStar)
+            .nth(1)
+            .is_some())
+    .then(|| {
+        share_always_variables(
+            module,
+            &constants,
+            &parameters,
+            four_state,
+            shared,
+            &mut warnings,
+        )
+    })
+    .flatten();
+    let module = shared_module.as_ref().map_or(module, |(module, _)| module);
     let mut declarations = declare_variables(
         module,
         &constants,
@@ -115,9 +160,6 @@ pub(super) fn lower_with(
         &mut warnings,
     )
     .ok()?;
-    if !warnings.is_empty() {
-        return None;
-    }
     // Port expressions and declared ranges must see the width and signing
     // obtained from the entire connected hierarchy before sizing begins.
     if let Some(nets) = nets {
@@ -167,7 +209,32 @@ pub(super) fn lower_with(
             CombProcessKind::AlwaysLatch | CombProcessKind::AlwaysComb
         ) && p.body().iter().any(|s| {
             let mut needs_wait = false;
-            s.walk(&mut |s| needs_wait |= matches!(s, SourceStmt::Call { .. }));
+            // Run tasks (including report and immediate assertion actions)
+            // at activation, once per sensitivity event, even when a later
+            // write in the same slot restores the previous value.
+            s.walk(&mut |s| {
+                needs_wait |= match s {
+                    // Deferred assertions wait for the slot to end. Keep
+                    // their observers in the settle pass so an idle settle
+                    // does not itself advance the simulation to Observed.
+                    SourceStmt::SystemTask {
+                        assertion: Some(a), ..
+                    } if p.kind() == CombProcessKind::AlwaysComb
+                        && a.deferral != celox_design::AssertionDeferral::None =>
+                    {
+                        false
+                    }
+                    // An explicit host settle must see termination before
+                    // it returns, even with no timed process ready.
+                    SourceStmt::SystemTask {
+                        task: sv::ir::SystemTask::Finish | sv::ir::SystemTask::Fatal,
+                        assertion: None,
+                        ..
+                    } => false,
+                    SourceStmt::Call { .. } | SourceStmt::SystemTask { .. } => true,
+                    _ => false,
+                };
+            });
             needs_wait
         })
     };
@@ -321,6 +388,7 @@ pub(super) fn lower_with(
     }
     let needs_wait = |p: &sv::ir::FfProcess| {
         p.events().len() > 2 || clock_event_from_ff_process(p).is_none()
+            || needs_host_request(module,p.body(),&mut HashSet::default())
             || (!p.is_always_ff() && !timed_targets.is_empty() && p.body().iter().any(|s| {
                 let mut shared = false;
                 s.visit(&mut |_| {}, &mut |lhs| shared |= timed_targets.contains(lhs.name()), &mut |_| {});
@@ -355,8 +423,26 @@ pub(super) fn lower_with(
             })
     };
     let with_waits;
+    let mut waiting_events = Vec::new();
     let module = if mode == Interpretation::Timed && module.ff_processes().iter().any(needs_wait) {
-        with_waits = module.clone().run_edge_processes_as_processes(needs_wait);
+        with_waits = module.clone().run_edge_processes_as_processes(|process| {
+            if !needs_wait(process) {
+                return false;
+            }
+            if let Some(clock) = clock_event_from_ff_process(process) {
+                for event in process.events() {
+                    if let Some(id) = declarations.name_to_id.get(event.signal()) {
+                        let kind = match (event == clock, event.edge()) {
+                            (true, _) => PortTypeKind::Clock,
+                            (false, sv::ir::FfEdge::Pos) => PortTypeKind::ResetAsyncHigh,
+                            (false, sv::ir::FfEdge::Neg) => PortTypeKind::ResetAsyncLow,
+                        };
+                        waiting_events.push((id.0 as usize, kind));
+                    }
+                }
+            }
+            true
+        });
         &with_waits
     } else {
         module
@@ -397,9 +483,57 @@ pub(super) fn lower_with(
         }
         declarations.next_id = pm.next_id;
     }
+    // Keep strength samples in the same image as logic signals so a
+    // monitor sees changes of strength even if the logic value stays X.
+    let mut ranges = Vec::new();
+    let mut resolved_drives = None;
+    if module.comb_processes().iter().any(|p| {
+        p.is_three_state_gate()
+            || p.has_drive_strength()
+            || !four_state
+                && p.body().iter().any(|s| {
+                    matches!(s,
+            SourceStmt::Assign {rhs, ..} if needs_state_mode_rewrite(rhs, false))
+                })
+    }) {
+        let drivers = ModuleDrivers::new(module, &constants, &parameters);
+        if !module.initial_processes().is_empty() {
+            let tables = procedural::ModuleTables::new(module, SharedAlways::default());
+            let mut pm = procedural::ProcModule::new(
+                module,
+                &tables,
+                &mut declarations.variables,
+                &mut declarations.name_to_id,
+                &constants,
+                &parameters,
+                four_state,
+                &mut warnings,
+            );
+            strength_format::register(&mut pm, module, &drivers, &HashMap::default()).ok()?;
+            declarations.next_id = pm.next_id;
+            ranges = nets::observed_drives(&pm, module, &drivers)?;
+        }
+        resolved_drives = Some(net_resolution::ResolvedNets::of(
+            module,
+            &drivers,
+            four_state,
+            |_| false,
+        ));
+    }
     let mut plan = Plan {
         name: module.name().to_owned(),
         allow_undriven_parts: true,
+        evcd_ports: if dump_ports {
+            vec![schedule::evcd_ports(
+                module,
+                &constants,
+                &parameters,
+                &declarations.variables,
+                &declarations.port_order,
+            )]
+        } else {
+            Vec::new()
+        },
         sample_shadows,
         initial_copies,
         imports: declarations
@@ -433,7 +567,28 @@ pub(super) fn lower_with(
             .collect(),
         ..Plan::default()
     };
+    // A local scalar force is a pair of hidden signals. Variables receive
+    // an explicit ForceStore, nets select the forced value in their driver.
+    let mut forces = HashMap::default();
+    for signal in module.signals() {
+        if let Some(control) = signal.force_control()
+            && control.role == sv::ir::ForceRole::Enable
+        {
+            let id = *declarations.name_to_id.get(&control.target)?;
+            let variable = declarations.variables.get(&id)?;
+            if variable.width != 1 || !variable.array_dims.is_empty() {
+                return None;
+            }
+            let enabled = *declarations.name_to_id.get(signal.name())?;
+            let value = *declarations.name_to_id.get(&sv::ir::force_control_name(
+                &sv::ir::ForceRole::Value,
+                &control.target,
+            ))?;
+            forces.insert(id.0 as usize, (enabled.0 as usize, value.0 as usize));
+        }
+    }
     let mut context = Context {
+        forces,
         diagnostic,
         interconnects: nets.map(|m| &m.interconnect_names),
         sampled,
@@ -450,6 +605,7 @@ pub(super) fn lower_with(
         flush_site: None,
         property_changes: HashMap::default(),
         sites: Vec::new(),
+        externs: Default::default(),
         report_homes: Vec::new(),
         clocked: false,
         comb_random: false,
@@ -471,6 +627,27 @@ pub(super) fn lower_with(
         parameters: &parameters,
         four_state,
     };
+    // The first local, result or parameter normally gives the invocation
+    // its instance-relative key. Void functions with no frame still need
+    // a unique key when called from another subroutine.
+    for sub in module.subroutines() {
+        if !sub.is_task
+            && sub.params.is_empty()
+            && sub.return_var.is_none()
+            && sub.automatic_locals.is_empty()
+        {
+            let (id, _) = super::direct_process::control::slot(
+                &mut plan,
+                &Expr {
+                    width: 1,
+                    signed: false,
+                    op: Op::Const(0u8.into(), 0u8.into()),
+                },
+                "void",
+            )?;
+            context.calls.nullary.insert(sub.name.clone(), id);
+        }
+    }
     for group in sensitivity.values_mut() {
         group.reverse();
     }
@@ -479,6 +656,25 @@ pub(super) fn lower_with(
     // Preserve the original process indices used by random streams.
     let mut seen = vec![false; plan.variables.len()];
     let mut redundant = None;
+    for (id, operands) in ranges {
+        let mut parts = operands
+            .into_iter()
+            .map(|operand| context.operand(&operand))
+            .collect::<Option<Vec<_>>>()?
+            .into_iter();
+        let mut range = parts.next()?;
+        for value in parts {
+            range = Expr {
+                width: 8,
+                signed: false,
+                op: Op::Channel {
+                    endpoints: vec![range, value],
+                    resistive: false,
+                },
+            };
+        }
+        plan.comb.push(Stmt::Assign(id, range));
+    }
     let mut strengths = HashMap::default();
     for (index, process) in module.comb_processes().iter().enumerate() {
         if process.kind() == CombProcessKind::ContinuousAssign
@@ -505,6 +701,22 @@ pub(super) fn lower_with(
         } else {
             Driver::Comb
         };
+        if let Some(nets) = &resolved_drives
+            && let Some(zero) = nets.zero_driver(index)
+        {
+            // Keep L/H distinct from X by resolving the two polarities
+            // independently. This also retains released bits in two-state runs.
+            let strength = process
+                .drive_strength()
+                .unwrap_or(sv::ir::DriveStrength::STRONG);
+            let one = nets.one_driver(index).unwrap_or(process.body().first()?);
+            for (stmt, zero, one) in [(zero, strength.zero, 0), (one, 0, strength.one)] {
+                let value = context.statement(stmt, driver)?;
+                strengths.insert(plan.comb.len(), sv::ir::DriveStrength { zero, one });
+                plan.comb.push(value);
+            }
+            continue;
+        }
         if process.is_three_state_gate() {
             // The analyzer models each controlled gate with a mux per lane,
             // including a high-impedance drive strength. These values are
@@ -555,6 +767,7 @@ pub(super) fn lower_with(
                     ..
                 }]
             );
+        context.calls.observable = false;
         context.comb_random = process.kind() == CombProcessKind::AlwaysComb;
         let mut stmt = match process.body() {
             [] => Stmt::Block(Vec::new()),
@@ -562,27 +775,63 @@ pub(super) fn lower_with(
             body if driver == Driver::Comb => Stmt::Block(context.ordered_body(body, driver)?),
             body => Stmt::Block(context.body(body, driver)?),
         };
+        // Starting the next activation flushes all the previous actions
+        // of this process, including actions in arms no longer selected.
+        if let Some(flush) = context.flush_site.take() {
+            stmt = Stmt::Block(vec![Stmt::Emit(flush, Vec::new()), stmt]);
+            context.calls.observable = true;
+        }
+        let observable = context.comb_random && context.calls.observable;
         context.comb_random = false;
         context.calls.continuous = false;
         if driver == Driver::Comb {
             stateful::mark_locals(&mut stmt, context.variables);
             stmt.visit(&mut |_| {}, &mut |i| plan.procedural_outputs.push(i));
         }
-        if std::mem::take(&mut context.rtl_random) {
-            // A draw belongs to an activation, not every settle pass. Use
-            // the source sensitivity including reads inside functions.
+        let draws = std::mem::take(&mut context.rtl_random);
+        if draws || observable {
+            // Run calls with externally visible effects once per activation.
+            // A diagnostic site for a stalled loop has no such effect.
             if stmt.retains(&plan.variables) {
                 return None;
             }
-            let seed = seeds
-                .get_or_insert_with(|| process_random_seeds(module))
-                .get(&(2, index))
-                .copied()?;
-            stmt = stateful::random_comb(&mut context, &mut plan, process, stmt, seed)?;
+            let seed = if draws {
+                Some(
+                    *seeds
+                        .get_or_insert_with(|| process_random_seeds(module))
+                        .get(&(2, index))?,
+                )
+            } else {
+                None
+            };
+            stmt = stateful::observed_comb(&mut context, &mut plan, process, stmt, seed)?;
         }
         if inferred(process) && stmt.retains(&plan.variables) {
+            warnings.push((
+                crate::FrontendWarningKind::InferredLatch,
+                process.site().cloned(),
+            ));
             let mut inputs = sensitivity.get_mut(&process.creation_order())?.pop()?;
             stmt.visit(&mut |_| {}, &mut |v| inputs.retain(|&(i, _, _)| i != v));
+            if let Some(parts) = stateful::partition(&stmt) {
+                for part in parts {
+                    let mut reads = HashSet::default();
+                    part.visit(
+                        &mut |v| {
+                            reads.insert(v);
+                        },
+                        &mut |_| {},
+                    );
+                    let sensitivity = inputs
+                        .iter()
+                        .filter(|(i, _, _)| reads.contains(i))
+                        .copied()
+                        .collect();
+                    let observer = stateful::observer(&mut plan, sensitivity, part)?;
+                    plan.comb.push(observer);
+                }
+                continue;
+            }
             stmt = stateful::observer(&mut plan, inputs, stmt)?;
         }
         plan.comb.push(stmt);
@@ -593,11 +842,7 @@ pub(super) fn lower_with(
         let clock = clock_event_from_ff_process(process)?;
         let clock_id = context.event(&mut plan, clock, false)?;
         context.sampling.select(true, index);
-        let mut body = context.ordered_body(process.body(), Driver::Ff)?;
-        if context.sampling.has_history() {
-            let updates = context.sampling.updates(&context.sampled)?;
-            body.extend(context.body(&updates, Driver::Ff)?);
-        }
+        let body = context.ordered_body(process.body(), Driver::Ff)?;
         let body = if std::mem::take(&mut context.rtl_random) {
             let seed = seeds
                 .get_or_insert_with(|| process_random_seeds(module))
@@ -632,7 +877,22 @@ pub(super) fn lower_with(
             plan.reset_clock_map.entry(reset_id).or_insert(clock_id);
             plan.ff.push((reset_id, body.clone()));
         }
+        // An asynchronous reset executes the procedure, but only the
+        // inferred clock advances the history (IEEE 1800-2023 16.9.3).
+        let mut body = body;
+        if context.sampling.has_history() {
+            let updates = context.sampling.updates(&context.sampled)?;
+            body.extend(context.body(&updates, Driver::Ff)?);
+        }
         plan.ff.push((clock_id, body));
+    }
+    // Waits already observe these edges. Only reflect their port roles
+    // on the public signals. A clock takes priority over an async reset.
+    for (id, kind) in waiting_events {
+        let meta = &mut plan.variables[id].metadata;
+        if meta.width == 1 && meta.type_kind != PortTypeKind::Clock {
+            meta.type_kind = kind;
+        }
     }
     context.clocked = false;
     for &key in shared_properties {
@@ -651,6 +911,7 @@ pub(super) fn lower_with(
     plan.report_homes.append(&mut context.report_homes);
     let first_connection = plan.comb.len();
     connections(&mut context, &mut plan)?;
+    plan.extern_functions.append(&mut context.externs.functions);
     if let Some(nets) = nets
         && !nets.interconnect_names.is_empty()
     {
@@ -663,6 +924,7 @@ pub(super) fn lower_with(
     }
     plan.functions.extend(context.calls.functions);
     plan.call_writes.extend(context.calls.writes);
+    context.diagnostic.warnings.extend(warnings);
     Some(plan)
 }
 
@@ -701,7 +963,8 @@ pub(super) enum Driver {
 }
 
 pub(super) struct Context<'a> {
-    pub(super) diagnostic: &'a mut Option<sv::AnalyzerError>,
+    forces: HashMap<usize, (usize, usize)>,
+    pub(super) diagnostic: &'a mut Diagnostics,
     pub(super) interconnects: Option<&'a HashSet<String>>,
     armed: HashSet<String>,
     pub(super) sampled: HashMap<String, String>,
@@ -715,11 +978,12 @@ pub(super) struct Context<'a> {
     // Calls can bind reports while a process is lowering an expression.
     // All code in the module shares this table until children are linked.
     pub(super) sites: Vec<RuntimeEventSite>,
+    externs: procedural::Externs,
     pub(super) report_homes: Vec<(usize, celox_design::SiteHome)>,
     clocked: bool,
     comb_random: bool,
     rtl_random: bool,
-    signed_random: bool,
+    pub(super) signed_random: bool,
     pub(super) process_random: Option<bool>,
     calls: calls::Calls,
     pub(super) detached: HashMap<usize, &'a sv::ir::Subroutine>,
@@ -747,9 +1011,8 @@ impl CallDefinitions for Context<'_> {
             .map(AsRef::as_ref)
     }
 
-    fn dpi_import(&self, _: &str) -> Option<&sv::ir::DpiImport> {
-        // Direct binding excludes modules with DPI imports.
-        None
+    fn dpi_import(&self, name: &str) -> Option<&sv::ir::DpiImport> {
+        self.module.dpi_imports().iter().find(|i| i.name() == name)
     }
 }
 
@@ -955,7 +1218,7 @@ impl<'module> Context<'module> {
                 })
             })
         {
-            self.diagnostic.get_or_insert_with(|| {
+            self.diagnostic.error.get_or_insert_with(|| {
                 procedural::unsupported(format!("{kind} reading a static task argument"))
             });
             return None;
@@ -1083,15 +1346,44 @@ impl<'module> Context<'module> {
         pm.implicit_sensitivity(body, always_comb).ok()
     }
 
-    pub(super) fn string_load(
+    fn load_reports(&mut self, site: Option<&sv::ir::SourceSpan>) -> [usize; 2] {
+        celox_frontend_core::direct::memory_reports(
+            &mut self.sites,
+            self.module.name(),
+            procedural::report_location(site),
+        )
+    }
+
+    // A dynamic filename is an ordinary string operand, so it participates in
+    // instance relocation and is evaluated when the process reaches the task.
+    fn memory_filename(&mut self, first: &sv::ir::SystemTaskArg<SourceExpr>) -> Option<Expr> {
+        match first {
+            sv::ir::SystemTaskArg::Expr(e) => self.string_value(e),
+            sv::ir::SystemTaskArg::Str(_) => Some(Expr {
+                width: 32,
+                signed: false,
+                op: Op::String(Vec::new()),
+            }),
+            _ => None,
+        }
+    }
+
+    pub(super) fn memory_load(
         &mut self,
         format: sv::ir::MemoryFormat,
+        inline: bool,
         args: &[sv::ir::SystemTaskArg<SourceExpr>],
         site: Option<&sv::ir::SourceSpan>,
     ) -> Option<(usize, Expr)> {
-        let source =
-            procedural::StringMemoryLoad::from_args(sv::ir::SystemTask::Sreadmem(format), args)
-                .ok()?;
+        let source = if inline {
+            Some(
+                procedural::StringMemoryLoad::from_args(sv::ir::SystemTask::Sreadmem(format), args)
+                    .ok()?,
+            )
+        } else {
+            None
+        };
+        let args = source.as_ref().map_or(args, |s| s.args.as_slice());
         let tables = procedural::ModuleTables::new(self.module, SharedAlways::default());
         let mut warnings = Vec::new();
         let mut pm = procedural::ProcModule::new(
@@ -1104,10 +1396,63 @@ impl<'module> Context<'module> {
             self.four_state,
             &mut warnings,
         );
-        let (id, load) = pm
-            .readmem_load(format, &source.args, None, None, site)
-            .ok()?;
-        let celox_design::MemoryFileAddressing::Range { start, finish, .. } = load.addressing
+        if let Some(target) = procedural::container_load(args) {
+            use celox_frontend_core::direct::SequenceLoad;
+            let load = pm
+                .readmem_container_load(format, args, &target, site)
+                .ok()?;
+            let SourceExpr::Ident(name) = target.value else {
+                return None;
+            };
+            if !matches!(
+                load.addressing,
+                celox_design::MemoryFileAddressing::Sequence { .. }
+            ) || load.element_width > 64
+            {
+                return None;
+            }
+            let dest = self.lookup(name)?;
+            let mut values = vec![Expr {
+                width: 32,
+                signed: false,
+                op: Op::Read(dest),
+            }];
+            if !inline && load.file.is_empty() {
+                values.push(self.memory_filename(args.first()?)?);
+            }
+            for i in 2..4 {
+                let value = match args.get(i) {
+                    Some(sv::ir::SystemTaskArg::Expr(expr)) => self.expr(expr, None)?,
+                    None | Some(sv::ir::SystemTaskArg::Empty) => Expr {
+                        width: 64,
+                        signed: true,
+                        op: Op::Const(0u8.into(), 0u8.into()),
+                    },
+                    _ => return None,
+                };
+                values.push(value);
+            }
+            let reports = self.load_reports(site);
+            let sequence = SequenceLoad {
+                descriptor: celox_frontend_core::memory_file::encode_descriptor(&load),
+                source: source.as_ref().map_or(load.file, |s| s.text.clone()),
+                inline,
+                layout: ff::containers::parameter(&target.layout, self.four_state),
+                four_state: self.four_state && !target.layout.two_state,
+                reports,
+            };
+            return Some((
+                dest,
+                Expr {
+                    width: 32,
+                    signed: false,
+                    op: Op::ReadSequence(Box::new(sequence), values),
+                },
+            ));
+        }
+        let (id, load) = pm.readmem_load(format, args, None, None, site).ok()?;
+        use celox_design::MemoryFileAddressing::{EnumRange, Range};
+        let (Range { start, finish, .. } | EnumRange { start, finish, .. }) = load.addressing
         else {
             return None;
         };
@@ -1118,15 +1463,25 @@ impl<'module> Context<'module> {
             signed: false,
             op: Op::Read(dest),
         }];
-        for (arg, default) in source.args[2..].iter().zip([start, finish]) {
+        if !inline && load.file.is_empty() {
+            values.push(self.memory_filename(args.first()?)?);
+        }
+        for (arg, default) in args[2..].iter().zip([start, finish]) {
             values.push(match arg {
                 sv::ir::SystemTaskArg::Expr(e) => self.expr(e, None)?,
+                sv::ir::SystemTaskArg::Str(text) => {
+                    let bytes = procedural::unescape(text).ok()?;
+                    Expr {
+                        width: (bytes.len() * 8).max(8),
+                        signed: false,
+                        op: Op::Const(BigUint::from_bytes_be(&bytes), 0u8.into()),
+                    }
+                }
                 sv::ir::SystemTaskArg::Empty => Expr {
                     width: 128,
                     signed: true,
                     op: Op::Const(parameter_value_bits(default, 128), 0u8.into()),
                 },
-                _ => return None,
             });
         }
         Some((
@@ -1134,7 +1489,14 @@ impl<'module> Context<'module> {
             Expr {
                 width,
                 signed: false,
-                op: Op::ReadMemory(Box::new((load, source.text)), values),
+                op: Op::ReadMemory(
+                    Box::new(celox_frontend_core::direct::FixedLoad {
+                        descriptor: load,
+                        text: source.map(|s| s.text),
+                        reports: self.load_reports(site),
+                    }),
+                    values,
+                ),
             },
         ))
     }
@@ -1274,6 +1636,22 @@ impl<'module> Context<'module> {
             } else {
                 self.expr(rhs, Some(width))?
             };
+        let expr = if let Some(&(enable, value)) = self.forces.get(&index) {
+            let read = |i| {
+                Box::new(Expr {
+                    width: 1,
+                    signed: false,
+                    op: Op::Read(i),
+                })
+            };
+            Expr {
+                width: 1,
+                signed: expr.signed,
+                op: Op::Mux(read(enable), read(value), Box::new(expr)),
+            }
+        } else {
+            expr
+        };
         Some((index, expr))
     }
 
@@ -1358,6 +1736,52 @@ impl<'module> Context<'module> {
                 Some(Stmt::Eval(self.expr(expr, None)?))
             }
             SourceStmt::SystemTask {
+                task,
+                args,
+                site,
+                home,
+                assertion: Some(assertion),
+            } if self.comb_random
+                && assertion.deferral != celox_design::AssertionDeferral::None =>
+            {
+                let queue = *self.flush_site.get_or_insert_with(|| {
+                    let index = self.sites.len();
+                    self.sites.push(procedural::deferred_flush_point());
+                    index
+                });
+                let celox_frontend_core::direct::Action::Emit(index, operands) =
+                    super::direct_process::event(self, *task, args, site.as_ref(), home.as_ref())?
+                else {
+                    return None;
+                };
+                self.sites[index].assertion = Some(assertion.clone());
+                self.sites[index].deferred = Some(celox_design::DeferredSite::Action {
+                    queue: queue.try_into().ok()?,
+                    region: assertion.deferral,
+                });
+                Some(Stmt::Emit(index, operands))
+            }
+            SourceStmt::SystemTask {
+                task: task @ (sv::ir::SystemTask::Assert | sv::ir::SystemTask::AssertContinue),
+                args,
+                site,
+                home,
+                ..
+            } => {
+                let sv::ir::SystemTaskArg::Expr(test) = args.first()? else {
+                    return None;
+                };
+                let condition = self.expr(test, None)?;
+                let celox_frontend_core::direct::Action::Emit(index, operands) =
+                    super::direct_process::event(self, *task, args, site.as_ref(), home.as_ref())?
+                else {
+                    return None;
+                };
+                // Both paths evaluate all message arguments in source order.
+                let pass = operands.iter().cloned().map(Stmt::Eval).collect();
+                Some(Stmt::If(condition, pass, vec![Stmt::Emit(index, operands)]))
+            }
+            SourceStmt::SystemTask {
                 task:
                     task @ (sv::ir::SystemTask::Display(_)
                     | sv::ir::SystemTask::Write(_)
@@ -1367,7 +1791,9 @@ impl<'module> Context<'module> {
                 site,
                 assertion: None,
                 home,
-            } if driver == Driver::Ff || *task == sv::ir::SystemTask::Finish => {
+            } if driver == Driver::Ff
+                || matches!(task, sv::ir::SystemTask::Finish | sv::ir::SystemTask::Fatal) =>
+            {
                 let celox_frontend_core::direct::Action::Emit(index, operands) =
                     super::direct_process::event(self, *task, args, site.as_ref(), home.as_ref())?
                 else {
@@ -1650,6 +2076,23 @@ impl<'module> Context<'module> {
         Some(conditions)
     }
 
+    pub(super) fn case_shape(
+        &self,
+        selector: &SourceExpr,
+        items: &[sv::ir::CaseItem],
+    ) -> Option<(usize, bool)> {
+        let (mut width, mut signed) = self.natural(self.prepare(selector, true)?.as_ref())?;
+        for label in items.iter().flat_map(|item| &item.labels) {
+            let sv::ir::CaseLabel::Value(label) = label else {
+                return None;
+            };
+            let (w, s) = self.natural(self.prepare(label, true)?.as_ref())?;
+            width = width.max(w);
+            signed &= s;
+        }
+        Some((width, signed))
+    }
+
     fn case_operands(
         &mut self,
         selector: &SourceExpr,
@@ -1749,11 +2192,39 @@ impl<'module> Context<'module> {
     /// A %t argument is self-determined before conversion to simulation
     /// ticks. Keep the analyzer's scale factor from widening arithmetic
     /// inside the argument. Real arguments already use their own precision.
+    pub(super) fn with_format_module<T>(
+        &mut self,
+        f: impl FnOnce(&mut procedural::ProcModule<'_>) -> T,
+    ) -> T {
+        let tables = procedural::ModuleTables::new(self.module, SharedAlways::default());
+        let mut pm = procedural::ProcModule::new(
+            self.module,
+            &tables,
+            self.variables,
+            self.names,
+            self.constants,
+            self.parameters,
+            self.four_state,
+            &mut self.diagnostic.warnings,
+        );
+        f(&mut pm)
+    }
+
     pub(super) fn time_arguments(
-        &self,
+        &mut self,
         template: Option<&str>,
         values: &mut [sv::ir::SystemTaskArg<SourceExpr>],
     ) -> Option<()> {
+        if template.is_some_and(|t| {
+            t.contains(['v', 'V'])
+                && procedural::format_conversions(t)
+                    .iter()
+                    .any(|c| matches!(c, 'v' | 'V'))
+        }) {
+            return self.with_format_module(|pm| {
+                procedural::prepare_format_operands(pm, template, values, None).ok()
+            });
+        }
         let Some(text) = template.filter(|t| ff::converts_time(t)) else {
             return Some(());
         };
@@ -2178,6 +2649,9 @@ impl<'module> Context<'module> {
                     sv::ir::SystemFunction::Bitstoreal
                     | sv::ir::SystemFunction::Bitstoshortreal => {
                         self.operand(args.first()?.as_ref()?)?
+                    }
+                    sv::ir::SystemFunction::DelayTicks { .. } => {
+                        direct_process::control::delay_value(self, expr)?
                     }
                     sv::ir::SystemFunction::Rtoi
                     | sv::ir::SystemFunction::Realtobits
@@ -2756,7 +3230,7 @@ mod tests {
     }
 
     #[test]
-    fn gate_arrays_preserve_per_lane_controls_and_require_disjoint_drivers() {
+    fn gate_arrays_preserve_per_lane_controls_and_resolve_shared_drivers() {
         let gates = plan(
             "module Top(input wire [7:4] d, en, output wire [11:8] y, output wire [1:0] z);
                 bufif1 g[3:0](y, d, en);
@@ -2776,15 +3250,38 @@ mod tests {
         };
         assert_eq!(lanes.len(), 4);
         assert!(lanes.iter().all(|lane| matches!(&lane.op, Op::Mux(..))));
-        for gates in [
-            "bufif1 (y, d[0], en[0]); assign y = d[1];",
-            "bufif1 g[1:0](y, d, en);",
-            "bufif1 g[1:0]({y, y}, d, en);",
+        for (gates, terms) in [
+            ("bufif1 (y, d[0], en[0]); assign y = d[1];", 3),
+            ("bufif1 g[1:0](y, d, en);", 4),
         ] {
             let source =
                 format!("module Top(input wire [1:0] d, en, output wire y); {gates} endmodule");
-            assert!(plan(&source).is_none(), "{gates}");
+            let resolved = plan(&source).unwrap_or_else(|| panic!("{gates}"));
+            let [
+                Stmt::Assign(
+                    _,
+                    Expr {
+                        op: Op::Resolve(drives, values),
+                        ..
+                    },
+                ),
+            ] = resolved.comb.as_slice()
+            else {
+                panic!("{gates}: {:?}", resolved.comb);
+            };
+            // Each controlled driver contributes separate zero and one ranges.
+            assert_eq!(drives.len(), terms, "{gates}");
+            assert_eq!(values.len(), terms, "{gates}");
         }
+        // A single assignment still cannot overlap itself in a concatenation.
+        assert!(
+            plan(
+                "module Top(input wire [1:0] d, en, output wire y);
+                        bufif1 g[1:0]({y, y}, d, en);
+                     endmodule"
+            )
+            .is_none()
+        );
     }
 
     #[test]

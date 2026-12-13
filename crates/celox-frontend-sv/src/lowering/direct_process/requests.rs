@@ -21,6 +21,7 @@ fn host(callee: &Callee) -> bool {
             SystemFunction::QFull
                 | SystemFunction::Process(_)
                 | SystemFunction::Sscanf
+                | SystemFunction::System
                 | SystemFunction::TestPlusargs
                 | SystemFunction::ValuePlusargs
                 | SystemFunction::Fscanf
@@ -40,6 +41,15 @@ fn any_call<'a>(expr: &'a SourceExpr, test: &mut impl FnMut(&'a Callee) -> bool)
         | SourceExpr::Resize { expr, .. }
         | SourceExpr::Select { expr, .. } => any_call(expr, test),
         SourceExpr::Binary { left, right, .. } => any_call(left, test) || any_call(right, test),
+        SourceExpr::Inside { expr, items } => {
+            any_call(expr, test)
+                || items.iter().any(|item| match item {
+                    sv::ir::InsideItem::Value(v) => any_call(v, test),
+                    sv::ir::InsideItem::Range { low, high } => {
+                        any_call(low, test) || any_call(high, test)
+                    }
+                })
+        }
         SourceExpr::Mux {
             condition,
             then_expr,
@@ -79,7 +89,7 @@ pub(super) fn classify(context: &mut Context<'_>) {
                 if let Callee::Subroutine(name) = callee {
                     callees.push(name.as_str());
                 }
-                host(callee)
+                host(callee) || builtin(context, callee) == Some(sv::ir::DpiBuiltin::HdlRead)
             });
         };
         for param in &sub.params {
@@ -129,9 +139,29 @@ pub(super) fn classify(context: &mut Context<'_>) {
     }
 }
 
+fn builtin(context: &Context<'_>, callee: &Callee) -> Option<sv::ir::DpiBuiltin> {
+    let Callee::Subroutine(name) = callee else {
+        return None;
+    };
+    context
+        .module
+        .dpi_imports()
+        .iter()
+        .find(|i| i.name() == name)?
+        .builtin()
+}
+
 pub(super) fn host_expression(context: &Context<'_>, expr: &SourceExpr) -> bool {
     any_call(expr, &mut |callee| {
         host(callee)
+            || matches!(
+                builtin(context, callee),
+                Some(
+                    sv::ir::DpiBuiltin::HdlRead
+                        | sv::ir::DpiBuiltin::ReCompExec
+                        | sv::ir::DpiBuiltin::ReCompExecFree
+                )
+            )
             || matches!(callee, Callee::Subroutine(name) if context.host_functions.contains(name.as_str()))
     })
 }
@@ -201,15 +231,27 @@ fn distribution(
     operation: u32,
     args: &[Option<SourceExpr>],
 ) -> Option<Expr> {
-    let SourceExpr::Ident(name) = args.first()?.as_ref()? else {
+    let mut dest = procedural::lvalue_from_expr(args.first()?.as_ref()?)?;
+    let [lhs] = dest.as_mut_slice() else {
         return None;
     };
-    let (target, width) = context.target(name, Driver::Comb)?;
+    context.capture_index(plan, process, lhs)?;
     let mut inputs = Vec::with_capacity(args.len());
     let mut seed = None;
-    for arg in args {
-        let actual = context.expr(arg.as_ref()?, None)?;
-        let formal = direct::resize(actual, 32, true);
+    for (i, arg) in args.iter().enumerate() {
+        let mut source = arg.as_ref()?.clone();
+        if i == 0
+            && let sv::ir::LValue::Select { msb, lsb, .. } = lhs
+            && let SourceExpr::Select {
+                msb: hi, lsb: lo, ..
+            } = &mut source
+        {
+            *hi = msb.clone();
+            *lo = lsb.clone();
+        }
+        let actual = context.expr(&source, None)?;
+        let signed = actual.signed;
+        let formal = direct::resize(direct::resize(actual, 32, signed), 32, true);
         let (cell, read) = host::cell(plan, process, "distribution_arg", &formal, ValueKind::Bits)?;
         process.actions.push(Action::Assign(cell.id, formal));
         if inputs.is_empty() {
@@ -228,9 +270,8 @@ fn distribution(
         results,
         Vec::new(),
     )?;
-    process
-        .actions
-        .push(Action::Assign(target, direct::resize(seed, width, true)));
+    let write = context.write(lhs, seed, Driver::Comb)?;
+    process.actions.push(Action::Execute(write));
     Some(read)
 }
 
@@ -293,7 +334,121 @@ pub(super) fn stage(
                     _ => {}
                 }
             }
+            if matches!(
+                builtin(context, callee),
+                Some(sv::ir::DpiBuiltin::ReCompExec | sv::ir::DpiBuiltin::ReCompExecFree)
+            ) {
+                let Callee::Subroutine(name) = callee else {
+                    unreachable!()
+                };
+                let mut actuals = args.clone();
+                let dest = actuals.get_mut(3)?.take()?;
+                let (id, slot) = control::slot(plan, &control::integer(32, 0), "regex_status")?;
+                process.frame.as_mut()?.private.push(id);
+                actuals[3] = Some(context.temporary(plan, slot.clone(), None)?);
+                let result = context.invoke(name, &actuals, arg_order)?;
+                let (cell, read) =
+                    host::cell(plan, process, "regex_result", &result, ValueKind::Bits)?;
+                process.actions.push(Action::Assign(cell.id, result));
+                let mut lhs = procedural::lvalue_from_expr(&dest)?;
+                let [target] = lhs.as_mut_slice() else {
+                    return None;
+                };
+                if let sv::ir::LValue::Select { msb, lsb, .. } = target {
+                    let mut saved = None;
+                    let mut capture = |e: &sv::ir::ConstExpr| {
+                        if let Some((original, copy)) = &saved {
+                            return (original == e).then(|| sv::ir::ConstExpr::clone(copy));
+                        }
+                        let mut call = expr_from_const_expr_with_calls(e, true)?;
+                        stage(plan, context, process, &mut call)?;
+                        let value = call.to_const()?;
+                        saved = Some((e.clone(), value.clone()));
+                        Some(value)
+                    };
+                    direct::access::capture_bound(lsb, &mut capture)?;
+                    direct::access::capture_bound(msb, &mut capture)?;
+                }
+                let write = context.write(target, slot, Driver::Comb)?;
+                process.actions.push(Action::Execute(write));
+                *expr = context.temporary(plan, read, None)?;
+                return Some(());
+            }
+            if builtin(context, callee) == Some(sv::ir::DpiBuiltin::HdlRead) {
+                let Callee::Subroutine(name) = callee else {
+                    unreachable!()
+                };
+                let import = context
+                    .module
+                    .dpi_imports()
+                    .iter()
+                    .find(|i| i.name() == name)?;
+                let width = import.arguments().get(1)?.r#type().width();
+                let mut path = None;
+                let mut dest = None;
+                for pos in 0..2 {
+                    let position = arg_order.get(pos).copied().unwrap_or(pos);
+                    let arg = args.get_mut(position)?.as_mut()?;
+                    if position == 0 {
+                        if host_expression(context, arg) {
+                            stage(plan, context, process, arg)?;
+                        }
+                        let text = context.string_value(arg)?;
+                        let (cell, _) =
+                            host::cell(plan, process, "hdl_path", &text, ValueKind::StrRef)?;
+                        process.actions.push(Action::Assign(cell.id, text));
+                        path = Some(cell);
+                    } else {
+                        let mut lhs = procedural::lvalue_from_expr(arg)?;
+                        let [target] = lhs.as_mut_slice() else {
+                            return None;
+                        };
+                        context.capture_index(plan, process, target)?;
+                        dest = Some(lhs);
+                    }
+                }
+                let (status, read) = host::cell(
+                    plan,
+                    process,
+                    "hdl_status",
+                    &control::integer(32, 0),
+                    ValueKind::Bits,
+                )?;
+                let (data, value) = host::cell(
+                    plan,
+                    process,
+                    "hdl_data",
+                    &control::integer(width, 0),
+                    ValueKind::Bits,
+                )?;
+                plan.variables[data.id].metadata.is_4state = true;
+                let dest = dest?;
+                let write = context.write(&dest[0], value, Driver::Comb)?;
+                host::call(
+                    process,
+                    celox_design::HostRequestKind::HdlRead,
+                    0,
+                    vec![path?],
+                    vec![status, data],
+                    Vec::new(),
+                )?;
+                process.actions.push(Action::Execute(DirectStmt::If(
+                    read.clone(),
+                    vec![write],
+                    Vec::new(),
+                )));
+                if process.kind == ProcessKind::Regular {
+                    process.actions.push(Action::PublishOutput);
+                }
+                *expr = context.temporary(plan, read, None)?;
+                return Some(());
+            }
             if let Callee::Subroutine(name) = callee
+                && !context
+                    .module
+                    .dpi_imports()
+                    .iter()
+                    .any(|i| i.name() == name)
                 && (context.host_functions.contains(name.as_str())
                     || args.iter().flatten().any(|e| host_expression(context, e)))
             {
@@ -407,6 +562,32 @@ pub(super) fn stage(
                 Callee::System(
                     f @ (SystemFunction::TestPlusargs | SystemFunction::ValuePlusargs),
                 ) => file_io::plusargs(plan, context, process, *f, args)?,
+                Callee::System(SystemFunction::System) => {
+                    let mut inputs = Vec::new();
+                    for arg in args {
+                        let value = context.string_value(arg.as_ref()?)?;
+                        let (cell, _) =
+                            host::cell(plan, process, "system_arg", &value, ValueKind::StrRef)?;
+                        process.actions.push(Action::Assign(cell.id, value));
+                        inputs.push(cell);
+                    }
+                    let status = Expr {
+                        width: 32,
+                        signed: true,
+                        op: Op::Const(0u8.into(), 0u8.into()),
+                    };
+                    let (result, read) =
+                        host::cell(plan, process, "system_status", &status, ValueKind::Bits)?;
+                    host::call(
+                        process,
+                        celox_design::HostRequestKind::System,
+                        0,
+                        inputs,
+                        vec![result],
+                        Vec::new(),
+                    )?;
+                    read
+                }
                 Callee::System(f) if file_io::operation(*f).is_some() => {
                     file_io::function(plan, context, process, *f, args)?
                 }
@@ -455,12 +636,25 @@ pub(super) fn stage(
                     *op == Binary::LogicOr,
                 )?;
             } else {
-                match &**left {
-                    SourceExpr::Literal(_) => {}
-                    SourceExpr::Ident(_) => snapshot(plan, context, process, left)?,
-                    _ => return None,
-                }
+                snapshot(plan, context, process, left)?;
                 stage(plan, context, process, right)?;
+            }
+        }
+        SourceExpr::Inside {
+            expr: selector,
+            items,
+        } => {
+            stage(plan, context, process, selector)?;
+            snapshot(plan, context, process, selector)?;
+            for item in items {
+                match item {
+                    sv::ir::InsideItem::Value(v) => stage(plan, context, process, v)?,
+                    sv::ir::InsideItem::Range { low, high } => {
+                        stage(plan, context, process, low)?;
+                        snapshot(plan, context, process, low)?;
+                        stage(plan, context, process, high)?;
+                    }
+                }
             }
         }
         SourceExpr::Mux {

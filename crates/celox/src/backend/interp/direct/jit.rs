@@ -1,0 +1,1396 @@
+//! Compile from the same signal indices, continuation numbers and event
+//! order used by the direct interpreter. Only the JIT consumes these units.
+//! Stateful kernels use linked runtime services from generated control flow.
+mod memory;
+mod services;
+mod updates;
+use super::*;
+use crate::ir::{ExecutionUnit, RegisterId, SirProgram};
+use celox_frontend_core::direct::{Function, FunctionStep, Invocation};
+use celox_sir::{SIRBuilder, SIRInstruction as I, SIROffset::Static, SIRTerminator as Term};
+use services::{Service, Services};
+
+type Unit = ExecutionUnit<RegionedAbsoluteAddr>;
+type Schedule = celox_design::schedule::ScheduleModel<AbsoluteAddr>;
+
+pub(super) struct Source {
+    service_slot: AbsoluteAddr,
+    addresses: Vec<AbsoluteAddr>,
+    shadows: Vec<Vec<AbsoluteAddr>>,
+    pub(super) counters: HashMap<usize, AbsoluteAddr>,
+    pub(super) gates: HashMap<usize, observer::Sensitivity<AbsoluteAddr>>,
+    pub(super) watches:
+        HashMap<AbsoluteAddr, celox_frontend_core::watch::WatchCode<RegionedAbsoluteAddr>>,
+}
+
+pub(crate) enum Compilation {
+    Pending(std::sync::mpsc::Receiver<(Units, Option<Arc<LaidOutProgram>>)>),
+    Ready(Units),
+}
+
+pub(crate) struct Units {
+    services: std::collections::BTreeMap<EntryKey, Arc<Services>>,
+    groups: std::collections::BTreeMap<EntryKey, Vec<Unit>>,
+    schedule: Option<Box<Schedule>>,
+}
+
+// Static root procedures can keep their private slots in the image. A
+// host request by itself does not require saving a separate activation.
+// Keep every frame that can be shared by a child or used by a wait probe.
+pub(super) fn bind_static_frames(schema: &mut RuntimeSchema<AbsoluteAddr>, kernels: &[Kernel]) {
+    for (index, k) in kernels.iter().enumerate() {
+        let p = &k.process;
+        let Some(frame) = &schema.process_frames[index] else {
+            continue;
+        };
+        if p.kind == celox_design::ProcessKind::Regular
+            && p.program.is_none()
+            && !p.waits.is_empty()
+            && !p.assertion
+            && frame.locals.is_empty()
+            && frame.event_probes.is_empty()
+            && p.frame.as_ref().is_some_and(|f| {
+                !f.requests.is_empty()
+                    && f.requests
+                        .iter()
+                        .all(crate::simulator::native_io::supported)
+            })
+            && !p.actions.iter().any(|a| {
+                matches!(
+                    a,
+                    Action::Fork { .. }
+                        | Action::WaitFork
+                        | Action::DisableFork
+                        | Action::Testbench(_)
+                        | Action::Local(_)
+                        | Action::NewEvent(_)
+                )
+            })
+        {
+            schema.process_frames[index] = None;
+        }
+    }
+}
+
+impl Source {
+    pub(super) fn reserve(
+        design: &mut RuntimeDesign,
+        schema: &mut RuntimeSchema<AbsoluteAddr>,
+        addresses: &[AbsoluteAddr],
+        domains: &[Domain],
+        options: &SimulatorOptions,
+    ) -> Self {
+        let mut shadows = Vec::new();
+        if options.emit_triggers && options.scheduler != crate::SchedulerMode::Reference {
+            let slots = celox_design::SchedulerSlots::declare(
+                schema.processes.len(),
+                domains.len(),
+                schema.nba_sites.len(),
+                schema.processes.iter().any(|p| !p.const_delays),
+                |name, width| {
+                    let a = design.allocate_testbench_slot(width, false);
+                    design.name_frame_slot(a, format!("$scheduler.{name}"));
+                    a
+                },
+            );
+            // A wait can sample a vector, an X/Z plane, and both edge
+            // counters. Reserve the largest snapshot needed at each PC.
+            let mut widths = vec![celox_design::SCHEDULER_FLAG_WIDTH; slots.baseline.len()];
+            let watched: HashMap<_, _> = schema.watches.iter().map(|w| (w.signal, w)).collect();
+            for site in &schema.wait_sites {
+                let terms = site
+                    .terms
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &(signal, kind))| {
+                        let meta = &design.state_objects[&signal];
+                        (
+                            meta.width,
+                            options.four_state && meta.is_4state,
+                            watched
+                                .get(&signal)
+                                .and_then(|watch| watch.counter(kind))
+                                .is_some(),
+                            site.gate(index).is_some_and(|gate| gate.counters.is_some()),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if let Some(wait) =
+                    celox_design::schedule::CompiledWaitLayout::with_gate_counters(&terms)
+                {
+                    widths[site.process] = widths[site.process].max(wait.bits);
+                }
+            }
+            let level_bits = design.state_objects[&slots.levels].width
+                + schema.watches.len() * 3 * celox_design::EVENT_COUNTER_WIDTH;
+            for (slot, width) in slots
+                .baseline
+                .iter()
+                .copied()
+                .zip(widths)
+                .chain([(slots.levels, level_bits)])
+            {
+                design.resize_frame_slot(slot, width);
+            }
+            schema.scheduler = Some(celox_design::SchedulerSchema {
+                slots,
+                unit: None,
+                fallback: vec![],
+                events: vec![],
+                clocks: vec![],
+                kernel_events: vec![],
+                domain_waits: vec![],
+                update_points: false,
+                value_change_kernels: vec![],
+                refreshes_sample_shadows: false,
+            });
+            // A delay which can be zero needs the ordered scheduler's
+            // round budget and inactive-region services. Bind the ABI before
+            // the simulator captures its immutable runtime metadata.
+            #[cfg(target_arch = "x86_64")]
+            if !schema.nba_sites.is_empty() || schema.processes.iter().any(|p| !p.const_delays) {
+                crate::scheduler::declare_native_services(schema);
+            }
+            for domain in domains {
+                let mut slots = Vec::new();
+                let _ = updates::operands(&domain.body, &mut |e| {
+                    if e.width == 0 || e.width > 4096 {
+                        return None;
+                    }
+                    let slot = if options.four_state {
+                        design.allocate_testbench_logic_slot(e.width)
+                    } else {
+                        design.allocate_testbench_slot(e.width, false)
+                    };
+                    schema.comb_writes.insert(slot);
+                    slots.push(slot);
+                    Some(())
+                });
+                shadows.push(slots);
+            }
+        }
+        let service_slot = design.allocate_testbench_slot(64, false);
+        schema.comb_writes.insert(service_slot);
+        Self {
+            service_slot,
+            counters: Default::default(),
+            gates: Default::default(),
+            watches: Default::default(),
+            addresses: addresses.to_vec(),
+            shadows,
+        }
+    }
+}
+
+pub(super) fn stable(a: AbsoluteAddr) -> RegionedAbsoluteAddr {
+    RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, a)
+}
+
+const MAX_EXPR_INSTRUCTIONS: usize = 32768;
+
+struct Compiler<'a> {
+    functions: &'a HashMap<usize, Function>,
+    active: Vec<usize>,
+    services: Option<Vec<Service>>,
+    flow: services::FlowTargets,
+    source: &'a Source,
+    layout: &'a MemoryLayout,
+    observer: &'a Observer,
+    b: SIRBuilder<RegionedAbsoluteAddr>,
+}
+
+impl Compiler<'_> {
+    fn reg(&mut self, w: usize, logic: bool) -> RegisterId {
+        if logic && self.layout.four_state {
+            self.b.alloc_logic(w)
+        } else {
+            self.b.alloc_bit(w, false)
+        }
+    }
+
+    // A procedural branch is taken only for a known one. Branch tests
+    // the payload, so clear X/Z bits even when the guard was sampled.
+    fn branch_bits(&mut self, value: RegisterId) -> RegisterId {
+        let ty = self.b.register(&value);
+        if !matches!(ty, celox_sir::RegisterType::Logic { .. }) {
+            return value;
+        }
+        let bits = self.b.alloc_bit(ty.width(), false);
+        self.b.emit(I::Unary(bits, UnaryOp::ToTwoState, value));
+        bits
+    }
+
+    fn load(&mut self, a: AbsoluteAddr) -> Option<RegisterId> {
+        if self.layout.unpacked_arrays.contains_key(&a) || self.layout.widths[&a] > 4096 {
+            return None;
+        }
+        let w = self.layout.widths[&a];
+        let r = self.reg(w, self.layout.is_4states[&a]);
+        self.b.emit(I::Load(r, stable(a), Static(0), w));
+        Some(r)
+    }
+
+    fn store(&mut self, a: AbsoluteAddr, r: RegisterId) -> Option<()> {
+        self.store_part(a, Static(0), self.layout.widths[&a], r)
+    }
+
+    fn store_part(
+        &mut self,
+        a: AbsoluteAddr,
+        offset: celox_sir::SIROffset,
+        w: usize,
+        r: RegisterId,
+    ) -> Option<()> {
+        if self
+            .layout
+            .unpacked_arrays
+            .get(&a)
+            .is_some_and(|array| match offset {
+                Static(bit) => bit % array.element_width + w > array.element_width,
+                celox_sir::SIROffset::Element { .. } => false,
+                _ => true,
+            })
+            || self.b.register(&r).width() != w
+        {
+            return None;
+        }
+        let r = if !self.layout.is_4states[&a]
+            && matches!(self.b.register(&r), celox_sir::RegisterType::Logic { .. })
+        {
+            let bits = self.b.alloc_bit(w, false);
+            self.b.emit(I::Unary(bits, UnaryOp::ToTwoState, r));
+            bits
+        } else {
+            r
+        };
+        let write = I::Store(stable(a), offset, w, r, vec![], vec![]);
+        if let Some(watch) = self.source.watches.get(&a) {
+            let ty = self.b.register(&r).clone();
+            celox_frontend_core::watch::emit_watched(&mut self.b, watch, write, Some(&ty));
+        } else {
+            self.b.emit(write);
+        }
+        Some(())
+    }
+
+    fn put(&mut self, a: AbsoluteAddr, n: u64) -> Option<()> {
+        let r = self.b.alloc_bit(self.layout.widths[&a], false);
+        self.b.emit(I::Imm(r, SIRValue::new(n)));
+        self.store(a, r)
+    }
+
+    // Only automatic, side-effect-free calls can be speculated by muxes.
+    // Save the caller after evaluating every actual, including nested calls
+    // of the same function. A return jumps to the shared restoration block.
+    fn invoke(&mut self, call: &Invocation) -> Option<RegisterId> {
+        let f = self.functions.get(&call.function)?;
+        if !call.outputs.is_empty()
+            || !call.references.is_empty()
+            || self.active.contains(&call.function)
+            || self.active.len() >= 64
+        {
+            return None;
+        }
+        let mut private = call.parameters.iter().all(|i| f.locals.contains(i));
+        for step in &f.body {
+            step.accesses(&mut |_| {}, &mut |i| private &= f.locals.contains(&i));
+        }
+        if !private {
+            return None;
+        }
+        let args = call
+            .arguments
+            .iter()
+            .map(|a| self.expr(a))
+            .collect::<Option<Vec<_>>>()?;
+        let mut saved = Vec::new();
+        for &i in &f.locals {
+            let a = self.dest(i)?;
+            saved.push((a, self.load(a)?));
+        }
+        for (&i, arg) in call.parameters.iter().zip(args) {
+            self.store(self.dest(i)?, arg)?;
+        }
+        self.active.push(call.function);
+        let exit = self.b.new_block();
+        self.function_steps(&f.body, exit, exit)?;
+        self.b.switch_to_block(exit);
+        let value = self.load(self.source.addresses[f.result?])?;
+        for (a, r) in saved {
+            self.store(a, r)?;
+        }
+        self.active.pop();
+        Some(value)
+    }
+
+    fn function_steps(
+        &mut self,
+        body: &[FunctionStep],
+        next: celox_sir::BlockId,
+        exit: celox_sir::BlockId,
+    ) -> Option<()> {
+        for (i, step) in body.iter().enumerate() {
+            match step {
+                FunctionStep::Return => {
+                    self.b.seal_block(Term::Jump(exit, vec![]));
+                    return Some(());
+                }
+                FunctionStep::Execute(stmt) => self.statement(stmt)?,
+                FunctionStep::Case(selector, arms, default) => {
+                    let selected = self.expr(selector)?;
+                    let end = self.b.new_block();
+                    for (labels, branch) in arms {
+                        let matched = self.b.new_block();
+                        for label in labels {
+                            if label.width != selector.width {
+                                return None;
+                            }
+                            let value = self.expr(label)?;
+                            let hit = self.reg(1, false);
+                            self.b
+                                .emit(I::Binary(hit, selected, BinaryOp::EqCase, value));
+                            let other = self.b.new_block();
+                            self.b.seal_block(Term::Branch {
+                                cond: hit,
+                                true_block: (matched, vec![]),
+                                false_block: (other, vec![]),
+                            });
+                            self.b.switch_to_block(other);
+                        }
+                        let miss = self.b.new_block();
+                        self.b.seal_block(Term::Jump(miss, vec![]));
+                        self.b.switch_to_block(matched);
+                        self.function_steps(branch, end, exit)?;
+                        self.b.switch_to_block(miss);
+                    }
+                    self.function_steps(default, end, exit)?;
+                    self.b.switch_to_block(end);
+                }
+                FunctionStep::If(test, yes, no) => {
+                    let cond = self.expr(test)?;
+                    let cond = self.branch_bits(cond);
+                    let left = self.b.new_block();
+                    let right = self.b.new_block();
+                    let end = if i + 1 == body.len() {
+                        next
+                    } else {
+                        self.b.new_block()
+                    };
+                    self.b.seal_block(Term::Branch {
+                        cond,
+                        true_block: (left, vec![]),
+                        false_block: (right, vec![]),
+                    });
+                    for (block, arm) in [(left, yes), (right, no)] {
+                        self.b.switch_to_block(block);
+                        self.function_steps(arm, end, exit)?;
+                    }
+                    if end == next {
+                        return Some(());
+                    }
+                    self.b.switch_to_block(end);
+                }
+                _ => return None,
+            }
+        }
+        self.b.seal_block(Term::Jump(next, vec![]));
+        Some(())
+    }
+
+    fn expr(&mut self, e: &Expr) -> Option<RegisterId> {
+        let w = e.width;
+        if w == 0 || w > 4096 || self.b.built().instructions > MAX_EXPR_INSTRUCTIONS {
+            return None;
+        }
+        if let Op::Invoke(call) = &e.op {
+            let result = self.invoke(call)?;
+            return (self.b.register(&result).width() == w).then_some(result);
+        }
+        if let Op::Read(i) = e.op {
+            let a = self.source.addresses[i];
+            if self.layout.widths[&a] != w {
+                return None;
+            }
+            return self.load(a);
+        }
+        if let Op::Unary(UnaryOp::Ident, a) = &e.op
+            && w == a.width
+        {
+            return self.expr(a);
+        }
+        let r = self.reg(w, !matches!(e.op, Op::Unary(UnaryOp::ToTwoState, _)));
+        let inst = match &e.op {
+            Op::Const(v, m) if self.layout.four_state || m.bits() == 0 => {
+                I::Imm(r, SIRValue::new_four_state(v.clone(), m.clone()))
+            }
+            Op::Unary(UnaryOp::ToTwoState, a) if let Op::Const(v, m) = &a.op => {
+                I::Imm(r, SIRValue::new(v & (low_mask(w) ^ (m & low_mask(w)))))
+            }
+            Op::Unary(UnaryOp::Ident, a) if w < a.width => I::Slice(r, self.expr(a)?, 0, w),
+            Op::Unary(UnaryOp::Ident, a) => {
+                let lo = self.expr(a)?;
+                let n = w - a.width;
+                if e.signed {
+                    let sign = self.reg(1, true);
+                    self.b.emit(I::Slice(sign, lo, a.width.checked_sub(1)?, 1));
+                    let mut parts = vec![sign; n];
+                    parts.push(lo);
+                    I::Concat(r, parts)
+                } else {
+                    let hi = self.b.alloc_bit(n, false);
+                    self.b.emit(I::Imm(hi, SIRValue::new(0u8)));
+                    I::Concat(r, vec![hi, lo])
+                }
+            }
+            // The native float instruction operates on a single word.
+            // Link the wide conversion through the direct runtime service.
+            Op::Unary(UnaryOp::Float { .. }, a) if a.width > 64 || w > 64 => return None,
+            Op::Unary(op, a) if !a.signed || w <= a.width => I::Unary(r, *op, self.expr(a)?),
+            Op::ElementOffset(a, ..) | Op::Window(a, ..) | Op::Index(_, a) if w == a.width => {
+                return self.expr(a);
+            }
+            Op::Slice(a, index)
+                if let Op::Read(i) = a.op
+                    && self
+                        .layout
+                        .unpacked_arrays
+                        .contains_key(&self.source.addresses[i]) =>
+            {
+                return self.array_slice(i, index, w);
+            }
+            Op::Slice(a, index) => {
+                // Pad both ends so a partial selection retains all in-range
+                // lanes. Saturate the shift before adding the low padding.
+                let n = a.width.checked_add(w.checked_mul(2)?)?;
+                if n > 4096 {
+                    return None;
+                }
+                let bits = index
+                    .width
+                    .max(usize::BITS as usize - n.leading_zeros() as usize + 1);
+                let raw = self.expr(index)?;
+                let pos = if bits == index.width {
+                    raw
+                } else {
+                    let ext = self.reg(bits, true);
+                    let high = if index.signed {
+                        let sign = self.reg(1, true);
+                        self.b.emit(I::Slice(sign, raw, index.width - 1, 1));
+                        vec![sign; bits - index.width]
+                    } else {
+                        let zero = self.reg(bits - index.width, false);
+                        self.b.emit(I::Imm(zero, SIRValue::new(0u8)));
+                        vec![zero]
+                    };
+                    self.b
+                        .emit(I::Concat(ext, high.into_iter().chain([raw]).collect()));
+                    ext
+                };
+                let shift = self.reg(bits, true);
+                let offset = self.reg(bits, false);
+                self.b.emit(I::Imm(offset, SIRValue::new(w as u64)));
+                self.b.emit(I::Binary(shift, pos, BinaryOp::Add, offset));
+                let limit = self.reg(bits, false);
+                self.b
+                    .emit(I::Imm(limit, SIRValue::new((a.width + w) as u64)));
+                let fits = self.reg(1, true);
+                self.b.emit(I::Binary(fits, shift, BinaryOp::LtU, limit));
+                let valid = self.reg(1, false);
+                self.b.emit(I::Unary(valid, UnaryOp::ToTwoState, fits));
+                let pad = self.reg(w, true);
+                let missing = if self.layout.four_state {
+                    low_mask(w)
+                } else {
+                    BigUint::zero()
+                };
+                self.b.emit(I::Imm(
+                    pad,
+                    SIRValue::new_four_state(missing.clone(), missing),
+                ));
+                let value = self.expr(a)?;
+                let padded = self.reg(n, true);
+                self.b.emit(I::Concat(padded, vec![pad, value, pad]));
+                let moved = self.reg(n, true);
+                self.b.emit(I::Binary(moved, padded, BinaryOp::Shr, shift));
+                let part = self.reg(w, true);
+                self.b.emit(I::Slice(part, moved, 0, w));
+                let mut selected = part;
+                if !index.signed && index.width == bits {
+                    let overflow = self.reg(1, true);
+                    self.b.emit(I::Binary(overflow, shift, BinaryOp::LtU, pos));
+                    selected = self.reg(w, true);
+                    self.b.emit(I::Mux(selected, overflow, pad, part));
+                }
+                I::Mux(r, valid, selected, pad)
+            }
+            // Wildcards are masks on the RHS, even in a two-state simulation.
+            Op::Binary(op @ (BinaryOp::EqWildcard | BinaryOp::NeWildcard), a, b)
+                if !self.layout.four_state
+                    && a.width == b.width
+                    && w == 1
+                    && let Op::Const(value, mask) = &b.op =>
+            {
+                let keep = low_mask(a.width) ^ (mask & low_mask(a.width));
+                let lhs = self.expr(a)?;
+                let bits = self.reg(a.width, false);
+                let masked = self.reg(a.width, false);
+                let pattern = self.reg(a.width, false);
+                self.b.emit(I::Imm(bits, SIRValue::new(keep.clone())));
+                self.b.emit(I::Binary(masked, lhs, BinaryOp::And, bits));
+                self.b.emit(I::Imm(pattern, SIRValue::new(value & keep)));
+                I::Binary(
+                    r,
+                    masked,
+                    if *op == BinaryOp::EqWildcard {
+                        BinaryOp::Eq
+                    } else {
+                        BinaryOp::Ne
+                    },
+                    pattern,
+                )
+            }
+            Op::Binary(op, a, b) if !a.signed || w <= a.width => {
+                I::Binary(r, self.expr(a)?, *op, self.expr(b)?)
+            }
+            Op::Mux(c, a, b) if a.width == w && b.width == w => {
+                let cond = self.expr(c)?;
+                let yes = self.expr(a)?;
+                let no = self.expr(b)?;
+                if self.layout.four_state {
+                    // Preserve Z on a known selection. For an ambiguous
+                    // condition normalize shared Z bits to X as in Eval.
+                    let selected = self.reg(w, true);
+                    let truth = self.reg(1, true);
+                    let bits = self.reg(1, false);
+                    let known = self.reg(1, false);
+                    let zero = self.reg(w, false);
+                    let merged = self.reg(w, true);
+                    self.b.emit(I::Mux(selected, cond, yes, no));
+                    self.b.emit(I::Unary(truth, UnaryOp::Or, cond));
+                    self.b.emit(I::Unary(bits, UnaryOp::ToTwoState, truth));
+                    self.b.emit(I::Binary(known, truth, BinaryOp::EqCase, bits));
+                    self.b.emit(I::Imm(zero, SIRValue::new(0u8)));
+                    self.b
+                        .emit(I::Binary(merged, selected, BinaryOp::Xor, zero));
+                    I::Mux(r, known, selected, merged)
+                } else {
+                    I::Mux(r, cond, yes, no)
+                }
+            }
+            Op::Select(a, lsb) if lsb.checked_add(w)? <= a.width => {
+                if let Op::Read(i) = a.op
+                    && let addr = self.source.addresses[i]
+                    && let Some(array) = self.layout.unpacked_arrays.get(&addr)
+                    && *lsb % array.element_width + w <= array.element_width
+                {
+                    I::Load(r, stable(addr), Static(*lsb), w)
+                } else {
+                    I::Slice(r, self.expr(a)?, *lsb, w)
+                }
+            }
+            Op::Concat(args) if args.iter().map(|a| a.width).sum::<usize>() == w => {
+                I::Concat(r, args.iter().map(|a| self.expr(a)).collect::<Option<_>>()?)
+            }
+            _ => return None,
+        };
+        self.b.emit(inst);
+        Some(r)
+    }
+
+    fn dest(&self, i: usize) -> Option<AbsoluteAddr> {
+        let address = self.source.addresses[i];
+        (!self.observer.needs_service(i)
+            && (!self.observer.observed(i)
+                || self.layout.widths[&address] <= 4096
+                    && !self.layout.unpacked_arrays.contains_key(&address)))
+        .then_some(address)
+    }
+
+    fn assign(&mut self, i: usize, e: &Expr) -> Option<()> {
+        let dst = self.dest(i)?;
+        let rhs = self.expr(e)?;
+        self.store(dst, rhs)
+    }
+
+    fn gated(&mut self, stmt: &Stmt, gate: &observer::Sensitivity<AbsoluteAddr>) -> Option<Unit> {
+        use celox_frontend_core::watch::{GateInput, gate_on_input_change};
+        let inputs = gate
+            .inputs
+            .iter()
+            .map(|&(input, lsb, shadow)| {
+                if self.layout.unpacked_arrays.contains_key(&input)
+                    || self.layout.widths[&shadow] > 4096
+                {
+                    return None;
+                }
+                Some(GateInput {
+                    input: stable(input),
+                    lsb,
+                    shadow: stable(shadow),
+                    width: self.layout.widths[&shadow],
+                    four_state: self.layout.four_state && self.layout.is_4states[&input],
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        self.statement(stmt)?;
+        Some(gate_on_input_change(
+            &self.finish_unit()?,
+            &inputs,
+            &stable(gate.ran),
+        ))
+    }
+
+    fn statement(&mut self, s: &Stmt) -> Option<()> {
+        match s {
+            Stmt::Assign(i, e) => self.assign(*i, e)?,
+            Stmt::Store(i, pos, 1, rhs)
+                if !matches!(pos.op, Op::Const(..) | Op::ElementOffset(..)) =>
+            {
+                let dst = self.dest(*i)?;
+                let raw = self.expr(pos)?;
+                let end = self.b.new_block();
+                let at = self.guard_offset(pos, raw, self.layout.widths[&dst] - 1, end)?;
+                let value = self.expr(rhs)?;
+                self.store_part(dst, celox_sir::SIROffset::Dynamic(at), 1, value)?;
+                self.b.seal_block(Term::Jump(end, vec![]));
+                self.b.switch_to_block(end);
+            }
+            Stmt::Store(..) | Stmt::Parallel(_) => {
+                let parts = std::slice::from_ref(s);
+                let mut values = Vec::new();
+                updates::operands(parts, &mut |e| {
+                    values.push(self.expr(e)?);
+                    Some(())
+                })?;
+                self.publish(parts, &mut values.into_iter())?;
+            }
+            Stmt::Eval(e) => {
+                self.expr(e)?;
+            }
+            Stmt::Active(s) | Stmt::Blocking(s) => self.statement(s)?,
+            Stmt::Block(stmts) | Stmt::Call(stmts) => {
+                for s in stmts {
+                    self.statement(s)?;
+                }
+            }
+            Stmt::If(c, a, b) => {
+                let condition = self.expr(c)?;
+                let condition = self.branch_bits(condition);
+                let yes = self.b.new_block();
+                let no = self.b.new_block();
+                let end = self.b.new_block();
+                self.b.seal_block(Term::Branch {
+                    cond: condition,
+                    true_block: (yes, vec![]),
+                    false_block: (no, vec![]),
+                });
+                for (entry, body) in [(yes, a), (no, b)] {
+                    self.b.switch_to_block(entry);
+                    for s in body {
+                        self.statement(s)?;
+                    }
+                    self.b.seal_block(Term::Jump(end, vec![]));
+                }
+                self.b.switch_to_block(end);
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    // SIR switches accept an eight-bit selector. Page the continuation
+    // table to retain all sixteen bits of the process ABI.
+    fn switch(&mut self, resume: RegisterId, entries: &[celox_sir::BlockId]) {
+        let pages: Vec<_> = entries.chunks(256).map(|_| self.b.new_block()).collect();
+        let table = |selector, targets: &[celox_sir::BlockId]| Term::Switch {
+            selector,
+            default: targets[0],
+            cases: targets
+                .iter()
+                .enumerate()
+                .skip(1)
+                .map(|(n, &target)| celox_sir::SIRSwitchCase {
+                    value: n.into(),
+                    target,
+                })
+                .collect(),
+        };
+        let high = self.reg(8, false);
+        self.b.emit(I::Slice(high, resume, 8, 8));
+        self.b.seal_block(table(high, &pages));
+        for (page, targets) in pages.into_iter().zip(entries.chunks(256)) {
+            self.b.switch_to_block(page);
+            let low = self.reg(8, false);
+            self.b.emit(I::Slice(low, resume, 0, 8));
+            self.b.seal_block(table(low, targets));
+        }
+    }
+
+    fn backedge(
+        &mut self,
+        count: AbsoluteAddr,
+        slots: &ProcessSlots<AbsoluteAddr>,
+        entry: usize,
+        target: celox_sir::BlockId,
+    ) -> Option<()> {
+        let old = self.load(count)?;
+        let one = self.reg(16, false);
+        self.b.emit(I::Imm(one, SIRValue::new(1u8)));
+        let ticks = self.reg(16, false);
+        self.b.emit(I::Binary(ticks, old, BinaryOp::Add, one));
+        self.store(count, ticks)?;
+        let suspend = self.b.new_block();
+        self.b.seal_block(Term::Branch {
+            cond: ticks,
+            true_block: (target, vec![]),
+            false_block: (suspend, vec![]),
+        });
+        self.b.switch_to_block(suspend);
+        self.put(slots.resume, entry as u64)?;
+        self.put(slots.status, ProcessStatus::Yield.code().into())?;
+        self.b.seal_block(Term::Return);
+        Some(())
+    }
+
+    fn process(
+        &mut self,
+        id: usize,
+        kernels: &Arc<Vec<Kernel>>,
+        slots: &ProcessSlots<AbsoluteAddr>,
+        schema: &RuntimeSchema<AbsoluteAddr>,
+    ) -> Option<Unit> {
+        let k = &kernels[id];
+        let actions = &k.process.actions;
+        let blocks: Vec<_> = (0..=actions.len()).map(|_| self.b.new_block()).collect();
+        let mut entries = Vec::new();
+        for pc in k.continuations.iter().copied() {
+            // Flushing an inline NBA resumes before the RHS is sampled.
+            let previous = pc.checked_sub(1);
+            let target = if previous
+                .and_then(|p| k.nonblocking.get(&p))
+                .is_some_and(|nba| nba.pending.is_some())
+            {
+                blocks[pc - 1]
+            } else if let Some(Action::Probe(i, expr)) = previous.and_then(|p| actions.get(p)) {
+                let entry = self.b.new_block();
+                let next = self.b.new_block();
+                self.b.seal_block(Term::Jump(next, vec![]));
+                self.b.switch_to_block(entry);
+                self.sample_signal(*i, expr)?;
+                self.put(slots.status, ProcessStatus::EventProbe.code().into())?;
+                self.b.seal_block(Term::Return);
+                self.b.switch_to_block(next);
+                entry
+            } else {
+                blocks[pc]
+            };
+            entries.push(target);
+        }
+        entries.extend(k.loop_entries.iter().map(|&pc| blocks[pc]));
+        let count = self.source.counters.get(&id).copied();
+        if k.loop_count.is_none()
+            && let Some(a) = count
+        {
+            self.put(a, 0)?;
+        }
+        let resume = self.load(slots.resume)?;
+        self.switch(resume, &entries);
+        for (pc, action) in actions.iter().enumerate() {
+            self.b.switch_to_block(blocks[pc]);
+            let next = blocks[pc + 1];
+            let status = match action {
+                Action::Eval(e) if self.services.is_some() => {
+                    self.runtime_statement(&Stmt::Eval(e.clone()), false);
+                    None
+                }
+                Action::Assign(i, e) if self.services.is_some() => {
+                    self.runtime_statement(&Stmt::Assign(*i, e.clone()), false);
+                    None
+                }
+                Action::Execute(s) if self.services.is_some() => {
+                    self.runtime_statement(s, false);
+                    None
+                }
+                Action::NewEvent(i) if self.services.is_some() => {
+                    let i = *i;
+                    self.service(move |e, _| {
+                        let handle = e.backend.heap.new_event();
+                        e.store(i, SIRValue::new(handle));
+                        Ok(0)
+                    });
+                    None
+                }
+                Action::Pause(duration, inactive) if self.services.is_some() => {
+                    let delay = k.delay;
+                    let duration = duration.clone();
+                    self.service(move |e, _| {
+                        let amount = e.delay_ticks(&duration)?;
+                        e.backend.set(delay, amount);
+                        Ok(0)
+                    });
+                    self.put(slots.resume, k.entry(pc + 1) as u64)?;
+                    Some(if *inactive {
+                        ProcessStatus::InactiveDelay
+                    } else {
+                        ProcessStatus::Delay
+                    })
+                }
+                Action::Nonblocking(..) if self.services.is_some() => {
+                    let kernels = kernels.clone();
+                    let queue = self.service(move |e, _| {
+                        let k = &kernels[id];
+                        e.stage_nba(&k.process.actions[pc], &k.nonblocking[&pc])
+                            .map(u64::from)
+                    });
+                    let flush = self.b.new_block();
+                    self.b.seal_block(Term::Branch {
+                        cond: queue,
+                        true_block: (flush, vec![]),
+                        false_block: (next, vec![]),
+                    });
+                    self.b.switch_to_block(flush);
+                    self.put(slots.resume, k.entry(pc + 1) as u64)?;
+                    self.put(slots.delay, k.nonblocking[&pc].site as u64)?;
+                    Some(ProcessStatus::Nba)
+                }
+                Action::Emit(site, args) if self.services.is_some() => {
+                    self.runtime_statement(&Stmt::Emit(*site, args.clone()), false);
+                    (schema.runtime_event_sites[*site].kind == RuntimeEventKind::Finish)
+                        .then_some(ProcessStatus::Finish)
+                }
+                Action::Eval(e) => {
+                    self.expr(e)?;
+                    None
+                }
+                Action::Sample(i, e) | Action::Probe(i, e) => {
+                    self.sample_signal(*i, e)?;
+                    None
+                }
+                Action::Assign(i, e) => {
+                    self.assign(*i, e)?;
+                    None
+                }
+                Action::Execute(s) => {
+                    self.statement(s)?;
+                    None
+                }
+                Action::Pause(duration, inactive) => {
+                    // The SV frontend leaves a wider product when the runtime
+                    // must check for overflow before converting to ticks.
+                    if duration.width != 64 {
+                        return None;
+                    }
+                    let raw = self.expr(duration)?;
+                    let ticks =
+                        if matches!(self.b.register(&raw), celox_sir::RegisterType::Logic { .. }) {
+                            // Any unknown bit suppresses the whole delay.
+                            let bits = self.reg(64, false);
+                            self.b.emit(I::Unary(bits, UnaryOp::ToTwoState, raw));
+                            let known = self.reg(1, false);
+                            self.b.emit(I::Binary(known, raw, BinaryOp::EqCase, bits));
+                            let zero = self.reg(64, false);
+                            self.b.emit(I::Imm(zero, SIRValue::new(0u8)));
+                            let amount = self.reg(64, false);
+                            self.b.emit(I::Mux(amount, known, bits, zero));
+                            amount
+                        } else {
+                            raw
+                        };
+                    self.store(slots.delay, ticks)?;
+                    self.put(slots.resume, k.entry(pc + 1) as u64)?;
+                    Some(if *inactive {
+                        ProcessStatus::InactiveDelay
+                    } else {
+                        ProcessStatus::Delay
+                    })
+                }
+                Action::Delay(delay) => {
+                    self.put(slots.resume, k.entry(pc + 1) as u64)?;
+                    self.put(slots.delay, *delay)?;
+                    Some(ProcessStatus::InactiveDelay)
+                }
+                Action::Wait(site) | Action::LevelWait(site) | Action::Pending(site) => {
+                    self.put(slots.resume, k.entry(pc + 1) as u64)?;
+                    let level = if matches!(action, Action::Wait(_)) {
+                        0
+                    } else {
+                        celox_design::PROCESS_LEVEL_WAIT
+                    };
+                    self.put(slots.delay, *site as u64 | level)?;
+                    Some(if matches!(action, Action::Pending(_)) {
+                        ProcessStatus::Pending
+                    } else {
+                        ProcessStatus::Wait
+                    })
+                }
+                Action::EndChild => Some(ProcessStatus::Done),
+                Action::EndPostponed => Some(ProcessStatus::EventProbe),
+                Action::Fork {
+                    count,
+                    join,
+                    unseeded,
+                } => {
+                    let first = k.entry(pc + 1) as u64;
+                    let mode = celox_frontend_core::process::fork_mode(*join, *unseeded);
+                    self.put(slots.resume, first + u64::from(*count))?;
+                    self.put(
+                        slots.delay,
+                        first | (u64::from(*count) << 16) | (mode << 32),
+                    )?;
+                    Some(if *join == celox_design::ForkJoin::Arm {
+                        ProcessStatus::Arm
+                    } else {
+                        ProcessStatus::Fork
+                    })
+                }
+                Action::Host(_)
+                | Action::Testbench(_)
+                | Action::Local(_)
+                | Action::WaitFork
+                | Action::DisableFork
+                | Action::Yield
+                | Action::PublishOutput
+                | Action::DeferActive
+                | Action::AssertionRegion { .. } => {
+                    let resume = k.entry(pc + 1);
+                    self.put(slots.resume, resume as u64)?;
+                    Some(match action {
+                        Action::Host(request) => {
+                            self.put(slots.delay, *request)?;
+                            ProcessStatus::HostRequest
+                        }
+                        Action::Testbench(_) => {
+                            self.put(
+                                slots.delay,
+                                celox_design::HostRequestKind::Testbench
+                                    .encode((resume - 1) as u32),
+                            )?;
+                            ProcessStatus::HostRequest
+                        }
+                        Action::Local(i) => {
+                            self.put(slots.delay, *i as u64)?;
+                            ProcessStatus::Local
+                        }
+                        Action::WaitFork => ProcessStatus::WaitFork,
+                        Action::DisableFork => ProcessStatus::DisableFork,
+                        Action::DeferActive => ProcessStatus::DeferActive,
+                        Action::AssertionRegion { reactive: true } => {
+                            ProcessStatus::AssertionReactive
+                        }
+                        Action::AssertionRegion { reactive: false } => {
+                            ProcessStatus::AssertionObserved
+                        }
+                        Action::PublishOutput => ProcessStatus::PublishOutput,
+                        _ => ProcessStatus::Yield,
+                    })
+                }
+                Action::Nonblocking(dest, pos, width, rhs, Sample::Fixed(_), None, _) => {
+                    let site = k.nonblocking.get(&pc)?.site;
+                    let nba = schema
+                        .nba_sites
+                        .iter()
+                        .filter(|s| s.process == id)
+                        .nth(site)?;
+                    let flush = self.b.new_block();
+                    if let Some(flag) = nba.pending {
+                        let pending = self.load(flag)?;
+                        let sample = self.b.new_block();
+                        self.b.seal_block(Term::Branch {
+                            cond: pending,
+                            true_block: (flush, vec![]),
+                            false_block: (sample, vec![]),
+                        });
+                        self.b.switch_to_block(sample);
+                    }
+                    if let Sample::Dynamic(offset) = pos {
+                        let slots = nba.position?;
+                        let total = self.layout.widths[&self.source.addresses[*dest]];
+                        let raw = self.expr(offset)?;
+                        let at = self.guard_element(offset, raw, total, *width, next)?;
+                        self.store(slots.offset, at)?;
+                        self.put(slots.width, *width as u64)?;
+                    }
+                    let value = self.expr(rhs)?;
+                    self.store(nba.value, value)?;
+                    if let Some(flag) = nba.pending {
+                        self.put(flag, 1)?;
+                        self.b.seal_block(Term::Jump(next, vec![]));
+                    } else {
+                        self.b.seal_block(Term::Jump(flush, vec![]));
+                    }
+                    self.b.switch_to_block(flush);
+                    self.put(slots.resume, k.entry(pc + 1) as u64)?;
+                    self.put(slots.delay, site as u64)?;
+                    Some(ProcessStatus::Nba)
+                }
+                Action::IfFalse(e, target) => {
+                    let cond = self.test(e)?;
+                    self.b.seal_block(Term::Branch {
+                        cond,
+                        true_block: (next, vec![]),
+                        false_block: (*blocks.get(*target)?, vec![]),
+                    });
+                    continue;
+                }
+                Action::Jump(target) | Action::Postponed(target) => {
+                    // A jump straight to a suspension cannot spin in the
+                    // kernel. Avoid a spurious Yield exit on edge waiters.
+                    if *target <= pc
+                        && matches!(action, Action::Jump(_))
+                        && !matches!(actions[*target], Action::Wait(_) | Action::Delay(_))
+                    {
+                        let entry = k.continuations.len()
+                            + k.loop_entries.iter().position(|t| t == target)?;
+                        self.backedge(count?, slots, entry, blocks[*target])?;
+                    } else {
+                        self.b.seal_block(Term::Jump(*blocks.get(*target)?, vec![]));
+                    }
+                    continue;
+                }
+                Action::Emit(site, args) => {
+                    let meta = schema.runtime_event_sites.get(*site)?;
+                    if meta.kind.is_fatal() || meta.deferred.is_some() {
+                        return None;
+                    }
+                    let mut values = args
+                        .iter()
+                        .map(|e| self.expr(e))
+                        .collect::<Option<Vec<_>>>()?;
+                    if meta.timestamp_arg {
+                        values.push(self.load(*schema.time_slots.first()?)?);
+                    }
+                    self.b.emit(I::RuntimeEvent {
+                        site_id: *site as u32,
+                        args: values,
+                    });
+                    (meta.kind == RuntimeEventKind::Finish).then_some(ProcessStatus::Finish)
+                }
+                Action::Stop => {
+                    self.put(slots.resume, k.entry(pc + 1) as u64)?;
+                    Some(ProcessStatus::Stop)
+                }
+                Action::Finish => Some(ProcessStatus::Finish),
+                Action::Exit => Some(ProcessStatus::Exit),
+                // Dynamic updates and heap allocation use the linked forms above.
+                Action::NewEvent(_) | Action::Nonblocking(..) => return None,
+            };
+            if let Some(status) = status {
+                self.put(slots.status, status.code().into())?;
+                self.b.seal_block(Term::Return);
+            } else {
+                self.b.seal_block(Term::Jump(next, vec![]));
+            }
+        }
+        self.b.switch_to_block(blocks[actions.len()]);
+        if k.process.repeats {
+            if let Some(a) = count {
+                self.backedge(a, slots, 0, blocks[0])?;
+            } else {
+                self.b.seal_block(Term::Jump(blocks[0], vec![]));
+            }
+        } else {
+            self.put(slots.status, ProcessStatus::Done.code().into())?;
+            self.b.seal_block(Term::Return);
+        }
+        self.finish_unit()
+    }
+    fn finish_unit(&mut self) -> Option<Unit> {
+        let mut unit = self.b.flush_eu()?;
+        // A forever loop, jump or finish can make the lexical end of
+        // the procedure unreachable, even with every resume as a root.
+        let mut reachable = crate::HashSet::default();
+        let mut work = vec![unit.entry_block_id];
+        while let Some(id) = work.pop() {
+            if reachable.insert(id) {
+                work.extend(celox_sir::cfg::terminator_successors(
+                    &unit.blocks[&id].terminator,
+                ));
+            }
+        }
+        unit.blocks.retain(|id, _| reachable.contains(id));
+        Some(unit)
+    }
+}
+
+/// All input here is immutable. Only the simulation thread owns the values,
+/// pending writes, and scheduler queues.
+struct Job {
+    source: Source,
+    runtime: Arc<RuntimeProgram>,
+    observer: Arc<Observer>,
+    comb: Arc<Vec<Stmt>>,
+    feedback: Vec<celox_frontend_core::direct::Feedback>,
+    domains: Vec<Arc<Vec<Stmt>>>,
+    kernels: Arc<Vec<Kernel>>,
+    functions: Arc<HashMap<usize, Function>>,
+    expressions: Arc<Vec<(SignalRef, Expr)>>,
+}
+
+impl Job {
+    fn prepare(
+        self,
+        layout: &MemoryLayout,
+        cancel: &crate::backend::compile_cancel::CompileCancel,
+    ) -> (Units, Option<Arc<LaidOutProgram>>) {
+        let runtime = self.runtime.as_ref();
+        let compiler = || Compiler {
+            functions: &self.functions,
+            active: Vec::new(),
+            services: None,
+            flow: Default::default(),
+            source: &self.source,
+            layout,
+            observer: &self.observer,
+            b: SIRBuilder::new(),
+        };
+        let linked = || Compiler {
+            services: Some(Vec::new()),
+            ..compiler()
+        };
+        let mut units = Units {
+            services: Default::default(),
+            groups: Default::default(),
+            schedule: None,
+        };
+        let mut sir = SirProgram {
+            updates: Default::default(),
+            processes: Vec::new(),
+            functions: Vec::new(),
+            parallel: None,
+        };
+        let schema = &runtime.runtime_schema;
+        let mut runtime_processes = crate::HashSet::default();
+        let mut complete = self.expressions.is_empty()
+            && schema.scheduler.is_some()
+            && schema.sample_shadows.is_empty()
+            && runtime.testbench.is_none();
+        let mut comb = compiler();
+        let pure = self.feedback.is_empty()
+            && self.comb.iter().enumerate().all(|(i, s)| {
+                if cancel.is_cancelled() {
+                    return false;
+                }
+                if let Some(gate) = self.source.gates.get(&i) {
+                    sir.updates.observe.extend(comb.finish_unit());
+                    comb = compiler();
+                    let Some(unit) = comb.gated(s, gate) else {
+                        return false;
+                    };
+                    sir.updates.observe.push(unit);
+                    comb = compiler();
+                } else if comb.statement(s).is_none() {
+                    return false;
+                }
+                if comb.b.built().instructions >= MAX_EXPR_INSTRUCTIONS / 2 {
+                    sir.updates.observe.extend(comb.finish_unit());
+                    comb = compiler();
+                }
+                true
+            });
+        if pure {
+            sir.updates.observe.extend(comb.finish_unit());
+        } else if !cancel.is_cancelled() {
+            complete = false;
+            sir.updates.observe.clear();
+            let mut c = linked();
+            let group = c.runtime_comb(&self.comb, &self.feedback);
+            units.link_group(EntryKey::Comb, group, c);
+        }
+        for (id, domain) in self.domains.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return (units, None);
+            }
+            let event = runtime.design.events.ordered_events[id];
+            let mut sample = linked();
+            for s in domain.iter() {
+                sample.runtime_statement(s, true);
+            }
+            units.link(EntryKey::EvalOnly(id), sample);
+            for at in [
+                UpdateEntry::Transition,
+                UpdateEntry::Sample,
+                UpdateEntry::Publish,
+            ] {
+                if !complete && at != UpdateEntry::Transition {
+                    break;
+                }
+                let Some(body) = compiler().edge(id, domain, at) else {
+                    if at == UpdateEntry::Transition {
+                        let sample = EntryKey::EvalOnly(id);
+                        let entry = EntryKey::EvalApply(id);
+                        if let Some(code) = units.groups.get(&sample) {
+                            units.groups.insert(entry, code.clone());
+                            units
+                                .services
+                                .insert(entry, units.services[&sample].clone());
+                        }
+                    }
+                    complete = false;
+                    break;
+                };
+                if at == UpdateEntry::Transition && !body.is_empty() {
+                    units.groups.insert(EntryKey::EvalApply(id), body.clone());
+                }
+                sir.updates.events.entry(event).or_default().set(at, body);
+            }
+        }
+        for id in 0..self.kernels.len() {
+            if cancel.is_cancelled() {
+                return (units, None);
+            }
+            if let Some(unit) = compiler().process(id, &self.kernels, &schema.processes[id], schema)
+            {
+                units
+                    .groups
+                    .insert(EntryKey::Process(id), vec![unit.clone()]);
+                sir.processes.push(unit);
+            } else {
+                // Preserve ordinals. Only this kernel needs the private
+                // service table. Other kernels can run up to its wakeup.
+                complete = false;
+                runtime_processes.insert(id);
+                let mut c = linked();
+                let unit = c
+                    .process(id, &self.kernels, &schema.processes[id], schema)
+                    .expect("bound process has full runtime services");
+                sir.processes.push(unit.clone());
+                units.insert(EntryKey::Process(id), unit, c);
+            }
+        }
+        for (index, (dst, expr)) in self.expressions.iter().enumerate() {
+            let mut c = linked();
+            let (dst, expr) = (*dst, expr.clone());
+            c.service(move |e, _| {
+                let value = e.expr(&expr)?;
+                e.store_signal(dst, value);
+                Ok(0)
+            });
+            units.link(EntryKey::Process(self.kernels.len() + index), c);
+        }
+        if !self.comb.is_empty() && !sir.updates.observe.is_empty() {
+            units
+                .groups
+                .insert(EntryKey::Comb, sir.updates.observe.clone());
+        }
+        if complete && !cancel.is_cancelled() {
+            let mut laid_out = LaidOutProgram::from_layout(sir, runtime.clone(), layout.clone());
+            laid_out.runtime_processes = runtime_processes;
+            if crate::scheduler::bind_direct_scheduler(&mut laid_out) {
+                let runtime = laid_out.runtime();
+                units.schedule = Some(Box::new(Schedule::derive(
+                    &runtime.design,
+                    &runtime.runtime_schema,
+                )));
+                return (units, Some(Arc::new(laid_out)));
+            }
+        }
+        (units, None)
+    }
+}
+
+impl Units {
+    fn link(&mut self, key: EntryKey, mut c: Compiler<'_>) {
+        if let Some(unit) = c.finish_unit() {
+            self.insert(key, unit, c);
+        }
+    }
+    fn insert(&mut self, key: EntryKey, unit: Unit, c: Compiler<'_>) {
+        self.link_group(key, vec![unit], c);
+    }
+    fn link_group(&mut self, key: EntryKey, group: Vec<Unit>, c: Compiler<'_>) {
+        if group.is_empty() {
+            return;
+        }
+        self.groups.insert(key, group);
+        self.services.insert(
+            key,
+            Arc::new(Services::new(c.services.unwrap(), c.source.service_slot)),
+        );
+    }
+}
+impl InterpBackend {
+    pub(crate) fn start_direct_jit(
+        &mut self,
+        options: &SimulatorOptions,
+        runtime: Arc<RuntimeProgram>,
+    ) -> Result<(), SimulatorError> {
+        let Some(program) = self.direct.as_mut() else {
+            return Ok(());
+        };
+        let Some(source) = program.jit.take() else {
+            return Ok(());
+        };
+        let job = Job {
+            source,
+            runtime,
+            observer: program.observer.clone(),
+            comb: program.comb.clone(),
+            feedback: program.feedback.clone(),
+            domains: program.domains.iter().map(|d| d.body.clone()).collect(),
+            kernels: program.kernels.clone(),
+            functions: program.functions.clone(),
+            expressions: program.expressions.clone(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        // The Rust service kernel accesses the semantic image only. Its
+        // temporaries live on the Rust stack and need no native scratch space.
+        let mut options = options.clone();
+        options.x86_options = options
+            .x86_options
+            .with_native_callees([self.memory.len_words() * 8]);
+        self.hotspots = Some(
+            HotspotRuntime::with_setup(&self.layout, &options, move |layout, cancel| {
+                let _ = tx.send(job.prepare(layout, cancel));
+            })
+            .map_err(|error| crate::CodegenError::message(format!("hotspot worker: {error}")))?,
+        );
+        self.memory.resize_zeroed_within_capacity(
+            self.memory.len_words() + crate::backend::hotspot::SCRATCH_BYTES / 8,
+        );
+        self.direct_units = Some(Box::new(Compilation::Pending(rx)));
+        Ok(())
+    }
+
+    pub(crate) fn direct_schedule(&self) -> Option<&Schedule> {
+        if !self.runs_compiled_scheduler() {
+            return None;
+        }
+        let Compilation::Ready(units) = self.direct_units.as_deref()? else {
+            return None;
+        };
+        units.schedule.as_deref()
+    }
+
+    pub(in crate::backend::interp) fn direct_needs_services(&self, key: EntryKey) -> bool {
+        matches!(self.direct_units.as_deref(),Some(Compilation::Ready(units)) if units.services.contains_key(&key))
+    }
+
+    pub(in crate::backend::interp) fn dispatch_direct(
+        &mut self,
+        program: &mut Program,
+        key: EntryKey,
+    ) -> Option<Exec> {
+        let state = self.direct_units.as_deref_mut()?;
+        let runtime = self.hotspots.as_mut()?;
+        if let Compilation::Pending(rx) = state {
+            let (units, scheduler) = rx.try_recv().ok()?;
+            if let Some(program) = scheduler {
+                runtime.start_scheduler(&program);
+            }
+            *state = Compilation::Ready(units);
+        }
+        let Compilation::Ready(units) = state else {
+            unreachable!()
+        };
+        if let Some(code) = runtime.prepare(key, self.memory.len_words() * 8) {
+            if let Some(services) = units.services.get(&key) {
+                let services = services.clone();
+                let code = code.clone();
+                return Some(services.run(key, &code, program, self));
+            }
+            return Some(code.run(self.memory.as_mut_slice()));
+        }
+        runtime.submit_direct(key, &mut units.groups);
+        None
+    }
+}

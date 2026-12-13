@@ -31,8 +31,19 @@ pub(super) fn publish_tb_assert_event<B: SimBackend>(
 ) {
     let args = assert_event_args(message)
         .iter()
-        .map(|arg| {
+        .enumerate()
+        .map(|(index, arg)| {
             let (value, mask) = eval_expr_four_state(sim, &arg.expr);
+            // The event buffer stores only a handle for dynamic strings.
+            // Keep the original byte length until the host formats the event.
+            if let TbValue::String(bytes) = &value
+                && sim.program.runtime_schema.runtime_event_sites[site_id as usize]
+                    .arg_is_handle
+                    .get(index)
+                    == Some(&true)
+            {
+                return (BigUint::from(sim.backend.heap_mut().intern(bytes)), mask);
+            }
             (value.to_biguint(), mask)
         })
         .collect::<Vec<_>>();

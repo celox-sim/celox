@@ -60,6 +60,11 @@ impl Adapter<'_> {
                 self.value(&input.0, None, effects)?,
                 matches!(call.kind, S::Signed(_)),
             ),
+            S::IsUnknown(input) => {
+                let arg = self.value(&input.0, None, effects)?;
+                let bits = unary(UnaryOp::ToTwoState, arg.clone(), false);
+                binary(BinaryOp::NeCase, arg, bits, 1)
+            }
             S::Onehot(input) => {
                 let arg = self.value(&input.0, None, effects)?;
                 let w = arg.width;
@@ -106,22 +111,29 @@ impl Adapter<'_> {
         if !active.allow_events {
             return None;
         }
+        if let S::Readmemh(filename, output) = &call.kind {
+            let (slot, value) = self.memory_value(filename, output, &mut active.sites)?;
+            return Some(Stmt::Assign(slot, value));
+        }
         let mut effects = Effects {
             active,
             before: Vec::new(),
         };
-        let (condition, args) = match &call.kind {
-            S::Display(args) | S::Write(args) => (None, args),
+        let (mut condition, args, kind) = match &call.kind {
+            S::Display(args) | S::Write(args) => (None, args.as_slice(), AssertKind::Continue),
+            S::Finish => (None, &[][..], AssertKind::Continue),
             S::Assert {
-                cond,
-                kind: AssertKind::Continue,
-                args,
-                ..
-            } => (Some(self.value(&cond.0, None, Some(&mut effects))?), args),
+                cond, kind, args, ..
+            } => (
+                Some(self.value(&cond.0, None, Some(&mut effects))?),
+                args.as_slice(),
+                *kind,
+            ),
             _ => return None,
         };
-        let mut site = crate::testbench::runtime_event_site_for_assert(&AssertKind::Continue, args);
+        let mut site = crate::testbench::runtime_event_site_for_assert(&kind, args);
         site.kind = match call.kind {
+            S::Finish => RuntimeEventKind::Finish,
             S::Display(_) => RuntimeEventKind::Display,
             S::Write(_) => RuntimeEventKind::Write,
             _ => site.kind,
@@ -134,8 +146,8 @@ impl Adapter<'_> {
         {
             let from = effects.before.len();
             let value = self.value(&arg.0, None, Some(&mut effects))?;
-            for earlier in condition.iter().chain(&values) {
-                effects.preserve(from, earlier)?;
+            for earlier in condition.iter_mut().chain(&mut values) {
+                self.sample_if_written(&mut effects, from, earlier)?;
             }
             site.arg_widths[i] = value.width;
             site.arg_signed[i] = arg.0.comptime().expr_context.signed;
@@ -202,5 +214,70 @@ impl Adapter<'_> {
             signed: false,
             op,
         })
+    }
+}
+
+impl Adapter<'_> {
+    pub(super) fn memory_value(
+        &self,
+        filename: &ir::SystemFunctionInput,
+        output: &ir::SystemFunctionOutput,
+        sites: &mut Vec<celox_design::RuntimeEventSite>,
+    ) -> Option<(usize, Expr)> {
+        use celox_frontend_core::direct::{FixedLoad, memory_reports};
+        let (slot, descriptor) = match output {
+            ir::SystemFunctionOutput::Local(destinations) => {
+                let (var, load) =
+                    crate::module::readmem_load(self.module, filename, destinations, 16, |dst| {
+                        dst.index
+                            .eval_value(&mut veryl_analyzer::Context::default())
+                    })
+                    .ok()?;
+                (*self.ids.get(&var)?, load)
+            }
+            ir::SystemFunctionOutput::Hier(reference) => {
+                if !reference.index.indices.is_empty()
+                    || !reference.select.is_empty()
+                    || reference.select.1.is_some()
+                {
+                    return None;
+                }
+                let target = self.hierarchical_target(&reference.inst_path, &reference.var_path)?;
+                let info = self.variables.get(target.slot)?;
+                let depth = info
+                    .array_dims
+                    .iter()
+                    .try_fold(1usize, |acc, &n| acc.checked_mul(n))?;
+                if info.array_dims.is_empty() || depth == 0 || !info.width.is_multiple_of(depth) {
+                    return None;
+                }
+                let load =
+                    crate::module::memory_file_load(filename, 16, info.width / depth, 0, depth)
+                        .ok()?;
+                (target.slot, load)
+            }
+        };
+        let reports = memory_reports(
+            sites,
+            &self.module.name.to_string(),
+            descriptor.location.clone(),
+        );
+        let width = self.variables[slot].width;
+        let current = Expr {
+            width,
+            signed: false,
+            op: Op::Read(slot),
+        };
+        let load = FixedLoad {
+            descriptor,
+            text: None,
+            reports,
+        };
+        let value = Expr {
+            width,
+            signed: false,
+            op: Op::ReadMemory(Box::new(load), vec![current]),
+        };
+        Some((slot, value))
     }
 }

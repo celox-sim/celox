@@ -197,6 +197,32 @@ impl RuntimeDesign {
         address
     }
 
+    /// The frame layout uses these paths as keys when crossing backends.
+    #[cfg(feature = "host-runtime")]
+    pub(crate) fn name_frame_slot(&mut self, address: AbsoluteAddr, name: String) {
+        self.variables.get_mut(&address).unwrap().path = vec![name];
+    }
+
+    #[cfg(hotspot_jit)]
+    pub(crate) fn resize_frame_slot(&mut self, address: AbsoluteAddr, width: usize) {
+        self.semantic.state_objects.get_mut(&address).unwrap().width = width;
+        self.variables.get_mut(&address).unwrap().packed_dims[0] = width;
+    }
+
+    /// Process control paths are also the portable state-file keys.
+    #[cfg(feature = "host-runtime")]
+    pub(crate) fn allocate_process_slot(
+        &mut self,
+        process: usize,
+        name: &str,
+        width: usize,
+    ) -> AbsoluteAddr {
+        let address = self.allocate_testbench_slot(width, false);
+        self.variables.get_mut(&address).unwrap().path =
+            vec![format!("$process[{process}]"), name.to_owned()];
+        address
+    }
+
     /// A four-state testbench slot: it keeps the unknown bits of what is
     /// stored in a four-state build.
     pub(crate) fn allocate_testbench_logic_slot(&mut self, width: usize) -> AbsoluteAddr {
@@ -214,7 +240,7 @@ impl RuntimeDesign {
         address
     }
 
-    fn from_projection(
+    pub(crate) fn from_projection(
         semantic: celox_design::ElaboratedDesign<AbsoluteAddr>,
         frontend: FrontendLookup,
     ) -> Result<Self, DesignProjectionError> {
@@ -766,6 +792,10 @@ impl From<RuntimeProgram> for SharedRuntime {
 #[derive(Clone, Debug)]
 pub struct LaidOutProgram {
     pub sir: SirProgram,
+    /// Process entries that require the direct runtime's private service
+    /// table. A compiled run must stop before waking one of these entries.
+    #[cfg(feature = "host-runtime")]
+    pub(crate) runtime_processes: HashSet<usize>,
     pub(crate) runtime: RuntimeProgram,
     layout: crate::backend::MemoryLayout,
     /// Native-only generated process entries. Their SIR is expanded for one
@@ -800,6 +830,31 @@ pub struct LaidOutProgram {
 }
 
 impl LaidOutProgram {
+    pub(crate) fn from_layout(
+        sir: SirProgram,
+        runtime: RuntimeProgram,
+        layout: crate::backend::MemoryLayout,
+    ) -> Self {
+        Self {
+            sir,
+            runtime,
+            layout,
+            #[cfg(feature = "host-runtime")]
+            deferred_derived_edges: HashMap::default(),
+            #[cfg(feature = "host-runtime")]
+            runtime_processes: HashSet::default(),
+            cone_homes: None,
+            #[cfg(feature = "host-runtime")]
+            scheduler_callees: Vec::new(),
+            #[cfg(feature = "host-runtime")]
+            scheduler_callee_roles: Vec::new(),
+            #[cfg(feature = "host-runtime")]
+            scheduler_block_roles: Vec::new(),
+            #[cfg(feature = "host-runtime")]
+            settle_instrumented: false,
+        }
+    }
+
     /// A copy of the program whose function units keep their frames and
     /// effects but not their bodies, for the images that leave the units
     /// out: the units compile at their first call from the program itself.
@@ -833,6 +888,7 @@ impl LaidOutProgram {
             runtime: self.runtime.clone(),
             layout: self.layout.clone(),
             deferred_derived_edges: self.deferred_derived_edges.clone(),
+            runtime_processes: self.runtime_processes.clone(),
             cone_homes: self.cone_homes.clone(),
             scheduler_callees: self.scheduler_callees.clone(),
             scheduler_callee_roles: self.scheduler_callee_roles.clone(),
@@ -1219,22 +1275,7 @@ impl OptimizedSir {
             layout_requirements,
         } = program;
         debug_assert!(layout_requirements.is_empty());
-        let mut laid_out = LaidOutProgram {
-            sir,
-            runtime,
-            layout,
-            #[cfg(feature = "host-runtime")]
-            deferred_derived_edges: HashMap::default(),
-            cone_homes: None,
-            #[cfg(feature = "host-runtime")]
-            scheduler_callees: Vec::new(),
-            #[cfg(feature = "host-runtime")]
-            scheduler_callee_roles: Vec::new(),
-            #[cfg(feature = "host-runtime")]
-            scheduler_block_roles: Vec::new(),
-            #[cfg(feature = "host-runtime")]
-            settle_instrumented: false,
-        };
+        let mut laid_out = LaidOutProgram::from_layout(sir, runtime, layout);
         if !defer_instrumentation {
             laid_out.prune_stale_marks();
             crate::settle::instrument(&mut laid_out);

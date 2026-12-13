@@ -42,6 +42,24 @@ impl<B: SimBackend> SimulationState<B> {
         self.finalizing = None;
         self.process_state.call_stacks.clear();
         let output = self.finish_timed_boundary(executor, self.scheduler.time);
+        // No process can resume after final procedures and terminal output.
+        // Release shared automatic cells as well as their last materialized
+        // values. A suspended task may still hold a class handle in both.
+        // Keep private control slots and the activation graph for checkpoints.
+        if !self.process_state.cells.is_empty() {
+            for activation in &mut self.process_state.activations {
+                activation.locals.fill(None);
+            }
+            self.process_state.cells.clear();
+            let backend = executor.backend_mut();
+            for process in &self.model.processes {
+                if let Some(frame) = &process.frame {
+                    for &slot in &frame.locals {
+                        backend.set_four_state(slot, Default::default(), Default::default());
+                    }
+                }
+            }
+        }
         let frozen = executor.try_freeze();
         match result {
             Ok(()) | Err(Halt::Finish) => output.and(frozen),

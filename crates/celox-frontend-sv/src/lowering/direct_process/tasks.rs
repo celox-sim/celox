@@ -11,28 +11,35 @@ pub(super) struct Features {
     pub deferred: bool,
 }
 
-/// A tail call can reuse its input cell when all other actuals are
-/// unchanged and no output copy or detached activation can observe it.
-fn task_body(task: &sv::ir::Subroutine) -> Option<std::borrow::Cow<'_, [Stmt]>> {
+/// A tail call with a single changing input needs no return stack. Re-enter
+/// through the same loop header, including after a wait or a joined fork.
+/// A detached child can still see the old input, so bind a fresh cell then.
+fn task_body<'a>(
+    task: &'a sv::ir::Subroutine,
+    saved: Option<&SourceExpr>,
+) -> Option<std::borrow::Cow<'a, [Stmt]>> {
     use std::borrow::Cow;
     let body = task.body.as_slice();
-    let [
-        Stmt::If {
-            condition,
-            then_body,
-            else_body,
-        },
-    ] = body
-    else {
-        return Some(Cow::Borrowed(body));
+    let (prefix, condition, before, tail, other) = match body {
+        [
+            prefix @ ..,
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+            },
+        ] if !then_body.is_empty() => {
+            let (tail, before) = then_body.split_last()?;
+            (prefix, Some(condition), before, tail, else_body.as_slice())
+        }
+        [prefix @ .., tail @ Stmt::Call { .. }] => (prefix, None, &[][..], tail, &[][..]),
+        _ => return Some(Cow::Borrowed(body)),
     };
-    let [
-        Stmt::Call {
-            name,
-            args,
-            arg_order,
-        },
-    ] = then_body.as_slice()
+    let Stmt::Call {
+        name,
+        args,
+        arg_order,
+    } = tail
     else {
         return Some(Cow::Borrowed(body));
     };
@@ -44,12 +51,6 @@ fn task_body(task: &sv::ir::Subroutine) -> Option<std::borrow::Cow<'_, [Stmt]>> 
     }
     let mut update = None;
     for (arg, formal) in args.iter().zip(&task.params) {
-        if !matches!(
-            formal.direction,
-            ParamDirection::Input | ParamDirection::Ref | ParamDirection::ConstRef
-        ) {
-            return None;
-        }
         let value = arg.as_ref()?;
         if matches!(value, SourceExpr::Ident(var) if *var == formal.name) {
             continue;
@@ -57,21 +58,46 @@ fn task_body(task: &sv::ir::Subroutine) -> Option<std::borrow::Cow<'_, [Stmt]>> 
         if update.is_some() || formal.direction != ParamDirection::Input {
             return None;
         }
-        update = Some(Stmt::Assign {
-            lhs: LValue::Ident(formal.name.clone()),
+        update = Some((&formal.name, value));
+    }
+    let (formal, value) = update?;
+    let mut steps = before.to_vec();
+    if let Some(read @ SourceExpr::Ident(temp)) = saved {
+        steps.push(Stmt::Assign {
+            lhs: LValue::Ident(temp.clone()),
+            rhs: value.clone(),
+            nonblocking: false,
+        });
+        steps.push(Stmt::Local {
+            name: formal.clone(),
+            init: Some(read.clone()),
+        });
+    } else {
+        steps.push(Stmt::Assign {
+            lhs: LValue::Ident(formal.clone()),
             rhs: value.clone(),
             nonblocking: false,
         });
     }
-    let mut result = vec![Stmt::Loop {
-        kind: LoopKind::While,
+    let mut iteration = prefix.to_vec();
+    if let Some(condition) = condition {
+        let mut exit = other.to_vec();
+        exit.push(Stmt::Break);
+        iteration.push(Stmt::If {
+            condition: condition.clone(),
+            then_body: steps,
+            else_body: exit,
+        });
+    } else {
+        iteration.extend(steps);
+    }
+    Some(Cow::Owned(vec![Stmt::Loop {
+        kind: LoopKind::Forever,
         init: Vec::new(),
-        condition: Some(condition.clone()),
+        condition: None,
         step: Vec::new(),
-        body: vec![update?],
-    }];
-    result.extend_from_slice(else_body);
-    Some(Cow::Owned(result))
+        body: iteration,
+    }]))
 }
 
 /// Classify waits in called bodies before binding any of the caller's
@@ -112,7 +138,14 @@ pub(super) fn analyze(
                         .as_ref()
                         .is_some_and(|site| site.deferral != celox_design::AssertionDeferral::None);
                 }
-                Stmt::Call { name, args, .. } if context.function_decl(name).is_some() => {
+                Stmt::Call { name, args, .. }
+                    if context.function_decl(name).is_some()
+                        || context
+                            .module
+                            .dpi_imports()
+                            .iter()
+                            .any(|i| i.name() == name) =>
+                {
                     features.framed |= context.host_functions.contains(name.as_str())
                         || args
                             .iter()
@@ -125,7 +158,13 @@ pub(super) fn analyze(
                         let task = context.task(name)?;
                         *remaining =
                             remaining.checked_sub(task.body.len() + task.params.len() + 1)?;
-                        analyze(context, &task_body(task)?, depth + 1, remaining, features)
+                        analyze(
+                            context,
+                            &task_body(task, None)?,
+                            depth + 1,
+                            remaining,
+                            features,
+                        )
                     })()
                     .is_some();
                 }
@@ -401,8 +440,33 @@ pub(super) fn call(
             open_local(context, process, name)?;
         }
     }
-    let mut body = if task.is_task {
-        task_body(task)?
+    let tail = task_body(task, None)?;
+    let mut body = if matches!(tail, std::borrow::Cow::Owned(_))
+        && task.automatic
+        && task.body.iter().any(|s| {
+            matches!(
+                s,
+                Stmt::Fork {
+                    join: celox_design::ForkJoin::None,
+                    ..
+                }
+            )
+        }) {
+        let [param] = task.params.as_slice() else {
+            return None;
+        };
+        let value = context.expr(&SourceExpr::Ident(param.name.clone()), None)?;
+        let (_, read) = host::cell(
+            plan,
+            process,
+            "tail_input",
+            &value,
+            celox_design::ValueKind::Bits,
+        )?;
+        let saved = context.temporary(plan, read, None)?;
+        task_body(task, Some(&saved))?
+    } else if task.is_task || matches!(tail, std::borrow::Cow::Owned(_)) {
+        tail
     } else if let Some(body) = descending_function(plan, context, process, task) {
         std::borrow::Cow::Owned(body)
     } else if let [prefix @ .., Stmt::Return(value)] = task.body.as_slice() {

@@ -16,10 +16,11 @@ fn index(signal: SignalId) -> usize {
 }
 
 /// Lower a standalone SDK design without building a symbolic module.
-pub fn lower_frontend_artifact_direct(artifact: &FrontendArtifact) -> Result<Option<Plan>> {
+pub fn lower_frontend_artifact_direct(artifact: &FrontendArtifact) -> Result<Plan> {
     artifact.validate()?;
     let mut plan = Plan {
         name: artifact.module_name().to_owned(),
+        allow_undriven_parts: true,
         variables: Vec::with_capacity(artifact.signals().len()),
         ..Default::default()
     };
@@ -166,12 +167,17 @@ pub fn lower_frontend_artifact_direct(artifact: &FrontendArtifact) -> Result<Opt
             waits: Vec::new(),
         };
         lower.actions(source.body(), &mut process)?;
-        if u16::try_from(process.actions.len()).is_err() {
-            return Ok(None);
+        // Resume IDs index suspension points, not ordinary statements.
+        if process.continuations().count() > usize::from(u16::MAX) + 1 {
+            return Err(ProcessKernelError::TooManySuspensions.into());
         }
         plan.processes.push(process);
     }
-    Ok(plan.schedule())
+    plan.try_schedule()
+        .map_err(|reason| FrontendArtifactError::Dependencies {
+            module: artifact.module_name().to_owned(),
+            reason,
+        })
 }
 
 fn control(id: SignalId, active: ActiveLevel) -> Expr {
@@ -657,9 +663,7 @@ mod tests {
                 Statement::Finish,
             ])
             .unwrap();
-        let plan = lower_frontend_artifact_direct(&module.finish())
-            .unwrap()
-            .unwrap();
+        let plan = lower_frontend_artifact_direct(&module.finish()).unwrap();
         assert!((3..=102).contains(&plan.comb.len()));
         let process = &plan.processes[0];
         assert_eq!(process.waits[0], [(index(input), CounterKind::Changes)]);
@@ -693,9 +697,7 @@ mod tests {
                 Some(enable),
             )
             .unwrap();
-        let plan = lower_frontend_artifact_direct(&module.finish())
-            .unwrap()
-            .unwrap();
+        let plan = lower_frontend_artifact_direct(&module.finish()).unwrap();
         assert_eq!(plan.variables[index(clk)].kind, DomainKind::ClockNegedge);
         assert_eq!(plan.variables[index(rst)].kind, DomainKind::ResetAsyncLow);
         assert_eq!(plan.reset_clock_map[&index(rst)], index(clk));
@@ -725,9 +727,7 @@ mod tests {
                 Statement::Delay { amount },
             ])
             .unwrap();
-        let plan = lower_frontend_artifact_direct(&module.finish())
-            .unwrap()
-            .unwrap();
+        let plan = lower_frontend_artifact_direct(&module.finish()).unwrap();
         assert!(matches!(
             plan.processes[0].actions.as_slice(),
             [

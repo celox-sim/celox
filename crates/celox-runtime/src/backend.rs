@@ -291,6 +291,12 @@ pub trait SimBackend {
     /// The heap, for changes made while no compiled code runs.
     fn heap_mut(&mut self) -> &mut celox_heap::Heap;
 
+    /// A direct tier can publish a scheduler after execution has started.
+    /// Its addresses refer to the original, stable simulation image.
+    fn published_schedule(&self) -> Option<&celox_design::schedule::ScheduleModel<AbsoluteAddr>> {
+        None
+    }
+
     /// Whether a compiled scheduler's unit runs time slots for less than
     /// the runtime's loop does. An interpreter executes the unit slower
     /// than the loop's native bookkeeping.

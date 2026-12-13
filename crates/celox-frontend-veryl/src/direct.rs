@@ -41,12 +41,63 @@ enum Mode {
 
 /// Timed simulation schedules initial blocks alongside design events.
 pub fn lower(ir: &ir::Ir, top: &StrId, config: &BuildConfig, four_state: bool) -> Option<Plan> {
-    lower_design(ir, top, config, four_state, Mode::Timed, &mut Vec::new())
+    lower_design(
+        ir,
+        top,
+        config,
+        four_state,
+        Mode::Timed,
+        &mut Binding::default(),
+    )
 }
 
 /// The untimed host resumes a callable for each Veryl initial block.
 pub fn lower_rtl(ir: &ir::Ir, top: &StrId, config: &BuildConfig, four_state: bool) -> Option<Plan> {
-    lower_design(ir, top, config, four_state, Mode::Rtl, &mut Vec::new())
+    lower_design(
+        ir,
+        top,
+        config,
+        four_state,
+        Mode::Rtl,
+        &mut Binding::default(),
+    )
+}
+
+/// Preserve the source diagnostic when a direct connection cannot be bound.
+/// Output destinations are continuous assignments and require static selects.
+pub fn check_output_connections(ir: &ir::Ir) -> Result<(), crate::ParserError> {
+    fn check(component: &Component) -> Result<(), crate::ParserError> {
+        if let Component::Module(module) = component {
+            for declaration in &module.declarations {
+                if let Declaration::Inst(inst) = declaration {
+                    for output in &inst.outputs {
+                        for dst in &output.dst {
+                            crate::module::ports::check_output_destination(dst)?;
+                        }
+                    }
+                    check(&inst.component)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    ir.components.iter().try_for_each(check)
+}
+
+#[derive(Default)]
+struct Binding {
+    warnings: Vec<crate::FrontendDiagnostic>,
+    module: Option<StrId>,
+    stage: &'static str,
+    declaration: Option<usize>,
+}
+
+impl Binding {
+    fn enter(&mut self, module: StrId, stage: &'static str) {
+        self.module = Some(module);
+        self.stage = stage;
+        self.declaration = None;
+    }
 }
 
 /// Return diagnostics only for a complete, schedulable design. In
@@ -56,11 +107,36 @@ pub fn interpret(
     top: &StrId,
     config: &BuildConfig,
     timed: bool,
-) -> Option<(Plan, Vec<crate::FrontendDiagnostic>)> {
-    let mut diagnostics = Vec::new();
+) -> Result<(Plan, Vec<crate::FrontendDiagnostic>), crate::ParserError> {
+    let mut diagnostics = Binding::default();
     let mode = if timed { Mode::Timed } else { Mode::Rtl };
-    let plan = lower_design(ir, top, config, config.four_state, mode, &mut diagnostics)?;
-    Some((plan.schedule()?, diagnostics))
+    let Some(plan) = lower_design(ir, top, config, config.four_state, mode, &mut diagnostics)
+    else {
+        check_output_connections(ir)?;
+        let Some(module) = diagnostics.module else {
+            return Err(crate::ParserError::TopNotFound {
+                name: top.to_string(),
+            });
+        };
+        let detail = match diagnostics.declaration {
+            Some(index) => format!(
+                "{} #{} in module `{}`",
+                diagnostics.stage,
+                index + 1,
+                module
+            ),
+            None => format!("{} in module `{}`", diagnostics.stage, module),
+        };
+        return Err(crate::ParserError::internal(
+            "Veryl elaboration",
+            detail,
+            None,
+        ));
+    };
+    let plan = plan.try_schedule_observed().map_err(|reason| {
+        crate::ParserError::illegal_context("signal dependencies", reason, None)
+    })?;
+    Ok((plan, diagnostics.warnings))
 }
 
 fn lower_design(
@@ -69,7 +145,7 @@ fn lower_design(
     config: &BuildConfig,
     four_state: bool,
     mode: Mode,
-    diagnostics: &mut Vec<crate::FrontendDiagnostic>,
+    diagnostics: &mut Binding,
 ) -> Option<Plan> {
     let mut roots = ir
         .components
@@ -79,11 +155,13 @@ fn lower_design(
             _ => None,
         });
     let module = roots.next()?;
+    diagnostics.enter(module.name, "ambiguous top module");
     if roots.next().is_some() {
         return None;
     }
     let (mut plan, _) = lower_module(module, config, four_state, mode, diagnostics)?;
     if !plan.instances.is_empty() {
+        diagnostics.enter(module.name, "clock and reset connections");
         plan.bind_events(false)?;
         if mode == Mode::Rtl {
             use celox_frontend_core::direct::{Action, Request};
@@ -105,8 +183,9 @@ fn lower_module(
     config: &BuildConfig,
     four_state: bool,
     mode: Mode,
-    diagnostics: &mut Vec<crate::FrontendDiagnostic>,
+    diagnostics: &mut Binding,
 ) -> Option<(Plan, HashMap<VarId, usize>)> {
+    diagnostics.enter(module.name, "variable types and initial values");
     if module.variables.values().any(|v| {
         // Interface capture expansion also records the modport names as
         // inputs. Preserve their declaration IDs for reflection. The
@@ -163,13 +242,20 @@ fn lower_module(
         instances: &[],
     };
     let mut has_initial = false;
-    for declaration in &module.declarations {
+    for (index, declaration) in module.declarations.iter().enumerate() {
+        diagnostics.declaration = Some(index);
+        diagnostics.stage = match declaration {
+            Declaration::Comb(_) => "combinational declaration",
+            Declaration::Ff(_) => "clocked declaration",
+            Declaration::External(_) => "external component",
+            _ => "declaration",
+        };
         match declaration {
             Declaration::Comb(comb) => {
                 let mut completed_case = false;
                 let observe = !four_state && system::observes_output_calls(comb);
                 let start = calls.sites.len();
-                calls.allow_events = observe;
+                calls.allow_events = true;
                 let mut body = adapter.statements_in(
                     &comb.statements,
                     None,
@@ -180,16 +266,19 @@ fn lower_module(
                 if observe {
                     // The argument's writeback and subsequent reads belong
                     // to one activation. Do not reprint on an idle settle.
-                    if calls.sites.len() != start + 1
-                        || !calls.locals.as_ref()?.is_empty()
-                        || Stmt::Block(body.clone()).retains(adapter.variables)
-                    {
-                        return None;
-                    }
-                    let inputs = latch::sensitivity(&adapter, comb, &body)?;
+                    let inputs = latch::sensitivity(&adapter, comb, &body, true)?;
                     plan.comb.push(Stmt::OnChange(inputs, body, None));
                     continue;
                 }
+                if calls.sites.len() != start {
+                    let terms = latch::sensitivity(&adapter, comb, &body, true)?;
+                    let locals = calls.locals.as_mut()?;
+                    let base = adapter.variables.len() + locals.len();
+                    latch::allocate(&adapter, &terms, locals);
+                    plan.comb.push(Stmt::OnChange(terms, body, Some(base)));
+                    continue;
+                }
+                access::fold_local_offsets(&mut body, adapter.variables);
                 let state = if config.allow_inferred_latches {
                     latch::lower(&adapter, comb, &body, calls.locals.as_mut()?)?
                 } else {
@@ -200,8 +289,12 @@ fn lower_module(
                         &crate::module::comb_token(module, comb),
                         state.is_none(),
                     );
-                    if !diagnostics.iter().any(|d| d.same_site(&diagnostic)) {
-                        diagnostics.push(diagnostic);
+                    if !diagnostics
+                        .warnings
+                        .iter()
+                        .any(|d| d.same_site(&diagnostic))
+                    {
+                        diagnostics.warnings.push(diagnostic);
                     }
                 }
                 if let Some(state) = state {
@@ -245,6 +338,7 @@ fn lower_module(
                 plan.ff.push((clock, body));
             }
             Declaration::Initial(_) => has_initial = true,
+            Declaration::Final(_) if mode == Mode::Timed => has_initial = true,
             Declaration::Null | Declaration::Inst(_) => (),
             _ => return None,
         }
@@ -255,21 +349,26 @@ fn lower_module(
     // after linking the child tables, keeping parent processes first.
     let host = has_initial && mode == Mode::Rtl;
     let reserved = if host {
-        let slots = process::reserve_loop_slots(module, &mut plan.variables)?;
-        instance::append_children(
-            &mut plan,
-            module,
-            &ids,
-            config,
-            four_state,
-            mode,
-            diagnostics,
-        )?;
-        slots
+        plan.testbench_locals
+            .extend(ids.iter().filter_map(|(id, &slot)| {
+                (module.variables.get(id)?.affiliation == Affiliation::Function).then_some(slot)
+            }));
+        plan.testbench_locals.sort_unstable();
+        process::reserve_loop_slots(module, &mut plan.variables)?
     } else {
         0..0
     };
+    instance::append_children(
+        &mut plan,
+        module,
+        &ids,
+        config,
+        four_state,
+        mode,
+        diagnostics,
+    )?;
     if has_initial {
+        diagnostics.enter(module.name, "initial or final block");
         let adapter = Adapter {
             variables: &plan.variables,
             instances: &plan.instances,
@@ -286,20 +385,14 @@ fn lower_module(
             &mut plan.initial,
             &mut plan.processes,
             &mut plan.sites,
+            process::Bounds {
+                comb: &plan.comb,
+                ff: &plan.ff,
+                diagnostics: &mut diagnostics.warnings,
+            },
         )?;
         plan.variables.extend(slots);
         plan.processes.append(&mut child_processes);
-    }
-    if !host {
-        instance::append_children(
-            &mut plan,
-            module,
-            &ids,
-            config,
-            four_state,
-            mode,
-            diagnostics,
-        )?;
     }
     Some((plan, ids))
 }
@@ -401,6 +494,7 @@ impl Adapter<'_> {
                         ir::SystemFunctionKind::Unsigned(_)
                             | ir::SystemFunctionKind::Signed(_)
                             | ir::SystemFunctionKind::Onehot(_)
+                            | ir::SystemFunctionKind::IsUnknown(_)
                             | ir::SystemFunctionKind::Clog2(_)
                     ) =>
                 {
@@ -440,14 +534,11 @@ impl Adapter<'_> {
                     )?;
                     for arm in arms {
                         let test = crate::case::case_arm_condition_expr(&target, &arm.patterns);
-                        // For a single comparison evaluate the target in
-                        // the label's width context, including nested calls.
-                        let condition = if case.arms.len() == 1 && arm.patterns.len() == 1 {
-                            self.condition(&test, &mut result, active_calls)?
-                        } else {
-                            self.expression(&test, None)?
-                        };
-                        otherwise = vec![Stmt::If(
+                        // Pattern calls are evaluated only on entry into this
+                        // arm. Short-circuit expressions guard later patterns.
+                        let mut arm_body = Vec::new();
+                        let condition = self.condition(&test, &mut arm_body, active_calls)?;
+                        arm_body.push(Stmt::If(
                             condition,
                             self.statements_in(
                                 &arm.body,
@@ -457,7 +548,8 @@ impl Adapter<'_> {
                                 completed_case.as_deref_mut(),
                             )?,
                             otherwise,
-                        )];
+                        ));
+                        otherwise = arm_body;
                     }
                     result.extend(otherwise);
                     continue;
@@ -699,10 +791,11 @@ impl Adapter<'_> {
                         let op =
                             resolve_binary_op(base_op, semantics.lhs_signed, semantics.rhs_signed);
                         if let Some(effects) = effects {
-                            match op {
-                                BinaryOp::LogicAnd => effects.guard(from, &left, false)?,
-                                BinaryOp::LogicOr => effects.guard(from, &left, true)?,
-                                _ => self.sample_if_written(effects, from, &mut left)?,
+                            let size = effects.before.len();
+                            self.sample_if_written(effects, from, &mut left)?;
+                            if matches!(op, BinaryOp::LogicAnd | BinaryOp::LogicOr) {
+                                let rhs = from + (effects.before.len() - size);
+                                effects.guard(rhs, &left, op == BinaryOp::LogicOr)?;
                             }
                         }
                         Op::Binary(op, Box::new(left), Box::new(right))

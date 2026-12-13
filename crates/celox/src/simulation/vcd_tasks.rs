@@ -22,6 +22,30 @@ impl<B: SimBackend> Simulator<B> {
         })
     }
 
+    fn dump_owner(&self, site: &HostRequestSite<SignalRef>) -> Option<&crate::ir::RuntimeInstance> {
+        let design = &self.program.design;
+        // Direct processes share storage on the root. Their lexical instance
+        // (including any indices) is carried by the relocated request.
+        if let Some(celox_design::FormatScope::Absolute(scope)) = &site.scope {
+            let root = design.root_instance()?;
+            if *scope == root.module_name {
+                return Some(root);
+            }
+            let path = scope.strip_prefix(&root.module_name)?.strip_prefix('.')?;
+            return design
+                .instances()
+                .find(|i| i.display_path.join(".") == path);
+        }
+        let slots = self
+            .program
+            .runtime_schema
+            .processes
+            .get(site.process.index())?;
+        design
+            .instances()
+            .find(|i| i.state_addresses().contains(&slots.resume))
+    }
+
     fn dump_filename(
         &self,
         arg: &celox_design::HostRequestValue<SignalRef>,
@@ -94,16 +118,7 @@ impl<B: SimBackend> Simulator<B> {
                     .transpose()?
                     .unwrap_or(0);
                 let owner = self
-                    .program
-                    .runtime_schema
-                    .processes
-                    .get(site.process.index())
-                    .and_then(|slots| {
-                        self.program
-                            .design
-                            .instances()
-                            .find(|instance| instance.state_addresses().contains(&slots.resume))
-                    })
+                    .dump_owner(site)
                     .ok_or("$dumpvars process has no owning instance")?;
                 let top_name = self
                     .program

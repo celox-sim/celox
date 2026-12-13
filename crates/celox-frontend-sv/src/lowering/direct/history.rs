@@ -33,21 +33,15 @@ impl Sampling {
         names: &mut HashSet<String>,
     ) -> Option<Self> {
         let mut result = Self::default();
-        // A task may suspend in an expect statement before testing a
-        // sampled expression. Its static operands belong to this module.
-        for sub in module
-            .subroutines()
-            .iter()
-            .filter(|sub| uses_sampling(&sub.body))
-        {
-            let mut calls = Vec::new();
-            for stmt in &sub.body {
-                stmt.walk(&mut |s| procedural::stmt_calls(s, &mut calls));
-            }
-            for (callee, args) in calls {
-                if matches!(callee, Callee::System(SystemFunction::Sampled)) {
-                    result.enabled = true;
-                    procedural::expr_idents(args.first()?.as_ref()?, names);
+        // Combinational processes can read the current preponed value.
+        // They do not own a clock-local history.
+        for process in module.comb_processes() {
+            if uses_sampling(process.body()) {
+                for (callee, args) in ff::sampled::history_calls(pm, process.body()).0 {
+                    if matches!(callee, Callee::System(SystemFunction::Sampled)) {
+                        result.enabled = true;
+                        procedural::expr_idents(args.first()?.as_ref()?, names);
+                    }
                 }
             }
         }
@@ -64,17 +58,14 @@ impl Sampling {
                     .map(|(i, p)| ((true, i), p.body())),
             );
         for (key, body) in sources {
-            if !uses_sampling(body) {
+            if module.subroutines().is_empty() && !uses_sampling(body) {
                 continue;
             }
-            result.enabled = true;
-            let mut calls = Vec::new();
-            for s in body {
-                s.walk(&mut |s| procedural::stmt_calls(s, &mut calls));
-            }
+            let (calls, _) = ff::sampled::history_calls(pm, body);
             let mut history = false;
             for (callee, args) in calls {
                 if sampled(&callee) {
+                    result.enabled = true;
                     history |= !matches!(callee, Callee::System(SystemFunction::Sampled));
                     procedural::expr_idents(args.first()?.as_ref()?, names);
                 }
@@ -83,9 +74,7 @@ impl Sampling {
                 continue;
             }
             if key.0 {
-                if !ff_processes::inferred_clock(pm, &module.ff_processes()[key.1])?.alone {
-                    return None;
-                }
+                ff_processes::inferred_clock(pm, &module.ff_processes()[key.1])?;
             } else if ff::monitors::concurrent_monitor_clock(body).is_none() {
                 // Plain edge procedures can also be represented by a single
                 // event wait when the body contains blocking stores.
@@ -236,7 +225,17 @@ impl Context<'_> {
 }
 
 pub(super) fn required(module: &sv::ir::Module) -> bool {
-    module.subroutines().iter().any(|s| uses_sampling(&s.body))
+    module.subroutines().iter().any(|s| {
+        uses_sampling(&s.body)
+            || s.params.iter().any(|p| {
+                p.default
+                    .as_ref()
+                    .is_some_and(|e| procedural::expr_calls(e, &mut sampled))
+            })
+    }) || module
+        .comb_processes()
+        .iter()
+        .any(|p| uses_sampling(p.body()))
         || module
             .initial_processes()
             .iter()

@@ -64,7 +64,7 @@ pub(super) fn lower(
         return Some(None);
     }
 
-    let terms = sensitivity(adapter, decl, body)?;
+    let terms = sensitivity(adapter, decl, body, false)?;
     let base = adapter.variables.len() + slots.len();
     allocate(adapter, &terms, slots);
     Some(Some((terms, base)))
@@ -74,6 +74,7 @@ pub(super) fn sensitivity(
     adapter: &Adapter<'_>,
     decl: &ir::CombDeclaration,
     body: &[Stmt],
+    observe_parts: bool,
 ) -> Option<Terms> {
     let mut written = crate::HashSet::default();
     for stmt in body {
@@ -86,7 +87,14 @@ pub(super) fn sensitivity(
     let mut terms = Vec::new();
     for atom in reads {
         let index = *adapter.ids.get(&atom.id)?;
-        if !written.contains(&index) {
+        // An observer can drive one lane and read another. It is
+        // disarmed during its own activation, including its own stores.
+        if !written.contains(&index)
+            || observe_parts
+                && !body
+                    .iter()
+                    .any(|s| matches!(s, Stmt::Assign(i, _) if *i == index))
+        {
             terms.push((
                 index,
                 atom.access.lsb,
@@ -98,28 +106,11 @@ pub(super) fn sensitivity(
     Some(terms)
 }
 
-fn allocate(adapter: &Adapter<'_>, terms: &Terms, slots: &mut Vec<VariableInfo>) {
+pub(super) fn allocate(adapter: &Adapter<'_>, terms: &Terms, slots: &mut Vec<VariableInfo>) {
     // Use the same source names and element order as the compiled latch so
     // that snapshots can move between the interpreter and native backends.
     let mut temp = |width, is_4state| {
-        let id = SourceVarId((adapter.variables.len() + slots.len()) as u32);
-        slots.push(VariableInfo {
-            id,
-            path: vec![format!("__celox_comb_{id}")],
-            var_kind: VariableKind::Variable,
-            signed: false,
-            metadata: VariableMetadata {
-                width,
-                is_4state,
-                kind: DomainKind::Other,
-                type_kind: PortTypeKind::Logic,
-                array_dims: vec![],
-                value_kind: Default::default(),
-            },
-            packed_dims: vec![],
-            packed_ranges: vec![],
-            unpacked_ranges: vec![],
-        });
+        temporary(adapter, slots, width, is_4state);
     };
     temp(1, false);
     for &(i, _, width) in terms {
@@ -129,9 +120,37 @@ fn allocate(adapter: &Adapter<'_>, terms: &Terms, slots: &mut Vec<VariableInfo>)
     }
 }
 
+pub(super) fn temporary(
+    adapter: &Adapter<'_>,
+    slots: &mut Vec<VariableInfo>,
+    width: usize,
+    is_4state: bool,
+) -> usize {
+    let id = SourceVarId((adapter.variables.len() + slots.len()) as u32);
+    slots.push(VariableInfo {
+        id,
+        path: vec![format!("__celox_comb_{id}")],
+        var_kind: VariableKind::Variable,
+        signed: false,
+        metadata: VariableMetadata {
+            width,
+            is_4state,
+            kind: DomainKind::Other,
+            type_kind: PortTypeKind::Logic,
+            array_dims: vec![],
+            value_kind: Default::default(),
+        },
+        packed_dims: vec![],
+        packed_ranges: vec![],
+        unpacked_ranges: vec![],
+    });
+    id.0 as usize
+}
+
 fn simple(stmt: &Stmt) -> bool {
     let mut feedback = false;
     match stmt {
+        Stmt::Blocking(local) => return simple(local),
         Stmt::Assign(i, e) | Stmt::Store(i, _, _, e) => {
             e.reads(&mut |src| feedback |= src == *i);
             if let Stmt::Store(_, offset, ..) = stmt {

@@ -26,7 +26,42 @@ fn main() {
     }
     if feature("CLI") {
         export_vpi_host_symbols();
+        // mimalloc exposes this option through its C header, without a
+        // corresponding Rust constant. Use the linked allocator's header.
+        #[cfg(feature = "cli")]
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+            // The CLI has tens of thousands of relative relocations. A
+            // packed table lets the loader apply them a bitmap at a time.
+            if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") && supports_relr() {
+                println!("cargo::rustc-link-arg-bin=celox=-Wl,-z,pack-relative-relocs");
+            }
+            let source = "src/bin/celox/allocator.c";
+            println!("cargo::rerun-if-changed={source}");
+            cc::Build::new()
+                .opt_level(2)
+                .include(std::env::var_os("DEP_MIMALLOC_INCLUDE_DIR").unwrap())
+                .file(source)
+                .compile("celox_allocator");
+        }
     }
+}
+
+/// Check the target libc headers and linker together. In particular the
+/// Ubuntu 22.04 release build must keep working with its older loader.
+/// The probe is only linked, so a cross build never runs a target binary.
+#[cfg(feature = "cli")]
+fn supports_relr() -> bool {
+    let source = "src/bin/celox/check_relr.c";
+    println!("cargo::rerun-if-changed={source}");
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("check_relr");
+    cc::Build::new()
+        .opt_level(2)
+        .get_compiler()
+        .to_command()
+        .args(["-Wl,--fatal-warnings,-z,pack-relative-relocs", source, "-o"])
+        .arg(output)
+        .output()
+        .is_ok_and(|result| result.status.success())
 }
 
 /// Export the `celox` command's VPI functions to the cocotb library it loads.

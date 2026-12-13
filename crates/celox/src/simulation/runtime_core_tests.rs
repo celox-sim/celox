@@ -2548,17 +2548,26 @@ mod sv_traces {
         for &(name, source, inputs, observe) in DESIGNS {
             let ops = stimulus(inputs);
             let sources = || vec![(source, std::path::Path::new("trace.sv"))];
-            insta::assert_snapshot!(
-                format!("trace_{name}_interpreter"),
-                trace(
-                    Simulation::from_sv_sources(sources(), "Top")
-                        .emit_triggers()
-                        .build_interpreter()
-                        .unwrap(),
-                    &ops,
-                    observe
-                )
-            );
+            let builder = || Simulation::from_sv_sources(sources(), "Top").emit_triggers();
+            let scheduled = trace(builder().build_sir_interpreter().unwrap(), &ops, observe);
+            insta::assert_snapshot!(format!("trace_{name}_interpreter"), scheduled);
+            let direct = trace(builder().build_interpreter().unwrap(), &ops, observe);
+            // Blocking writes in an edge process can give the direct
+            // interpreter a separate active-region callback. Check the
+            // times, errors and observed values independently of callbacks.
+            fn observations(trace: &str) -> Vec<&str> {
+                trace
+                    .lines()
+                    .map(|line| {
+                        if line.starts_with("  step ->") {
+                            line.split_once(": ").map_or(line, |(result, _)| result)
+                        } else {
+                            line
+                        }
+                    })
+                    .collect()
+            }
+            assert_eq!(observations(&direct), observations(&scheduled), "{name}");
             insta::assert_snapshot!(
                 format!("trace_{name}_default"),
                 trace(

@@ -431,6 +431,7 @@ version = "0.15.0"
 dependencies = [
  "bit-set",
  "blake3",
+ "cc",
  "celox-analysis",
  "celox-backend-arm64",
  "celox-backend-common",
@@ -463,6 +464,7 @@ dependencies = [
  "itertools 0.15.0",
  "libc",
  "libloading",
+ "libmimalloc-sys",
  "miette",
  "mimalloc",
  "num-bigint",

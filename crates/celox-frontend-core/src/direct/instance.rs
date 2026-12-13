@@ -18,6 +18,7 @@ pub struct Instance {
 struct Relocation<'a> {
     offset: usize,
     sites: usize,
+    externs: u32,
     aliases: &'a [usize],
 }
 
@@ -119,6 +120,7 @@ impl Expr {
             Op::Error(_) | Op::String(..) | Op::Const(..) | Op::Time(_) => {}
             Op::Unary(_, e)
             | Op::Index(_, e)
+            | Op::ElementOffset(e, ..)
             | Op::Window(e, ..)
             | Op::RealCount(e)
             | Op::Select(e, _) => e.relocate(base),
@@ -134,16 +136,34 @@ impl Expr {
                 a.relocate(base);
                 b.relocate(base);
             }
+            Op::ReadMemory(load, parts) => {
+                for site in &mut load.reports {
+                    *site += base.sites;
+                }
+                parts.iter_mut().for_each(|p| p.relocate(base));
+            }
+            Op::ReadSequence(load, parts) => {
+                for site in &mut load.reports {
+                    *site += base.sites;
+                }
+                parts.iter_mut().for_each(|p| p.relocate(base));
+            }
+            Op::Object(method, parts) => {
+                if let ObjectMethod::Extern { function, .. } = method.as_mut() {
+                    *function = function
+                        .checked_add(base.externs)
+                        .expect("extern function count fits u32");
+                }
+                parts.iter_mut().for_each(|p| p.relocate(base));
+            }
             Op::Channel {
                 endpoints: parts, ..
             }
             | Op::Gather(_, parts)
             | Op::Lookup(parts)
-            | Op::Object(_, parts)
             | Op::Container(_, _, parts)
             | Op::Resolve(_, parts)
             | Op::TimeFormat(_, parts)
-            | Op::ReadMemory(_, parts)
             | Op::StringMethod(_, parts)
             | Op::CountBits(parts)
             | Op::Concat(parts) => parts.iter_mut().for_each(|p| p.relocate(base)),
@@ -199,7 +219,7 @@ impl Stmt {
                     stmt.relocate(base);
                 }
             }
-            Self::Blocking(stmt) | Self::Active(stmt) => stmt.relocate(base),
+            Self::Blocking(stmt) | Self::Active(stmt) | Self::CopyOut(stmt) => stmt.relocate(base),
             Self::RandomStream { state, body, .. } => {
                 *state = base.index(*state);
                 for stmt in body {
@@ -241,6 +261,7 @@ impl Plan {
             .call_writes
             .iter_mut()
             .chain(&mut self.procedural_outputs)
+            .chain(&mut self.testbench_locals)
         {
             *i = base.index(*i);
         }
@@ -298,6 +319,7 @@ impl Plan {
                     .iter_mut()
                     .map(|(i, _)| i)
                     .chain(&mut frame.private)
+                    .chain(&mut frame.signed_random)
                 {
                     *i = base.index(*i);
                 }
@@ -305,100 +327,132 @@ impl Plan {
             for (index, _) in p.waits.iter_mut().flatten() {
                 *index = base.index(*index);
             }
-            for action in &mut p.actions {
-                match action {
-                    Action::Nonblocking(i, pos, _, e, delay, character, _) => {
-                        if let Some(index) = character {
-                            index.relocate(base);
+            p.relocate_actions(base, name);
+        }
+    }
+}
+
+impl Process {
+    pub(super) fn bind_wait_sources(&mut self, aliases: &[usize]) {
+        self.relocate_actions(
+            Relocation {
+                offset: 0,
+                sites: 0,
+                externs: 0,
+                aliases,
+            },
+            None,
+        );
+    }
+
+    fn relocate_actions(&mut self, base: Relocation<'_>, name: Option<&str>) {
+        for action in &mut self.actions {
+            match action {
+                Action::Nonblocking(i, pos, _, e, delay, character, _) => {
+                    if let Some(index) = character {
+                        index.relocate(base);
+                    }
+                    *i = base.index(*i);
+                    e.relocate(base);
+                    if let Sample::Dynamic(expr) = pos {
+                        expr.relocate(base);
+                    }
+                    if let Sample::Dynamic(expr) = delay {
+                        expr.relocate(base);
+                    }
+                }
+                Action::NewEvent(i) => *i = base.index(*i),
+                Action::Host(_)
+                | Action::Yield
+                | Action::PublishOutput
+                | Action::DeferActive
+                | Action::AssertionRegion { .. } => {}
+                Action::Probe(i, e) | Action::Assign(i, e) | Action::Sample(i, e) => {
+                    *i = base.index(*i);
+                    e.relocate(base);
+                }
+                Action::Eval(expr) => expr.relocate(base),
+                Action::Execute(stmt) => stmt.relocate(base),
+                Action::IfFalse(e, _) | Action::Pause(e, _) => e.relocate(base),
+                Action::Emit(site, args) => {
+                    *site += base.sites;
+                    for arg in args {
+                        arg.relocate(base);
+                    }
+                }
+                Action::Testbench(request) => match request {
+                    Request::Resource(call) => {
+                        if let Some(name) = name {
+                            call.handle = format!("{name}.{}", call.handle);
                         }
-                        *i = base.index(*i);
-                        e.relocate(base);
-                        if let Sample::Dynamic(expr) = pos {
-                            expr.relocate(base);
+                        if let Some(ret) = &mut call.ret {
+                            ret.signal = base.index(ret.signal);
+                            if let Some(selection) = &mut ret.selection {
+                                selection.offset.relocate(base);
+                            }
                         }
-                        if let Sample::Dynamic(expr) = delay {
-                            expr.relocate(base);
+                        match &mut call.method {
+                            ResourceMethod::RuntimeArg { name, default, .. } => {
+                                name.relocate(base);
+                                if let Some(value) = default {
+                                    value.relocate(base);
+                                }
+                            }
+                            ResourceMethod::Queue {
+                                value: Some(value), ..
+                            }
+                            | ResourceMethod::RandomSeed(value) => value.relocate(base),
+                            ResourceMethod::RandomGet {
+                                range: Some((min, max)),
+                                ..
+                            } => {
+                                min.relocate(base);
+                                max.relocate(base);
+                            }
+                            _ => {}
                         }
                     }
-                    Action::NewEvent(i) => *i = base.index(*i),
-                    Action::Host(_)
-                    | Action::Yield
-                    | Action::DeferActive
-                    | Action::AssertionRegion { .. } => {}
-                    Action::Probe(i, e) | Action::Assign(i, e) | Action::Sample(i, e) => {
-                        *i = base.index(*i);
-                        e.relocate(base);
+                    Request::Written(i) | Request::Next { clock: i, .. } => *i = base.index(*i),
+                    Request::DynamicNext { clock, count, .. } => {
+                        *clock = base.index(*clock);
+                        count.relocate(base);
                     }
-                    Action::Eval(expr) => expr.relocate(base),
-                    Action::Execute(stmt) => stmt.relocate(base),
-                    Action::IfFalse(e, _) | Action::Pause(e, _) => e.relocate(base),
-                    Action::Emit(site, args) => {
+                    Request::Reset { clock, signal, .. } => {
+                        *clock = base.index(*clock);
+                        *signal = base.index(*signal);
+                    }
+                    Request::Assert { site, args, .. } | Request::Display { site, args } => {
                         *site += base.sites;
                         for arg in args {
                             arg.relocate(base);
                         }
+                        if let Request::Assert { value, .. } = request {
+                            value.relocate(base);
+                        }
                     }
-                    Action::Testbench(request) => match request {
-                        Request::Resource(call) => {
-                            if let Some(name) = name {
-                                call.handle = format!("{name}.{}", call.handle);
-                            }
-                            if let Some(ret) = &mut call.ret {
-                                ret.signal = base.index(ret.signal);
-                                if let Some(selection) = &mut ret.selection {
-                                    selection.offset.relocate(base);
-                                }
-                            }
-                            match &mut call.method {
-                                ResourceMethod::Queue {
-                                    value: Some(value), ..
-                                }
-                                | ResourceMethod::RandomSeed(value) => value.relocate(base),
-                                ResourceMethod::RandomGet {
-                                    range: Some((min, max)),
-                                    ..
-                                } => {
-                                    min.relocate(base);
-                                    max.relocate(base);
-                                }
-                                _ => {}
-                            }
-                        }
-                        Request::Written(i) | Request::Next { clock: i, .. } => *i = base.index(*i),
-                        Request::Reset { clock, signal, .. } => {
-                            *clock = base.index(*clock);
-                            *signal = base.index(*signal);
-                        }
-                        Request::Assert { site, args, .. } | Request::Display { site, args } => {
-                            *site += base.sites;
-                            for arg in args {
-                                arg.relocate(base);
-                            }
-                            if let Request::Assert { value, .. } = request {
-                                value.relocate(base);
-                            }
-                        }
-                        Request::NonProgressingLoop | Request::Settle | Request::Finish => {}
-                    },
-                    Action::Fork { .. }
-                    | Action::Postponed(_)
-                    | Action::EndPostponed
-                    | Action::EndChild
-                    | Action::Local(_)
-                    | Action::WaitFork
-                    | Action::DisableFork
-                    | Action::Delay(_)
-                    | Action::Wait(_)
-                    | Action::LevelWait(_)
-                    | Action::Pending(_)
-                    | Action::Jump(_)
-                    | Action::Exit
-                    | Action::Finish => {}
-                }
+                    Request::NonProgressingLoop | Request::Settle | Request::Finish => {}
+                },
+                Action::Fork { .. }
+                | Action::Postponed(_)
+                | Action::EndPostponed
+                | Action::EndChild
+                | Action::Local(_)
+                | Action::WaitFork
+                | Action::DisableFork
+                | Action::Delay(_)
+                | Action::Wait(_)
+                | Action::LevelWait(_)
+                | Action::Pending(_)
+                | Action::Jump(_)
+                | Action::Stop
+                | Action::Exit
+                | Action::Finish => {}
             }
         }
     }
+}
 
+impl Plan {
     /// Replace references to other instances' signals before ordering
     /// the design. Reads, writes and event controls must all share a slot.
     pub fn bind_references(&mut self, aliases: &[usize]) {
@@ -408,6 +462,7 @@ impl Plan {
             Relocation {
                 offset: 0,
                 sites: 0,
+                externs: 0,
                 aliases,
             },
             0,
@@ -482,6 +537,11 @@ impl Plan {
             Relocation {
                 offset: base,
                 sites: self.sites.len(),
+                externs: self
+                    .extern_functions
+                    .len()
+                    .try_into()
+                    .expect("extern function count fits u32"),
                 aliases: &[],
             },
             self.processes.len(),
@@ -500,10 +560,12 @@ impl Plan {
             instance.first += base;
             self.instances.push(instance);
         }
+        self.evcd_ports.append(&mut child.evcd_ports);
         self.variables.append(&mut child.variables);
         self.imports
             .extend(child.imports.into_iter().map(|(i, p, v)| (base + i, p, v)));
         self.call_writes.append(&mut child.call_writes);
+        self.testbench_locals.append(&mut child.testbench_locals);
         self.procedural_outputs
             .append(&mut child.procedural_outputs);
         self.functions
@@ -528,6 +590,7 @@ impl Plan {
             relocate_scope(&mut p.origin.scope);
             self.processes.push(p);
         }
+        self.extern_functions.extend(child.extern_functions);
         let site_base = self.sites.len();
         self.report_homes.extend(
             child

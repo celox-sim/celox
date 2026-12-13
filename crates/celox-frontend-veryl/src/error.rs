@@ -296,6 +296,8 @@ impl std::fmt::Display for LoweringPhase {
 
 #[derive(Error, Debug)]
 pub enum ParserError {
+    #[error("process requires timed simulation")]
+    ProcessRequiresSimulation(celox_design::ProcessOrigin),
     #[error(transparent)]
     Scheduler(SchedulerError<String>),
 
@@ -447,6 +449,7 @@ impl From<celox_frontend_core::ParserError> for ParserError {
                 first,
                 second,
             },
+            CoreError::ProcessRequiresSimulation(origin) => Self::ProcessRequiresSimulation(origin),
             CoreError::TopNotFound { name } => Self::TopNotFound { name },
             CoreError::GenericTop { name } => Self::GenericTop { name },
             CoreError::SirVerify {
@@ -566,6 +569,9 @@ impl miette::Diagnostic for ParserError {
             }
             ParserError::ExternSignatureMismatch { .. } => {
                 Some(Box::new("extern_signature_mismatch"))
+            }
+            ParserError::ProcessRequiresSimulation(_) => {
+                Some(Box::new("process_requires_simulation"))
             }
             ParserError::TopNotFound { .. } => Some(Box::new("top_not_found")),
             ParserError::GenericTop { .. } => Some(Box::new("generic_top")),

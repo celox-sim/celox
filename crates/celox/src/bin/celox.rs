@@ -52,6 +52,7 @@ struct Cli {
 #[derive(Subcommand)]
 // Parsed once per process; boxing would only complicate the matches.
 #[allow(clippy::large_enum_variant)]
+#[command(defer = true)]
 enum CliCommand {
     /// Run a SystemVerilog or Veryl native testbench.
     Run(RunArgs),
@@ -166,37 +167,43 @@ fn resolve_design(arguments: DesignArgs) -> Design {
     })
 }
 
-fn cli_from_matches(matches: &clap::ArgMatches) -> Result<Cli, clap::Error> {
-    let mut cli = Cli::from_arg_matches(matches)?;
-    match &mut cli.command {
+fn cli_from_matches(mut matches: clap::ArgMatches) -> Result<Cli, clap::Error> {
+    // Consuming the matches avoids cloning every parsed value and default.
+    // Only the relative positions of interleaved inputs are needed later.
+    let run = matches.subcommand_matches("run");
+    let design = run.or_else(|| {
+        matches
+            .subcommand_matches("vpi")?
+            .subcommand_matches("build")
+    });
+    let indices = |m: Option<&clap::ArgMatches>, id: &str| {
+        m.and_then(|m| m.indices_of(id))
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+    };
+    let mut sources = indices(design, "sources");
+    let filelists = indices(design, "filelists");
+    let explicit = indices(run, "plusarg");
+    let mut cli = Cli::from_arg_matches_mut(&mut matches)?;
+    let design = match &mut cli.command {
         CliCommand::Run(arguments) => {
-            let matches = matches
-                .subcommand_matches("run")
-                .expect("parsed run command");
-            let mut plusargs = arguments.design.take_plusargs(matches);
+            let mut plusargs = arguments.design.take_plusargs(&mut sources);
             plusargs.extend(
-                matches
-                    .indices_of("plusarg")
+                explicit
                     .into_iter()
-                    .flatten()
                     .zip(std::mem::take(&mut arguments.plusarg)),
             );
             plusargs.sort_by_key(|&(position, _)| position);
             arguments.plusargs = plusargs.into_iter().map(|(_, plusarg)| plusarg).collect();
-            arguments.design.capture_input_order(matches);
+            &mut arguments.design
         }
         CliCommand::Vpi(VpiArgs {
             command: VpiCommand::Build(arguments),
-        }) => {
-            arguments.design.capture_input_order(
-                matches
-                    .subcommand_matches("vpi")
-                    .and_then(|matches| matches.subcommand_matches("build"))
-                    .expect("parsed vpi build command"),
-            );
-        }
-        CliCommand::State(_) => {}
-    }
+        }) => &mut arguments.design,
+        CliCommand::State(_) => return Ok(cli),
+    };
+    design.capture_input_order(sources, filelists);
     Ok(cli)
 }
 
@@ -230,6 +237,14 @@ fn resolve_run_config(arguments: RunArgs) -> RunConfig {
 }
 
 fn run_testbench(arguments: RunArgs) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if arguments.execution.backend() == runner::Backend::Interpreter {
+        unsafe extern "C" {
+            fn celox_interpreter_allocator_defaults();
+        }
+        // SAFETY: the CLI owns its allocator and has not started workers yet.
+        unsafe { celox_interpreter_allocator_defaults() };
+    }
     let mut arguments = resolve_run_config(arguments);
     arguments.design.opt_level = Some(arguments.opt_level);
     if arguments.design.is_sv() {
@@ -310,6 +325,7 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
         .diagnostics_from_env()
         .four_state(arguments.design.four_state.unwrap_or(false))
         .hotspot_jit(hotspot)
+        .direct_jit(hotspot && arguments.execution.direct_jit())
         .threads(arguments.execution.threads as usize)
         .opt_level(arguments.opt_level)
         .diagnostic_policy(arguments.design.diagnostics.clone())
@@ -423,6 +439,7 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
                     saves,
                     &mut std::io::stdout(),
                     arguments.execution.report,
+                    arguments.execution.backend(),
                 );
                 let elapsed = start.elapsed();
                 if phase_timing {
@@ -583,8 +600,9 @@ fn simulate_sv<B: celox::SimBackend>(
     mut saves: StateSaves,
     output: &mut (impl Write + Send),
     report: bool,
+    backend: runner::Backend,
 ) -> Result<(), String> {
-    let result = simulate_sv_inner(simulation, max_steps, &mut saves, output, report);
+    let result = simulate_sv_inner(simulation, max_steps, &mut saves, output, report, backend);
     simulation
         .flush_vcd()
         .map_err(|error| format!("VCD flush failed: {error}"))?;
@@ -597,6 +615,7 @@ fn simulate_sv_inner<B: celox::SimBackend>(
     saves: &mut StateSaves,
     output: &mut (impl Write + Send),
     report: bool,
+    backend: runner::Backend,
 ) -> Result<(), String> {
     let initial = simulation.eval_comb();
     drain_sv_output(simulation, output, &mut saves.failed)?;
@@ -606,6 +625,14 @@ fn simulate_sv_inner<B: celox::SimBackend>(
     }
     saves.start(simulation);
     saves.service_signal(simulation);
+    // The interpreter returns to the host every slot. For a short run,
+    // draining those slots here avoids starting and joining a writer thread.
+    // Longer runs can overlap output with simulation as usual.
+    let inline_slots = if backend == runner::Backend::Interpreter {
+        8
+    } else {
+        0
+    };
     let mut steps = 0;
     while !simulation.is_finished()
         && let Some(next) = simulation.next_event_time()
@@ -615,7 +642,8 @@ fn simulate_sv_inner<B: celox::SimBackend>(
         }
         // Without state files to save at time steps, slots run in the
         // compiled scheduler where it can.
-        if !saves.saves_at_steps()
+        if steps >= inline_slots
+            && !saves.saves_at_steps()
             && let Some(run) = run_sv_slots(simulation, max_steps - steps, saves, output)?
         {
             steps += run;
@@ -1678,7 +1706,7 @@ fn run() -> Result<ExitCode, String> {
         Some(attached) => {
             run_simulation(attached.image, SimulationArgs::parse()).map(|()| ExitCode::SUCCESS)
         }
-        None => match cli_from_matches(&Cli::command().get_matches())
+        None => match cli_from_matches(Cli::command().get_matches())
             .unwrap_or_else(|error| error.exit())
             .command
         {
@@ -1692,14 +1720,13 @@ fn run() -> Result<ExitCode, String> {
 }
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("off")),
-        )
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .init();
+    if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .init();
+    }
     match run() {
         Ok(code) => code,
         Err(error) => {
@@ -1761,6 +1788,41 @@ mod tests {
     }
 
     #[test]
+    fn interleaved_plusargs_preserve_both_input_orders() {
+        let temporary = tempfile::tempdir().unwrap();
+        let list = temporary.path().join("sources.f");
+        std::fs::write(&list, "middle.sv\n").unwrap();
+        let matches = Cli::command()
+            .try_get_matches_from([
+                "celox",
+                "run",
+                "+first",
+                "first.sv",
+                "--plusarg",
+                "+second",
+                "-f",
+                list.to_str().unwrap(),
+                "+third",
+                "last.sv",
+                "--top",
+                "Top",
+            ])
+            .unwrap();
+        let CliCommand::Run(args) = cli_from_matches(matches).unwrap().command else {
+            panic!("expected run");
+        };
+        assert_eq!(args.plusargs, ["+first", "+second", "+third"]);
+        assert_eq!(
+            args.design.resolve().unwrap().sources,
+            [
+                PathBuf::from("first.sv"),
+                temporary.path().join("middle.sv"),
+                PathBuf::from("last.sv")
+            ]
+        );
+    }
+
+    #[test]
     fn source_and_filelist_arguments_keep_their_command_line_order() {
         let temporary = tempfile::tempdir().unwrap();
         let list = temporary.path().join("sources.f");
@@ -1776,7 +1838,7 @@ mod tests {
                     "Top",
                 ]))
                 .unwrap();
-            let cli = cli_from_matches(&matches).unwrap();
+            let cli = cli_from_matches(matches).unwrap();
             let design = match cli.command {
                 CliCommand::Run(args) => args.design.resolve().unwrap(),
                 CliCommand::Vpi(VpiArgs {
@@ -1796,6 +1858,39 @@ mod tests {
     }
 
     #[test]
+    fn interpreter_preserves_output_when_the_background_writer_starts() {
+        let source = r#"`timescale 1ns/1ns
+            module Top;
+                int i = 0;
+                initial begin
+                    repeat (20) begin
+                        #1; i = i + 1; $display("%0d", i);
+                    end
+                    $finish;
+                end
+            endmodule"#;
+        let mut simulation =
+            celox::Simulation::from_sv_sources(vec![(source, Path::new("top.sv"))], "Top")
+                .build_interpreter()
+                .unwrap();
+        let mut output = Vec::new();
+        simulate_sv(
+            &mut simulation,
+            24,
+            StateSaves::default(),
+            &mut output,
+            false,
+            runner::Backend::Interpreter,
+        )
+        .unwrap();
+        let expected: Vec<_> = (1..=20).map(|i| i.to_string()).collect();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            expected.join("\n") + "\n"
+        );
+    }
+
+    #[test]
     fn sv_scheduler_limit_fails_and_preserves_scheduled_output() {
         let source = "module Top(input bit clk); always @(posedge clk) $display(\"tick\"); final $display(\"finalized\"); endmodule";
         let mut simulation =
@@ -1810,6 +1905,7 @@ mod tests {
             StateSaves::default(),
             &mut output,
             false,
+            runner::Backend::Native,
         )
         .unwrap_err();
         assert!(error.contains("exceeded --max-steps 3"));
@@ -1837,6 +1933,7 @@ mod tests {
                 StateSaves::default(),
                 &mut output,
                 false,
+                runner::Backend::Native,
             )
             .unwrap();
             assert_eq!(String::from_utf8(output).unwrap(), "final=42\n");
@@ -1866,6 +1963,7 @@ mod tests {
             StateSaves::default(),
             &mut Closed,
             false,
+            runner::Backend::Native,
         )
         .unwrap_err();
         assert!(
@@ -1893,6 +1991,7 @@ mod tests {
                 StateSaves::default(),
                 &mut output,
                 false,
+                runner::Backend::Native,
             );
             (result, String::from_utf8(output).unwrap())
         };

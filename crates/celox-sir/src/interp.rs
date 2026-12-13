@@ -1081,7 +1081,8 @@ fn signed_i128(value: u64, width: usize) -> i128 {
     }
 }
 
-fn alu_binary_u64(
+/// Evaluate a two-state binary expression with widths in 1..=64.
+pub fn alu_binary_u64(
     op: &BinaryOp,
     lhs: u64,
     rhs: u64,

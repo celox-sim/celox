@@ -4,6 +4,10 @@ use veryl_metadata::Metadata;
 use veryl_parser::Parser;
 
 fn direct_plan(code: &str) -> Plan {
+    make_plan(code, false)
+}
+
+fn make_plan(code: &str, timed: bool) -> Plan {
     symbol_table::clear();
     attribute_table::clear();
     let metadata = Metadata::create_default("prj").unwrap();
@@ -19,7 +23,8 @@ fn direct_plan(code: &str) -> Plan {
     crate::lower_interface_captures(&mut ir);
     crate::lower_constant_loops(&mut ir);
     let top = veryl_parser::resource_table::insert_str("Top");
-    lower_rtl(&ir, &top, &BuildConfig::default(), true)
+    let build = if timed { lower } else { lower_rtl };
+    build(&ir, &top, &BuildConfig::default(), true)
         .expect("direct lowering")
         .schedule()
         .expect("direct scheduling")
@@ -150,5 +155,25 @@ fn automatic_function_locals_are_reset_before_each_invocation() {
         assert!(body.iter().any(|s| matches!(s, Stmt::Blocking(store)
             if matches!(store.as_ref(), Stmt::Assign(slot, value)
                 if *slot == target && matches!(value.op, Op::Const(..))))));
+    }
+}
+
+#[test]
+fn timed_final_is_kept_separate_from_startup() {
+    let plan = make_plan(
+        r#"module Top {
+        initial { $display("hello"); }
+        final { $display("bye"); }
+    }"#,
+        true,
+    );
+    assert_eq!(plan.processes.len(), 2);
+    for (kind, construct) in [
+        (celox_design::ProcessKind::Regular, "initial"),
+        (celox_design::ProcessKind::Final, "final"),
+    ] {
+        let process = plan.processes.iter().find(|p| p.kind == kind).unwrap();
+        assert_eq!(process.origin.construct, construct);
+        assert!(!process.actions.is_empty());
     }
 }

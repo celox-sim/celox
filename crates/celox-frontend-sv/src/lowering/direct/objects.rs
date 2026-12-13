@@ -13,6 +13,148 @@ pub(super) fn handle(h: HandleProperty) -> HandleKind {
 }
 
 impl Context<'_> {
+    pub(super) fn external_call(
+        &mut self,
+        import: &sv::ir::DpiImport,
+        args: &[Option<SourceExpr>],
+        order: &[usize],
+    ) -> Option<Expr> {
+        use celox_frontend_core::direct::DpiValue;
+        use celox_sir::extern_abi::ExternValue;
+        use sv::ir::DpiType;
+        let function = self.externs.extern_function(import);
+        let signature = &self.externs.functions[function as usize].signature;
+        if import.arguments().iter().any(|a| {
+            a.is_output() || a.is_array() || a.r#type().is_vector() || a.structure().is_some()
+        }) || signature.needs_adapter(celox_sir::MAX_EXTERN_CALL_ARGUMENTS)
+            || args.len() != import.arguments().len()
+        {
+            return None;
+        }
+        let four_state = self.four_state;
+        let abi = |ty: DpiType| {
+            if ty == DpiType::String {
+                return DpiValue::String;
+            }
+            DpiValue::Scalar(if ty == DpiType::Logic && four_state {
+                ExternValue::Logic
+            } else {
+                ExternValue::Integer {
+                    width: ty.width(),
+                    signed: ty.is_signed(),
+                }
+            })
+        };
+        let mut operands = Vec::with_capacity(args.len());
+        let mut actuals = Vec::with_capacity(args.len());
+        for index in 0..args.len() {
+            let position = if order.is_empty() {
+                index
+            } else {
+                *order.get(index)?
+            };
+            let ty = import.arguments().get(position)?.r#type();
+            let arg = args[position].as_ref()?;
+            operands.push(if ty == DpiType::String {
+                self.string_value(arg)?
+            } else {
+                self.expr(arg, Some(ty.width()))?
+            });
+            actuals.push((position, abi(ty)));
+        }
+        let result = import.return_type();
+        let (width, signed) = result.map_or((1, false), |ty| (ty.width(), ty.is_signed()));
+        self.calls.observable = true;
+        Some(Expr {
+            width,
+            signed,
+            op: Op::Object(
+                Box::new(Method::Extern {
+                    function,
+                    actuals,
+                    result: result.map(abi),
+                }),
+                operands,
+            ),
+        })
+    }
+
+    /// UVM's built-in DPI functions share the simulation heap. The analyzer
+    /// has already checked the signatures of these imports.
+    pub(super) fn heap_builtin(
+        &mut self,
+        import: &sv::ir::DpiImport,
+        args: &[Option<SourceExpr>],
+        order: &[usize],
+    ) -> Option<Expr> {
+        use celox_heap::ops;
+        use sv::ir::{DpiBuiltin::*, DpiType};
+        let op = match import.builtin()? {
+            ReComp => ops::UVM_RE_COMP,
+            ReExec => ops::UVM_RE_EXEC,
+            ReFree => ops::UVM_RE_FREE,
+            ReDeglobbed => ops::UVM_RE_DEGLOBBED,
+            ReCompExec => ops::UVM_RE_COMPEXEC,
+            ReCompExecFree => ops::UVM_RE_COMPEXECFREE,
+            ReBuffer => ops::UVM_RE_BUFFER,
+            NextArg => ops::UVM_NEXT_ARG,
+            ToolName => ops::UVM_TOOL_NAME,
+            ToolVersion => ops::UVM_TOOL_VERSION,
+            ReMatch => ops::UVM_RE_MATCH,
+            GlobToRe => ops::UVM_GLOB_TO_RE,
+            RegComp => ops::UVM_DPI_REGCOMP,
+            DumpReCache => ops::UVM_DUMP_RE_CACHE,
+            ReportInt | ReportString => ops::UVM_REPORT_FIELD,
+            Unavailable => {
+                let (width, signed) = import
+                    .return_type()
+                    .map_or((1, false), |ty| (ty.width(), ty.is_signed()));
+                return Some(Expr {
+                    width,
+                    signed,
+                    op: Op::Const(0u8.into(), Default::default()),
+                });
+            }
+            HdlRead => return None,
+        };
+        if !order.is_sorted() || import.arguments().len() != args.len() {
+            return None;
+        }
+        let mut operands = Vec::new();
+        for (arg, param) in args.iter().zip(import.arguments()) {
+            let value = arg.as_ref()?;
+            let ty = param.r#type();
+            operands.push(if param.is_output() {
+                if self.process_random.is_none() && !self.clocked {
+                    return None;
+                }
+                let actual = self.operand(value)?;
+                let slot = match &actual.op {
+                    Op::Read(i) => *i,
+                    Op::Select(base, _) | Op::Slice(base, _) => {
+                        let Op::Read(i) = base.op else { return None };
+                        i
+                    }
+                    _ => return None,
+                };
+                self.calls.writes.push(slot);
+                actual
+            } else if ty == DpiType::String {
+                self.string_value(value)?
+            } else {
+                self.expr(value, Some(ty.width()))?
+            });
+        }
+        let (width, signed) = import
+            .return_type()
+            .map_or((1, false), |ty| (ty.width(), ty.is_signed()));
+        Some(Expr {
+            width,
+            signed,
+            op: Op::Object(Box::new(Method::Heap(op)), operands),
+        })
+    }
+
     fn heap_method(
         &mut self,
         object: &ObjectOp,
@@ -108,6 +250,32 @@ impl Context<'_> {
                     op: Op::Object(Box::new(Method::Uniform), operands),
                 });
             }
+            if let SourceExpr::Select { expr, .. } = actual
+                && let SourceExpr::Ident(name) = expr.as_ref()
+            {
+                let (slot, _) = self.target(name, Driver::Comb)?;
+                let seed = self.operand(actual)?;
+                if !matches!(&seed.op,Op::Select(src,_)|Op::Slice(src,_) if matches!(src.op,Op::Read(id) if id==slot))
+                {
+                    return None;
+                }
+                operands.push(seed);
+                if !self.clocked && self.process_random.is_none() {
+                    if !self.calls.initialized.contains(&slot) {
+                        return None;
+                    }
+                } else if !self.clocked {
+                    self.calls.writes.push(slot);
+                }
+                for bound in bounds {
+                    operands.push(self.expr(bound.as_ref()?, Some(32))?);
+                }
+                return Some(Expr {
+                    width: 32,
+                    signed: true,
+                    op: Op::Object(Box::new(Method::Uniform), operands),
+                });
+            }
             let SourceExpr::Ident(name) = actual else {
                 return None;
             };
@@ -133,7 +301,7 @@ impl Context<'_> {
             for bound in bounds {
                 operands.push(self.expr(bound.as_ref()?, Some(32))?);
             }
-        } else if self.clocked {
+        } else if self.clocked || self.process_random.is_some() {
             self.signed_random = true;
         } else {
             return None;
