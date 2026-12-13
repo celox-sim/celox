@@ -451,7 +451,7 @@ fn unimplemented_timing_features_are_rejected() {
             88,
         ),
         (
-            "bit a, y; int d; assign #(1,d) y = a;",
+            "bit a, y; int d; assign #(-1,d) y = a;",
             "delayed continuous assignment",
             444,
         ),
@@ -1981,10 +1981,7 @@ fn continuous_delay_rounds_time_literals_in_the_declaring_scope() {
 #[test]
 fn continuous_delay_unsupported_forms_are_explicit() {
     for body in [
-        "bit a, y; int d; assign #(d) y = a;",
-        "bit a; int d; wire #(d) y = a;",
         "bit a; wire #(-1) y = a;",
-        "int d; wire #(d) y;",
         "wire #(-1) y;",
         "wire #1 y [2];",
         "wire [3:0] #1 y; bit a; int i; assign y[i]=a;",
@@ -2006,6 +2003,46 @@ fn continuous_delay_unsupported_forms_are_explicit() {
             error.to_string().contains("continuous assignment"),
             "{body}: {error}"
         );
+    }
+}
+
+sv_backends! {
+    fn continuous_delay_mixed_fixed_rise_and_variable_fall(sim) {
+        @setup {
+            let source = r#"module Top(output bit y);
+                timeunit 1ps / 1ps;
+                bit a;
+                int d = 3;
+                assign #(1,d) y = a;
+                initial begin #4 a = 1; #3 a = 0; end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, std::path::Path::new("delay_mixed.sv"))], "Top");
+        let y = sim.signal("y");
+        for (time, value) in [(4, 0u8), (5, 1), (9, 1), (10, 0)] {
+            sim.run_until(time).unwrap();
+            assert_eq!(sim.get(y), BigUint::from(value));
+        }
+    }
+}
+
+sv_backends! {
+    fn continuous_delay_two_state_wait_compares_the_stored_rhs(sim) {
+        @setup {
+            let source = r#"module Top(output wire y, output bit done);
+                timeunit 1ps / 1ps;
+                bit off;
+                int d = 2;
+                bufif0 #(d, d) gate_out(y, 1'b1, off);
+                initial begin #4 off = 1; #4 done = 1; end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, std::path::Path::new("delay_state.sv"))], "Top").four_state(false);
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(sim.signal("y")), BigUint::from(1u8));
+        sim.run_until(9).unwrap();
+        assert_eq!(sim.get(sim.signal("y")), BigUint::from(0u8));
+        assert_eq!(sim.get(sim.signal("done")), BigUint::from(1u8));
     }
 }
 
