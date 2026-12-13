@@ -12,7 +12,7 @@ the same probability, regardless of how many full solutions it has.
 | Default limits | Find one witness | Count and sample |
 | --- | ---: | ---: |
 | Ordinary (track 1) | 20/20 | 16/20 |
-| Projected (track 3) | 20/20 | 17/20 |
+| Projected (track 3) | 20/20 | 18/20 |
 
 The [first manifest](mc2024.csv) and [second manifest](mc2024_extra.csv)
 each contain ten distinct cases per track. Selection used formula size,
@@ -100,25 +100,36 @@ separately. Record solver versions, machine load and resource limits.
 These local measurements use different input interfaces and cannot
 establish a competition ranking.
 
-## Sparse three-literal problems with larger tables
+## Counting with a larger budget
 
-Use the following command to allocate more space for conditional counts
-on ordinary problems 028–031 after preparing the data.
+Start with the default limits. Retry the six cases marked `limit` with
+`--large-count`. A larger budget can slow down an otherwise easy case by
+allowing an expensive strategy to run longer before switching. Run each
+case in a separate process to measure peak memory.
 
 ```sh
 for id in 028 029 030 031; do
   cargo bench --locked -p aplite --bench constrained_random -- \
     --mc2024="$PWD/work/mc2024" --uniform --large-count --samples=32 "track1_$id"
 done
+for id in 026 037; do
+  cargo bench --locked -p aplite --bench constrained_random -- \
+    --mc2024-extra="$PWD/work/mc2024" --uniform --large-count --samples=32 "track3_$id"
+done
 ```
 
-The optional profile sets `max_clauses` to 2²⁷, `max_work` to 8 billion
-and the deadline to 120 seconds. The count-word budget corresponds to
-1 GiB of 64-bit words. The process can use additional memory. The CSV
-labels these rows `uniform_large` to keep the two budgets separate.
+The optional profile sets `max_terms` to 2²², `max_clauses` to 2²⁷,
+`max_work` to 8 billion and the deadline to 120 seconds per case.
+The count-word budget alone allows 1 GiB of 64-bit words. Decision
+nodes, caches and other structures can take additional memory.
+The CSV labels these rows `uniform_large` to keep the two budgets separate.
 
-For each of 028–031, the enlarged run matched the reference integer
-and validated all 32 samples. The solver connects the three variables
+With this profile all 40 cases matched their reference integers and
+validated 32 samples each. On a Linux host running concurrent builds,
+preparation took 27.5 seconds for 026 and 17.5 seconds for 037. The
+second suite peaked at 1,033 MiB of resident memory.
+
+On ordinary cases 028–031, the solver connects the three variables
 of each clause and searches for an elimination order that reduces the
 total table size. Measure `preparation_ns` separately from `p50_ns`.
 The former includes finding the order and filling the tables, while
@@ -204,8 +215,21 @@ In track 3 cases 039 and 054, joining only the factors that mention the
 next hidden bit lets Aplite finish at default limits. Case 047 works
 in the opposite direction. The solver represents hidden bits as functions
 of projected inputs, reordering the decision diagram as it grows.
-Cases 026, 037 and 050 exhaust the default budget. Matching an expected power of two requires
-proving coverage of the full projection and reconstructing witnesses.
+
+Case 050 has 494 projected bits. Aplite verifies that every local gate
+has exactly one output for each input pattern, then asks SAT whether the
+asserted circuit output can be false. A contradiction proves that all
+2⁴⁹⁴ input patterns have a witness. Each rank selects one pattern and the
+gate tables reconstruct its hidden values. If the circuit has a
+counterexample or the proof runs out of work, the solver must still
+determine which projected inputs are valid.
+
+In 026 and 037 a small fraction of input patterns have no witness.
+Use `--large-count` to give the solver more room to reorder projected bits.
+In 037 some hidden bits constrain each other. For example, if a clause
+requires `x OR y` and `y` cannot be true for an input, then `x` must be
+true for that input. The solver propagates such implications and keeps
+the original clauses to check the resulting assignments.
 
 ## Which techniques transfer?
 
