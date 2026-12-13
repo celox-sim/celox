@@ -142,8 +142,15 @@ definitions in mandatory conjuncts and ranks the remaining variables.
 A predicate such as `c & 1 == 1` observes the necessary product bits.
 An independent address constraint needs no product bits. Each draw
 reconstructs dependent words in dependency order before source replay.
-Cyclic equations, additional restrictions on an output and definitions
-with hidden operands remain constraints on the ranked relation.
+Cyclic equations, additional restrictions on an output and projected
+outputs with hidden operands remain constraints on the ranked relation.
+
+For Boolean circuits encoded as clauses, the sampler also recognizes
+equivalences and two-input gates. For example, `a || b || c` together
+with `!a || !b` and `!a || !c` implies `a == !(b || c)`. It retains the
+clauses and can reconstruct hidden gate outputs from hidden inputs.
+A projected output is eliminated only when projected operands uniquely
+determine it.
 
 For an isolated fixed-width equation `x * y == k` with distinct word
 variables and a constant target, the sampler groups nonzero factors by
