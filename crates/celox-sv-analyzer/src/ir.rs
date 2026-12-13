@@ -2132,10 +2132,9 @@ impl CombProcess {
         self.drive_strength
     }
 
-    /// Whether the process is a three-state gate (`bufif0`, `bufif1`,
-    /// `notif0` or `notif1`), whose net keeps the single-driver rule
-    /// because its L and H outputs resolve by strength (28.12.2), which
-    /// is not modelled for such a gate.
+    /// Whether the process drives a three-state logic gate or MOS switch.
+    /// A plain mux per bit with a disabled Z arm marks an undelayed
+    /// buffer or inverter whose L/H outputs resolve by strength (28.12.2).
     pub fn is_three_state_gate(&self) -> bool {
         self.three_state_gate
     }

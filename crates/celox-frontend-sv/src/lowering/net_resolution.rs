@@ -20,8 +20,15 @@ pub(super) struct ResolvedNets {
     /// Those of the nets with a driver that states a drive strength, whose
     /// drivers combine by strength (28.12).
     strengths: HashSet<String>,
-    /// The zero-driving half of a two-state driver that can release its net.
-    zero_drivers: HashMap<usize, sv::ir::Stmt>,
+    /// Drivers whose 0 and 1 strengths must be applied independently.
+    split_drivers: HashMap<usize, SplitDriver>,
+}
+
+struct SplitDriver {
+    zero: sv::ir::Stmt,
+    /// Two-state continuous assignments already drive 0 in place of Z
+    /// and use their original statement for this half.
+    one: Option<Box<sv::ir::Stmt>>,
 }
 
 impl ResolvedNets {
@@ -31,10 +38,9 @@ impl ResolvedNets {
     /// driver is not a plain continuous assignment or assigns a bit twice
     /// by itself, or when one of several drivers of a `wand`, `wor`,
     /// `triand` or `trior` states a drive strength (10.3.4, 28.12.4), or
-    /// when a driver is a three-state gate, whose L and H outputs resolve
-    /// by strength (28.12.2) in a way that is not modelled for such a
-    /// gate. In a two-state build a wire can still resolve literal Z
-    /// bits when the driver can be separated by polarity.
+    /// when a switch or delayed gate has lost the distinction between
+    /// L, H and X. Separate the polarities of undelayed buffers and
+    /// inverters, and of literal Z bits in two-state wire drivers.
     pub(super) fn of(module: &sv::ir::Module, drivers: &ModuleDrivers, four_state: bool) -> Self {
         let mut resolved = Self::default();
         let processes = module.comb_processes();
@@ -90,12 +96,19 @@ impl ResolvedNets {
             let compatible =
                 participants.iter().all(|&index| {
                     let process = &processes[index];
-                    if process.is_three_state_gate()
-                        || (several
-                            && process.has_drive_strength()
-                            && resolution != NetResolution::Wire)
+                    if several && process.has_drive_strength() && resolution != NetResolution::Wire
                     {
                         return false;
+                    }
+                    if process.is_three_state_gate() {
+                        if !several || resolution != NetResolution::Wire {
+                            return false;
+                        }
+                        let Some(gate) = split_gate(process, four_state) else {
+                            return false;
+                        };
+                        split.push((index, gate));
+                        return true;
                     }
                     if four_state {
                         return true;
@@ -113,7 +126,7 @@ impl ResolvedNets {
                             let Some(zero) = zero_driver(statement) else {
                                 return false;
                             };
-                            split.push((index, zero));
+                            split.push((index, SplitDriver { zero, one: None }));
                         }
                     }
                     true
@@ -128,7 +141,7 @@ impl ResolvedNets {
             {
                 resolved.strengths.insert(name.to_string());
             }
-            resolved.zero_drivers.extend(split);
+            resolved.split_drivers.extend(split);
             resolved.nets.insert(name.to_string(), resolution);
             resolved.drivers.extend(participants);
         }
@@ -136,7 +149,11 @@ impl ResolvedNets {
     }
 
     pub(super) fn zero_driver(&self, process: usize) -> Option<&sv::ir::Stmt> {
-        self.zero_drivers.get(&process)
+        self.split_drivers.get(&process).map(|driver| &driver.zero)
+    }
+
+    pub(super) fn one_driver(&self, process: usize) -> Option<&sv::ir::Stmt> {
+        self.split_drivers.get(&process)?.one.as_deref()
     }
 
     /// Whether continuous assignment `process` drives a resolved net.
@@ -157,6 +174,57 @@ impl ResolvedNets {
     pub(super) fn names(&self) -> impl Iterator<Item = &str> {
         self.nets.keys().map(String::as_str)
     }
+}
+
+/// Table 28-5: an unknown enable with known data drives L (0 or Z)
+/// or H (1 or Z), not both polarities of X. With highz1, the 0 driver
+/// uses an inactive value of 1. With highz0, the 1 driver uses 0.
+/// For example, an ambiguous enable with data 0 gives X on the first
+/// driver and 0 on the second, the strength range of L (28.12.2).
+fn split_gate(process: &sv::ir::CombProcess, four_state: bool) -> Option<SplitDriver> {
+    use sv::ir::{Expr, Stmt};
+
+    let [statement @ Stmt::Assign { rhs, .. }] = process.body() else {
+        return None;
+    };
+    if procedural::expr_calls(rhs, &mut |_| true) {
+        return None;
+    }
+    let half = |inactive: &str| {
+        let mut copy = statement.clone();
+        let Stmt::Assign { rhs, .. } = &mut copy else {
+            return None;
+        };
+        let lanes = match rhs {
+            Expr::Concat(lanes) => lanes.as_mut_slice(),
+            lane => std::slice::from_mut(lane),
+        };
+        for lane in lanes {
+            // Only the undelayed logic gates have this form. Switches
+            // also handle floating data, and delayed drivers read a signal.
+            let Expr::Mux {
+                condition,
+                then_expr,
+                else_expr,
+            } = lane
+            else {
+                return None;
+            };
+            if !matches!(&**else_expr, Expr::Literal(text) if text == "1'bz")
+                || (!four_state
+                    && (needs_state_mode_rewrite(condition, false)
+                        || needs_state_mode_rewrite(then_expr, false)))
+            {
+                return None;
+            }
+            **else_expr = Expr::Literal(inactive.into());
+        }
+        Some(copy)
+    };
+    Some(SplitDriver {
+        zero: half("1'b1")?,
+        one: Some(Box::new(half("1'b0")?)),
+    })
 }
 
 /// In a two-state build, keep the impedance of a literal until after

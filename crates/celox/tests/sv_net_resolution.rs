@@ -244,6 +244,40 @@ fn a_lone_driver_of_high_impedance_drives_z() {
     assert_eq!(display(source, false), ["00", "00"]);
 }
 
+/// The active gate wins over a pull. An ambiguous enable yields L or H
+/// for known data, except where an explicit highz strength releases it.
+#[test]
+fn three_state_gates_share_a_wire() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        reg d, en, b, off;
+        wire y, down, up;
+        bufif1 (y,d,en);
+        notif0 (pull0,pull1) (y,b,off);
+        bufif1 (strong0,highz1) (down,d,en);
+        notif1 (highz0,strong1) (up,d,en);
+        assign (pull0,pull1) down = 1'b1;
+        assign (pull0,pull1) up = 1'b0;
+        initial begin
+          d=0; en=0; b=0; off=1; #1 $display("%b", {y,down,up});
+          off=0;                 #1 $display("%b", {y,down,up});
+          en=1;                  #1 $display("%b", {y,down,up});
+          d=1; b=1;              #1 $display("%b", {y,down,up});
+          en=1'bx; b=0;          #1 $display("%b", {y,down,up});
+          en=1'bz; d=0; b=1;     #1 $display("%b", {y,down,up});
+          en=1'bx; b=0;          #1 $display("%b", {y,down,up});
+        end
+      endmodule"#;
+    assert_eq!(
+        display(source, true),
+        ["z10", "110", "001", "110", "110", "0xx", "xxx"]
+    );
+    assert_eq!(
+        display(source, false),
+        ["010", "110", "001", "110", "110", "010", "110"]
+    );
+}
+
 /// What the resolution does not cover keeps the single-driver rule.
 #[test]
 fn other_drivers_stay_rejected() {
@@ -264,14 +298,20 @@ fn other_drivers_stay_rejected() {
             "module Top(input logic a, b, output wand y); assign (pull1, pull0) y = a; assign y = b; endmodule",
             "multiple net drivers",
         ),
-        // A three-state gate outputs L or H, which another driver meets by
-        // strength (28.6, 28.12.2).
+        // Switches can pass Z, and delayed outputs already encode H/L as X.
         (
-            "module Top(input logic a, b, ea, eb, output wire y); bufif1 (y, a, ea); notif0 (y, b, eb); endmodule",
+            "module Top(input logic a, b, e, output wire y); nmos (y, a, e); assign y = b; endmodule",
             "multiple net drivers",
         ),
         (
-            "module Top(input logic a, b, e, output wire y); bufif0 (y, a, e); assign y = b; endmodule",
+            "module Top(input logic a, b, e, output wire y); bufif0 #1 (y, a, e); assign y = b; endmodule",
+            "multiple net drivers",
+        ),
+        // Splitting a gate must not duplicate calls.
+        (
+            "module Top(input logic a, b, e, output wire y);
+             function logic f(input logic d); return d; endfunction
+             notif1 (y, f(a), e); assign y=b; endmodule",
             "multiple net drivers",
         ),
         // One assignment that drives a bit twice.
