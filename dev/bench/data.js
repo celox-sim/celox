@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797182282061,
+  "lastUpdate": 1797182464633,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -488174,6 +488174,37 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-celox-jit/heliodor_suite_linux_boot_execution",
             "unit": "ms",
             "value": 149979.505006
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "cc70cf2b312e3bcbca3841263ce1aadca29ac67e",
+          "message": "test(aplite): compare MC 2024 counts with Ganak and d4 (#5657)",
+          "timestamp": "2026-12-13T16:36:34Z",
+          "url": "https://github.com/celox-sim/celox/commit/cc70cf2b312e3bcbca3841263ce1aadca29ac67e"
+        },
+        "date": 1797182464633,
+        "cpu": "INTEL XEON PLATINUM 8573C",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-veryl-cc-x86_64/heliodor_suite_smp_linux_boot_2hart_compilation",
+            "unit": "ms",
+            "value": 102460.3399
+          },
+          {
+            "name": "heliodor-veryl-cc-x86_64/heliodor_suite_smp_linux_boot_2hart_execution",
+            "unit": "ms",
+            "value": 411131.256755
           }
         ]
       }
