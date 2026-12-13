@@ -108,24 +108,33 @@ fn riscv(cases: &mut Vec<Counted>) {
     }
     cases.push(counted("sv_riscv_gpr", &regs, terms, 24 * 23 * 22 * 21u64));
 
-    // One main program and three subprograms, at least ten instructions
-    // each. For total >= 40, distribute total-40 among four labeled slots.
-    let slots = ["main", "sub0", "sub1", "sub2"].map(|n| word(n, 32));
-    let sum = slots
-        .iter()
-        .cloned()
-        .reduce(|x, y| binary("bvadd", &x, y))
-        .unwrap();
-    for (name, total, count) in [
-        ("sv_riscv_program", 100, 63 * 62 * 61 / 6u64),
-        ("sv_riscv_program_tight", 40, 1),
-        ("sv_riscv_program_impossible", 39, 0),
+    // One main program and n-1 subprograms, each with at least ten
+    // instructions. Scale the slot count without changing the predicates.
+    for (name, n, shown, total) in [
+        ("sv_riscv_program", 4, 4, 100),
+        ("sv_riscv_program_tight", 4, 4, 40),
+        ("sv_riscv_program_impossible", 4, 4, 39),
+        ("sv_riscv_program_8", 8, 8, 200),
+        ("sv_riscv_program_16", 16, 16, 1000),
+        ("sv_riscv_program_16_pair", 16, 2, 1000),
+        ("sv_riscv_program_16_impossible", 16, 16, 159),
     ] {
-        let mut terms = vec![sv(eq(sum.clone(), bv(32, total)))];
+        let mut slots = vec![word("main", 32)];
+        slots.extend((0..n - 1).map(|i| word(&format!("sub{i}"), 32)));
+        let mut terms = vec![sv(eq(word_sum(&slots), bv(32, total)))];
         for slot in &slots {
             terms.push(sv(compare("bvsle", bv(32, 10), slot.clone())));
             terms.push(sv(compare("bvsle", slot.clone(), bv(32, total))));
         }
-        cases.push(counted(name, &slots, terms, count));
+        // Stars and bars. Any hidden slots together form one slack slot:
+        // every remainder has a completion, counted just once.
+        let count = match total.checked_sub(10 * n as u64) {
+            None => BigUint::ZERO,
+            Some(extra) => {
+                let bars = shown.min(n - 1) as u64;
+                (1..=bars).fold(BigUint::from(1u8), |v, i| v * (extra + i) / i)
+            }
+        };
+        cases.push(counted(name, &slots[..shown], terms, count));
     }
 }

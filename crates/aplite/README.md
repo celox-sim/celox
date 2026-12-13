@@ -209,7 +209,7 @@ cargo bench --locked -p aplite --bench constrained_random -- --uniform --samples
 
 ### Coverage survey
 
-Use `--survey` to run 56 counted cases offline, including the original 18
+Use `--survey` to run 64 counted cases offline, including the original 18
 as controls. The first command compares cold CDCL and hybrid searches.
 The second measures exact sampling. A substring filters either mode.
 
@@ -223,8 +223,15 @@ cargo bench --locked -p aplite --bench constrained_random -- --survey --uniform 
 | --- | --- |
 | `zen_` (13) | Nine DIMACS instances from [Heradio and Fernandez-Amoros](https://doi.org/10.5281/zenodo.4514919), including bit-blasted constraints, configurable systems and circuits. Four circuits also run with just the declared input support projected (`_inputs`). |
 | `sv_tl_` (3) | [OpenTitan TL-UL](https://github.com/lowRISC/opentitan/blob/b40178a90b2d36a46e62ee21d3e4729b7ee06b67/hw/dv/sv/tl_agent/tl_seq_item.sv) request opcode, size, 32-bit address, alignment, active lanes, contiguous mask and full-write rule. Also the opcode/size projection and a separate valid length/delay case. |
-| `sv_riscv_` (6) | [RISC-V DV](https://github.com/chipsalliance/riscv-dv/blob/f557b89ed6881a20515481a2585e9d004cd9642b/src/riscv_instr_gen_config.sv) register exclusions with free or fixed stack pointer, four distinct GPRs with x0 through x7 reserved, and the instruction budget of a main program plus three subprograms with totals 100, 40 and 39. |
+| `sv_riscv_` (10) | [RISC-V DV](https://github.com/chipsalliance/riscv-dv/blob/f557b89ed6881a20515481a2585e9d004cd9642b/src/riscv_instr_gen_config.sv) register exclusions with free or fixed stack pointer, four distinct GPRs with x0 through x7 reserved, and instruction budgets for 4, 8 and 16 programs. The 16-program cases include an infeasible total and a projection onto two counts. |
+| `budget_` (4) | Eight capped fields totaling 60, the projection onto six fields, a signed translation and a four-bit wrapping sum. |
 | `mul_`, `permutation_except_`, `mixed_`, `pigeonhole_`, `skew_` (16) | Dense and sparse 8/16/32-bit products, permutations with one exclusion, independent arithmetic, permutation and alignment constraints, an impossible packing, and unequal numbers of hidden completions. |
+
+The scaled program budgets keep the minimum of ten instructions per
+program. Distributing the remaining instructions gives a binomial count.
+For a partial projection the hidden programs share one slack slot. The
+capped cases use inclusion-exclusion to count sums of values in 0..=15.
+The wrapping case has a unique last field for every seven-field prefix.
 
 The SV cases model selected hard predicates in Aplite terms. They omit
 unrelated fields, class state, distribution directives and UVM execution.
