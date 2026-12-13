@@ -884,6 +884,52 @@ void edit(msg_t *m, const char *s) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_context_interface_scope() {
+        check_dpi_scope("interface");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_context_program_scope() {
+        check_dpi_scope("program");
+    }
+
+    #[cfg(unix)]
+    fn check_dpi_scope(kind: &str) {
+        let sv = format!(
+            r#"{kind} Agent;
+    import "DPI-C" context function int check_scope(input string name);
+    initial if (!check_scope("top.agent")) $fatal(1, "scope");
+end{kind}
+module top;
+    Agent agent();
+endmodule"#
+        );
+        run_dpi(&sv, SCOPE_CHECK, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    const SCOPE_CHECK: &str = r#"#include "sv_dpi.h"
+#include <string.h>
+int check_scope(const char *name) {
+    svScope s = svGetScope();
+    return s && s == svGetScopeFromName(name) && !strcmp(name, svGetNameFromScope(s));
+}"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_context_generate_scope() {
+        let sv = r#"module top;
+    for (genvar i=0; i<2; ++i) begin : g
+        import "DPI-C" context function int check_scope(input string name);
+        initial if (!check_scope($sformatf("top.g[%0d]",i))) $fatal(1, "generate scope");
+    end
+endmodule"#;
+        run_dpi(sv, SCOPE_CHECK, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn dpi_context_fixed_struct_array() {
         let sv = r#"module top;
     typedef struct { byte tag; int n; } item_t;
@@ -965,6 +1011,243 @@ void edit(const svOpenArrayHandle data) {
     }
 }"#;
         run_dpi(sv, c, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_generate_export_scope() {
+        let sv = r#"module top;
+    for (genvar i=0; i<2; ++i) begin : g
+        function automatic int add(input int n); return n+i; endfunction
+        export "DPI-C" function add;
+        import "DPI-C" context function int check_scope();
+        initial if (check_scope() != 10+i) $fatal(1, "generate export");
+    end
+endmodule"#;
+        run_dpi(
+            sv,
+            r#"#include "sv_dpi.h"
+int check_scope(void) {return add(10);}"#,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_interface_export_scope() {
+        let sv = r#"interface Agent;
+    int value = 3;
+    function automatic int add(input int n); return n+value; endfunction
+    export "DPI-C" function add;
+    import "DPI-C" context function int check_scope();
+    initial if (check_scope() != 13) $fatal(1, "interface export");
+endinterface
+module top;
+    Agent agent();
+endmodule"#;
+        run_dpi(
+            sv,
+            r#"#include "sv_dpi.h"
+int check_scope(void) {return add(10);}"#,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_disable_leaves_concurrent_callback_running() {
+        let sv = r#"module top;
+    task automatic delay(input int n); #n; endtask
+    export "DPI-C" task delay;
+    import "DPI-C" context task work(input int n);
+    import "DPI-C" function int status();
+    initial begin
+        fork
+            begin
+                fork work(100); join_none
+                #1; disable fork;
+            end
+            work(3);
+        join
+        #1;
+        if (status() != 3 || $time != 4) $fatal(1,"wrong disable target");
+        $finish;
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+static int observed;
+int work(int n) {
+    int disabled = delay(n);
+    if (disabled && svIsDisabledState() && n == 100) observed |= 1;
+    if (!disabled && !svIsDisabledState() && n == 3) observed |= 2;
+    return disabled;
+}
+int status(void) {return observed;}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_inactive_generate_skips_local_types_and_linkage() {
+        let sv = r#"module top;
+    if (0) begin
+        typedef bit [39:0] word_t;
+        import "DPI-C" context function void update(word_t v);
+    end else begin
+        import "DPI-C" context function int update(input int n);
+        initial if (update(4) != 5) $fatal(1, "inactive branch");
+    end
+endmodule"#;
+        run_dpi(
+            sv,
+            r#"#include "sv_dpi.h"
+int update(int n) { return n+1; }"#,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_bare_generate_bodies_keep_implicit_scopes() {
+        let sv = r#"module top;
+    for (genvar i=0; i<2; ++i)
+        import "DPI-C" context function void update(input bit [i:0] v);
+    if (1) import "DPI-C" context function int query();
+    case (1)
+        1: import "DPI-C" context function int read_value();
+    endcase
+endmodule"#;
+        run_dpi(
+            sv,
+            r#"#include "sv_dpi.h"
+void update(const svBitVecVal *v) {}
+int query(void) {return 1;}
+int read_value(void) {return 2;}"#,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_generate_vector_helpers_follow_each_iteration_width() {
+        let sv = r#"module top;
+    for (genvar i=0; i<2; ++i) begin : g
+        import "DPI-C" context function void edit(inout bit [32*i+7:0] data, input int index);
+        bit [32*i+7:0] value;
+        initial begin
+            value = 1;
+            edit(value, i);
+            if (value != (i == 0 ? 40'h12 : 40'h12_00000001)) $fatal(1,"generate vector");
+        end
+    end
+endmodule"#;
+        run_dpi(
+            sv,
+            r#"#include "sv_dpi.h"
+void edit(svBitVecVal *v, int index) { if (v[0] == 1) v[index] = 0x12; }"#,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_generate_branch_follows_instance_parameters() {
+        let sv = r#"module Child #(parameter int WIDTH = 0);
+    if (WIDTH > 0) begin : enabled
+        typedef bit [WIDTH-1:0] word_t;
+        import "DPI-C" context function void update(inout word_t v);
+        word_t value;
+        initial begin
+            value = 1;
+            update(value);
+            if (value != 40'h12_00000001) $fatal(1, "selected branch");
+        end
+    end else begin
+        import "DPI-C" context function int update(int x);
+    end
+endmodule
+module top;
+    localparam int W = 40;
+    Child #(.WIDTH(W)) child();
+endmodule"#;
+        run_dpi(
+            sv,
+            r#"#include "sv_dpi.h"
+void update(svBitVecVal *v) { v[1] = 0x12; }"#,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_generated_local_type() {
+        let sv = r#"module top;
+    if (1) begin : g
+        typedef bit [39:0] local_word;
+        import "DPI-C" context function void update(inout local_word v);
+        local_word data;
+        initial begin
+            data = 1;
+            update(data);
+            if (data != 40'hab_00000001) $fatal(1,"block typedef");
+        end
+    end
+endmodule"#;
+        run_dpi(
+            sv,
+            r#"#include "sv_dpi.h"
+void update(svBitVecVal *v) {v[1]=0xab;}"#,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_export_uses_its_declaring_hierarchy_after_scope_switch() {
+        let sv = r#"module Data;
+    int value;
+endmodule
+module Leaf;
+    Data child();
+    function automatic int increment(input int n);
+        child.value += n;
+        return child.value + top.bias;
+    endfunction
+    export "DPI-C" function increment;
+endmodule
+module top;
+    int bias = 7;
+    Leaf a();
+    Leaf b();
+    import "DPI-C" context function int visit();
+    initial begin
+        #1;
+        if (visit() != 17 || a.child.value != 3 || b.child.value != 10)
+            $fatal(1, "hierarchical callback");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int visit(void) {
+    if (!svGetScopeFromName("top.a.child") || svGetScopeFromName("top.missing")) return -1;
+    svScope saved = svSetScope(svGetScopeFromName("top.a"));
+    if (increment(3) != 10) return -1;
+    svSetScope(svGetScopeFromName("top.b"));
+    int result = increment(10);
+    svSetScope(saved);
+    return result;
+}"#;
+        for four_state in [false, true] {
+            run_dpi(sv, c, four_state).unwrap();
+        }
     }
 
     #[cfg(unix)]

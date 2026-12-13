@@ -102,7 +102,95 @@ impl CallbackScopes {
         self.trees[file].declarations()
     }
 
-    pub fn scope(&self, file: usize, unit: &Unit) -> Converted<CallbackScope> {
+    /// Returns None when the declaration belongs to an inactive generate branch.
+    pub fn scope(
+        &self,
+        file: usize,
+        unit: &Unit,
+        generated: Option<celox_sv_syntax::BodyItemId>,
+    ) -> Converted<Option<CallbackScope>> {
+        if generated.is_some() && unit.overridable_parameters().next().is_some() {
+            // The definition's default branch need not exist in any instance.
+            // Try each instantiation before deciding that this item is inactive.
+            let interface = ModuleInterface {
+                parameters: unit
+                    .overridable_parameters()
+                    .map(|p| p.name.spelling.clone())
+                    .collect(),
+                ports: Vec::new(),
+            };
+            let mut instantiated = false;
+            for (parent_file, parent_tree) in self.trees.iter().enumerate() {
+                let syntax = parent_tree.declarations();
+                let targets_unit = |id| syntax.instantiation(id).name.value() == unit.name.value();
+                for parent in &syntax.units {
+                    if !parent.instantiations.iter().copied().any(targets_unit) {
+                        continue;
+                    }
+                    let Some(mut caller) =
+                        self.bind_scope(parent_file, parent, None, &HashMap::default())?
+                    else {
+                        continue;
+                    };
+                    let tree = AnalysisContext::unspecialized(&caller.tree)
+                        .importing(caller.imported.clone())
+                        .with_functions(caller.functions.clone());
+                    let dims = &caller.dimensions;
+                    for item in generate::items(
+                        &tree,
+                        &mut caller.session,
+                        &dims.const_env,
+                        &dims.type_aliases,
+                    )? {
+                        let BodyItemKind::Instance(id) = syntax.body_item(item.id).kind else {
+                            continue;
+                        };
+                        if !targets_unit(id) {
+                            continue;
+                        }
+                        instantiated = true;
+                        let context = item.scoped(&tree);
+                        let local = item.dimensions(dims);
+                        let mut overrides = HashMap::default();
+                        for mut param in instances::parameter_overrides(
+                            syntax.instantiation(id).parameters.as_deref(),
+                            &context,
+                            &mut caller.session,
+                            Some(&interface),
+                            &local,
+                            false,
+                        )? {
+                            instances::resolve_override(
+                                &mut param,
+                                &context,
+                                &mut caller.session,
+                                &local.const_env,
+                                &local,
+                            )?;
+                            if let Some(value) = param.value {
+                                overrides.insert(param.name, value);
+                            }
+                        }
+                        if let Some(scope) = self.bind_scope(file, unit, generated, &overrides)? {
+                            return Ok(Some(scope));
+                        }
+                    }
+                }
+            }
+            if instantiated {
+                return Ok(None);
+            }
+        }
+        self.bind_scope(file, unit, generated, &HashMap::default())
+    }
+
+    fn bind_scope(
+        &self,
+        file: usize,
+        unit: &Unit,
+        generated: Option<celox_sv_syntax::BodyItemId>,
+        overrides: &HashMap<String, ConstExpr>,
+    ) -> Converted<Option<CallbackScope>> {
         let tree = &self.trees[file];
         let handle = tree
             .root_scopes()?
@@ -144,7 +232,7 @@ impl CallbackScopes {
             &mut session,
             &aliases,
             &imported.const_env,
-            &HashMap::default(),
+            overrides,
         )?;
         let mut env = imported.const_env.clone();
         parameters::extend_const_env_with_imported_parameters(
@@ -180,14 +268,24 @@ impl CallbackScopes {
             .extend_missing(&imported.constant_functions);
         let functions = context.functions.clone();
         let aliases = type_aliases_from_scope_with_env(&context, &mut session, &env)?;
-        let dimensions = PackedDimensions::new(HashMap::default(), &env, &aliases);
-        Ok(CallbackScope {
+        let dimensions = if let Some(id) = generated {
+            // A block can add typedefs and parameters, or shadow names
+            // in its containing module. Bind them via ordinary elaboration.
+            let items = generate::items(&context, &mut session, &env, &aliases)?;
+            let Some(item) = items.iter().find(|item| item.id == id) else {
+                return Ok(None);
+            };
+            PackedDimensions::new(HashMap::default(), &item.env, &*item.type_aliases(&aliases))
+        } else {
+            PackedDimensions::new(HashMap::default(), &env, &aliases)
+        };
+        Ok(Some(CallbackScope {
             tree,
             session,
             imported,
             functions,
             dimensions,
-        })
+        }))
     }
 }
 

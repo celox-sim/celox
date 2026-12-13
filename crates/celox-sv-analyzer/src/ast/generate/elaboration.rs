@@ -72,25 +72,6 @@ fn contains_control(root: BodyItemId, native: &celox_sv_syntax::Declarations) ->
     }
     false
 }
-fn contains_function(root: BodyItemId, native: &celox_sv_syntax::Declarations) -> bool {
-    let mut pending = vec![root];
-    let mut seen = HashSet::default();
-    while let Some(id) = pending.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        if let BodyItemKind::Subroutine(id) = native.body_item(id).kind
-            && native.subroutine(id).kind == celox_sv_syntax::SubroutineKind::Function
-        {
-            return true;
-        }
-        if let BodyItemKind::Unit(id) = native.body_item(id).kind {
-            pending.extend(&native.unit(id).items);
-        }
-        pending.extend(children(id, native));
-    }
-    false
-}
 pub(super) fn needs_functions(tree: &AnalysisContext<'_>) -> Converted<bool> {
     let native = tree.declarations();
     let mut pending = tree.body_membership()?;
@@ -371,9 +352,6 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         if matches!(kind, BodyItemKind::Block { .. }) {
             return Err(mismatch());
         }
-        if scope.in_loop && contains_function(id, self.tree.declarations()) {
-            return Err(unsupported("function declaration inside loop-generate"));
-        }
         self.push(id, &scope);
         Ok(())
     }
@@ -440,7 +418,6 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             name.push_str(&format!("[{index}]"));
         }
         let mut scope = (*parent).clone();
-        scope.in_loop |= index.is_some();
         scope.blocks.push(name.clone());
         scope.path = if parent.path.is_empty() {
             name
