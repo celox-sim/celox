@@ -84,7 +84,7 @@ impl UniformSampler {
         let mut blast = Blast::new();
         let variables = validate_scalar(&mut blast, formula, projection, &mut budget, true)?;
         let selected = projection_names(projection, &mut budget)?;
-        let derived = functional::eliminate(formula, &selected, &mut blast, &mut budget)?;
+        let mut derived = functional::eliminate(formula, &selected, &mut blast, &mut budget)?;
         let plan = components::compile(
             blast,
             formula,
@@ -93,6 +93,9 @@ impl UniformSampler {
             &selected,
             &mut budget,
         )?;
+        if matches!(plan, Plan::Dpll(_)) {
+            derived.clear();
+        }
         budget.check_time()?;
         Ok(Self {
             formula: formula.clone(),
@@ -223,6 +226,14 @@ impl Plan {
         selected: &HashSet<&str>,
         budget: &mut Budget,
     ) -> Res<Self> {
+        // Resolve the original CNF before aliases hide potential
+        // dependencies. This plan reconstructs all its own inputs.
+        if blast.vars + variables.len() <= budget.limits.max_variables
+            && let Some(tree) = dpll::Dpll::new(formula, &variables, selected, budget)?
+        {
+            blast.vars += variables.len();
+            return Ok(Self::Dpll(tree));
+        }
         let mut inputs = Vec::new();
         let mut order = Vec::new();
         for (name, sort) in BTreeMap::from_iter(variables) {
@@ -254,9 +265,6 @@ impl Plan {
             }
             if let Some(sum) = sum::Sum::new(formula, &inputs, selected, budget)? {
                 return Ok(Self::Sum(sum));
-            }
-            if let Some(tree) = dpll::Dpll::new(formula, &inputs, selected, budget)? {
-                return Ok(Self::Dpll(tree));
             }
         }
         let root = blast.term(formula, budget, 0)?.bits[0];
