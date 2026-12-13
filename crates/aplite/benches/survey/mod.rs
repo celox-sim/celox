@@ -102,14 +102,26 @@ fn cases() -> Vec<Counted> {
 
     // Independent components with very different preferred representations.
     let [a, b, p, addr] = ["a", "b", "p", "addr"].map(|n| word(n, 32));
+    let product = eq(p.clone(), binary("bvmul", &a, b.clone()));
     cases.push(counted(
         "mixed_components",
         &[a.clone(), b.clone(), p.clone(), addr.clone()],
         vec![
-            eq(p, binary("bvmul", &a, b)),
+            product.clone(),
             eq(binary("bvand", &addr, bv(32, 4095)), bv(32, 0)),
         ],
         BigUint::from(1u8) << 84usize,
+    ));
+
+    let mut ids: Vec<_> = (0..16).map(|i| word(&format!("id{i}"), 4)).collect();
+    let mut terms = distinct(&ids);
+    terms.push(product);
+    ids.extend([a, b, p]);
+    cases.push(counted(
+        "mixed_permutation",
+        &ids,
+        terms,
+        BigUint::from((1..=16u64).product::<u64>()) << 64usize,
     ));
 
     // Branch m has 2^m extensions. Hiding the payload should leave eight choices.

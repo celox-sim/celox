@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 mod cache;
 pub use cache::UniformCache;
+mod components;
 mod diagram;
 mod distinct;
 mod functional;
@@ -22,6 +23,10 @@ enum Plan {
         inputs: Vec<Input>,
     },
     Distinct(distinct::Distinct),
+    Product {
+        plans: Vec<Plan>,
+        total: BigUint,
+    },
 }
 
 /// An immutable, exactly counted distribution over distinct projected tuples.
@@ -73,7 +78,14 @@ impl UniformSampler {
         let variables = validate_scalar(&mut blast, formula, projection, &mut budget, true)?;
         let selected = projection_names(projection, &mut budget)?;
         let derived = functional::eliminate(formula, &selected, &mut blast, &mut budget)?;
-        let plan = Plan::compile(blast, formula, projection, variables, selected, &mut budget)?;
+        let plan = components::compile(
+            blast,
+            formula,
+            projection,
+            variables,
+            &selected,
+            &mut budget,
+        )?;
         budget.check_time()?;
         Ok(Self {
             formula: formula.clone(),
@@ -91,10 +103,7 @@ impl UniformSampler {
 
     /// Exact number of projected assignments. Zero means unsatisfiable.
     pub fn count(&self) -> &BigUint {
-        match self.plan.as_ref() {
-            Plan::Bits { diagram, .. } => &diagram.total,
-            Plan::Distinct(distinct) => &distinct.total,
-        }
+        self.plan.count()
     }
 
     fn outcome(verdict: Verdict, reason: Option<String>) -> Outcome {
@@ -183,12 +192,20 @@ impl UniformSampler {
 }
 
 impl Plan {
+    fn count(&self) -> &BigUint {
+        match self {
+            Self::Bits { diagram, .. } => &diagram.total,
+            Self::Distinct(distinct) => &distinct.total,
+            Self::Product { total, .. } => total,
+        }
+    }
+
     fn compile(
-        mut blast: Blast,
+        blast: &mut Blast,
         formula: &Term,
         projection: &Env,
         variables: HashMap<String, Sort>,
-        selected: HashSet<&str>,
+        selected: &HashSet<&str>,
         budget: &mut Budget,
     ) -> Res<Self> {
         let mut inputs = Vec::new();
@@ -222,8 +239,8 @@ impl Plan {
             .inputs
             .retain(|name, _| !blast.aliases.definitions.contains_key(name));
         debug_assert_eq!(inputs.len(), blast.inputs.len());
-        let circuit = diagram::Circuit::new(&blast, budget)?;
-        let groups = circuit.groups(&blast, root, budget)?;
+        let circuit = diagram::Circuit::new(blast, budget)?;
+        let groups = circuit.groups(blast, root, budget)?;
         // Interleave equal-significance bits even across the projection
         // boundary. Grouping hidden bits last can make x == hidden_y
         // exponential. Only the output slots put projected bits first.
@@ -246,6 +263,16 @@ impl Plan {
 
     fn unrank(&self, rank: &BigUint) -> BTreeMap<String, Scalar> {
         let (diagram, inputs) = match self {
+            Self::Product { plans, .. } => {
+                // The mixed-radix digits select one rank per component.
+                let mut rest = rank.clone();
+                let mut model = BTreeMap::new();
+                for part in plans {
+                    model.extend(part.unrank(&(&rest % part.count())));
+                    rest /= part.count();
+                }
+                return model;
+            }
             Self::Distinct(distinct) => return distinct.unrank(rank),
             Self::Bits { diagram, inputs } => (diagram, inputs),
         };
