@@ -904,6 +904,386 @@ int exercise(int v, int *out) {
 
     #[cfg(unix)]
     #[test]
+    fn dpi_callback_record_strings_survive_other_helpers() {
+        let sv = r#"module top;
+    typedef struct {string label; int n;} msg_t;
+    import "DPI-C" context function void edit(inout msg_t msg, input string suffix);
+    msg_t m;
+    initial begin
+        m.label = "hello";
+        m.n = 3;
+        edit(m, "world");
+        if (m.label != "world" || m.n != 4) $fatal(1, "record string");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+#include <string.h>
+void edit(msg_t *m, const char *s) {
+    if (strcmp(m->label, "hello") == 0) ++m->n;
+    m->label = s;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_context_fixed_struct_array() {
+        let sv = r#"module top;
+    typedef struct { byte tag; int n; } item_t;
+    item_t items[2];
+    import "DPI-C" context function void edit(inout item_t v[2]);
+    initial begin
+        items[0].tag = 7;
+        items[1].n = -9;
+        edit(items);
+        if (items[0].tag != 11 || items[1].n != -10) $fatal(1,"static array");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(item_t *v) {
+    if (v[0].tag == 7 && v[1].n == -9) {
+        v[0].tag += 4;
+        --v[1].n;
+    }
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_package_exports_both_a_type_and_an_imported_task() {
+        let sv = r#"package bridge;
+ typedef int number_t;
+ import "DPI-C" context task plus_one(inout number_t x);
+endpackage
+module top;
+ import bridge::*;
+ import "DPI-C" context function int get(input number_t x);
+ int n=3;
+ initial begin
+  plus_one(n);
+  if (get(n)!=8) $fatal(1,"package task");
+ end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+int plus_one(int *x) { ++*x; return 0; }
+int get(int x) { return 2*x; }"#;
+        for (imports, call) in [
+            ("import bridge::*;", "plus_one(n);"),
+            (
+                "import bridge::number_t; import bridge::plus_one;",
+                "plus_one(n);",
+            ),
+            ("import bridge::number_t;", "bridge::plus_one(n);"),
+        ] {
+            let sv = sv
+                .replace("import bridge::*;", imports)
+                .replace("plus_one(n);", call);
+            run_dpi(&sv, c, false).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_record_uses_instance_size_for_copyback() {
+        let sv = r#"module Child #(parameter int N = 2);
+    typedef struct { int lanes[N]; } payload_t;
+    import "DPI-C" context function void edit(inout payload_t data);
+    payload_t p;
+    initial begin
+        p.lanes[0] = 41;
+        edit(p);
+        if (p.lanes[0] != 42) $fatal(1, "record stride");
+    end
+endmodule
+module top;
+    Child #(.N(1)) first();
+    Child #(1) second();
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+_Static_assert(sizeof(payload_t) == sizeof(int), "expected one lane");
+void edit(payload_t *data) { data->lanes[0]++; }"#;
+        run_dpi(sv, c, false).unwrap();
+        let mismatch = sv.replace("Child #(1)", "Child #(2)");
+        let error = run_dpi(&mismatch, c, false).unwrap_err();
+        assert!(
+            error.contains("incompatible DPI-C callback layouts"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_vector_uses_array_parameter_element_width() {
+        let sv = r#"module top;
+    localparam int WIDTHS[2] = '{8, 40};
+    import "DPI-C" context function void edit(inout bit [WIDTHS[1]-1:0] data);
+    bit [39:0] data;
+    initial begin
+        data = 1;
+        edit(data);
+        if (data != 40'h12_00000001) $fatal(1, "array parameter width");
+    end
+endmodule"#;
+        run_dpi(
+            sv,
+            r#"#include "sv_dpi.h"
+void edit(svBitVecVal *data) { data[1] = 0x12; }"#,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_arrays_use_local_enum_bounds() {
+        let sv = r#"module top;
+    typedef enum { N = 2 } size_t;
+    import "DPI-C" context function int sum(input int data[N]);
+    int values[N];
+    initial begin
+        values[0] = 11;
+        values[1] = 31;
+        if (sum(values) != 42) $fatal(1, "enum bound");
+    end
+endmodule"#;
+        run_dpi(
+            sv,
+            r#"#include "sv_dpi.h"
+int sum(const int *data) { return data[0] + data[1]; }"#,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_types_follow_compilation_unit_imports() {
+        let sv = r#"package p;
+    typedef int number_t;
+endpackage
+import p::*;
+module top;
+    import "DPI-C" context function int increment(input number_t value);
+    initial if (increment(41) != 42) $fatal(1, "compilation unit import");
+endmodule"#;
+        run_dpi(
+            sv,
+            r#"#include "sv_dpi.h"
+int increment(int value) { return value + 1; }"#,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_types_follow_package_imports_across_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = fixture(
+            dir.path(),
+            "types.sv",
+            r#"package types;
+    parameter int W = 40;
+    typedef logic [W-1:0] word_t;
+    typedef int number_t;
+endpackage"#,
+        );
+        let module = fixture(
+            dir.path(),
+            "top.sv",
+            r#"module top;
+    import types::*;
+    import "DPI-C" context function types::number_t edit(inout types::word_t data);
+    function automatic int add(input word_t data);
+        return data[7:0] + 5;
+    endfunction
+    export "DPI-C" function add;
+    word_t value;
+    initial begin
+        value = 40'hax_12345678;
+        if (edit(value) != 125 || value !== 40'hax_12345679) $fatal(1, "package type");
+    end
+endmodule"#,
+        );
+        let mut options = fixture_options(vec![package, module], Mode::Simulation);
+        options.four_state = true;
+        options.native.push(fixture(
+            dir.path(),
+            "model.c",
+            r#"#include "sv_dpi.h"
+int edit(svLogicVecVal *value) {
+    if (value[1].bval != 15) return -1;
+    int n = add(value);
+    ++value[0].aval;
+    return n;
+}"#,
+        ));
+        run(&options).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callbacks_marshal_nested_records_vectors_and_fixed_fields() {
+        let sv = r#"module top;
+    typedef struct { int x; byte tag; } nested_t;
+    typedef struct { byte kind; nested_t item; bit [39:0] value; int lanes[2]; } payload_t;
+    import "DPI-C" context function void edit(inout payload_t data);
+    payload_t p;
+    initial begin
+        p.kind = 1;
+        p.item.x = 2;
+        p.item.tag = 3;
+        p.value = 40'hab_12345678;
+        p.lanes[0] = 4;
+        p.lanes[1] = 5;
+        edit(p);
+        if (p.item.x != 12 || p.value != 40'hbb_12345678 || p.lanes[1] != 15)
+            $fatal(1, "record copyback");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(payload_t *p) {
+    if (p->kind != 1 || p->item.tag != 3 || p->value[1] != 0xab || p->lanes[0] != 4) return;
+    p->item.x += 10;
+    p->value[1] = 0xbb;
+    p->lanes[1] += 10;
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_constant_functions_bind_before_and_after_parameters() {
+        let sv = r#"package sizes;
+    function automatic int base(); return 36; endfunction
+endpackage
+module top;
+    import sizes::*;
+    function automatic int extra(); return 4; endfunction
+    localparam int W = base() + extra();
+    function automatic int width(); return W; endfunction
+    import "DPI-C" context function void update(inout bit [width()-1:0] data);
+    bit [39:0] data;
+    initial begin
+        update(data);
+        if (data != 40'hab_00000000) $fatal(1, "constant functions");
+    end
+endmodule"#;
+        run_dpi(
+            sv,
+            r#"#include "sv_dpi.h"
+void update(svBitVecVal *data) { data[1] = 0xab; }"#,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_bounds_use_required_instance_parameters() {
+        let sv = r#"module Child #(parameter int W);
+    import "DPI-C" context function int check_words(input bit [W-1:0] data);
+    initial if (!check_words(40'h12_00000001)) $fatal(1, "required width");
+endmodule
+module Parent #(parameter int N);
+    Child #(.W(N + 1)) child();
+endmodule
+module top;
+    Parent #(39) parent();
+endmodule"#;
+        run_dpi(
+            sv,
+            r#"#include "sv_dpi.h"
+int check_words(const svBitVecVal *data) {
+    return data[0] == 1 && data[1] == 0x12;
+}"#,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_linkage_uses_specialized_bounds() {
+        let sv = r#"module A #(parameter int W = 8);
+    import "DPI-C" context function void sink(input bit [W-1:0] a);
+endmodule
+module top;
+    A #(.W(16)) child();
+    import "DPI-C" context function void sink(input bit [15:0] b);
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void sink(const svBitVecVal *data) {}"#;
+        run_dpi(sv, c, false).unwrap();
+        let mismatch = sv.replace("W = 8", "W = 16").replace(".W(16)", ".W(8)");
+        let error = run_dpi(&mismatch, c, false).unwrap_err();
+        assert!(
+            error.contains("sink") && error.contains("packed bounds"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_non_ansi_export_keeps_two_state_variable_type() {
+        let sv = r#"module top;
+    function automatic int read_byte;
+        input [7:0] x;
+        bit [8-1:0] x;
+        return x;
+    endfunction
+    export "DPI-C" function read_byte;
+    import "DPI-C" context function int probe();
+    initial if (probe() != 123) $fatal(1, "non-ANSI formal");
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+extern int read_byte(const svBitVecVal *);
+int probe(void) { svBitVecVal x = 123; return read_byte(&x); }"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_counts_words_per_typedef_element() {
+        let sv = r#"module top;
+    typedef bit [39:0] words_t [2];
+    import "DPI-C" context function void edit(inout words_t data);
+    words_t v;
+    initial begin
+        v[0] = 40'h33_12345678;
+        v[1] = 40'h44_87654321;
+        edit(v);
+        if (v[0] != 40'h55_12345678 || v[1] != 40'h66_87654321) $fatal(1,"word count");
+    end
+endmodule"#;
+        let c = r#"#include "sv_dpi.h"
+void edit(svBitVecVal *v) {
+    if (v[1] == 0x33 && v[3] == 0x44) { v[1] = 0x55; v[3] = 0x66; }
+}"#;
+        run_dpi(sv, c, false).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dpi_callback_linkage_checks_array_bounds_even_for_equal_c_prototypes() {
+        for second in ["bit [0:7] x", "bit [15:0] x", "bit [7:0] x[2]"] {
+            let sv = format!(
+                r#"module A;
+    import "DPI-C" context function void sink(input bit [7:0] a);
+endmodule
+module top;
+    A child();
+    import "DPI-C" context function void sink(input {second});
+endmodule"#
+            );
+            let error = run_dpi(&sv, "", false).unwrap_err();
+            assert!(error.contains("incompatible DPI-C signatures"), "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn context_dpi_functions_have_instance_scopes_time_and_user_data() {
         let sv = r#"timeunit 1ns / 1ps;
 module Leaf #(parameter int ID = 0);

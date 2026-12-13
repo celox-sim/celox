@@ -2,11 +2,22 @@
 //! a suspended C invocation and dispatches each callback as an ordinary SV
 //! subroutine, so timing controls run in the scheduler and output arguments
 //! copy back on return (IEEE 1800-2023 35.5.1.5, 35.7 and 35.8).
-use std::{collections::BTreeMap, fmt::Write as _, ops::Range, path::PathBuf, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    ops::Range,
+    path::PathBuf,
+    process::Command,
+    sync::Arc,
+};
 
+use celox_sv_analyzer::{
+    ast::{CallbackScope, CallbackScopes, CallbackType},
+    ir::DpiType,
+};
 use celox_sv_syntax::{
-    BodyItemKind, DataTypeKind, Declarations, Dimension, DimensionKind, Direction, DpiKind,
-    DpiProperty, TokenRange, TypeAliasTarget, TypeId, Unit, UnitKind,
+    BodyItemKind, DataTypeKind, Declarations, Dimension, Direction, DpiKind, DpiProperty,
+    TokenRange, TypeId, UnitKind,
 };
 
 const RUNTIME: &str = include_str!("sources/runtime.c");
@@ -66,7 +77,8 @@ endtask
 #[derive(Default)]
 struct DataType {
     // Named unpacked structs require a C declaration in sv_dpi.h.
-    record: Option<String>,
+    records: Vec<(String, String)>,
+    shape: Option<CallbackType>,
     enumeration: bool,
     sv: String,
     c: String,
@@ -83,6 +95,10 @@ struct Port {
     dir: Direction,
     default: String,
 }
+
+// The C compiler fixes each record layout before the builder applies any
+// top-level parameter overrides. Match the final helper imports at link time.
+type RecordLayouts = BTreeMap<String, u64>;
 
 struct Subroutine {
     sv: String,
@@ -103,6 +119,8 @@ struct Scope {
 #[derive(Default)]
 struct Bindings {
     scopes: Vec<Scope>,
+    specialized: BTreeSet<String>,
+    linkage: BTreeMap<String, (bool, DpiKind, Option<DpiProperty>)>,
     imports: Vec<Subroutine>,
     exports: Vec<Subroutine>,
     // The native declaration being replaced, in its preprocessed SV file.
@@ -127,7 +145,6 @@ fn c_identifier(name: &str) -> Result<&str, String> {
 
 struct Source<'a> {
     syntax: &'a Declarations,
-    unit: &'a Unit,
     text: &'a str,
 }
 
@@ -137,175 +154,138 @@ impl Source<'_> {
             ..self.syntax.tokens[tokens.end - 1].origin.spelling.end
     }
 
-    fn data_type(&self, id: TypeId) -> Result<DataType, String> {
-        self.resolve(id, &mut Vec::new())
-    }
-
-    fn resolve(&self, id: TypeId, stack: &mut Vec<TypeId>) -> Result<DataType, String> {
-        if stack.contains(&id) {
-            return Err("recursive DPI-C callback type".into());
-        }
-        stack.push(id);
+    fn data_type(
+        &self,
+        scope: &mut CallbackScope,
+        id: TypeId,
+        dimensions: &[Dimension],
+        result: bool,
+    ) -> Result<DataType, String> {
         let ty = self.syntax.data_type(id);
         let sv = if ty.tokens.start == ty.tokens.end {
             "logic".to_owned()
         } else {
             self.text[self.range(ty.tokens)].to_owned()
         };
-        let mut base = ty;
-        let mut packed = false;
-        let mut open = false;
-        // Follow simple typedefs declared in this scope. Keep the authored
-        // type in SV for the width, but any link in the chain can turn a
-        // scalar into a vector in the C ABI. Include the final type too.
-        for _ in 0..=self.unit.type_aliases.len() {
-            packed |= !base.packed_dimensions.is_empty();
-            open |= base
-                .packed_dimensions
-                .iter()
-                .any(|d| matches!(d.kind, DimensionKind::Unsized));
-            let DataTypeKind::Named(parts) = &base.kind else {
-                break;
-            };
-            let [part] = parts.as_slice() else { break };
-            let Some(alias) = self
-                .unit
-                .type_aliases
-                .iter()
-                .map(|&id| self.syntax.type_alias(id))
-                .find(|alias| {
-                    alias.name.spelling == part.name.spelling && alias.dimensions.is_empty()
-                })
-            else {
-                break;
-            };
-            let TypeAliasTarget::DataType(id) = alias.target else {
-                break;
-            };
-            base = self.syntax.data_type(id);
-        }
-        let mut enumeration = false;
-        let kind = match &base.kind {
-            DataTypeKind::Enum { base: repr, .. } => {
-                enumeration = true;
-                if let Some(repr) = repr {
-                    let mut underlying = self.resolve(*repr, stack)?;
-                    if !packed {
-                        underlying.sv = sv;
-                        underlying.enumeration = true;
-                        stack.pop();
-                        return Ok(underlying);
-                    }
-                    // The base determines the state space of each element,
-                    // but the outer packed array always uses a vector ABI.
-                    if underlying.is_four_state() {
-                        "logic"
-                    } else {
-                        "bit"
-                    }
-                } else if packed {
-                    // An enum without an explicit base has type int.
-                    "bit"
-                } else {
-                    "int"
-                }
-            }
-            DataTypeKind::Struct {
-                fields,
-                packed: is_packed,
-                union,
-                tagged: false,
-                ..
-            } => {
-                let mut four_state = false;
-                let mut body = String::new();
-                for field in fields {
-                    let member = self.resolve(field.data_type, stack)?;
-                    four_state |= member.is_four_state();
-                    if !is_packed {
-                        // Only inline, fixed-size scalar members can be
-                        // copied without a secondary buffer or a bound.
-                        if *union
-                            || member.by_pointer
-                            || !field.dimensions.is_empty()
-                            || member.c == "const char *"
-                        {
-                            return Err(format!("unsupported DPI-C callback field in {sv}"));
-                        }
-                        writeln!(
-                            body,
-                            "    {} {};",
-                            member.c,
-                            c_identifier(field.name.value())?
-                        )
-                        .unwrap();
-                    }
-                }
-                if !is_packed {
-                    let c = c_identifier(sv.trim())?.to_owned();
-                    stack.pop();
-                    return Ok(DataType {
-                        record: Some(format!("typedef struct {{\n{body}}} {c};\n")),
-                        sv,
-                        c,
-                        by_pointer: true,
-                        ..Default::default()
-                    });
-                }
-                packed = true;
-                if four_state { "logic" } else { "bit" }
-            }
-            DataTypeKind::Builtin(kind) => kind.as_str(),
-            DataTypeKind::Implicit => "logic",
-            _ => return Err(format!("unsupported DPI-C callback type {sv}")),
+        let shape = scope
+            .resolve(id, dimensions, result)
+            .map_err(|e| e.to_string())?;
+        let mut records = Vec::new();
+        let record = !shape.fields.is_empty();
+        let c = if record {
+            let name = c_identifier(sv.trim().rsplit("::").next().unwrap())?;
+            declare_record(&mut records, name, &shape)?;
+            name.to_owned()
+        } else {
+            c_type(shape.abi)?.into()
         };
-        stack.pop();
-        let c = match kind {
-            "byte" | "shortint" | "int" | "longint" if !packed => {
-                let c = match kind {
-                    "byte" => "char",
-                    "shortint" => "short",
-                    "int" => "int",
-                    _ => "long long",
-                };
-                let sign = if base.signed == Some(false) {
-                    "unsigned "
-                } else if kind == "byte" {
-                    "signed "
-                } else {
-                    ""
-                };
-                format!("{sign}{c}")
-            }
-            "bit" if packed => "svBitVecVal".into(),
-            "logic" | "reg" if packed => "svLogicVecVal".into(),
-            "integer" | "time" => "svLogicVecVal".into(),
-            "bit" => "svBit".into(),
-            "logic" | "reg" => "svLogic".into(),
-            "string" => "const char *".into(),
-            "chandle" => "void *".into(),
-            "real" | "realtime" => "double".into(),
-            "shortreal" => "float".into(),
-            _ => return Err(format!("unsupported DPI-C callback type {sv}")),
-        };
+        let open = shape.open_packed || shape.unpacked.iter().any(Option::is_none);
         Ok(DataType {
-            enumeration,
-            record: None,
+            enumeration: shape.enumeration,
+            records,
             sv,
             c,
-            by_pointer: packed || matches!(kind, "time" | "integer"),
-            dimensions: String::new(),
-            rank: 0,
+            by_pointer: shape.abi.is_vector() || !shape.unpacked.is_empty(),
+            dimensions: dimensions
+                .iter()
+                .map(|d| &self.text[self.range(d.tokens)])
+                .collect(),
+            rank: shape.unpacked.len(),
             open,
+            shape: Some(shape),
         })
     }
 }
 
-impl DataType {
-    fn is_four_state(&self) -> bool {
-        matches!(self.c.as_str(), "svLogic" | "svLogicVecVal")
-    }
+fn c_type(ty: DpiType) -> Result<&'static str, String> {
+    use DpiType::*;
+    Ok(match ty {
+        Bit => "svBit",
+        Logic => "svLogic",
+        Integer {
+            width: 8,
+            signed: true,
+        } => "signed char",
+        Integer {
+            width: 8,
+            signed: false,
+        } => "unsigned char",
+        Integer {
+            width: 16,
+            signed: true,
+        } => "short",
+        Integer {
+            width: 16,
+            signed: false,
+        } => "unsigned short",
+        Integer {
+            width: 32,
+            signed: true,
+        } => "int",
+        Integer {
+            width: 32,
+            signed: false,
+        } => "unsigned int",
+        Integer {
+            width: 64,
+            signed: true,
+        } => "long long",
+        Integer {
+            width: 64,
+            signed: false,
+        } => "unsigned long long",
+        Integer { width, .. } => return Err(format!("unsupported DPI-C integer width {width}")),
+        BitVector { .. } => "svBitVecVal",
+        LogicVector { .. } => "svLogicVecVal",
+        String => "const char *",
+        Chandle => "void *",
+        Real => "double",
+        Shortreal => "float",
+    })
+}
 
+// Emit dependencies first. A packed member occupies one canonical C word
+// per 32 SV bits, including the one-word case (IEEE 1800-2023 H.7.8).
+fn declare_record(
+    records: &mut Vec<(String, String)>,
+    name: &str,
+    shape: &CallbackType,
+) -> Result<(), String> {
+    let mut body = String::new();
+    for member in &shape.fields {
+        let field = c_identifier(&member.name)?;
+        let ty = &member.ty;
+        let c = if ty.fields.is_empty() {
+            c_type(ty.abi)?.to_owned()
+        } else {
+            let nested = ty
+                .record_name
+                .as_deref()
+                .and_then(|n| n.rsplit([':', '.']).next())
+                .filter(|n| c_identifier(n).is_ok())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("{name}_{field}_t"));
+            declare_record(records, &nested, ty)?;
+            nested
+        };
+        write!(body, "    {c} {field}").unwrap();
+        for dim in &ty.unpacked {
+            let (left, right) = dim.ok_or("unsized DPI-C structure member")?;
+            write!(body, "[{}]", left.abs_diff(right) as usize + 1).unwrap();
+        }
+        if ty.fields.is_empty() && ty.abi.is_vector() {
+            write!(body, "[{}]", ty.abi.width().div_ceil(32)).unwrap();
+        }
+        body.push_str(";\n");
+    }
+    records.push((
+        name.into(),
+        format!("typedef struct {{\n{body}}} {name};\n"),
+    ));
+    Ok(())
+}
+
+impl DataType {
     fn field(&self) -> &'static str {
         if self.by_pointer {
             return "pointer";
@@ -333,10 +313,10 @@ impl DataType {
             // An open array carries its size in the handle.
             return "0".into();
         }
-        if self.record.is_some() && self.dimensions.is_empty() {
+        if !self.records.is_empty() && self.rank == 0 {
             return "1".into();
         }
-        if self.dimensions.is_empty() {
+        if self.rank == 0 {
             return format!("(($bits({value}) + 31) / 32)");
         }
         // String lengths can change and $bits(string) has no static value.
@@ -345,7 +325,9 @@ impl DataType {
             .collect::<Vec<_>>()
             .join(" * ");
         if matches!(self.c.as_str(), "svLogicVecVal" | "svBitVecVal") {
-            format!("{count} * (($bits({}) + 31) / 32)", self.sv)
+            // $bits(value) includes unpacked dimensions, even those hidden
+            // in a typedef. Each packed element is padded to whole C words.
+            format!("{count} * (($bits({value}) / ({count}) + 31) / 32)")
         } else {
             count
         }
@@ -441,7 +423,11 @@ impl Subroutine {
 
     // Each helper uses the original SV type and dimensions in the declaring scope.
     // The width is a run-time input so parameterized types remain valid.
-    fn vector_helpers(&self, key: &str) -> (String, String) {
+    fn vector_helpers(
+        &self,
+        key: &str,
+        mut layouts: Option<&mut RecordLayouts>,
+    ) -> (String, String) {
         let mut sv = String::new();
         let mut c = String::new();
         for (i, p) in self
@@ -456,13 +442,52 @@ impl Subroutine {
             let get_dir = if ty.open { "inout" } else { "output" };
             for (op, dir, qualifier) in [("get", get_dir, ""), ("set", "input", "const ")] {
                 let name = format!("celox_dpi_{op}_{key}_{i}");
+                if let Some(layouts) = layouts.as_deref_mut()
+                    && let Some(shape) = &ty.shape
+                    && let Some(record) = shape.structure.as_deref()
+                {
+                    layouts.insert(
+                        name.clone(),
+                        shape.abi.aggregate_layout(&shape.unpacked, Some(record)),
+                    );
+                }
                 writeln!(sv, "import \"DPI-C\" function void {name}(input longint h, input int count, {dir} {} data{});", ty.sv,ty.dimensions).unwrap();
                 let qualifier = if ty.c.ends_with('*') { "" } else { qualifier };
-                let copy_strings = if ty.c == "const char *" && op == "set" {
-                    format!(" copy_strings(h, {i}, count, {});", u8::from(ty.open))
-                } else {
-                    String::new()
-                };
+                let mut copy_strings = String::new();
+                if op == "set" {
+                    let open = u8::from(ty.open);
+                    if ty.c == "const char *" {
+                        write!(
+                            copy_strings,
+                            " copy_strings(h, {i}, count, {open}, sizeof(const char *), 0, 1);"
+                        )
+                        .unwrap();
+                    } else if let Some(record) =
+                        ty.shape.as_ref().and_then(|s| s.structure.as_ref())
+                    {
+                        write!(
+                            copy_strings,
+                            " _Static_assert(sizeof({}) == {}, \"DPI-C struct size mismatch\");",
+                            ty.c, record.bytes
+                        )
+                        .unwrap();
+                        for field in &record.fields {
+                            if field.ty == DpiType::String {
+                                let length: usize = field
+                                    .bounds
+                                    .iter()
+                                    .map(|(l, r)| l.abs_diff(*r) as usize + 1)
+                                    .product();
+                                write!(
+                                    copy_strings,
+                                    " copy_strings(h, {i}, count, {open}, {}, {}, {length});",
+                                    record.bytes, field.byte_offset
+                                )
+                                .unwrap();
+                            }
+                        }
+                    }
+                }
                 if ty.open {
                     writeln!(c, "void {name}(long long h, int count, svOpenArrayHandle data) {{ (void)count; {op}_array(h, {i}, data);{copy_strings} }}").unwrap();
                 } else {
@@ -479,7 +504,13 @@ impl Bindings {
         self.imports.iter().any(|s| s.task && s.context) && self.exports.iter().any(|s| s.task)
     }
 
-    fn collect(&mut self, file: usize, syntax: &Declarations, source: &str) -> Result<(), String> {
+    fn collect(
+        &mut self,
+        file: usize,
+        scopes: &CallbackScopes,
+        source: &str,
+    ) -> Result<(), String> {
+        let syntax = scopes.declarations(file);
         for unit in &syntax.units {
             if unit.kind.is_module_like() && !unit.external {
                 self.monitor_sites
@@ -487,10 +518,10 @@ impl Bindings {
             }
             let src = Source {
                 syntax,
-                unit,
                 text: source,
             };
             let scope = self.scopes.len();
+            let mut types = None;
             for item in &unit.items {
                 let BodyItemKind::Dpi(id) = syntax.body_item(*item).kind else {
                     continue;
@@ -499,15 +530,33 @@ impl Bindings {
                 let task = decl.kind == DpiKind::Task;
                 let context = decl.property == Some(DpiProperty::Context);
                 let name = &decl.name.spelling;
-                // Plain functions use the core's direct C ABI. UVM package
-                // functions are builtins even when native sources are linked.
-                if decl.specifier != "\"DPI-C\""
-                    || (!task && ((decl.import && !context) || unit.name.spelling == "uvm_pkg"))
-                {
+                if decl.specifier != "\"DPI-C\"" || (!task && unit.name.spelling == "uvm_pkg") {
                     continue;
+                }
+                let direct = !task && decl.import && !context;
+                if types.is_none() && !direct {
+                    types = scopes.scope(file, unit).map_err(|e| e.to_string())?;
+                    if types.is_none() {
+                        break;
+                    }
                 }
                 let c = c_identifier(decl.c_name.as_ref().map_or(name.as_str(), |n| n.value()))?
                     .to_owned();
+                let linkage = (decl.import, decl.kind, decl.property);
+                if self
+                    .linkage
+                    .insert(c.clone(), linkage)
+                    .is_some_and(|old| old != linkage)
+                {
+                    return Err(format!("incompatible DPI-C signatures for {c}"));
+                }
+                // Plain functions use the core's direct C ABI.
+                if direct {
+                    continue;
+                }
+                if unit.overridable_parameters().next().is_some() {
+                    self.specialized.insert(c.clone());
+                }
                 let range = src.range(decl.tokens);
                 if scope == self.scopes.len() {
                     self.scopes.push(Scope {
@@ -529,6 +578,7 @@ impl Bindings {
                 let mut ports = Vec::new();
                 let mut direction = Direction::Input;
                 let mut previous = None;
+                let types = types.as_mut().unwrap();
                 let mut add_port = |name: Option<&celox_sv_syntax::Name>,
                                     ty: TypeId,
                                     declared: Option<Direction>,
@@ -554,19 +604,9 @@ impl Bindings {
                     if constant || direction == Direction::Ref {
                         return Err(format!("unsupported DPI-C callback formal {name}"));
                     }
-                    let mut ty = src.data_type(ty)?;
-                    ty.open |= dimensions
-                        .iter()
-                        .any(|d| matches!(d.kind, DimensionKind::Unsized));
+                    let ty = src.data_type(types, ty, dimensions, false)?;
                     if ty.open && !decl.import {
                         return Err(format!("unsupported DPI-C callback array {name}"));
-                    }
-                    if !dimensions.is_empty() {
-                        ty.by_pointer = true;
-                        ty.rank = dimensions.len();
-                        for dim in dimensions {
-                            ty.dimensions.push_str(&source[src.range(dim.tokens)]);
-                        }
                     }
                     ports.push(Port {
                         name,
@@ -624,7 +664,7 @@ impl Bindings {
                     Some(id) if matches!(&syntax.data_type(id).kind, DataTypeKind::Builtin(name) if name == "void") => {
                         None
                     }
-                    Some(id) => Some(src.data_type(id)?),
+                    Some(id) => Some(src.data_type(types, id, &[], true)?),
                     None if task => None,
                     None => Some(DataType {
                         sv: "logic".into(),
@@ -654,6 +694,36 @@ impl Bindings {
             }
         }
         Ok(())
+    }
+
+    // Keep a declaration for the frontend's linkage check. The C ABI can
+    // agree for vectors with different SystemVerilog bounds.
+    // Tasks use a void function here because this prototype is never called.
+    fn specialized_prototype(&self, sub: &Subroutine, key: &str, sv: &mut String) {
+        if !self.specialized.contains(&sub.c) {
+            return;
+        }
+        let args = sub
+            .ports
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let dir = match p.dir {
+                    Direction::Output => "output",
+                    Direction::Inout => "inout",
+                    _ => "input",
+                };
+                format!("{dir} {} a{i}{}", p.ty.sv, p.ty.dimensions)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let result = sub.result.as_ref().map_or("void", |ty| ty.sv.as_str());
+        writeln!(
+            sv,
+            r#"import "DPI-C" {} = function {result} celox$prototype_{key}({args});"#,
+            sub.c
+        )
+        .unwrap();
     }
 
     fn wrapper(&self, index: usize) -> String {
@@ -695,7 +765,8 @@ impl Bindings {
         let watch = local("celox$watch");
         let monitor = sub.task && sub.context && self.monitors_tasks();
         let key = format!("import_{index}");
-        let (mut sv, _) = sub.vector_helpers(&key);
+        let (mut sv, _) = sub.vector_helpers(&key, None);
+        self.specialized_prototype(sub, &key, &mut sv);
         let kind = if sub.task {
             "task automatic".to_owned()
         } else {
@@ -823,8 +894,9 @@ end{kind}"#
         let scope = &self.scopes[sub.scope];
         let id = index + 1;
         let key = format!("export_{id}");
-        let (helpers, _) = sub.vector_helpers(&key);
+        let (helpers, _) = sub.vector_helpers(&key, None);
         let mut sv = format!("\n{helpers}");
+        self.specialized_prototype(sub, &key, &mut sv);
         let (kind, ret) = if sub.task {
             ("task", "")
         } else {
@@ -872,7 +944,7 @@ end{kind}"#
         sv
     }
 
-    fn glue(&self) -> Result<(String, String), String> {
+    fn glue(&self, layouts: &mut RecordLayouts) -> Result<(String, String), String> {
         let mut header = String::from(
             "#pragma once\n#include \"svdpi.h\"\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n",
         );
@@ -898,23 +970,34 @@ end{kind}"#
         let mut records = BTreeMap::new();
         for sub in self.imports.iter().chain(&self.exports) {
             for ty in sub.ports.iter().map(|port| &port.ty) {
-                if let Some(record) = &ty.record
-                    && records
-                        .insert(&ty.c, record)
-                        .is_some_and(|old| old != record)
-                {
-                    return Err(format!("incompatible DPI-C callback types named {}", ty.c));
+                for (name, record) in &ty.records {
+                    match records.insert(name, record) {
+                        Some(old) if old != record => {
+                            return Err(format!("incompatible DPI-C callback types named {name}"));
+                        }
+                        Some(_) => {}
+                        None => header.push_str(record),
+                    }
                 }
             }
         }
-        for declaration in records.into_values() {
-            header.push_str(declaration);
-        }
+
         let mut signatures = BTreeMap::new();
         for sub in self.imports.iter().chain(&self.exports) {
             let signature = sub.signature();
-            let dirs: Vec<_> = sub.ports.iter().map(|port| port.dir).collect();
-            let proto = (signature.clone(), dirs, sub.task);
+            let specialized = self.specialized.contains(&sub.c);
+            let dirs: Vec<_> = sub
+                .ports
+                .iter()
+                .map(|port| (port.dir, port.ty.shape.as_ref().filter(|_| !specialized)))
+                .collect();
+            let proto = (
+                signature.clone(),
+                dirs,
+                sub.task,
+                sub.context,
+                sub.result.as_ref().and_then(|r| r.shape.as_ref()),
+            );
             if signatures
                 .insert(&sub.c, proto.clone())
                 .is_some_and(|known| known != proto)
@@ -927,7 +1010,10 @@ end{kind}"#
         let mut exports = BTreeMap::<&str, Vec<(usize, &Subroutine)>>::new();
         for (i, sub) in self.exports.iter().enumerate() {
             exports.entry(&sub.c).or_default().push((i + 1, sub));
-            c.push_str(&sub.vector_helpers(&format!("export_{}", i + 1)).1);
+            c.push_str(
+                &sub.vector_helpers(&format!("export_{}", i + 1), Some(layouts))
+                    .1,
+            );
         }
         for variants in exports.into_values() {
             let sub = variants[0].1;
@@ -985,7 +1071,7 @@ end{kind}"#
             c.push_str("}\n");
         }
         for (id, sub) in self.imports.iter().enumerate() {
-            c.push_str(&sub.vector_helpers(&format!("import_{id}")).1);
+            c.push_str(&sub.vector_helpers(&format!("import_{id}"), Some(layouts)).1);
         }
         c.push_str("static int dpi_invoke(dpi_invocation *call) {\n switch (call->entry) {\n");
         for (id, sub) in self.imports.iter().enumerate() {
@@ -1069,6 +1155,7 @@ end{kind}"#
 /// Use [`crate::SimulatorBuilder::dpi_sources`] to link each simulation.
 #[derive(Debug, Default)]
 pub struct DpiSources {
+    record_layouts: Arc<RecordLayouts>,
     dir: Option<tempfile::TempDir>,
     pub(super) libraries: Vec<PathBuf>,
 }
@@ -1084,9 +1171,11 @@ impl DpiSources {
         includes: &[PathBuf],
         libraries: &[PathBuf],
     ) -> Result<Self, super::DpiError> {
-        let dir = Self::compile(sources, native, includes, libraries)
+        let mut layouts = RecordLayouts::new();
+        let dir = Self::compile(sources, native, includes, libraries, &mut layouts)
             .map_err(super::DpiError::Sources)?;
         Ok(Self {
+            record_layouts: Arc::new(layouts),
             dir,
             libraries: libraries.to_vec(),
         })
@@ -1097,22 +1186,23 @@ impl DpiSources {
         native: &[PathBuf],
         includes: &[PathBuf],
         libraries: &[PathBuf],
+        layouts: &mut RecordLayouts,
     ) -> Result<Option<tempfile::TempDir>, String> {
         if native.is_empty() && (libraries.is_empty() || !cfg!(target_os = "linux")) {
             return Ok(None);
         }
         let mut bindings = Bindings::default();
-        for (file, (text, path)) in sources.iter().enumerate() {
-            if text.contains("\"DPI-C\"") || text.contains("module") || text.contains("program") {
-                let syntax = Declarations::parse(text, path).map_err(|e| e.to_string())?;
-                bindings.collect(file, &syntax, text)?;
+        if sources.iter().any(|(text, _)| text.contains("\"DPI-C\"")) {
+            let scopes = CallbackScopes::parse(sources).map_err(|e| e.to_string())?;
+            for (file, (text, _)) in sources.iter().enumerate() {
+                bindings.collect(file, &scopes, text)?;
             }
         }
         // Ordinary imports need neither source rewriting nor a host compiler.
         if native.is_empty() && bindings.imports.is_empty() {
             return Ok(None);
         }
-        let (header, c) = bindings.glue()?;
+        let (header, c) = bindings.glue(layouts)?;
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let write = |name: &str, text: String| {
             std::fs::write(dir.path().join(name), text).map_err(|e| e.to_string())
@@ -1213,6 +1303,7 @@ impl DpiSources {
         let cleanup = *unsafe { library.get::<unsafe extern "C" fn()>(b"celox_dpi_cleanup") }
             .map_err(|e| super::DpiError::Sources(e.to_string()))?;
         Ok(Some(Instance {
+            record_layouts: self.record_layouts.clone(),
             library,
             _dir: dir,
             cleanup,
@@ -1261,12 +1352,34 @@ impl DpiSources {
 
 #[derive(Debug)]
 pub(super) struct Instance {
+    record_layouts: Arc<RecordLayouts>,
     library: libloading::Library,
     _dir: tempfile::TempDir,
     cleanup: unsafe extern "C" fn(),
 }
 
 impl Instance {
+    pub(super) fn check_layout(
+        &self,
+        function: &celox_design::ExternFunction,
+    ) -> Result<(), super::DpiError> {
+        let Some(expected) = self.record_layouts.get(&function.name) else {
+            return Ok(());
+        };
+        // Both set and get helpers take (handle, count, data). Their C
+        // memcpy uses the prepared record stride; reject a different SV
+        // layout before either helper can be called.
+        if matches!(function.signature.arguments.get(2),
+            Some(celox_design::ExternType::Aggregate { layout, .. }) if layout == expected
+        ) {
+            return Ok(());
+        }
+        Err(super::DpiError::Sources(format!(
+            "DPI-C record layout changed after preparation for `{}`",
+            function.name
+        )))
+    }
+
     pub(super) fn address(&self, name: &str) -> Option<usize> {
         // SAFETY: the symbol is only read as an address. The caller of
         // dpi_sources guarantees that its signature matches the import.

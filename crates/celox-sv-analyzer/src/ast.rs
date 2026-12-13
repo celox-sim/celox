@@ -70,6 +70,7 @@ mod constants;
 mod declarations;
 mod dimensions;
 mod dpi;
+pub use dpi::callbacks::{CallbackField, CallbackScope, CallbackScopes, CallbackType};
 mod enums;
 mod expression_binding;
 mod expression_types;
@@ -520,7 +521,7 @@ pub struct Instance {
     interface_actuals: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ParameterOverride {
     name: String,
     value: Option<ConstExpr>,
@@ -1273,6 +1274,17 @@ struct EnumMemberConstants {
 }
 
 impl EnumMemberConstants {
+    /// Make member values and their signed widths available to constant expressions.
+    fn extend_const_env(&self, env: &mut ConstEnv) {
+        for (name, value) in &self.numbers {
+            env.entry(name.clone()).or_insert(*value);
+            env.insert(enum_marker(name), *value);
+            if let Some(r#type) = self.types.get(name) {
+                insert_parameter_type_markers(env, name, *r#type);
+            }
+        }
+    }
+
     /// Add the members of `other` that are not known already.
     fn extend_missing(&mut self, other: &EnumMemberConstants) {
         for (name, value) in &other.numbers {
