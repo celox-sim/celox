@@ -220,6 +220,12 @@ pub const DPI_SEQUENCE: u64 = 186;
 /// Copy a sequence back into a new container of the original layout.
 pub const DPI_COPY_BACK: u64 = 187;
 
+/// A struct sequence uses a layout table after its pointer slot. The
+/// first three words are the C stride, SV record size (0 for flat
+/// elements) and field count. Each leaf gives the SV bit or record
+/// byte offset, C byte offset and its dpi_element format.
+pub const DPI_STRUCT: u64 = 1 << 37;
+
 /// C representation of a dynamic array element. Width zero inherits the
 /// actual packed width. The four-state flag selects aval/bval encoding.
 pub const fn dpi_element(
