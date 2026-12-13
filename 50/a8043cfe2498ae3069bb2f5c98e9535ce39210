@@ -1,1 +1,6 @@
-Sync with master after #5634 landed to clear the conflicting speculative queue batch #5651. Preserve the existing patch.
+Revision history for #5639:
+
+rev 2 (rebase) 2026-12-13 14:54 UTC — Sync with master after #5634 landed to clear the conflicting speculative queue batch #5651. Preserve the existing patch.
+rev 1 (initial) 2026-12-13 14:54 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5639,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"37fcaabc4bc643d42781505e5c00222ad3f4dcec","timestamp_iso":"2026-12-13T14:54:55Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"37fcaabc4bc643d42781505e5c00222ad3f4dcec","new_sha":"50a8043cfe2498ae3069bb2f5c98e9535ce39210","timestamp_iso":"2026-12-13T14:54:55Z","reason":"Sync with master after #5634 landed to clear the conflicting speculative queue batch #5651. Preserve the existing patch.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/37fcaabc4bc643d42781505e5c00222ad3f4dcec...50a8043cfe2498ae3069bb2f5c98e9535ce39210"}]} -->
