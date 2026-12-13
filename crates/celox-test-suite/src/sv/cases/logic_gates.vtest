@@ -811,3 +811,26 @@ endmodule
   (top Top)
   (modify (set bits_in 5)) (assert_eq bits_out 2)
   (modify (set bits_in 2)) (assert_eq bits_out 5))
+
+; IEEE 1800-2023 28.7 and 28.14. A series resistive switch
+; attenuates the incoming strength, including uncertain drives.
+(case mos_strength_chain
+  (source "mos_strength_chain.sv" #"
+module Top(output bit done);
+    reg en, d;
+    wire y, z;
+    nmos (y, d, en);
+    rnmos (z, y, 1'b1);
+    initial begin
+        d = 1; en = 1;
+        #1 $display("%v %v", y, z);
+        en = 1'bx; d = 0;
+        #1 $display("%v %v", y, z);
+        d = 1'bz;
+        #1 $display("%v %v", y, z);
+        done = 1;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 4) (assert_eq done 1)
+  (expect_output "St1 Pu1\nStL PuL\nHiZ HiZ\n"))

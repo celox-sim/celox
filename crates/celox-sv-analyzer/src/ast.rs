@@ -56,7 +56,7 @@ mod mailboxes;
 mod net_delays;
 mod net_drives;
 mod pass_switches;
-pub use pass_switches::driven as driven_strength;
+pub use pass_switches::{driven as driven_strength, mos_strength};
 mod procedural_assigns;
 mod procedural_forces;
 mod processes;

@@ -860,6 +860,171 @@ fn strength_format_retains_switch_terminal_ranges() {
     );
 }
 
+/// A CMOS switch is the parallel NMOS and PMOS pair (28.7, 28.9).
+/// Even an uncertain switch passes Z when its input is Z.
+#[test]
+fn strength_format_mos_pair_matches_cmos() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        reg data, n, p;
+        wire pair, single_out;
+        nmos (pair, data, n);
+        pmos (pair, data, p);
+        cmos (single_out, data, n, p);
+        initial begin
+          {data,n,p} = 3'b001;
+          $monitor("%v %v", pair, single_out);
+          #1 {data,n,p} = 3'b011;
+          #1 {data,n,p} = 3'b00x;
+          #1 {data,n,p} = 3'b1xx;
+          #1 {data,n,p} = 3'b1x0;
+          #1 {data,n,p} = 3'bx00;
+          #1 {data,n,p} = 3'bzxx;
+        end
+      endmodule"#;
+    assert_eq!(
+        display(source, true),
+        [
+            "HiZ HiZ", "St0 St0", "StL StL", "StH StH", "St1 St1", "StX StX", "HiZ HiZ"
+        ]
+    );
+}
+
+/// Resistive MOS switches attenuate a strong drive to pull (28.14).
+/// A competing strong drive therefore decides both strength and logic.
+#[test]
+fn strength_format_resistive_mos_reduces_before_resolution() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        reg data, drive;
+        wire yn, yp, yc;
+        rnmos (yn, data, 1'b1);
+        rpmos (yp, data, 1'b0);
+        rcmos (yc, data, 1'b1, 1'b0);
+        assign yn = drive;
+        assign yp = drive;
+        assign yc = drive;
+        initial begin
+          data = 0; drive = 1'bz;
+          $monitor("%v %v %v %b%b%b", yn, yp, yc, yn, yp, yc);
+          #1 data = 1;
+          #1 drive = 0;
+          #1 data = 0; drive = 1;
+        end
+      endmodule"#;
+    assert_eq!(
+        display(source, true),
+        [
+            "Pu0 Pu0 Pu0 000",
+            "Pu1 Pu1 Pu1 111",
+            "St0 St0 St0 000",
+            "St1 St1 St1 111"
+        ]
+    );
+}
+
+/// A conducting NMOS passes the resolved drive of its input (28.13).
+/// Only the strength changes, and only the output is monitored.
+#[test]
+fn strength_format_nmos_follows_input_strength_changes() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        reg en;
+        wire n, y;
+        bufif1 (weak0, weak1) (n, 1'b0, 1'b1);
+        bufif1 (n, 1'b0, en);
+        nmos (y, n, 1'b1);
+        initial begin
+          en = 0;
+          $monitor("%b %v", y, y);
+          #1 en = 1;
+          #1 en = 0;
+        end
+      endmodule"#;
+    assert_eq!(display(source, true), ["0 We0", "0 St0", "0 We0"]);
+}
+
+/// Resolve an overlapping bit against its own attenuated lane. An
+/// ascending, nonzero input range still feeds the rightmost gate first.
+#[test]
+fn strength_format_resistive_array_preserves_input_ranges() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire [5:8] i;
+        wire [3:0] o;
+        assign (pull1, weak0) i = 4'b1010;
+        rnmos sw[3:0](o, i, 1'b1);
+        assign (weak1, weak0) o[1] = 1'b0;
+        initial #1 $display("%v %v %v %v %b", o[3], o[2], o[1], o[0], o);
+      endmodule"#;
+    assert_eq!(display(source, true), ["We1 Me0 WeX Me0 10x0"]);
+}
+
+/// A MOS array reads the strengths of the selected input bits.
+#[test]
+fn strength_format_mos_array_reads_part_selects() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire [3:0] n;
+        wire [4:7] a;
+        wire [1:0] y, z, mixed;
+        reg d;
+        assign (weak0, weak1) n = '1;
+        assign (weak0, pull1) a = 4'b0100;
+        nmos sw[1:0](y, n[1:0], 1'b1);
+        nmos other[1:0](z, a[5:6], 1'b1);
+        assign (pull0,pull1) y = '0;
+        nmos mix[1:0](mixed, {d,n[0]}, 1'b1);
+        initial begin
+          d = 1;
+          #1 $display("%b %v %v %v %v %v %v",y,y[1],y[0],z[1],z[0],mixed[1],mixed[0]);
+        end
+      endmodule"#;
+    for four in [false, true] {
+        assert_eq!(display(source, four), ["00 Pu0 Pu0 Pu1 We0 St1 We1"]);
+    }
+}
+
+#[test]
+fn scalar_mos_concatenations_preserve_the_drive_in_every_instance() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire n, x, y;
+        wire [1:0] z;
+        assign (weak0, weak1) n = 1'b1;
+        nmos direct(x, n, 1'b1);
+        nmos single(y, {n}, 1'b1);
+        nmos replicated[1:0](z, {{n}}, 1'b1);
+        assign (pull0, pull1) x = 1'b0;
+        assign (pull0, pull1) y = 1'b0;
+        assign (pull0, pull1) z = 2'b00;
+        initial #1 $display("%b%b%b %v %v %v %v", x, y, z, x, y, z[1], z[0]);
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(display(source, state), ["0000 Pu0 Pu0 Pu0 Pu0"]);
+    }
+}
+
+#[test]
+fn mos_array_keeps_weak_drives_beside_expression_inputs() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire n;
+        reg d;
+        wire [3:0] y;
+        assign (weak1,weak0) n = 1'b1;
+        nmos sw[3:0](y, {1'b1, n, {~d,n}}, 1'b1);
+        assign (pull0,pull1) y = '0;
+        initial begin
+          d = 0;
+          #1 $display("%b %v %v",y,y[1],y[0]);
+        end
+      endmodule"#;
+    for four in [false, true] {
+        assert_eq!(display(source, four), ["1010 St1 Pu0"]);
+    }
+}
+
 /// What the resolution does not cover keeps the single-driver rule.
 #[test]
 fn other_drivers_stay_rejected() {
@@ -881,9 +1046,9 @@ fn other_drivers_stay_rejected() {
             "module Top(input logic a, b, output wand y); assign (pull1, pull0) y = a; assign y = b; endmodule",
             "multiple net drivers",
         ),
-        // Switches can pass Z, and delayed outputs already encode H/L as X.
+        // Delayed outputs already encode H/L as X.
         (
-            "module Top(input logic a, b, e, output wire y); nmos (y, a, e); assign y = b; endmodule",
+            "module Top(input logic a, b, e, output wire y); nmos #1 (y, a, e); assign y = b; endmodule",
             "multiple net drivers",
         ),
         (

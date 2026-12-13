@@ -118,10 +118,8 @@ pub(super) fn lower_comb_processes(
         .names()
         .filter_map(|name| Some((pm.id(name)?, name)))
         .collect();
-    let mut net_drivers: HashMap<
-        SourceVarId,
-        Vec<(LogicPath<SourceVarId>, sv::ir::DriveStrength)>,
-    > = HashMap::default();
+    let mut net_drivers: HashMap<SourceVarId, Vec<(LogicPath<SourceVarId>, net_strength::Drive)>> =
+        HashMap::default();
     let driver_error = |process: &sv::ir::CombProcess| {
         let mut names = HashSet::default();
         procedural::written_names_with_calls(module, process.body(), &mut names);
@@ -252,7 +250,10 @@ pub(super) fn lower_comb_processes(
             let mut strength = process
                 .drive_strength()
                 .unwrap_or(sv::ir::DriveStrength::STRONG);
-            if let Some(zero) = resolved_nets.zero_driver(index) {
+            let passed = comb.passed_strength(process)?;
+            if passed.is_none()
+                && let Some(zero) = resolved_nets.zero_driver(index)
+            {
                 let zero_paths = comb
                     .lower_process(std::slice::from_ref(zero))
                     .map_err(|_| driver_error(process))?;
@@ -263,10 +264,10 @@ pub(super) fn lower_comb_processes(
                     if !resolved_ids.contains_key(&target.id) || !net_resolution::joinable(&path) {
                         return Err(driver_error(process));
                     }
-                    net_drivers
-                        .entry(target.id)
-                        .or_default()
-                        .push((path, sv::ir::DriveStrength { one: 0, ..strength }));
+                    net_drivers.entry(target.id).or_default().push((
+                        path,
+                        net_strength::Drive::Fixed(sv::ir::DriveStrength { one: 0, ..strength }),
+                    ));
                 }
                 strength.zero = 0;
             }
@@ -279,7 +280,17 @@ pub(super) fn lower_comb_processes(
                 let net = target.filter(|id| resolved_ids.contains_key(id));
                 match net {
                     Some(id) if net_resolution::joinable(&path) => {
-                        net_drivers.entry(id).or_default().push((path, strength))
+                        let mut path = path;
+                        let drive = if let Some((node, sources)) = &passed {
+                            path.sources.extend(sources.iter().copied());
+                            net_strength::Drive::Passed {
+                                node: *node,
+                                offset: 0,
+                            }
+                        } else {
+                            net_strength::Drive::Fixed(strength)
+                        };
+                        net_drivers.entry(id).or_default().push((path, drive))
                     }
                     Some(_) => return Err(driver_error(process)),
                     None => {
