@@ -195,6 +195,12 @@ Each free projected bit doubles the count. A branch on a projected bit
 adds the two counts. Once only hidden variables remain, one satisfying
 completion suffices.
 
+When every block of clauses encodes a parity equation, Gaussian elimination
+replaces branching. Each block must exclude every assignment of one parity
+and no assignment of the other. Eliminating hidden columns first leaves
+one rank bit per free projected column. Back substitution gives a complete
+witness with every free hidden bit set to zero.
+
 The compiler uses one, two or eight 128-bit words per polarity. It bounds
 the live and cached clause buffers separately, charges stored assignments
 against the count-word budget and caps recursive decisions and splits at
