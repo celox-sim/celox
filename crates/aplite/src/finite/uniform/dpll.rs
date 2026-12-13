@@ -3,6 +3,7 @@
 use super::*;
 
 mod enumerate;
+pub(super) use enumerate::prefer_search;
 mod local;
 mod parity;
 mod reduce;

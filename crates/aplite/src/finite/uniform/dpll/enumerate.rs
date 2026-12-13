@@ -2,9 +2,56 @@
 //! at a time in a private SAT database, retaining one completion of each.
 use super::*;
 
+fn can_enumerate(size: usize, projected: usize) -> bool {
+    size >= 256 && projected <= 64
+}
+
+// Dense encodings or many forced visible bits can leave few tuples even
+// when eliminating hidden gates creates a large diagram. This only orders
+// two bounded attempts. Neither the estimate nor a partial enumeration
+// can supply a count.
+pub(in crate::finite::uniform) fn prefer_search(
+    formula: &Term,
+    size: usize,
+    projected: usize,
+    selected: &HashSet<&str>,
+    b: &mut Budget,
+) -> Res<bool> {
+    if size > 2048 || projected == 0 || !can_enumerate(size, projected) {
+        return Ok(false);
+    }
+    let mut pending = vec![formula];
+    let mut seen = HashSet::new();
+    let mut forced = HashSet::new();
+    let mut clauses = 0;
+    while let Some(t) = pending.pop() {
+        b.tick(1)?;
+        if !seen.insert(t) || t.0.op == "true" {
+            continue;
+        }
+        if t.0.op == "and" {
+            pending.extend(&t.0.args);
+            continue;
+        }
+        clauses += 1;
+        let v = if t.0.op == "not" { &t.0.args[0] } else { t };
+        if let Some(name) = v.0.op.strip_prefix('@')
+            && selected.contains(name)
+        {
+            forced.insert(name);
+        }
+        if clauses >= 3 * size || 3 * forced.len() >= projected {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl<const N: usize> Compiler<'_, N> {
     pub(super) fn enumerate(&mut self, rows: &[Clause<N>], n: usize) -> Res<Option<usize>> {
-        if n < 256 || self.projected.len() > 64 || rows.len() >= self.b.limits.max_clauses {
+        if !can_enumerate(n, self.projected.len() as usize)
+            || rows.len() >= self.b.limits.max_clauses
+        {
             return Ok(None);
         }
         let mut clauses = Vec::with_capacity(rows.len() + 1);
@@ -67,6 +114,48 @@ impl<const N: usize> Compiler<'_, N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_first_keeps_the_diagram_fallback_for_large_projections() {
+        for (size, shown, forced) in [(256, 2, 1), (1025, 15, 5)] {
+            // Setting the last visible bit frees every hidden bit. Clearing
+            // it admits just one completion, but carries the same mass.
+            let vars = (0..size)
+                .map(|i| crate::var(format!("v{i}"), Sort::Bool))
+                .collect::<Vec<_>>();
+            let projection = (0..shown)
+                .map(|i| (format!("v{i}"), vars[i].clone()))
+                .collect();
+            let gate = &vars[shown - 1];
+            let mut terms = vars[..forced].to_vec();
+            for (i, v) in vars.iter().enumerate().skip(1) {
+                let other = if i < shown { &vars[0] } else { gate };
+                terms.push(crate::node(
+                    Sort::Bool,
+                    "or",
+                    vec![v.clone(), other.clone()],
+                ));
+            }
+            let formula = terms
+                .chunks(32)
+                .map(|c| c.iter().cloned().reduce(crate::and).unwrap())
+                .reduce(crate::and)
+                .unwrap();
+            let sampler = UniformSampler::new(&formula, &projection, Limits::default()).unwrap();
+            let count = 1usize << (shown - forced);
+            assert_eq!(sampler.count(), &BigUint::from(count));
+            if count <= 256 {
+                assert!(matches!(sampler.plan.as_ref(), Plan::Dpll(_)));
+            } else {
+                // Too many tuples to enumerate and too many inputs for
+                // recursive search. Bucket elimination must still run.
+                assert!(matches!(sampler.plan.as_ref(), Plan::Buckets(_)));
+            }
+            let first = sampler.model_at(&BigUint::ZERO).unwrap();
+            let last = sampler.model_at(&(count - 1).into()).unwrap();
+            assert_ne!(first.context_values, last.context_values);
+        }
+    }
 
     #[test]
     fn only_complete_projected_sets_can_supply_ranks() {

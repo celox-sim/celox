@@ -234,17 +234,20 @@ impl Plan {
     ) -> Res<Self> {
         // Resolve the original CNF before aliases hide potential
         // dependencies. This plan reconstructs all its own inputs.
-        if blast.vars + variables.len() <= budget.limits.max_variables
-            && let Some(tree) = diagram::Buckets::new(formula, &variables, selected, budget)?
-        {
-            blast.vars += variables.len();
-            return Ok(Self::Buckets(Box::new(tree)));
-        }
-        if blast.vars + variables.len() <= budget.limits.max_variables
-            && let Some(tree) = dpll::Dpll::new(formula, &variables, selected, budget)?
-        {
-            blast.vars += variables.len();
-            return Ok(Self::Dpll(tree));
+        if blast.vars + variables.len() <= budget.limits.max_variables {
+            let search_first =
+                dpll::prefer_search(formula, variables.len(), projection.len(), selected, budget)?;
+            for search in [search_first, !search_first] {
+                let plan = if search {
+                    dpll::Dpll::new(formula, &variables, selected, budget)?.map(Self::Dpll)
+                } else {
+                    diagram::Buckets::new(formula, &variables, selected, budget)?
+                        .map(|tree| Self::Buckets(Box::new(tree)))
+                };
+                let Some(plan) = plan else { continue };
+                blast.vars += variables.len();
+                return Ok(plan);
+            }
         }
         let mut inputs = Vec::new();
         let mut order = Vec::new();
