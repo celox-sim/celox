@@ -113,7 +113,7 @@ impl<'a> SemanticTestbenchBuilder<'a> {
         for stmt in stmts {
             match stmt {
                 Statement::TbMethodCall(tb) => match &tb.method {
-                    TbMethod::ClockNext { period, .. } => {
+                    TbMethod::ClockNext { period, .. } | TbMethod::ClockStart { period, .. } => {
                         periods.entry(tb.inst).or_insert_with(|| {
                             period
                                 .as_deref()
@@ -138,6 +138,7 @@ impl<'a> SemanticTestbenchBuilder<'a> {
                     | TbMethod::FileClose
                     | TbMethod::FileFlush
                     | TbMethod::Queue { .. }
+                    | TbMethod::RuntimeArg { .. }
                     | TbMethod::Component { .. }
                     | TbMethod::RandomSeed { .. }
                     | TbMethod::RandomGet { .. }
@@ -707,17 +708,98 @@ impl<'a> SemanticTestbenchBuilder<'a> {
                     Some(dst) => Some(ec.resolve_target(dst)?),
                     None => None,
                 };
+                use veryl_analyzer::ir::{ComponentArg, ComponentRefRole};
+                let mut values = Vec::new();
+                let mut references = Vec::new();
+                for (position, arg) in args.iter().enumerate() {
+                    match arg {
+                        ComponentArg::Value(value) => values.push(compile_component_arg(value, ec)),
+                        ComponentArg::Ref(reference) => {
+                            let mut members = Vec::new();
+                            for m in &reference.members {
+                                let (target, input) = match &m.role {
+                                    ComponentRefRole::Output(dst) => {
+                                        (ec.resolve_target(dst)?, None)
+                                    }
+                                    _ => {
+                                        let input = crate::component::input_target(&m.expr)?;
+                                        (
+                                            ec.resolve_component_input_target(&input)?,
+                                            Some(ec.compile(&m.expr)),
+                                        )
+                                    }
+                                };
+                                let clock = matches!(m.role, ComponentRefRole::Clock(_));
+                                let reset = matches!(m.role, ComponentRefRole::Reset(_));
+                                let addr = target.signal.address;
+                                let event = (clock || reset).then(|| {
+                                    self.lookup
+                                        .event_aliases
+                                        .get(&addr)
+                                        .copied()
+                                        .unwrap_or(addr)
+                                });
+                                members.push(celox_testbench::ReferenceMember {
+                                    path: m.path.clone(),
+                                    member: m.member.map(|n| n.to_string()).unwrap_or_default(),
+                                    dims: m.dims.clone(),
+                                    width: m.width,
+                                    target,
+                                    input,
+                                    clock,
+                                    reset,
+                                    event,
+                                });
+                            }
+                            references.push(celox_testbench::ComponentReference {
+                                position,
+                                modport: reference
+                                    .modport
+                                    .as_ref()
+                                    .map(|(iface, mp)| (iface.clone(), mp.to_string())),
+                                members,
+                            });
+                        }
+                    }
+                }
                 Some(GenericTestbenchStatement::ComponentMethod {
                     instance: self.resource_name(tb.inst),
                     method: resource_table::get_str_value(*method).unwrap_or_default(),
-                    args: args
-                        .iter()
-                        .map(|arg| compile_component_arg(arg, ec))
-                        .collect(),
+                    args: values,
+                    references,
                     ret,
                     ret_width: tb.ret_width,
                     ret_signed: tb.ret_signed,
                     ret_strict: tb.ret_strict,
+                })
+            }
+            TbMethod::ClockStart { max_cycles, period } => {
+                Some(GenericTestbenchStatement::ClockStart {
+                    clock_event: self.event_map.get(&tb.inst).copied()?,
+                    name: self.resource_name(tb.inst),
+                    max_cycles: max_cycles.as_ref().map(|expr| ec.compile(expr)),
+                    period: period
+                        .as_deref()
+                        .and_then(try_eval_const)
+                        .unwrap_or(2)
+                        .max(2),
+                })
+            }
+            TbMethod::RuntimeArg { name, op } => {
+                use veryl_analyzer::ir::RuntimeArgOp;
+                let (default, string) = match op {
+                    RuntimeArgOp::Exists => (None, false),
+                    RuntimeArgOp::GetString { default } => (Some(ec.compile(default)), true),
+                    RuntimeArgOp::GetInt { default } => (Some(ec.compile(default)), false),
+                };
+                Some(GenericTestbenchStatement::RuntimeArg {
+                    name: ec.compile(name),
+                    default,
+                    string,
+                    ret: match tb.ret.as_deref() {
+                        Some(dst) => Some(ec.resolve_target(dst)?),
+                        None => None,
+                    },
                 })
             }
             TbMethod::FileOpen { .. }

@@ -110,7 +110,7 @@ assign state_out = state;
                 Blue  = 2'd2,
             }
             var c: Color;
-            assign c = i;
+            assign c = i as Color;
             assign o_is_b = c == Color::Blue;
         }
     "#)

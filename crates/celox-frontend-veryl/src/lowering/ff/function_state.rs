@@ -545,6 +545,7 @@ impl<'a> FfParser<'a> {
                         // their operand intact.
                         SystemFunctionKind::Clog2(input)
                         | SystemFunctionKind::Onehot(input)
+                        | SystemFunctionKind::IsUnknown(input)
                         | SystemFunctionKind::Signed(input)
                         | SystemFunctionKind::Unsigned(input) => {
                             input.0 =

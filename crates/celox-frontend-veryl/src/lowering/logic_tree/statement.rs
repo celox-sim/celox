@@ -114,6 +114,7 @@ pub(super) fn eval_system_function_call_side_effects(
         }
         SystemFunctionKind::Clog2(input)
         | SystemFunctionKind::Onehot(input)
+        | SystemFunctionKind::IsUnknown(input)
         | SystemFunctionKind::Signed(input)
         | SystemFunctionKind::Unsigned(input) => {
             eval_input(module, &mut store, &mut boundaries, input, arena)?;

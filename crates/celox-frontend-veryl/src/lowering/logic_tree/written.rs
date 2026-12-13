@@ -264,6 +264,7 @@ pub(super) fn collect_written_system_function_call(
         SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(..) => Ok(()),
         SystemFunctionKind::Clog2(input)
         | SystemFunctionKind::Onehot(input)
+        | SystemFunctionKind::IsUnknown(input)
         | SystemFunctionKind::Signed(input)
         | SystemFunctionKind::Unsigned(input) => collect_input(input),
         SystemFunctionKind::Readmemh(input, output) => {

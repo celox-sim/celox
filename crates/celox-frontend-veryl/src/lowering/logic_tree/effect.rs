@@ -145,6 +145,7 @@ fn collect_system_function_effect(
     match &call.kind {
         SystemFunctionKind::Clog2(input)
         | SystemFunctionKind::Onehot(input)
+        | SystemFunctionKind::IsUnknown(input)
         | SystemFunctionKind::Signed(input)
         | SystemFunctionKind::Unsigned(input) => {
             collect_expression_effects(module, store, &input.0, arena, collector)?;
@@ -599,6 +600,7 @@ fn statement_contains_runtime_effect(module: &Module, stmt: &Statement) -> bool 
             | SystemFunctionKind::Finish => true,
             SystemFunctionKind::Clog2(input)
             | SystemFunctionKind::Onehot(input)
+            | SystemFunctionKind::IsUnknown(input)
             | SystemFunctionKind::Signed(input)
             | SystemFunctionKind::Unsigned(input) => {
                 expression_contains_runtime_effect(module, &input.0)
@@ -719,6 +721,7 @@ pub(crate) fn expression_contains_runtime_effect(module: &Module, expression: &E
             Factor::SystemFunctionCall(call) => match &call.kind {
                 SystemFunctionKind::Clog2(input)
                 | SystemFunctionKind::Onehot(input)
+                | SystemFunctionKind::IsUnknown(input)
                 | SystemFunctionKind::Signed(input)
                 | SystemFunctionKind::Unsigned(input) => {
                     expression_contains_runtime_effect(module, &input.0)
@@ -1154,6 +1157,7 @@ fn collect_factor_effects(
             SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(..) => Ok(()),
             SystemFunctionKind::Clog2(input)
             | SystemFunctionKind::Onehot(input)
+            | SystemFunctionKind::IsUnknown(input)
             | SystemFunctionKind::Signed(input)
             | SystemFunctionKind::Unsigned(input) => {
                 collect_expression_effects(module, store, &input.0, arena, collector)

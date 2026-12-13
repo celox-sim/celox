@@ -2399,7 +2399,7 @@ fn count_clean_clock_batch(clock_data: bool, alias: bool, dirty: bool) -> (u64, 
             module Top (
                 a: input 'domain_a clock, b: input 'domain_b clock,
                 d: input bit<8>, q: output 'domain_a bit<8>, r: output 'domain_b bit<8>,
-                monitor: output bit<8>, evaluations: input bit<64>,
+                monitor: output __DOMAIN__ bit<8>, evaluations: input bit<64>,
             ) {
                 assign monitor = __COMB__;
                 unsafe (cdc) {
@@ -2409,6 +2409,7 @@ fn count_clean_clock_batch(clock_data: bool, alias: bool, dirty: bool) -> (u64, 
             }
         "#;
     let mut source = source
+        .replace("__DOMAIN__", if clock_data { "'domain_b" } else { "" })
         .replace("__COMB__", if clock_data { "b as u8" } else { "d + 1" })
         .replace("__INPUT__", if clock_data { "d" } else { "monitor" });
     if alias {

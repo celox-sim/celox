@@ -164,7 +164,8 @@ pub fn build(design: &Design, backend: &str) -> Result<Box<dyn Backend>> {
             return Err("the veryl-simulator adapter cannot set top parameters".into());
         }
         return Ok(Box::new(VerylBackend(
-            super::veryl_sim::build_veryl_adapter(&sources, &design.top, design.four_state),
+            super::veryl_sim::try_build_veryl_adapter(&sources, &design.top, design.four_state)
+                .map_err(CompilationRejected)?,
         )));
     }
     if backend == "sv" {

@@ -202,6 +202,34 @@ fn bind_statement<B: SimBackend>(
     statement: SemanticStatement<AbsoluteAddr>,
 ) -> Option<ExecutableStatement<B::Event, SignalRef>> {
     match statement {
+        GenericTestbenchStatement::ClockStart {
+            clock_event,
+            name,
+            max_cycles,
+            period,
+        } => Some(GenericTestbenchStatement::ClockStart {
+            clock_event: backend.resolve_event_opt(&clock_event)?,
+            name,
+            period,
+            max_cycles: match max_cycles {
+                Some(expr) => Some(bind_expr(backend, expr)?),
+                None => None,
+            },
+        }),
+        GenericTestbenchStatement::RuntimeArg {
+            name,
+            default,
+            string,
+            ret,
+        } => Some(GenericTestbenchStatement::RuntimeArg {
+            name: bind_expr(backend, name)?,
+            default: match default {
+                Some(expr) => Some(bind_expr(backend, expr)?),
+                None => None,
+            },
+            string,
+            ret: bind_optional_target(backend, ret)?,
+        }),
         GenericTestbenchStatement::ClockNext {
             clock_event,
             count,
@@ -372,6 +400,7 @@ fn bind_statement<B: SimBackend>(
             ret: bind_optional_target(backend, ret)?,
         }),
         GenericTestbenchStatement::ComponentMethod {
+            references,
             instance,
             method,
             args,
@@ -380,6 +409,37 @@ fn bind_statement<B: SimBackend>(
             ret_signed,
             ret_strict,
         } => Some(GenericTestbenchStatement::ComponentMethod {
+            references: references
+                .into_iter()
+                .map(|r| {
+                    Some(celox_testbench::ComponentReference {
+                        position: r.position,
+                        modport: r.modport,
+                        members: r
+                            .members
+                            .into_iter()
+                            .map(|m| {
+                                Some(celox_testbench::ReferenceMember {
+                                    path: m.path,
+                                    member: m.member,
+                                    dims: m.dims,
+                                    width: m.width,
+                                    clock: m.clock,
+                                    reset: m.reset,
+                                    input: match m.input {
+                                        Some(expr) => Some(bind_expr(backend, expr)?),
+                                        None => None,
+                                    },
+                                    target: bind_target(backend, m.target)?,
+                                    event: m
+                                        .event
+                                        .and_then(|event| backend.resolve_event_opt(&event)),
+                                })
+                            })
+                            .collect::<Option<_>>()?,
+                    })
+                })
+                .collect::<Option<_>>()?,
             instance,
             method,
             args: args

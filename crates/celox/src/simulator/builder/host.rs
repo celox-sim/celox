@@ -187,9 +187,10 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         self
     }
 
-    /// Set the ordered arguments queried by `$test$plusargs` and
-    /// `$value$plusargs`. A leading `+` is optional on each argument.
-    /// Queries currently require a timed procedural process, such as an
+    /// Set the ordered arguments for Veryl `$tb::runtime_args`, components,
+    /// and SystemVerilog `$test$plusargs` and `$value$plusargs`. A leading
+    /// `+` is optional. Veryl uses the last argument with the requested name.
+    /// SystemVerilog queries require a timed procedural process, such as an
     /// `initial` block executed by [`crate::Simulation`]. Value queries
     /// support integral conversions and `%s` into packed integral targets;
     /// real conversions and dynamic strings are unsupported.

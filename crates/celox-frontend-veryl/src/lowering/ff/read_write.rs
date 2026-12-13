@@ -55,6 +55,7 @@ impl<'a> FfParser<'a> {
                     SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(..) => false,
                     SystemFunctionKind::Clog2(input)
                     | SystemFunctionKind::Onehot(input)
+                    | SystemFunctionKind::IsUnknown(input)
                     | SystemFunctionKind::Signed(input)
                     | SystemFunctionKind::Unsigned(input) => input_references(input),
                     SystemFunctionKind::Readmemh(_, _) | SystemFunctionKind::Finish => false,
@@ -138,6 +139,7 @@ impl<'a> FfParser<'a> {
                         SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(..) => false,
                         SystemFunctionKind::Clog2(input)
                         | SystemFunctionKind::Onehot(input)
+                        | SystemFunctionKind::IsUnknown(input)
                         | SystemFunctionKind::Signed(input)
                         | SystemFunctionKind::Unsigned(input) => input_contains(input),
                         SystemFunctionKind::Readmemh(_, _) | SystemFunctionKind::Finish => false,
@@ -255,6 +257,7 @@ impl<'a> FfParser<'a> {
                     SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(..) => {}
                     SystemFunctionKind::Clog2(input)
                     | SystemFunctionKind::Onehot(input)
+                    | SystemFunctionKind::IsUnknown(input)
                     | SystemFunctionKind::Signed(input)
                     | SystemFunctionKind::Unsigned(input) => collect_input(input, variables),
                     SystemFunctionKind::Readmemh(_, _) | SystemFunctionKind::Finish => {}
@@ -364,6 +367,7 @@ impl<'a> FfParser<'a> {
                         SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(..) => false,
                         SystemFunctionKind::Clog2(input)
                         | SystemFunctionKind::Onehot(input)
+                        | SystemFunctionKind::IsUnknown(input)
                         | SystemFunctionKind::Signed(input)
                         | SystemFunctionKind::Unsigned(input) => {
                             self.expression_writes_any_inner(&input.0, candidates, visiting)
@@ -508,6 +512,7 @@ impl<'a> FfParser<'a> {
                 SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(..) => false,
                 SystemFunctionKind::Clog2(input)
                 | SystemFunctionKind::Onehot(input)
+                | SystemFunctionKind::IsUnknown(input)
                 | SystemFunctionKind::Signed(input)
                 | SystemFunctionKind::Unsigned(input) => {
                     self.expression_writes_any_inner(&input.0, candidates, visiting)

@@ -355,6 +355,7 @@ impl<'a> FfParser<'a> {
             SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(..) => {}
             SystemFunctionKind::Clog2(input)
             | SystemFunctionKind::Onehot(input)
+            | SystemFunctionKind::IsUnknown(input)
             | SystemFunctionKind::Signed(input)
             | SystemFunctionKind::Unsigned(input) => {
                 capture(self, input, &mut state, &mut arg_states)?;

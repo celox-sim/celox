@@ -948,6 +948,1100 @@ impl<'a, 'b> LinearSorterWrapperIO<'a, 'b> {
         self.io.set_four_state(self.ids.d_out, val, mask);
     }
 }
+pub struct arbiter {
+    pub i_clk: celox::DefaultEventRef,
+    pub i_rst: celox::SignalRef,
+    pub i_init: celox::SignalRef,
+    pub i_priority: celox::SignalRef,
+    pub i_weight_valid: celox::SignalRef,
+    pub i_weight: celox::SignalRef,
+    pub i_request: celox::SignalRef,
+    pub o_grant: celox::SignalRef,
+    pub i_free: celox::SignalRef,
+    pub i_update_state: celox::SignalRef,
+    pub o_current_state: celox::SignalRef,
+}
+impl arbiter {
+    pub fn new(sim: &celox::Simulator) -> Self {
+        Self {
+            i_clk: sim.event("i_clk"),
+            i_rst: sim.signal("i_rst"),
+            i_init: sim.signal("i_init"),
+            i_priority: sim.signal("i_priority"),
+            i_weight_valid: sim.signal("i_weight_valid"),
+            i_weight: sim.signal("i_weight"),
+            i_request: sim.signal("i_request"),
+            o_grant: sim.signal("o_grant"),
+            i_free: sim.signal("i_free"),
+            i_update_state: sim.signal("i_update_state"),
+            o_current_state: sim.signal("o_current_state"),
+        }
+    }
+    pub fn set_i_rst(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_rst, val)).unwrap();
+    }
+    pub fn get_i_rst(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_rst);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "i_rst"))
+    }
+    pub fn set_i_rst_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_rst, val, mask)).unwrap();
+    }
+    pub fn get_i_rst_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_rst)
+    }
+    pub fn set_i_init(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_init, val)).unwrap();
+    }
+    pub fn get_i_init(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_init);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "i_init"))
+    }
+    pub fn set_i_init_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_init, val, mask)).unwrap();
+    }
+    pub fn get_i_init_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_init)
+    }
+    pub fn set_i_priority(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_priority, val)).unwrap();
+    }
+    pub fn get_i_priority(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_priority);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "i_priority"))
+    }
+    pub fn set_i_priority_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_priority, val, mask)).unwrap();
+    }
+    pub fn get_i_priority_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_priority)
+    }
+    pub fn set_i_weight_valid(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_weight_valid, val)).unwrap();
+    }
+    pub fn get_i_weight_valid(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_weight_valid);
+        val.try_into()
+            .unwrap_or_else(|_| panic!("Value overflow for {}", "i_weight_valid"))
+    }
+    pub fn set_i_weight_valid_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_weight_valid, val, mask)).unwrap();
+    }
+    pub fn get_i_weight_valid_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_weight_valid)
+    }
+    pub fn set_i_weight(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_weight, val)).unwrap();
+    }
+    pub fn get_i_weight(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_weight);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "i_weight"))
+    }
+    pub fn set_i_weight_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_weight, val, mask)).unwrap();
+    }
+    pub fn get_i_weight_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_weight)
+    }
+    pub fn set_i_request(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_request, val)).unwrap();
+    }
+    pub fn get_i_request(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_request);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "i_request"))
+    }
+    pub fn set_i_request_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_request, val, mask)).unwrap();
+    }
+    pub fn get_i_request_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_request)
+    }
+    pub fn set_o_grant(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.o_grant, val)).unwrap();
+    }
+    pub fn get_o_grant(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.o_grant);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "o_grant"))
+    }
+    pub fn set_o_grant_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.o_grant, val, mask)).unwrap();
+    }
+    pub fn get_o_grant_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.o_grant)
+    }
+    pub fn set_i_free(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_free, val)).unwrap();
+    }
+    pub fn get_i_free(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_free);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "i_free"))
+    }
+    pub fn set_i_free_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_free, val, mask)).unwrap();
+    }
+    pub fn get_i_free_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_free)
+    }
+    pub fn set_i_update_state(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_update_state, val)).unwrap();
+    }
+    pub fn get_i_update_state(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_update_state);
+        val.try_into()
+            .unwrap_or_else(|_| panic!("Value overflow for {}", "i_update_state"))
+    }
+    pub fn set_i_update_state_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_update_state, val, mask)).unwrap();
+    }
+    pub fn get_i_update_state_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_update_state)
+    }
+    pub fn set_o_current_state(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.o_current_state, val)).unwrap();
+    }
+    pub fn get_o_current_state(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.o_current_state);
+        val.try_into()
+            .unwrap_or_else(|_| panic!("Value overflow for {}", "o_current_state"))
+    }
+    pub fn set_o_current_state_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.o_current_state, val, mask)).unwrap();
+    }
+    pub fn get_o_current_state_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.o_current_state)
+    }
+    pub fn bind<'a>(&'a self, sim: &'a mut celox::Simulator) -> arbiterBound<'a> {
+        arbiterBound { sim, ids: self }
+    }
+    pub fn tick(&self, sim: &mut celox::Simulator) {
+        sim.tick(self.i_clk).unwrap();
+    }
+}
+pub struct arbiterBound<'a> {
+    sim: &'a mut celox::Simulator,
+    ids: &'a arbiter,
+}
+impl<'a> arbiterBound<'a> {
+    pub fn set_i_rst(&mut self, val: u8) {
+        self.ids.set_i_rst(self.sim, val);
+    }
+    pub fn get_i_rst(&mut self) -> u8 {
+        self.ids.get_i_rst(self.sim)
+    }
+    pub fn set_i_rst_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_i_rst_4state(self.sim, val, mask);
+    }
+    pub fn get_i_rst_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_rst_4state(self.sim)
+    }
+    pub fn set_i_init(&mut self, val: u8) {
+        self.ids.set_i_init(self.sim, val);
+    }
+    pub fn get_i_init(&mut self) -> u8 {
+        self.ids.get_i_init(self.sim)
+    }
+    pub fn set_i_init_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_i_init_4state(self.sim, val, mask);
+    }
+    pub fn get_i_init_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_init_4state(self.sim)
+    }
+    pub fn set_i_priority(&mut self, val: u8) {
+        self.ids.set_i_priority(self.sim, val);
+    }
+    pub fn get_i_priority(&mut self) -> u8 {
+        self.ids.get_i_priority(self.sim)
+    }
+    pub fn set_i_priority_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_i_priority_4state(self.sim, val, mask);
+    }
+    pub fn get_i_priority_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_priority_4state(self.sim)
+    }
+    pub fn set_i_weight_valid(&mut self, val: u8) {
+        self.ids.set_i_weight_valid(self.sim, val);
+    }
+    pub fn get_i_weight_valid(&mut self) -> u8 {
+        self.ids.get_i_weight_valid(self.sim)
+    }
+    pub fn set_i_weight_valid_4state(
+        &mut self,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        self.ids.set_i_weight_valid_4state(self.sim, val, mask);
+    }
+    pub fn get_i_weight_valid_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_weight_valid_4state(self.sim)
+    }
+    pub fn set_i_weight(&mut self, val: u8) {
+        self.ids.set_i_weight(self.sim, val);
+    }
+    pub fn get_i_weight(&mut self) -> u8 {
+        self.ids.get_i_weight(self.sim)
+    }
+    pub fn set_i_weight_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_i_weight_4state(self.sim, val, mask);
+    }
+    pub fn get_i_weight_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_weight_4state(self.sim)
+    }
+    pub fn set_i_request(&mut self, val: u8) {
+        self.ids.set_i_request(self.sim, val);
+    }
+    pub fn get_i_request(&mut self) -> u8 {
+        self.ids.get_i_request(self.sim)
+    }
+    pub fn set_i_request_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_i_request_4state(self.sim, val, mask);
+    }
+    pub fn get_i_request_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_request_4state(self.sim)
+    }
+    pub fn set_o_grant(&mut self, val: u8) {
+        self.ids.set_o_grant(self.sim, val);
+    }
+    pub fn get_o_grant(&mut self) -> u8 {
+        self.ids.get_o_grant(self.sim)
+    }
+    pub fn set_o_grant_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_o_grant_4state(self.sim, val, mask);
+    }
+    pub fn get_o_grant_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_o_grant_4state(self.sim)
+    }
+    pub fn set_i_free(&mut self, val: u8) {
+        self.ids.set_i_free(self.sim, val);
+    }
+    pub fn get_i_free(&mut self) -> u8 {
+        self.ids.get_i_free(self.sim)
+    }
+    pub fn set_i_free_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_i_free_4state(self.sim, val, mask);
+    }
+    pub fn get_i_free_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_free_4state(self.sim)
+    }
+    pub fn set_i_update_state(&mut self, val: u8) {
+        self.ids.set_i_update_state(self.sim, val);
+    }
+    pub fn get_i_update_state(&mut self) -> u8 {
+        self.ids.get_i_update_state(self.sim)
+    }
+    pub fn set_i_update_state_4state(
+        &mut self,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        self.ids.set_i_update_state_4state(self.sim, val, mask);
+    }
+    pub fn get_i_update_state_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_update_state_4state(self.sim)
+    }
+    pub fn set_o_current_state(&mut self, val: u8) {
+        self.ids.set_o_current_state(self.sim, val);
+    }
+    pub fn get_o_current_state(&mut self) -> u8 {
+        self.ids.get_o_current_state(self.sim)
+    }
+    pub fn set_o_current_state_4state(
+        &mut self,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        self.ids.set_o_current_state_4state(self.sim, val, mask);
+    }
+    pub fn get_o_current_state_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_o_current_state_4state(self.sim)
+    }
+    pub fn tick(&mut self) {
+        self.sim.tick(self.ids.i_clk).unwrap();
+    }
+    pub fn modify<F>(&mut self, f: F)
+    where
+        F: FnOnce(&mut arbiterIO<'_, '_>),
+    {
+        self.sim
+            .modify(|io| {
+                let mut a_io = arbiterIO { io, ids: self.ids };
+                f(&mut a_io);
+            })
+            .unwrap();
+    }
+}
+pub struct arbiterIO<'a, 'b> {
+    io: &'a mut celox::IOContext<'b>,
+    ids: &'a arbiter,
+}
+impl<'a, 'b> arbiterIO<'a, 'b> {
+    pub fn set_i_rst(&mut self, val: u8) {
+        self.io.set(self.ids.i_rst, val);
+    }
+    pub fn set_i_rst_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.i_rst, val, mask);
+    }
+    pub fn set_i_init(&mut self, val: u8) {
+        self.io.set(self.ids.i_init, val);
+    }
+    pub fn set_i_init_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.i_init, val, mask);
+    }
+    pub fn set_i_priority(&mut self, val: u8) {
+        self.io.set(self.ids.i_priority, val);
+    }
+    pub fn set_i_priority_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.i_priority, val, mask);
+    }
+    pub fn set_i_weight_valid(&mut self, val: u8) {
+        self.io.set(self.ids.i_weight_valid, val);
+    }
+    pub fn set_i_weight_valid_4state(
+        &mut self,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        self.io.set_four_state(self.ids.i_weight_valid, val, mask);
+    }
+    pub fn set_i_weight(&mut self, val: u8) {
+        self.io.set(self.ids.i_weight, val);
+    }
+    pub fn set_i_weight_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.i_weight, val, mask);
+    }
+    pub fn set_i_request(&mut self, val: u8) {
+        self.io.set(self.ids.i_request, val);
+    }
+    pub fn set_i_request_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.i_request, val, mask);
+    }
+    pub fn set_o_grant(&mut self, val: u8) {
+        self.io.set(self.ids.o_grant, val);
+    }
+    pub fn set_o_grant_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.o_grant, val, mask);
+    }
+    pub fn set_i_free(&mut self, val: u8) {
+        self.io.set(self.ids.i_free, val);
+    }
+    pub fn set_i_free_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.i_free, val, mask);
+    }
+    pub fn set_i_update_state(&mut self, val: u8) {
+        self.io.set(self.ids.i_update_state, val);
+    }
+    pub fn set_i_update_state_4state(
+        &mut self,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        self.io.set_four_state(self.ids.i_update_state, val, mask);
+    }
+    pub fn set_o_current_state(&mut self, val: u8) {
+        self.io.set(self.ids.o_current_state, val);
+    }
+    pub fn set_o_current_state_4state(
+        &mut self,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        self.io.set_four_state(self.ids.o_current_state, val, mask);
+    }
+}
+pub struct fixed_priority_arbiter {
+    pub i_priority: celox::SignalRef,
+    pub i_request: celox::SignalRef,
+    pub o_grant: celox::SignalRef,
+}
+impl fixed_priority_arbiter {
+    pub fn new(sim: &celox::Simulator) -> Self {
+        Self {
+            i_priority: sim.signal("i_priority"),
+            i_request: sim.signal("i_request"),
+            o_grant: sim.signal("o_grant"),
+        }
+    }
+    pub fn set_i_priority(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_priority, val)).unwrap();
+    }
+    pub fn get_i_priority(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_priority);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "i_priority"))
+    }
+    pub fn set_i_priority_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_priority, val, mask)).unwrap();
+    }
+    pub fn get_i_priority_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_priority)
+    }
+    pub fn set_i_request(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_request, val)).unwrap();
+    }
+    pub fn get_i_request(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_request);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "i_request"))
+    }
+    pub fn set_i_request_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_request, val, mask)).unwrap();
+    }
+    pub fn get_i_request_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_request)
+    }
+    pub fn set_o_grant(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.o_grant, val)).unwrap();
+    }
+    pub fn get_o_grant(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.o_grant);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "o_grant"))
+    }
+    pub fn set_o_grant_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.o_grant, val, mask)).unwrap();
+    }
+    pub fn get_o_grant_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.o_grant)
+    }
+    pub fn bind<'a>(
+        &'a self,
+        sim: &'a mut celox::Simulator,
+    ) -> fixed_priority_arbiterBound<'a> {
+        fixed_priority_arbiterBound {
+            sim,
+            ids: self,
+        }
+    }
+    pub fn tick(&self, sim: &mut celox::Simulator) {}
+}
+pub struct fixed_priority_arbiterBound<'a> {
+    sim: &'a mut celox::Simulator,
+    ids: &'a fixed_priority_arbiter,
+}
+impl<'a> fixed_priority_arbiterBound<'a> {
+    pub fn set_i_priority(&mut self, val: u8) {
+        self.ids.set_i_priority(self.sim, val);
+    }
+    pub fn get_i_priority(&mut self) -> u8 {
+        self.ids.get_i_priority(self.sim)
+    }
+    pub fn set_i_priority_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_i_priority_4state(self.sim, val, mask);
+    }
+    pub fn get_i_priority_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_priority_4state(self.sim)
+    }
+    pub fn set_i_request(&mut self, val: u8) {
+        self.ids.set_i_request(self.sim, val);
+    }
+    pub fn get_i_request(&mut self) -> u8 {
+        self.ids.get_i_request(self.sim)
+    }
+    pub fn set_i_request_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_i_request_4state(self.sim, val, mask);
+    }
+    pub fn get_i_request_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_request_4state(self.sim)
+    }
+    pub fn set_o_grant(&mut self, val: u8) {
+        self.ids.set_o_grant(self.sim, val);
+    }
+    pub fn get_o_grant(&mut self) -> u8 {
+        self.ids.get_o_grant(self.sim)
+    }
+    pub fn set_o_grant_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_o_grant_4state(self.sim, val, mask);
+    }
+    pub fn get_o_grant_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_o_grant_4state(self.sim)
+    }
+    pub fn tick(&mut self) {}
+    pub fn modify<F>(&mut self, f: F)
+    where
+        F: FnOnce(&mut fixed_priority_arbiterIO<'_, '_>),
+    {
+        self.sim
+            .modify(|io| {
+                let mut a_io = fixed_priority_arbiterIO {
+                    io,
+                    ids: self.ids,
+                };
+                f(&mut a_io);
+            })
+            .unwrap();
+    }
+}
+pub struct fixed_priority_arbiterIO<'a, 'b> {
+    io: &'a mut celox::IOContext<'b>,
+    ids: &'a fixed_priority_arbiter,
+}
+impl<'a, 'b> fixed_priority_arbiterIO<'a, 'b> {
+    pub fn set_i_priority(&mut self, val: u8) {
+        self.io.set(self.ids.i_priority, val);
+    }
+    pub fn set_i_priority_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.i_priority, val, mask);
+    }
+    pub fn set_i_request(&mut self, val: u8) {
+        self.io.set(self.ids.i_request, val);
+    }
+    pub fn set_i_request_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.i_request, val, mask);
+    }
+    pub fn set_o_grant(&mut self, val: u8) {
+        self.io.set(self.ids.o_grant, val);
+    }
+    pub fn set_o_grant_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.o_grant, val, mask);
+    }
+}
+pub struct round_robin_arbiter {
+    pub i_clk: celox::DefaultEventRef,
+    pub i_rst: celox::SignalRef,
+    pub i_init: celox::SignalRef,
+    pub i_priority: celox::SignalRef,
+    pub i_weight_valid: celox::SignalRef,
+    pub i_weight: celox::SignalRef,
+    pub i_request: celox::SignalRef,
+    pub o_grant: celox::SignalRef,
+    pub i_update_state: celox::SignalRef,
+    pub o_current_state: celox::SignalRef,
+}
+impl round_robin_arbiter {
+    pub fn new(sim: &celox::Simulator) -> Self {
+        Self {
+            i_clk: sim.event("i_clk"),
+            i_rst: sim.signal("i_rst"),
+            i_init: sim.signal("i_init"),
+            i_priority: sim.signal("i_priority"),
+            i_weight_valid: sim.signal("i_weight_valid"),
+            i_weight: sim.signal("i_weight"),
+            i_request: sim.signal("i_request"),
+            o_grant: sim.signal("o_grant"),
+            i_update_state: sim.signal("i_update_state"),
+            o_current_state: sim.signal("o_current_state"),
+        }
+    }
+    pub fn set_i_rst(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_rst, val)).unwrap();
+    }
+    pub fn get_i_rst(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_rst);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "i_rst"))
+    }
+    pub fn set_i_rst_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_rst, val, mask)).unwrap();
+    }
+    pub fn get_i_rst_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_rst)
+    }
+    pub fn set_i_init(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_init, val)).unwrap();
+    }
+    pub fn get_i_init(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_init);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "i_init"))
+    }
+    pub fn set_i_init_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_init, val, mask)).unwrap();
+    }
+    pub fn get_i_init_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_init)
+    }
+    pub fn set_i_priority(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_priority, val)).unwrap();
+    }
+    pub fn get_i_priority(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_priority);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "i_priority"))
+    }
+    pub fn set_i_priority_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_priority, val, mask)).unwrap();
+    }
+    pub fn get_i_priority_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_priority)
+    }
+    pub fn set_i_weight_valid(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_weight_valid, val)).unwrap();
+    }
+    pub fn get_i_weight_valid(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_weight_valid);
+        val.try_into()
+            .unwrap_or_else(|_| panic!("Value overflow for {}", "i_weight_valid"))
+    }
+    pub fn set_i_weight_valid_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_weight_valid, val, mask)).unwrap();
+    }
+    pub fn get_i_weight_valid_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_weight_valid)
+    }
+    pub fn set_i_weight(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_weight, val)).unwrap();
+    }
+    pub fn get_i_weight(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_weight);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "i_weight"))
+    }
+    pub fn set_i_weight_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_weight, val, mask)).unwrap();
+    }
+    pub fn get_i_weight_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_weight)
+    }
+    pub fn set_i_request(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_request, val)).unwrap();
+    }
+    pub fn get_i_request(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_request);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "i_request"))
+    }
+    pub fn set_i_request_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_request, val, mask)).unwrap();
+    }
+    pub fn get_i_request_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_request)
+    }
+    pub fn set_o_grant(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.o_grant, val)).unwrap();
+    }
+    pub fn get_o_grant(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.o_grant);
+        val.try_into().unwrap_or_else(|_| panic!("Value overflow for {}", "o_grant"))
+    }
+    pub fn set_o_grant_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.o_grant, val, mask)).unwrap();
+    }
+    pub fn get_o_grant_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.o_grant)
+    }
+    pub fn set_i_update_state(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.i_update_state, val)).unwrap();
+    }
+    pub fn get_i_update_state(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.i_update_state);
+        val.try_into()
+            .unwrap_or_else(|_| panic!("Value overflow for {}", "i_update_state"))
+    }
+    pub fn set_i_update_state_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.i_update_state, val, mask)).unwrap();
+    }
+    pub fn get_i_update_state_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.i_update_state)
+    }
+    pub fn set_o_current_state(&self, sim: &mut celox::Simulator, val: u8) {
+        sim.modify(|io| io.set(self.o_current_state, val)).unwrap();
+    }
+    pub fn get_o_current_state(&self, sim: &mut celox::Simulator) -> u8 {
+        let val = sim.get(self.o_current_state);
+        val.try_into()
+            .unwrap_or_else(|_| panic!("Value overflow for {}", "o_current_state"))
+    }
+    pub fn set_o_current_state_4state(
+        &self,
+        sim: &mut celox::Simulator,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        sim.modify(|io| io.set_four_state(self.o_current_state, val, mask)).unwrap();
+    }
+    pub fn get_o_current_state_4state(
+        &self,
+        sim: &mut celox::Simulator,
+    ) -> (celox::BigUint, celox::BigUint) {
+        sim.get_four_state(self.o_current_state)
+    }
+    pub fn bind<'a>(
+        &'a self,
+        sim: &'a mut celox::Simulator,
+    ) -> round_robin_arbiterBound<'a> {
+        round_robin_arbiterBound {
+            sim,
+            ids: self,
+        }
+    }
+    pub fn tick(&self, sim: &mut celox::Simulator) {
+        sim.tick(self.i_clk).unwrap();
+    }
+}
+pub struct round_robin_arbiterBound<'a> {
+    sim: &'a mut celox::Simulator,
+    ids: &'a round_robin_arbiter,
+}
+impl<'a> round_robin_arbiterBound<'a> {
+    pub fn set_i_rst(&mut self, val: u8) {
+        self.ids.set_i_rst(self.sim, val);
+    }
+    pub fn get_i_rst(&mut self) -> u8 {
+        self.ids.get_i_rst(self.sim)
+    }
+    pub fn set_i_rst_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_i_rst_4state(self.sim, val, mask);
+    }
+    pub fn get_i_rst_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_rst_4state(self.sim)
+    }
+    pub fn set_i_init(&mut self, val: u8) {
+        self.ids.set_i_init(self.sim, val);
+    }
+    pub fn get_i_init(&mut self) -> u8 {
+        self.ids.get_i_init(self.sim)
+    }
+    pub fn set_i_init_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_i_init_4state(self.sim, val, mask);
+    }
+    pub fn get_i_init_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_init_4state(self.sim)
+    }
+    pub fn set_i_priority(&mut self, val: u8) {
+        self.ids.set_i_priority(self.sim, val);
+    }
+    pub fn get_i_priority(&mut self) -> u8 {
+        self.ids.get_i_priority(self.sim)
+    }
+    pub fn set_i_priority_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_i_priority_4state(self.sim, val, mask);
+    }
+    pub fn get_i_priority_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_priority_4state(self.sim)
+    }
+    pub fn set_i_weight_valid(&mut self, val: u8) {
+        self.ids.set_i_weight_valid(self.sim, val);
+    }
+    pub fn get_i_weight_valid(&mut self) -> u8 {
+        self.ids.get_i_weight_valid(self.sim)
+    }
+    pub fn set_i_weight_valid_4state(
+        &mut self,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        self.ids.set_i_weight_valid_4state(self.sim, val, mask);
+    }
+    pub fn get_i_weight_valid_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_weight_valid_4state(self.sim)
+    }
+    pub fn set_i_weight(&mut self, val: u8) {
+        self.ids.set_i_weight(self.sim, val);
+    }
+    pub fn get_i_weight(&mut self) -> u8 {
+        self.ids.get_i_weight(self.sim)
+    }
+    pub fn set_i_weight_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_i_weight_4state(self.sim, val, mask);
+    }
+    pub fn get_i_weight_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_weight_4state(self.sim)
+    }
+    pub fn set_i_request(&mut self, val: u8) {
+        self.ids.set_i_request(self.sim, val);
+    }
+    pub fn get_i_request(&mut self) -> u8 {
+        self.ids.get_i_request(self.sim)
+    }
+    pub fn set_i_request_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_i_request_4state(self.sim, val, mask);
+    }
+    pub fn get_i_request_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_request_4state(self.sim)
+    }
+    pub fn set_o_grant(&mut self, val: u8) {
+        self.ids.set_o_grant(self.sim, val);
+    }
+    pub fn get_o_grant(&mut self) -> u8 {
+        self.ids.get_o_grant(self.sim)
+    }
+    pub fn set_o_grant_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.ids.set_o_grant_4state(self.sim, val, mask);
+    }
+    pub fn get_o_grant_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_o_grant_4state(self.sim)
+    }
+    pub fn set_i_update_state(&mut self, val: u8) {
+        self.ids.set_i_update_state(self.sim, val);
+    }
+    pub fn get_i_update_state(&mut self) -> u8 {
+        self.ids.get_i_update_state(self.sim)
+    }
+    pub fn set_i_update_state_4state(
+        &mut self,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        self.ids.set_i_update_state_4state(self.sim, val, mask);
+    }
+    pub fn get_i_update_state_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_i_update_state_4state(self.sim)
+    }
+    pub fn set_o_current_state(&mut self, val: u8) {
+        self.ids.set_o_current_state(self.sim, val);
+    }
+    pub fn get_o_current_state(&mut self) -> u8 {
+        self.ids.get_o_current_state(self.sim)
+    }
+    pub fn set_o_current_state_4state(
+        &mut self,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        self.ids.set_o_current_state_4state(self.sim, val, mask);
+    }
+    pub fn get_o_current_state_4state(&mut self) -> (celox::BigUint, celox::BigUint) {
+        self.ids.get_o_current_state_4state(self.sim)
+    }
+    pub fn tick(&mut self) {
+        self.sim.tick(self.ids.i_clk).unwrap();
+    }
+    pub fn modify<F>(&mut self, f: F)
+    where
+        F: FnOnce(&mut round_robin_arbiterIO<'_, '_>),
+    {
+        self.sim
+            .modify(|io| {
+                let mut a_io = round_robin_arbiterIO {
+                    io,
+                    ids: self.ids,
+                };
+                f(&mut a_io);
+            })
+            .unwrap();
+    }
+}
+pub struct round_robin_arbiterIO<'a, 'b> {
+    io: &'a mut celox::IOContext<'b>,
+    ids: &'a round_robin_arbiter,
+}
+impl<'a, 'b> round_robin_arbiterIO<'a, 'b> {
+    pub fn set_i_rst(&mut self, val: u8) {
+        self.io.set(self.ids.i_rst, val);
+    }
+    pub fn set_i_rst_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.i_rst, val, mask);
+    }
+    pub fn set_i_init(&mut self, val: u8) {
+        self.io.set(self.ids.i_init, val);
+    }
+    pub fn set_i_init_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.i_init, val, mask);
+    }
+    pub fn set_i_priority(&mut self, val: u8) {
+        self.io.set(self.ids.i_priority, val);
+    }
+    pub fn set_i_priority_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.i_priority, val, mask);
+    }
+    pub fn set_i_weight_valid(&mut self, val: u8) {
+        self.io.set(self.ids.i_weight_valid, val);
+    }
+    pub fn set_i_weight_valid_4state(
+        &mut self,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        self.io.set_four_state(self.ids.i_weight_valid, val, mask);
+    }
+    pub fn set_i_weight(&mut self, val: u8) {
+        self.io.set(self.ids.i_weight, val);
+    }
+    pub fn set_i_weight_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.i_weight, val, mask);
+    }
+    pub fn set_i_request(&mut self, val: u8) {
+        self.io.set(self.ids.i_request, val);
+    }
+    pub fn set_i_request_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.i_request, val, mask);
+    }
+    pub fn set_o_grant(&mut self, val: u8) {
+        self.io.set(self.ids.o_grant, val);
+    }
+    pub fn set_o_grant_4state(&mut self, val: celox::BigUint, mask: celox::BigUint) {
+        self.io.set_four_state(self.ids.o_grant, val, mask);
+    }
+    pub fn set_i_update_state(&mut self, val: u8) {
+        self.io.set(self.ids.i_update_state, val);
+    }
+    pub fn set_i_update_state_4state(
+        &mut self,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        self.io.set_four_state(self.ids.i_update_state, val, mask);
+    }
+    pub fn set_o_current_state(&mut self, val: u8) {
+        self.io.set(self.ids.o_current_state, val);
+    }
+    pub fn set_o_current_state_4state(
+        &mut self,
+        val: celox::BigUint,
+        mask: celox::BigUint,
+    ) {
+        self.io.set_four_state(self.ids.o_current_state, val, mask);
+    }
+}
 pub struct async_fifo {
     pub is_clk: celox::DefaultEventRef,
     pub is_rst: celox::SignalRef,

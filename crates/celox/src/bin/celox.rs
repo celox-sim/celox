@@ -94,11 +94,15 @@ struct RunArgs {
     #[arg(long, value_name = "FILE", conflicts_with = "compile_only")]
     coverage_report: Option<PathBuf>,
 
-    /// Pass a plusarg such as `+iterations=9` to a SystemVerilog testbench
-    /// (repeatable); a positional argument starting with `+` does the same.
-    /// They reach `$test$plusargs` and `$value$plusargs` in command-line
-    /// order.
-    #[arg(long = "plusarg", value_name = "+ARG", allow_hyphen_values = true)]
+    /// Pass a testbench argument such as `+iterations=9` (repeatable).
+    /// Positional arguments starting with `+` also reach Veryl's
+    /// `$tb::runtime_args` and SystemVerilog's plusarg queries in order.
+    #[arg(
+        long = "plusarg",
+        visible_alias = "runtime-arg",
+        value_name = "+ARG",
+        allow_hyphen_values = true
+    )]
     plusarg: Vec<String>,
     #[arg(skip)]
     plusargs: Vec<String>,
@@ -250,16 +254,19 @@ fn run_testbench(arguments: RunArgs) -> Result<(), String> {
     {
         return Err("pass .sv/.v sources, or Veryl project sources".into());
     }
-    if !arguments.plusargs.is_empty() {
-        return Err("plusargs currently require a SystemVerilog testbench".into());
-    }
     if !arguments.save_state.is_empty() {
         return Err(
             "--save-state-on, --save-state-at-time and --restore-checkpoint currently require a SystemVerilog testbench"
                 .into(),
         );
     }
-    runner::run(arguments.execution, arguments.design, arguments.max_steps).map_err(|error| {
+    runner::run(
+        arguments.execution,
+        arguments.design,
+        arguments.max_steps,
+        arguments.plusargs,
+    )
+    .map_err(|error| {
         if let runner::RunError::InvalidConfiguration { .. } = &error {
             clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, error.to_string()).exit();
         }

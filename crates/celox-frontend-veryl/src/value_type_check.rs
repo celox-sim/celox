@@ -384,6 +384,7 @@ impl Checker<'_> {
             SystemFunctionKind::Bits(_) | SystemFunctionKind::Size(_, _) => Ok(()),
             SystemFunctionKind::Clog2(x)
             | SystemFunctionKind::Onehot(x)
+            | SystemFunctionKind::IsUnknown(x)
             | SystemFunctionKind::Signed(x)
             | SystemFunctionKind::Unsigned(x) => {
                 self.integral(&x.0, "system function argument")?;
@@ -511,7 +512,11 @@ impl Checker<'_> {
                         self.select(&destination.index, &destination.select)?;
                     }
                     match &x.method {
-                        TbMethod::ClockNext { count, period } => {
+                        TbMethod::ClockNext { count, period }
+                        | TbMethod::ClockStart {
+                            max_cycles: count,
+                            period,
+                        } => {
                             for value in count.iter().chain(period.as_deref()) {
                                 self.expression(value)?;
                             }
@@ -521,13 +526,31 @@ impl Checker<'_> {
                                 self.expression(value)?;
                             }
                         }
+                        TbMethod::RuntimeArg { name, op } => {
+                            use veryl_analyzer::ir::RuntimeArgOp;
+                            self.expression(name)?;
+                            if let RuntimeArgOp::GetInt { default }
+                            | RuntimeArgOp::GetString { default } = op
+                            {
+                                self.expression(default)?;
+                            }
+                        }
                         TbMethod::FileOpen { name, .. } => self.expression(&name.0)?,
                         TbMethod::FileWrite { args } => {
                             self.display_args(args.iter().map(|arg| &arg.0))?;
                         }
                         TbMethod::Component { args, .. } => {
                             for arg in args {
-                                self.expression(&arg.0)?;
+                                match arg {
+                                    veryl_analyzer::ir::ComponentArg::Value(arg) => {
+                                        self.expression(&arg.0)?
+                                    }
+                                    veryl_analyzer::ir::ComponentArg::Ref(reference) => {
+                                        for member in &reference.members {
+                                            self.expression(&member.expr)?;
+                                        }
+                                    }
+                                }
                             }
                         }
                         TbMethod::Queue { value, .. } => {
