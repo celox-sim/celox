@@ -1,4 +1,6 @@
 //! Paired cold solves, or exact sampler setup and draws with `--uniform`.
+mod survey;
+
 use aplite::{
     Env, Limits, Outcome, Sort, Term, UniformSampler, Verdict, and, boolv, bv, eq, ite, node, not,
     solve_seeded, solve_seeded_cdcl, var,
@@ -217,6 +219,7 @@ struct Results {
     work: u64,
     models: BTreeSet<Vec<String>>,
     word_hits: usize,
+    limit: Option<(String, u128)>,
 }
 
 impl Results {
@@ -313,6 +316,25 @@ fn uniform_cases() -> Vec<(Case, BigUint)> {
     cases
 }
 
+fn draws(case: &Case, sampler: &UniformSampler, samples: usize) -> Results {
+    let mut results = Results::default();
+    // A reproducible SplitMix64 stream shared by consecutive draws.
+    let mut state = 0u64;
+    let mut next = || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    for index in 0..samples {
+        let start = Instant::now();
+        let result = black_box(sampler.sample_with(&mut next));
+        results.record(case, index as u64, result, start.elapsed().as_nanos());
+    }
+    results
+}
+
 fn uniform(samples: usize, filter: &str) {
     let mut matched = false;
     println!(
@@ -328,21 +350,7 @@ fn uniform(samples: usize, filter: &str) {
             .unwrap_or_else(|reason| panic!("{}: {reason}", case.name));
         let preparation_ns = start.elapsed().as_nanos();
         assert_eq!(sampler.count(), &count, "{}", case.name);
-        let mut results = Results::default();
-        // A reproducible SplitMix64 stream shared by consecutive draws.
-        let mut state = 0u64;
-        let mut next = || {
-            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            z ^ (z >> 31)
-        };
-        for index in 0..samples {
-            let start = Instant::now();
-            let result = black_box(sampler.sample_with(&mut next));
-            results.record(&case, index as u64, result, start.elapsed().as_nanos());
-        }
+        let mut results = draws(&case, &sampler, samples);
         let (mean, p50, p95) = results.latencies();
         println!(
             "{},{},{samples},{count},{preparation_ns},{},{mean},{p50},{p95},{}",
@@ -355,15 +363,48 @@ fn uniform(samples: usize, filter: &str) {
     assert!(matched, "no matching benchmarks");
 }
 
+fn paired(case: &Case, samples: usize, survey: bool) -> [(&'static str, Results); 2] {
+    let solvers: [(&str, fn(&Term, &Env, Limits, u64) -> Outcome); 2] =
+        [("cdcl", solve_seeded_cdcl), ("hybrid", solve_seeded)];
+    let mut results = [Results::default(), Results::default()];
+    for seed in 0..samples {
+        for i in 0..solvers.len() {
+            let index = (seed + i) % solvers.len();
+            if results[index].limit.is_some() {
+                continue;
+            }
+            let start = Instant::now();
+            let result = black_box(solvers[index].1(
+                &case.formula,
+                &case.context,
+                Limits::default(),
+                seed as u64,
+            ));
+            let ns = start.elapsed().as_nanos();
+            if survey && result.verdict == Verdict::Unknown {
+                let reason = result.reason.expect("missing unknown reason");
+                results[index].record_limit(case, reason, ns);
+            } else {
+                results[index].record(case, seed as u64, result, ns);
+            }
+        }
+    }
+    let [cdcl, hybrid] = results;
+    [(solvers[0].0, cdcl), (solvers[1].0, hybrid)]
+}
+
 fn main() {
     let mut samples = if cfg!(debug_assertions) { 1usize } else { 64 };
     let mut filter = String::new();
     let mut exact = false;
+    let mut survey = false;
     for arg in std::env::args().skip(1) {
         if let Some(value) = arg.strip_prefix("--samples=") {
             samples = value.parse().expect("positive sample count");
         } else if arg == "--test" {
             samples = 1;
+        } else if arg == "--survey" {
+            survey = true;
         } else if arg == "--uniform" {
             exact = true;
         } else if arg != "--bench" {
@@ -371,6 +412,9 @@ fn main() {
         }
     }
     assert!(samples > 0);
+    if survey {
+        return survey::run(samples, &filter, exact);
+    }
     if exact {
         return uniform(samples, &filter);
     }
@@ -381,24 +425,7 @@ fn main() {
     assert!(!cases.is_empty(), "no matching benchmarks");
     println!("case,solver,expected,samples,mean_ns,p50_ns,p95_ns,mean_work,word_hits,distinct");
     for case in cases {
-        let solvers: [(&str, fn(&Term, &Env, Limits, u64) -> Outcome); 2] =
-            [("cdcl", solve_seeded_cdcl), ("hybrid", solve_seeded)];
-        let mut results = [Results::default(), Results::default()];
-        for seed in 0..samples {
-            for i in 0..solvers.len() {
-                let index = (seed + i) % solvers.len();
-                let start = Instant::now();
-                let result = black_box(solvers[index].1(
-                    &case.formula,
-                    &case.context,
-                    Limits::default(),
-                    seed as u64,
-                ));
-                let ns = start.elapsed().as_nanos();
-                results[index].record(&case, seed as u64, result, ns);
-            }
-        }
-        for ((name, _), result) in solvers.into_iter().zip(&mut results) {
+        for (name, mut result) in paired(&case, samples, false) {
             result.report(&case, name);
         }
     }
