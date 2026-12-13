@@ -461,6 +461,8 @@ pub(super) fn apply(
     values: Vec<ParameterOverride>,
     formal_parameters: Option<&ModuleInterface>,
 ) {
+    instance.defparams.get_or_insert_default().configured =
+        Some(values.iter().map(|value| value.name.clone()).collect());
     if values.is_empty() {
         // Only parameters of the selected module are reset. Interface port
         // bindings can carry additional parameters through the same IR list.

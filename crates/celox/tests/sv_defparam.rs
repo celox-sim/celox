@@ -2,7 +2,7 @@
 //! hierarchical name (IEEE 1800-2023 23.10.1). Its value is evaluated in the
 //! scope of the statement, it takes precedence over a parameter assignment
 //! of the instantiation (23.10), and the last one in the source text gives
-//! the value. The instance is one of the module that has the statement.
+//! the value, including for descendants and array elements.
 use celox::Simulation;
 use std::path::Path;
 
@@ -154,22 +154,42 @@ fn rejects_targets_a_defparam_cannot_assign() {
             "Child a(); if (1) begin : g defparam a.W = 2; end",
         ),
         (
+            "outside the generate block",
+            "Outer o(); if (1) begin : g Outer o(); defparam Top.o.c.W = 7; end",
+        ),
+        (
             "parameter of its own scope",
             "localparam P = 1; defparam P = 2;",
         ),
         ("`$root`", "Child a(); defparam $root.Top.a.W = 2;"),
         ("instance array", "Child a[2](); defparam a.W = 2;"),
-        ("instance array", "Child a[2](); defparam a[0].W = 2;"),
+        (
+            "outside instance array",
+            "Child a[2](); defparam a[2].W = 2;",
+        ),
         (
             "names no module instance",
             "Child a(); defparam a[0].W = 2;",
         ),
-        ("below a child instance", "Outer o(); defparam o.c.W = 2;"),
+        (
+            "names no module instance",
+            "Outer o(); defparam o.absent.W = 2;",
+        ),
+        (
+            "outside instance array",
+            "Outer o(); defparam o.b[0].W = 2;",
+        ),
+        ("MISSING", "Outer o(); defparam o.c.MISSING = 1;"),
+        (
+            "unnamed generate block",
+            "Implicit o(); defparam o.genblk1.c.W = 3;",
+        ),
         ("data type", "Typed t(); defparam t.T = logic [3:0];"),
     ] {
         let source = format!(
             r#"{CHILD}
-            module Outer; Child c(); endmodule
+            module Outer; Child c(); Child b[2:1](); endmodule
+            module Implicit; if (1) begin Child c(); end endmodule
             module Typed #(parameter type T = logic)(); T value; endmodule
             module Top; {body} endmodule
             "#
@@ -185,4 +205,92 @@ fn rejects_targets_a_defparam_cannot_assign() {
         "#,
     );
     assert!(local.contains('L'), "{local}");
+}
+
+/// The last assignment in source order wins across levels. Unchanged
+/// siblings must still use the local override in the shared child body.
+#[test]
+fn orders_defparams_from_different_scopes() {
+    let source = r#"
+      `timescale 1ns/1ns
+      module Leaf #(parameter V=1)(output wire [3:0] value);
+        assign value = V;
+      endmodule
+      module Before(output wire [3:0] y);
+        Leaf u(.value(y));
+        defparam u.V = 2;
+      endmodule
+      module Top;
+        wire [3:0] a, b, c;
+        Before first(.y(a)), second(.y(b));
+        After third(.y(c));
+        defparam Top.first.u.V = 3, third.u.V = 4;
+        initial #1 $display("%0d %0d %0d", a, b, c);
+      endmodule
+      module After(output wire [3:0] y);
+        Leaf u(.value(y));
+        defparam u.V = 5;
+      endmodule
+    "#;
+    for four_state in [false, true] {
+        assert_eq!(display(source, four_state), ["3 2 5"]);
+    }
+}
+
+/// A user label that happens to match the default spelling is visible.
+/// An implicit block can still use a relative reference inside itself.
+#[test]
+fn distinguishes_explicit_labels_and_implicit_generate_scopes() {
+    let source = r#"
+      `timescale 1ns/1ns
+      module Leaf #(parameter int P=1)(output int y); assign y=P; endmodule
+      module Branch(output int a,b);
+        if (1) begin : genblk1 Leaf u(a); end
+        if (1) begin Leaf v(b); defparam v.P=5; end
+      endmodule
+      module Top;
+        wire [31:0] a, b;
+        Branch i(a,b);
+        defparam i.genblk1.u.P=3;
+        initial #1 $display("%0d %0d", a, b);
+      endmodule
+    "#;
+    assert_eq!(display(source, false), ["3 5"]);
+}
+
+/// Configuration assignments, including resets, have precedence over
+/// a defparam passed down from an ancestor (33.4.3).
+#[test]
+fn configuration_supersedes_inherited_defparams() {
+    let config = r#"
+        config Run;
+            design Top;
+            instance Top.mid.a use #(.P(9));
+            instance Top.mid.b use #(.P());
+            instance Top.mid.c use #();
+        endconfig
+    "#;
+    let source = r#"
+        module Leaf #(parameter int P=1)(output int y); assign y=P; endmodule
+        module Mid(output int x,y,z);
+            Leaf #(.P(2)) a(x), b(y), c(z);
+        endmodule
+        module Top(output int x,y,z);
+            Mid mid(x,y,z);
+            defparam mid.a.P=3, mid.b.P=4, mid.c.P=5;
+        endmodule
+    "#;
+    let mut sim = celox::Simulator::from_sv_sources(
+        vec![
+            (config, Path::new("config.sv")),
+            (source, Path::new("rtl.sv")),
+        ],
+        "Run:config",
+    )
+    .build_interpreter()
+    .unwrap();
+    sim.eval_comb().unwrap();
+    for (port, value) in [("x", 9u32), ("y", 1), ("z", 1)] {
+        assert_eq!(sim.get(sim.signal(port)), value.into(), "{port}");
+    }
 }

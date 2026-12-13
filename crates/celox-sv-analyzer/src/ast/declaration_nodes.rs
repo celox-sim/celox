@@ -511,6 +511,7 @@ impl Instance {
             port_names,
             port_connections,
             array_range,
+            defparams: None,
             interface_actuals: Vec::new(),
         }
     }

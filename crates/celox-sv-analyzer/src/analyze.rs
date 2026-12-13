@@ -294,6 +294,7 @@ fn publish(
                         .collect(),
                     instance.array_range(),
                 )
+                .with_defparams(instance.defparams.clone())
                 .with_interface_actuals(instance.interface_actuals().to_vec())
             })
             .collect();

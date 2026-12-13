@@ -240,6 +240,7 @@ impl CallSites for Item {
             shadowed: _,
             scope: _,
             blocks: _,
+            unnamed_scope_len: _,
             nested_blocks: _,
         } = self;
         for value in literals.values() {

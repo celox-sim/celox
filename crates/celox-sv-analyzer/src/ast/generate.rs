@@ -78,6 +78,9 @@ pub(super) struct Item {
     /// hierarchical name spells it (`g[1]`): an escaped name may contain
     /// `.` (IEEE 1800-2023 5.6.1), so `scope` cannot be split into them.
     blocks: Arc<[String]>,
+    /// Length of the prefix ending at the innermost unnamed generate block.
+    /// Its external name cannot occur in a hierarchical reference (27.6).
+    pub(super) unnamed_scope_len: usize,
     /// Named blocks instantiated below each generate scope in this module.
     nested_blocks: Option<Arc<NestedBlocks>>,
 }
@@ -653,6 +656,7 @@ struct Scope {
     path: String,
     /// The blocks of `path`, outermost first.
     blocks: Vec<String>,
+    unnamed_scope_len: usize,
     in_loop: bool,
     env: SharedEnv,
     literals: SharedMap<Expr>,
@@ -1078,6 +1082,7 @@ impl<'a> Elaborator<'a, '_> {
             shadowed: scope.shadowed.clone(),
             scope: scope.path.clone(),
             blocks: scope.blocks.clone().into(),
+            unnamed_scope_len: scope.unnamed_scope_len,
             nested_blocks: None,
         });
     }
@@ -1956,6 +1961,7 @@ fn module_constant_functions(
             shadowed: Arc::default(),
             scope: String::new(),
             blocks: Arc::default(),
+            unnamed_scope_len: 0,
             nested_blocks: None,
         });
     }

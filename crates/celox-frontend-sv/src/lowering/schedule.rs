@@ -397,6 +397,7 @@ fn schedule_sources_collecting(
         name: top.clone(),
         // A path starts at the top, or below the root of several tops at
         // one of them.
+        defparams: Vec::new(),
         force_signals: force_signals
             .iter()
             .filter_map(|path| {
@@ -462,8 +463,7 @@ fn schedule_sources_collecting(
                 .iter()
                 .find(|module| module.name() == base.name)
                 .ok_or_else(|| sv::AnalyzerError::Unsupported(format!("module `{}`", base.name)))?;
-            let declarations =
-                hierarchy::ElaboratedModule::from_declarations(source, &key.force_signals)?;
+            let declarations = hierarchy::ElaboratedModule::from_declarations(source, &key)?;
             Ok((declarations, ir))
         });
         let module = match discovery {

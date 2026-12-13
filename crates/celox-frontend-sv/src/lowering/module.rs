@@ -11,6 +11,7 @@ pub(super) fn lower_module(
     next_state: NextStateOptions<'_>,
     warnings: &mut Vec<crate::warning::PendingWarning>,
     force_signals: &[String],
+    defparams: &[LoweredDefparam],
     level_lists: LevelLists<'_>,
     foreign_writes: &HashMap<String, hierarchy::ForeignWrites>,
     reflected_paths: &HashMap<String, sv::InterfaceMemberPath>,
@@ -28,6 +29,7 @@ pub(super) fn lower_module(
         next_state,
         warnings,
         force_signals,
+        defparams,
         level_lists,
         foreign_writes,
         reflected_paths,
@@ -108,6 +110,7 @@ fn lower_module_with_overrides(
     next_state: NextStateOptions<'_>,
     warnings: &mut Vec<crate::warning::PendingWarning>,
     force_signals: &[String],
+    defparams: &[LoweredDefparam],
     level_lists: LevelLists<'_>,
     foreign_writes: &HashMap<String, hierarchy::ForeignWrites>,
     reflected_paths: &HashMap<String, sv::InterfaceMemberPath>,
@@ -762,7 +765,7 @@ fn lower_module_with_overrides(
         .iter()
         .map(|(&id, variable)| (id, variable.to_symbolic_variable()))
         .collect();
-    let instances = lower_instances(module, &constants, &parameter_types)?;
+    let instances = lower_instances(module, &constants, &parameter_types, defparams)?;
 
     Ok(LoweredSvModule {
         edge_schedule,

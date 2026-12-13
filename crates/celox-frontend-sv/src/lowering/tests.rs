@@ -374,6 +374,7 @@ fn derived_long_string_parameters_give_format_overrides_their_value() {
         module,
         &module_constants_with_overrides(module, &[]),
         &module_parameter_types(module),
+        &[],
     )
     .unwrap();
     assert_eq!(instances.len(), 1);
