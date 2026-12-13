@@ -122,7 +122,7 @@ Forcing an instance's input port forces that port rather than the connected net;
 | Form | Not supported |
 | --- | --- |
 | **Intra-assignment timing (10.4.2)** | Targets other than packed integrals or scalar `real`, `shortreal`, `realtime`, and `string` variables. [Event control restrictions](#timing-controls) also apply. |
-| **Continuous assignment delays (`assign #d`, `wire #d w = expr`)** ([#444](https://github.com/celox-sim/celox/issues/444)) | Variable or negative amounts; unpacked aggregate destinations; dynamic destination selects; non-integral destinations; RHS containing subroutine calls |
+| **Continuous assignment delays (`assign #d`, `wire #d w = expr`)** ([#444](https://github.com/celox-sim/celox/issues/444)) | Negative amounts; unpacked aggregate destinations; dynamic destination selects; non-integral destinations; RHS containing subroutine calls |
 | **Independent net delays (`wire #d w;`)** | Delayed nets in instance port connections; delayed `input` or `inout` ports; unpacked or non-integral delayed nets; drivers with dynamic destination selects |
 
 ### Event controls and waits {#timing-controls}

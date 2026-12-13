@@ -201,7 +201,7 @@ pub(super) fn lower(
                 delay.condition.clone(),
                 vec![Assignment::new(lhs, rhs)],
             );
-            process.delay = delay.delay;
+            process.delay = delay.delay.clone();
             process.creation_order = delay.creation_order;
             process.site = delay.site.clone();
             process.process_site = delay.process_site.clone();

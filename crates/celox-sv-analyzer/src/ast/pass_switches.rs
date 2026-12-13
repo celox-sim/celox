@@ -92,11 +92,14 @@ pub(super) fn collect(
     literals: &HashMap<String, Expr>,
     switches: &mut Vec<Switch>,
 ) -> Converted<()> {
-    let delay = gate
+    let mut delay = gate
         .delay
         .as_ref()
         .map(|delay| continuous_delays::ticks(delay, tree, session, dims))
         .transpose()?;
+    if let Some(delay) = &mut delay {
+        delay.qualify(item);
+    }
     for instance in &gate.instances {
         let count = comb_process::gate_instance_count(instance, tree, session, dims)?;
         let mut terminals = Vec::new();
@@ -168,7 +171,7 @@ pub(super) fn collect(
                 terminals: [endpoint(&terminals[0]), endpoint(&terminals[1])],
                 resistive: gate.kind.starts_with('r'),
                 enable,
-                delay,
+                delay: delay.clone(),
             });
         }
     }

@@ -69,6 +69,9 @@ pub(super) fn comb_processes_from_scope(
             let tokens = syntax_tree.declarations().body_item(item.id).tokens;
             process.site = procedural::source_span(tokens, syntax_tree);
             process.process_site = procedural::process_site("always", tokens, syntax_tree);
+            if let Some(delay) = &mut process.delay {
+                delay.qualify(item);
+            }
             for assignment in &mut process.assignments {
                 item.assignment(assignment);
             }
@@ -187,7 +190,7 @@ fn comb_processes_from_item(
                         .map(|condition| substitute_const_expr_constants(condition, const_env)),
                     vec![assignment],
                 );
-                process.delay = delay;
+                process.delay = delay.clone();
                 // A charge strength describes stored charge, not an active driver.
                 process.drive_strength = drive_strength(match &declaration.strength {
                     Some(celox_sv_syntax::NetStrength::Drive(strength)) => Some(strength),
@@ -195,7 +198,7 @@ fn comb_processes_from_item(
                 })?;
                 processes.push(process);
             }
-            if delay.is_some_and(|ticks| !ticks.is_zero()) {
+            if delay.as_ref().is_some_and(|ticks| !ticks.is_zero()) {
                 // An uninitialized declarator delays the net, rather than
                 // declaring a driver. Resolve this private marker once the
                 // module's complete set of local drivers has been collected.
@@ -215,7 +218,7 @@ fn comb_processes_from_item(
                             Expr::Ident(name),
                         )],
                     );
-                    process.delay = delay;
+                    process.delay = delay.clone();
                     process.net_delay = true;
                     processes.push(process);
                 }
@@ -449,7 +452,7 @@ fn logic_gate_processes(
         }
     }
     for process in &mut processes {
-        process.delay = delay.map(|delay| delay.per_bit());
+        process.delay = delay.clone().map(|delay| delay.per_bit());
     }
     Ok(processes)
 }
@@ -725,7 +728,7 @@ fn primitive_processes(
                     None,
                     vec![Assignment::new(LValue::Ident(delayed.clone()), value)],
                 );
-                driver.delay = delay;
+                driver.delay = delay.clone();
                 driver.delay_initial = initial.clone();
                 driver.drive_strength = Some(crate::ir::DriveStrength::STRONG);
                 processes.push(driver);
@@ -751,7 +754,7 @@ fn primitive_processes(
         )?;
         if count == 1 {
             for process in &mut processes[start..] {
-                process.delay = delay;
+                process.delay = delay.clone();
                 process.delay_initial = initial.clone();
             }
         }
@@ -1024,7 +1027,7 @@ fn continuous_assignments(
         })
         .map(|process: Converted<CombProcess>| {
             process.map(|mut process| {
-                process.delay = delay;
+                process.delay = delay.clone();
                 process
             })
         })
