@@ -36,9 +36,25 @@ pub struct UniformSampler {
     formula: Term,
     projection: Env,
     plan: Arc<Plan>,
-    derived: Option<(String, Term)>,
+    derived: Vec<(String, Term)>,
     limits: Limits,
     preparation_work: u64,
+}
+
+fn projection_names<'a>(projection: &'a Env, budget: &mut Budget) -> Res<HashSet<&'a str>> {
+    let mut selected = HashSet::new();
+    for term in projection.values() {
+        budget.tick(1)?;
+        let name = term
+            .0
+            .op
+            .strip_prefix('@')
+            .ok_or("uniform projection requires variables")?;
+        if !selected.insert(name) {
+            return Err("duplicate uniform projection variable".into());
+        }
+    }
+    Ok(selected)
 }
 
 impl UniformSampler {
@@ -55,34 +71,9 @@ impl UniformSampler {
         };
         let mut blast = Blast::new();
         let variables = validate_scalar(&mut blast, formula, projection, &mut budget, true)?;
-        let mut selected = HashSet::new();
-        for term in projection.values() {
-            budget.tick(1)?;
-            let name = term
-                .0
-                .op
-                .strip_prefix('@')
-                .ok_or("uniform projection requires variables")?;
-            if !selected.insert(name) {
-                return Err("duplicate uniform projection variable".into());
-            }
-        }
-
-        // A total functional dependency leaves every assignment to the
-        // other projected variables possible, with exactly one completion.
-        let derived = functional::recoverable(formula, &selected, &mut budget)?;
-        if let Some((name, _)) = &derived {
-            selected.remove(name.as_str());
-        }
-        let plan = Plan::compile(
-            blast,
-            formula,
-            projection,
-            variables,
-            selected,
-            derived.is_some(),
-            &mut budget,
-        )?;
+        let selected = projection_names(projection, &mut budget)?;
+        let derived = functional::eliminate(formula, &selected, &mut blast, &mut budget)?;
+        let plan = Plan::compile(blast, formula, projection, variables, selected, &mut budget)?;
         budget.check_time()?;
         Ok(Self {
             formula: formula.clone(),
@@ -140,7 +131,7 @@ impl UniformSampler {
             time_check_in: 0,
         };
         result.assignments = self.plan.unrank(rank);
-        if let Some((name, rhs)) = &self.derived {
+        for (name, rhs) in &self.derived {
             let value = evaluate(
                 rhs,
                 &result.assignments,
@@ -198,12 +189,14 @@ impl Plan {
         projection: &Env,
         variables: HashMap<String, Sort>,
         selected: HashSet<&str>,
-        functional: bool,
         budget: &mut Budget,
     ) -> Res<Self> {
         let mut inputs = Vec::new();
         let mut order = Vec::new();
         for (name, sort) in BTreeMap::from_iter(variables) {
+            if blast.aliases.definitions.contains_key(&name) {
+                continue;
+            }
             let term = crate::var(name.clone(), sort.clone());
             let bits = blast.term(&term, budget, 0)?.bits;
             let hidden = !selected.contains(name.as_str());
@@ -217,15 +210,18 @@ impl Plan {
                 levels: vec![0; bits.len()],
             });
         }
-        if !functional && let Some(distinct) = distinct::Distinct::new(formula, projection, budget)?
+        if blast.aliases.definitions.is_empty()
+            && let Some(distinct) = distinct::Distinct::new(formula, projection, budget)?
         {
             return Ok(Self::Distinct(distinct));
         }
-        let root = if functional {
-            TRUE
-        } else {
-            blast.term(formula, budget, 0)?.bits[0]
-        };
+        let root = blast.term(formula, budget, 0)?.bits[0];
+        // Blast also records substituted words for SAT replay. Their bits
+        // can be signed gate literals, not independent diagram inputs.
+        blast
+            .inputs
+            .retain(|name, _| !blast.aliases.definitions.contains_key(name));
+        debug_assert_eq!(inputs.len(), blast.inputs.len());
         let circuit = diagram::Circuit::new(&blast, budget)?;
         let groups = circuit.groups(&blast, root, budget)?;
         // Interleave equal-significance bits even across the projection
