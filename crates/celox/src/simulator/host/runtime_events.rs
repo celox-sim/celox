@@ -418,7 +418,7 @@ pub(super) fn render_formatted_message(
                 out.extend_from_slice(&runtime_event_format_arg(arg, spec, site.sizing, field));
                 arg_idx += 1;
             }
-            'u' | 'U' | 'z' | 'Z' if site.sizing == DisplaySizing::Ieee => {
+            'u' | 'U' | 'z' | 'Z' | 'v' | 'V' if site.sizing == DisplaySizing::Ieee => {
                 if let Some(arg) = args.get(arg_idx) {
                     out.extend(runtime_event_format_arg(arg, spec, site.sizing, field));
                 }

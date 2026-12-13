@@ -56,7 +56,7 @@ impl PropagationDelay {
     /// (10.3.3). A two-delay turn-off also uses the minimum.
     fn amount(
         &self,
-        sample: &str,
+        sample: Expr,
         width: usize,
         mut capture: impl FnMut(Expr, Expr) -> Expr,
     ) -> Expr {
@@ -65,7 +65,7 @@ impl PropagationDelay {
         }
         let select = |value: &str, delay, otherwise| Expr::Mux {
             condition: Box::new(Expr::Binary {
-                left: Box::new(Expr::Ident(sample.into())),
+                left: Box::new(sample.clone()),
                 op: BinaryOp::EqCase,
                 right: Box::new(Expr::Literal(format!("{width}'b{value}"))),
             }),
@@ -466,8 +466,23 @@ impl DelayedDriver<'_> {
         );
         let mut changed_body = Vec::new();
         let mut schedule = Vec::new();
+        // A net delay carries its strength byte alongside the logic bit.
+        // Only the scalar logic value selects a delay (28.16, Table 28-9).
+        let (transition, logic_width) = if self.process.net_delay {
+            (
+                Expr::Select {
+                    expr: Box::new(Expr::Ident(sample.clone())),
+                    msb: ConstExpr::Literal("0".into()),
+                    lsb: ConstExpr::Literal("0".into()),
+                    signed: false,
+                },
+                1,
+            )
+        } else {
+            (Expr::Ident(sample.clone()), width)
+        };
         let amount = match self.ticks {
-            DriverDelay::Gate(delay) => delay.amount(&sample, width, |condition, rhs| {
+            DriverDelay::Gate(delay) => delay.amount(transition, logic_width, |condition, rhs| {
                 // A dynamic operand can feed several paths through a minimum.
                 // Sample it just once, and only for a transition that uses it.
                 let name = self.storage_signal(

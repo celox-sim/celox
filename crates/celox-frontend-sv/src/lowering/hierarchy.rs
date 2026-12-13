@@ -22,7 +22,7 @@ pub(super) mod calls;
 use super::{
     AnalyzedSvModule, LoweredSvInstance, LoweredSvModule, LoweredSvModuleKey, lower_instances,
     module_constants_with_overrides, module_parameter_types, propagate_force_signals,
-    unpacked_range_bounds,
+    strength_format, unpacked_range_bounds,
 };
 
 /// A specialization as the hierarchy below it was elaborated: its
@@ -1168,6 +1168,35 @@ pub(super) fn bindings(
     lowered_modules: &HashMap<ModuleId, LoweredSvModule>,
 ) -> Result<HashMap<SourceVarId, HierarchicalBinding>, sv::AnalyzerError> {
     let mut bindings = signal_bindings(references, lowered, lowered_modules)?;
+    // Read the strength of a hierarchical net at the very same
+    // instance as its value. Only observed nets have a sample.
+    for reference in references {
+        if reference.signal.local || !reference.signal.is_net {
+            continue;
+        }
+        let name = strength_format::sample(&reference.signal.name);
+        let Some(&id) = lowered.signal_names.get(&name) else {
+            continue;
+        };
+        let targets = reference
+            .targets
+            .iter()
+            .map(|(module, target)| {
+                (
+                    *module,
+                    lowered_modules[module].signal_names[&strength_format::sample(target)],
+                )
+            })
+            .collect();
+        bindings.insert(
+            id,
+            HierarchicalBinding {
+                start: reference.start,
+                path: reference.path.clone(),
+                targets,
+            },
+        );
+    }
     // The controls of a force through a hierarchical name denote the
     // controls of the target in its own module (IEEE 1800-2023 10.6.2). A
     // target that no procedure of its module holds has no hold, and the

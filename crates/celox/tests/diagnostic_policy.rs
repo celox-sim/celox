@@ -1231,6 +1231,15 @@ fn systemverilog_extensions_warn_by_default_and_error_in_strict_mode() {
             3,
         ),
         (
+            "vector_strength_format",
+            r#"module Top;
+                wire [3:0] net;
+                assign (pull1, strong0) net = 4'b0110;
+                initial #1 $display("%v", net);
+             endmodule"#,
+            1,
+        ),
+        (
             "psprintf_alias",
             "`define FORMAT $psprintf
              package Formats;
@@ -1290,6 +1299,33 @@ fn systemverilog_extensions_warn_by_default_and_error_in_strict_mode() {
 }
 
 #[test]
+fn vector_strength_format_allow_displays_the_most_significant_bit_first() {
+    use std::path::Path;
+
+    let source = r#"`timescale 1ns/1ns
+        module Top;
+            wire [0:2] bus;
+            assign (pull1, strong0) bus = 3'b100;
+            initial #1 $display("%V %v", bus, bus[0]);
+        endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("strength.sv"))], "Top")
+            .diagnostic_policy(
+                policy("vector_strength_format", DiagnosticLevel::Allow).strict(true),
+            )
+            .build()
+            .unwrap();
+    assert!(sim.warnings().is_empty());
+    sim.run_until(1).unwrap();
+    assert_eq!(
+        sim.drain_runtime_events(),
+        [celox::RuntimeEvent::Display {
+            message: b"Pu1_St0_St0 Pu1".to_vec(),
+        }]
+    );
+}
+
+#[test]
 fn standard_array_assignments_force_targets_and_formatting_work_in_strict_mode() {
     use std::path::Path;
 
@@ -1321,6 +1357,7 @@ fn standard_array_assignments_force_targets_and_formatting_work_in_strict_mode()
             release net_word[3:0];
             release variable_word;
             $display("%s", $sformatf("%h", a[0]));
+            $display("%v", distributed[0]);
         end
     endmodule"#;
     let sim = celox::Simulation::from_sv_sources(vec![(source, Path::new("standard.sv"))], "Top")

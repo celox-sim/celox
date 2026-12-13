@@ -89,11 +89,11 @@ pub(crate) fn format_message(
         .collect();
     // The format of `%t` the design's `$timeformat` calls set when the call
     // ran, its last argument.
-    let time_format = if site
+    let has_time_format = site
         .strings
         .get(1)
-        .is_some_and(|text| text == celox_design::TIME_FORMAT_ARGUMENT)
-    {
+        .is_some_and(|text| text == celox_design::TIME_FORMAT_ARGUMENT);
+    let time_format = if has_time_format {
         args.pop()
             .map_or_else(TimeFormat::default, |format| TimeFormat::of(&format))
     } else {
@@ -112,7 +112,12 @@ pub(crate) fn format_message(
             .filter(|&byte| byte != 0)
             .collect::<Vec<_>>();
         let ticks_per_unit = site.strings[0].parse::<u64>().unwrap_or(1);
-        scale_time_arguments(&String::from_utf8_lossy(&bytes), &mut args, ticks_per_unit);
+        prepare_runtime_arguments(
+            &String::from_utf8_lossy(&bytes),
+            &mut args,
+            ticks_per_unit,
+            &site.strings[1 + usize::from(has_time_format)..],
+        );
         bytes
     };
     // A run-time format's `%m` names the scope of the call: a named block,
@@ -147,6 +152,9 @@ pub(crate) fn format_message(
         &time_format,
     )
 }
+
+/// Conversions that consume an argument, for both preparation and rendering.
+const CONVERSIONS: &str = "bBoOhHxXdDiIcCsStTeEfFgGpPvVuUzZ";
 
 /// What `$write` prints for `template` and `args`. Text outside conversions
 /// is copied byte for byte, and each conversion, which is ASCII, is rendered
@@ -201,7 +209,7 @@ fn render_bytes(
             position += 1;
         }
         // A conversion without its character converts an argument as `%d`.
-        let converts = spec.is_none_or(|spec| b"bBoOhHxXdDiIcCsStTeEfFgGpPuUzZ".contains(&spec));
+        let converts = spec.is_none_or(|spec| CONVERSIONS.as_bytes().contains(&spec));
         site.template = Some(
             String::from_utf8(template[start..position].to_vec()).expect("a conversion is ASCII"),
         );
@@ -218,14 +226,26 @@ fn render_bytes(
     out
 }
 
-/// Scale each value that a `%t` of a run-time `template` converts from the
-/// time unit of the calling scope to simulation time units, as the analyzer
-/// scales the values of a literal format: the product of the value and a
-/// signed 64-bit factor (IEEE 1800-2023 11.6.1, 20.4.3).
-fn scale_time_arguments(template: &str, args: &mut [RuntimeEventArgValue], ticks_per_unit: u64) {
-    if ticks_per_unit == 1 {
+/// A run-time template decides which arguments need strength or time
+/// conversion. A scalar net has both its ordinary value and its strength
+/// range, the latter appended after the visible arguments in argument
+/// order. Only `%v` uses the range (IEEE 1800-2023 21.2.1.4).
+fn prepare_runtime_arguments(
+    template: &str,
+    args: &mut Vec<RuntimeEventArgValue>,
+    ticks_per_unit: u64,
+    strength_indices: &[String],
+) {
+    if ticks_per_unit == 1 && strength_indices.is_empty() && !template.contains(['v', 'V']) {
         return;
     }
+    let visible = args.len().saturating_sub(strength_indices.len());
+    let (values, ranges) = args.split_at_mut(visible);
+    let mut strengths = strength_indices
+        .iter()
+        .zip(ranges)
+        .filter_map(|(index, range)| Some((index.parse::<usize>().ok()?, range)))
+        .peekable();
     let mut chars = template.chars().peekable();
     let mut index = 0;
     while let Some(ch) = chars.next() {
@@ -243,18 +263,49 @@ fn scale_time_arguments(template: &str, args: &mut [RuntimeEventArgValue], ticks
         let Some(spec) = chars.next() else {
             break;
         };
-        if !"bBoOhHxXdDiIcCsStTeEfFgGpPuUzZ".contains(spec) {
+        if !CONVERSIONS.contains(spec) {
             continue;
         }
-        if matches!(spec, 't' | 'T')
-            && let Some(arg) = args.get_mut(index)
-        {
-            scale_time_argument(arg, ticks_per_unit);
+        let Some(arg) = values.get_mut(index) else {
+            break;
+        };
+        let strength = strengths.next_if(|(position, _)| *position == index);
+        match (spec, strength) {
+            ('v' | 'V', Some((_, range))) => std::mem::swap(arg, range),
+            ('v' | 'V', None) if arg.width > 1 => default_strengths(arg),
+            ('t' | 'T', _) if ticks_per_unit != 1 => scale_time_argument(arg, ticks_per_unit),
+            _ => {}
         }
         index += 1;
     }
+    args.truncate(visible);
 }
 
+/// A run-time template may select %v for an ordinary packed vector.
+/// Do not mistake its unconverted bits for encoded range bytes.
+fn default_strengths(arg: &mut RuntimeEventArgValue) {
+    let mut ranges = vec![0u64; arg.width.div_ceil(8)];
+    for bit in 0..arg.width {
+        let set = |words: &[u64]| {
+            words
+                .get(bit / 64)
+                .is_some_and(|w| w & (1 << (bit % 64)) != 0)
+        };
+        let range = match (set(&arg.masks), set(&arg.values)) {
+            (false, false) => 0x11, // St0
+            (false, true) => 0xee,  // St1
+            (true, false) => 0x87,  // HiZ
+            (true, true) => 0xe1,   // StX
+        };
+        ranges[bit / 8] |= range << ((bit % 8) * 8);
+    }
+    arg.width *= 8;
+    arg.values = ranges;
+    arg.masks.clear();
+}
+
+/// Scale to simulation time units as the analyzer does for a literal
+/// format, by a signed 64-bit factor (IEEE 1800-2023 11.6.1, 20.4.3).
 fn scale_time_argument(arg: &mut RuntimeEventArgValue, ticks_per_unit: u64) {
     let bits = runtime_event_words_to_biguint(&arg.values, arg.width);
     match arg.float_precision {
@@ -287,5 +338,41 @@ fn scale_time_argument(arg: &mut RuntimeEventArgValue, ticks_per_unit: u64) {
             }
             arg.width = width;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_strength_conversions_consume_only_the_named_operands() {
+        let arg = |value, width| RuntimeEventArgValue {
+            values: vec![value],
+            masks: vec![],
+            width,
+            signed: false,
+            is_string: false,
+            float_precision: None,
+            handle: false,
+        };
+        let mut args = vec![
+            arg(0, 1),
+            arg(42, 32),
+            arg(1, 1),
+            arg(3, 32),
+            arg(1, 1),
+            arg(0x11, 8),
+            arg(0xdd, 8),
+            arg(0xe1, 8),
+        ];
+        prepare_runtime_arguments(
+            "%%v %b %0d %m %V %0t %v",
+            &mut args,
+            10,
+            &["0".into(), "2".into(), "4".into()],
+        );
+        let actual: Vec<_> = args.iter().map(|a| (a.values[0], a.width)).collect();
+        assert_eq!(actual, [(0, 1), (42, 32), (0xdd, 8), (30, 64), (0xe1, 8)]);
     }
 }

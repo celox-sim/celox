@@ -813,6 +813,8 @@ fn join_interconnect_drivers(
                 None,
                 four_state,
                 !variable.is_4state,
+                None,
+                &[],
             )
             .map_err(|error| {
                 ParserError::unsupported(
@@ -1316,12 +1318,13 @@ fn lower_port_connections(
                     expr = arena.alloc(SLTNode::Unary(UnaryOp::ToTwoState, expr))?;
                 }
                 let mut sources = sources;
-                if let Some(controls) = procedural_force_controls(&child.variables, *child_port_id)
-                {
+                let force = procedural_force_controls(&child.variables, *child_port_id)
+                    .map(|(enabled, value)| (child_ref(enabled), child_ref(value)));
+                if let Some(controls) = force {
                     expr = force_select(
                         arena,
                         &mut sources,
-                        (child_ref(controls.0), child_ref(controls.1)),
+                        controls,
                         BitAccess::new(0, width - 1),
                         expr,
                         child_var.is_4state && !collapse_unknown_literal,
@@ -1366,6 +1369,41 @@ fn lower_port_connections(
                     comb_capture_enable_always: false,
                     pre_lower_nodes: Vec::new(),
                 });
+                if let Some(&sample) = child.signal_names.get(&strength_format::sample(&formal)) {
+                    let parts = connection
+                        .and_then(|c| c.actual_expr.as_ref())
+                        .and_then(|expr| {
+                            strength_format::ports::input_parts(
+                                expr,
+                                parent_variables,
+                                parent_signal_names,
+                                parent_constants,
+                                parent_parameter_types,
+                            )
+                        })
+                        .unwrap_or_default();
+                    let start = paths.len();
+                    strength_format::ports::input(
+                        arena,
+                        paths,
+                        child_ref(sample),
+                        &parts,
+                        |id| {
+                            parent_signal_names
+                                .get(&strength_format::sample(&parent_variables[&id].path[0]))
+                                .copied()
+                        },
+                        width,
+                        four_state,
+                    )?;
+                    if let Some(controls) = force {
+                        for block in &mut paths[start..] {
+                            strength_format::ports::apply_force(
+                                arena, block, controls, four_state,
+                            )?;
+                        }
+                    }
+                }
             }
             VariableKind::Output => {
                 let Some(connection) = connection else {
@@ -1521,6 +1559,22 @@ fn lower_port_connections(
                         comb_capture_enable_always: false,
                         pre_lower_nodes: Vec::new(),
                     });
+                    if let Some(&sample) =
+                        parent_signal_names.get(&strength_format::sample(&parent_var.path[0]))
+                        && let Some(&child_sample) =
+                            child.signal_names.get(&strength_format::sample(&formal))
+                        && child_lsb + part_width <= width
+                    {
+                        strength_format::ports::copy(
+                            arena,
+                            paths,
+                            sample,
+                            access.lsb,
+                            child_ref(child_sample),
+                            child_lsb,
+                            part_width,
+                        )?;
+                    }
                 }
             }
             VariableKind::Ref => {
@@ -1718,7 +1772,10 @@ fn force_select(
 /// `inout` port carries the value of its net out of the child when the child
 /// drives the net, and into it otherwise. `None` is an inout port that the
 /// child's frontend does not describe.
-fn child_port_direction(child: &LoweredSvModule, port: &SvVariable) -> Option<VariableKind> {
+pub(super) fn child_port_direction(
+    child: &LoweredSvModule,
+    port: &SvVariable,
+) -> Option<VariableKind> {
     if port.kind != VariableKind::Inout {
         return Some(port.kind);
     }

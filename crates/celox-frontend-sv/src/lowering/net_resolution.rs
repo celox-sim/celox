@@ -10,15 +10,14 @@ use super::procedural::slt_error;
 use super::*;
 use sv::ast::NetResolution;
 
-/// The nets of a module that continuous assignments of different processes
-/// drive on common bits, and the processes that drive them.
+/// The nets of a module that need driver resolution or strength reporting,
+/// and the processes that drive them.
 #[derive(Default)]
 pub(super) struct ResolvedNets {
     nets: HashMap<String, NetResolution>,
     /// The continuous assignments that drive those nets.
     drivers: HashSet<usize>,
-    /// Those of the nets with a driver that states a drive strength, whose
-    /// drivers combine by strength (28.12).
+    /// Nets that need the actual strengths of their drivers (28.12).
     strengths: HashSet<String>,
     /// Drivers whose 0 and 1 strengths must be applied independently.
     split_drivers: HashMap<usize, SplitDriver>,
@@ -41,31 +40,54 @@ impl ResolvedNets {
     /// when a switch or delayed gate has lost the distinction between
     /// L, H and X. Separate the polarities of undelayed buffers and
     /// inverters, and of literal Z bits in two-state wire drivers.
-    pub(super) fn of(module: &sv::ir::Module, drivers: &ModuleDrivers, four_state: bool) -> Self {
+    pub(super) fn of(
+        module: &sv::ir::Module,
+        drivers: &ModuleDrivers,
+        four_state: bool,
+        observed: impl Fn(&str) -> bool,
+    ) -> Self {
         let mut resolved = Self::default();
         let processes = module.comb_processes();
         let nets = module
             .signals()
             .iter()
-            .filter(|signal| {
-                signal.is_net() && !signal.is_unresolved_net() && signal.hierarchical().is_none()
+            .filter(|signal| signal.is_net() && signal.hierarchical().is_none())
+            .map(|signal| {
+                (
+                    signal.name(),
+                    signal.net_resolution(),
+                    signal.is_unresolved_net(),
+                )
             })
-            .map(|signal| (signal.name(), signal.net_resolution()))
             .chain(
                 module
                     .ports()
                     .iter()
-                    .filter(|port| port.is_net() && !port.is_unresolved_net())
-                    .map(|port| (port.name(), port.net_resolution())),
+                    .filter(|port| port.is_net())
+                    .map(|port| (port.name(), port.net_resolution(), port.is_unresolved_net())),
             );
-        for (name, resolution) in nets {
-            if resolution == NetResolution::Single
+        for (name, resolution, unresolved) in nets {
+            if (resolution == NetResolution::Single && !unresolved)
                 || resolution == NetResolution::Interconnect
                 || resolved.nets.contains_key(name)
             {
                 continue;
             }
             let continuous = drivers.continuous(name);
+            // Even one driver can have an explicit strength or produce
+            // L or H. Those are lost once it is stored as a logic value.
+            let wire = resolution == NetResolution::Wire || unresolved;
+            let report = wire && !continuous.is_empty() && observed(name);
+            // A driver of high impedance for 0 or 1 drives z for it (28.11),
+            // which its net resolves even when no other driver shares it.
+            let high_impedance = continuous.iter().any(|driver| {
+                processes[driver.0]
+                    .drive_strength()
+                    .is_some_and(|strength| strength.zero == 0 || strength.one == 0)
+            });
+            if unresolved && !(report || high_impedance) {
+                continue;
+            }
             let overlap = |same: bool| {
                 continuous.iter().enumerate().any(|(index, left)| {
                     continuous[index + 1..].iter().any(|right| {
@@ -73,15 +95,10 @@ impl ResolvedNets {
                     })
                 })
             };
-            // A driver of high impedance for 0 or 1 drives z for it (28.11),
-            // which its net resolves even when no other driver shares it.
+            // A uwire keeps its driver's strength, but each bit must
+            // still have at most one driver (6.6.2).
             let several = overlap(false);
-            let high_impedance = continuous.iter().any(|driver| {
-                processes[driver.0]
-                    .drive_strength()
-                    .is_some_and(|strength| strength.zero == 0 || strength.one == 0)
-            });
-            if overlap(true) || !(several || high_impedance) {
+            if (unresolved && several) || overlap(true) || !(several || high_impedance || report) {
                 continue;
             }
             let participants: HashSet<usize> = continuous.iter().map(|driver| driver.0).collect();
@@ -96,12 +113,11 @@ impl ResolvedNets {
             let compatible =
                 participants.iter().all(|&index| {
                     let process = &processes[index];
-                    if several && process.has_drive_strength() && resolution != NetResolution::Wire
-                    {
+                    if several && process.has_drive_strength() && !wire {
                         return false;
                     }
                     if process.is_three_state_gate() {
-                        if !several || resolution != NetResolution::Wire {
+                        if !(several || report) || !wire {
                             return false;
                         }
                         let Some(gate) = split_gate(process, four_state) else {
@@ -120,7 +136,7 @@ impl ResolvedNets {
                             return false;
                         };
                         if needs_state_mode_rewrite(rhs, false) {
-                            if resolution != NetResolution::Wire || process.body().len() != 1 {
+                            if !wire || process.body().len() != 1 {
                                 return false;
                             }
                             let Some(zero) = zero_driver(statement) else {
@@ -134,7 +150,8 @@ impl ResolvedNets {
             if !compatible {
                 continue;
             }
-            if !split.is_empty()
+            if report
+                || !split.is_empty()
                 || participants
                     .iter()
                     .any(|&process| processes[process].has_drive_strength())
@@ -297,7 +314,8 @@ pub(super) fn multiple_drivers(name: &str) -> sv::AnalyzerError {
 /// hold no X or Z (a two-state build) and the tables reduce to a bitwise AND
 /// or OR. `two_state` stores a four-state resolved value in a two-state net.
 /// With `strengths`, one for each driver, the drivers combine by strength
-/// (28.12) instead.
+/// (28.12) instead. An observed net supplies the id of the additional
+/// packed strength signal and the width in bits of the original net.
 pub(super) fn join(
     arena: &mut SLTNodeArena<SourceVarId>,
     id: SourceVarId,
@@ -306,6 +324,8 @@ pub(super) fn join(
     strengths: Option<&[sv::ir::DriveStrength]>,
     planes: bool,
     two_state: bool,
+    observed: Option<(SourceVarId, usize)>,
+    local_ranges: &[Option<SourceVarId>],
 ) -> Result<Vec<LogicPath<SourceVarId>>, sv::AnalyzerError> {
     let range = |path: &LogicPath<SourceVarId>| match &path.target {
         LogicPathTarget::Var(target) => target.access,
@@ -315,6 +335,9 @@ pub(super) fn join(
         .iter()
         .flat_map(|path| [range(path).lsb, range(path).msb + 1])
         .collect();
+    if let Some((_, width)) = observed {
+        cuts.extend([0, width]);
+    }
     cuts.sort_unstable();
     cuts.dedup();
     let mut joined = Vec::new();
@@ -325,6 +348,12 @@ pub(super) fn join(
             .enumerate()
             .filter(|(_, path)| range(path).lsb <= lsb && msb <= range(path).msb)
             .collect();
+        // A sole contribution may already be resolved from several
+        // different drives. No fixed strength can recover that range.
+        let local = match covering.as_slice() {
+            [(index, _)] => local_ranges.get(*index).copied().flatten(),
+            _ => None,
+        };
         let covering_strengths: Option<Vec<_>> = strengths.map(|strengths| {
             covering
                 .iter()
@@ -332,9 +361,52 @@ pub(super) fn join(
                 .collect()
         });
         let covering: Vec<_> = covering.into_iter().map(|(_, path)| path).collect();
+        let path = |target, expr, transparent_copy| {
+            let mut path = LogicPath {
+                target: LogicPathTarget::Var(target),
+                transparent_copy,
+                sources: HashSet::default(),
+                previous_sources: HashSet::default(),
+                address_sources: HashSet::default(),
+                local_inputs: Vec::new(),
+                order_before: HashSet::default(),
+                comb_capture_enable_sites: Vec::new(),
+                comb_capture_enable_always: false,
+                pre_lower_nodes: Vec::new(),
+                expr,
+            };
+            for driver in &covering {
+                path.sources.extend(driver.sources.iter().copied());
+                path.previous_sources
+                    .extend(driver.previous_sources.iter().copied());
+                path.address_sources
+                    .extend(driver.address_sources.iter().copied());
+            }
+            path
+        };
+        let width = msb - lsb + 1;
+        let strength_target =
+            observed.map(|(id, _)| VarAtomBase::new(id, 8 * lsb, 8 * (msb + 1) - 1));
         let Some(first) = covering.first() else {
+            // Gaps in a partially driven wire are HiZ (levels 7..8).
+            if let Some(target) = strength_target {
+                let value = BigUint::from_bytes_le(&vec![0x87; width]);
+                let expr = arena
+                    .alloc(SLTNode::Constant(
+                        value,
+                        BigUint::default(),
+                        8 * width,
+                        false,
+                    ))
+                    .map_err(slt_error)?;
+                joined.push(path(target, expr, false));
+            }
             continue;
         };
+        if let (Some(source), Some(target)) = (local, strength_target) {
+            strength_format::ports::copy(arena, &mut joined, target.id, lsb, source, lsb, width)
+                .map_err(slt_error)?;
+        }
         let mut values = Vec::with_capacity(covering.len());
         for path in &covering {
             let access = range(path);
@@ -351,16 +423,29 @@ pub(super) fn join(
         }
         // A driver of high impedance for 0 or 1 drives z for it, also alone.
         let mut expr = match (values.as_slice(), &covering_strengths) {
+            ([value], _) if local.is_some() => *value,
             (_, Some(strengths))
-                if (strengths.len() > 1 && resolution == NetResolution::Wire)
+                if strength_target.is_some()
+                    || (strengths.len() > 1 && resolution == NetResolution::Wire)
                     || strengths
                         .iter()
                         .any(|strength| strength.zero == 0 || strength.one == 0) =>
             {
-                net_strength::resolve(arena, &values, strengths, msb - lsb + 1, planes)?
+                let (value, ranges) = net_strength::resolve(
+                    arena,
+                    &values,
+                    strengths,
+                    width,
+                    planes,
+                    strength_target.is_some(),
+                )?;
+                if let (Some(target), Some(expr)) = (strength_target, ranges) {
+                    joined.push(path(target, expr, false));
+                }
+                value
             }
             ([value], _) => *value,
-            _ if planes => resolve_planes(arena, resolution, &values, msb - lsb + 1)?,
+            _ if planes => resolve_planes(arena, resolution, &values, width)?,
             _ => {
                 let op = if resolution == NetResolution::Or {
                     BinaryOp::Or
@@ -381,27 +466,11 @@ pub(super) fn join(
                 .alloc(SLTNode::Unary(UnaryOp::ToTwoState, expr))
                 .map_err(slt_error)?;
         }
-        let mut path = LogicPath {
-            target: LogicPathTarget::Var(VarAtomBase::new(id, lsb, msb)),
-            transparent_copy: covering.len() == 1 && first.transparent_copy && expr == first.expr,
-            sources: HashSet::default(),
-            previous_sources: HashSet::default(),
-            address_sources: HashSet::default(),
-            local_inputs: Vec::new(),
-            order_before: HashSet::default(),
-            comb_capture_enable_sites: Vec::new(),
-            comb_capture_enable_always: false,
-            pre_lower_nodes: Vec::new(),
+        joined.push(path(
+            VarAtomBase::new(id, lsb, msb),
             expr,
-        };
-        for driver in covering {
-            path.sources.extend(driver.sources.iter().copied());
-            path.previous_sources
-                .extend(driver.previous_sources.iter().copied());
-            path.address_sources
-                .extend(driver.address_sources.iter().copied());
-        }
-        joined.push(path);
+            covering.len() == 1 && first.transparent_copy && expr == first.expr,
+        ));
     }
     Ok(joined)
 }
