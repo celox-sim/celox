@@ -46,6 +46,26 @@ Treat these numbers as regression references. Ganak supports
 alone cannot prove correctness. The benchmark compares every completed
 count, checks witnesses and visits every rank when the count is at most 256.
 
+## Additional development cases
+
+The same preparation command extracts the [second manifest](mc2024_extra.csv)
+from the two verified archives. Rerun it if your directory contains only
+the original twenty files. The sets have no common instances.
+
+```sh
+cargo bench --locked -p aplite --bench constrained_random -- --mc2024-extra="$PWD/work/mc2024" --uniform --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- --mc2024-extra="$PWD/work/mc2024" --samples=1
+```
+
+We selected ten more problems per track using input size and availability
+of Ganak references before timing Aplite. These cases include ordinary
+counts over 1,040–1,254 declared variables, clauses of six literals on
+39 variables (118), and projections with only 10, 50 and 108 distinct
+tuples (093, 096, 165). Check each of those small projections exhaustively
+when preparation succeeds. Report each set independently so the historical
+comparison stays reproducible. The same reference procedure and sampling
+checks apply to both sets.
+
 ## Sparse three-literal problems with larger tables
 
 At the default limits, exact sampling finishes six ordinary and nine
