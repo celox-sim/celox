@@ -105,3 +105,78 @@ pub(super) fn cases() -> Vec<Counted> {
     ));
     cases
 }
+
+// A family of candidate cycles through the same decoder. Keep the base
+// relation and input constant, varying just the polarities of the edges.
+pub(crate) fn batches(samples: usize) {
+    use aplite::{Assumption, PreparedQuery, Scalar};
+
+    let x = word("index", 8);
+    let context = Env::from([("index".into(), x.clone())]);
+    let below = |a, b| compare("bvult", a, bv(8, b));
+    let predicates = [
+        eq(binary("bvand", &x, bv(8, 0xf0)), bv(8, 0x30)),
+        below(x.clone(), 0x38),
+        below(binary("bvadd", &x, bv(8, 1)), 8),
+        below(x.clone(), 0x30),
+    ];
+    let signature = |x: u8| {
+        u8::from(x & 0xf0 == 0x30)
+            | u8::from(x < 0x38) << 1
+            | u8::from(x.wrapping_add(1) < 8) << 2
+            | u8::from(x < 0x30) << 3
+    };
+    let base = boolv(true);
+    let prepare = || PreparedQuery::new(&base, &context, &predicates, Limits::default()).unwrap();
+    let mut cold = Results::default();
+    let mut reused = Results::default();
+    let start = Instant::now();
+    let mut query = prepare();
+    let setup = start.elapsed().as_nanos();
+    let mut sat = 0;
+    for round in 0..samples {
+        for index in 0..16u8 {
+            // Gray order changes just one guard at each step, including wrap.
+            let pattern = index ^ (index >> 1);
+            let assumptions: [_; 4] = std::array::from_fn(|predicate| Assumption {
+                predicate,
+                value: pattern & (1 << predicate) != 0,
+            });
+            let expected = if (0..=u8::MAX).any(|x| signature(x) == pattern) {
+                sat += 1;
+                Verdict::Sat
+            } else {
+                Verdict::Unsat
+            };
+            let seed = (round as u64).wrapping_mul(16) + u64::from(index);
+            for reuse in [round % 2 == 0, round % 2 != 0] {
+                let start = Instant::now();
+                let result = if reuse {
+                    query.solve(&assumptions, Limits::default(), seed)
+                } else {
+                    prepare().solve(&assumptions, Limits::default(), seed)
+                };
+                let ns = start.elapsed().as_nanos();
+                assert_eq!(result.verdict, expected, "pattern {pattern} seed {seed}");
+                if expected == Verdict::Sat {
+                    assert!(result.original_formula_validated);
+                    let Scalar::Bv { width: 8, value } = result.context_values["index"] else {
+                        panic!("expected an 8-bit witness")
+                    };
+                    assert_eq!(signature(value as u8), pattern);
+                }
+                if reuse { &mut reused } else { &mut cold }.ns.push(ns);
+            }
+        }
+    }
+    println!("solver,queries,sat,unsat,preparation_ns,total_ns,mean_ns,p50_ns,p95_ns");
+    for (name, setup, mut results) in [("fresh", 0, cold), ("reused", setup, reused)] {
+        let n = results.ns.len();
+        let total = setup + results.ns.iter().sum::<u128>();
+        let (mean, p50, p95) = results.latencies();
+        println!(
+            "{name},{n},{sat},{},{setup},{total},{mean},{p50},{p95}",
+            n - sat
+        );
+    }
+}
