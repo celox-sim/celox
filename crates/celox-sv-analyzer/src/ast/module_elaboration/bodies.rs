@@ -21,6 +21,7 @@ impl ScopeElaboration<'_> {
         // The declarations of the covergroups with `ref` formals (IEEE
         // 1800-2023 19.3).
         let mut reference_sites = Vec::new();
+        let mut first_scope_process = 0;
         let mut body_state = procedural::BodyState {
             locals: &mut self.locals,
             counter: &mut local_counter,
@@ -150,6 +151,7 @@ impl ScopeElaboration<'_> {
             ff_processes.extend(self.imported.ff_processes.iter().cloned());
             let mut initial_processes = array_initial_processes;
             initial_processes.extend(self.imported.initial_processes.iter().cloned());
+            first_scope_process = initial_processes.len();
             initial_processes.extend(scope_processes);
             // The variables that hold the covergroup instances sampled at
             // their clocking events (IEEE 1800-2023 19.3).
@@ -163,9 +165,8 @@ impl ScopeElaboration<'_> {
             reference_sites = sites.references;
             (subroutines, comb_processes, ff_processes, initial_processes)
         };
-        // The blocks a `disable` ends from outside them keep their process
-        // in variables of the scope (IEEE 1800-2023 9.6.2); a `disable` of
-        // any other name outside its block stays unsupported.
+        // Named blocks and task calls that a `disable` ends from outside
+        // keep their processes in variables of the scope (9.6.2).
         let mut disables = std::mem::take(&mut body_state.disables);
         // A `disable` in an unselected generate branch elaborates to
         // nothing: take the branch off a block only it names.
@@ -185,6 +186,22 @@ impl ScopeElaboration<'_> {
                         .map(|process| &mut process.body),
                 ),
         );
+        // Block IDs are local to the scope. Match its task stops only
+        // in the processes it declares.
+        let (other, own) = self.initial_processes.split_at_mut(first_scope_process);
+        procedural::external_disables::task_calls(
+            &mut disables,
+            self.subroutines
+                .iter()
+                .chain(self.imported.subroutines.iter().map(|sub| &**sub)),
+            self.comb_processes
+                .iter()
+                .map(|p| p.body.as_slice())
+                .chain(self.ff_processes.iter().map(|p| p.body.as_slice()))
+                .chain(other.iter().map(|p| p.body.as_slice())),
+            own,
+            body_state.counter,
+        )?;
         // A subroutine a branch calls may need the process that runs the
         // block, which only the lowered subroutines show (9.6.1, 9.6.3).
         let (needs_their_process, spawns_detached, randomizes) =

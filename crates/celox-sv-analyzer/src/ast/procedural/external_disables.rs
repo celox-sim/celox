@@ -1,4 +1,4 @@
-//! `disable` of a named block from outside it (IEEE 1800-2023 9.6.2).
+//! `disable` of a named block or task from outside it (IEEE 1800-2023 9.6.2).
 //!
 //! A `disable` names a block that runs in another process, or in the same
 //! process outside the statement: the block's activity ends and its process
@@ -18,6 +18,9 @@ use super::*;
 /// The named blocks of a scope that a `disable` reaches from outside them.
 #[derive(Default)]
 pub(in crate::ast) struct ExternalDisables {
+    /// The block IDs marking `disable` statements that name a module task.
+    /// Once all the callers are known, these stop every active call (9.6.2).
+    task_stops: HashMap<u64, String>,
     /// The simple names that a `disable` of the scope names from outside
     /// every block of that name, found once.
     outside: Option<HashSet<String>>,
@@ -238,19 +241,6 @@ impl BodyBuilder<'_, '_, '_> {
             return body;
         }
         self.state.disables.calls.insert(label.clone(), calls);
-        let (process, armed) = variables(&label);
-        let assign = |name: &str, rhs: Expr| Stmt::Assign {
-            lhs: LValue::Ident(name.to_string()),
-            rhs,
-            nonblocking: false,
-        };
-        let mut branch = vec![
-            assign(
-                &process,
-                events::call(celox_design::ProcessOp::SelfHandleInternal, Vec::new()),
-            ),
-            assign(&armed, Expr::Literal("1'b1".into())),
-        ];
         // The branches of blocks inside this one: killing this branch
         // cancels theirs without their disarming statements, so the
         // process that continues after the block disarms them itself
@@ -266,16 +256,7 @@ impl BodyBuilder<'_, '_, '_> {
                 }
             });
         }
-        branch.extend(body);
-        branch.push(assign(&armed, Expr::Literal("1'b0".into())));
-        // Release the handle, so the heap collects it and its activation
-        // may be reused: it names the branch only while it runs.
-        branch.push(assign(&process, Expr::Literal("32'b0".into())));
-        let mut output = vec![Stmt::Fork {
-            join: celox_design::ForkJoin::All,
-            unseeded: false,
-            branches: vec![branch],
-        }];
+        let mut output = vec![guarded_branch(&label, body)];
         for inner in nested {
             let (process, armed) = variables(&inner);
             output.push(assign(&armed, Expr::Literal("1'b0".into())));
@@ -296,28 +277,285 @@ impl BodyBuilder<'_, '_, '_> {
                 "disable of a named block from outside it in a function or a combinational procedure",
             ));
         }
-        let (process, armed) = variables(&label);
+        if self.module_task(&label)? {
+            let id = self.block_id(0);
+            self.state.disables.task_stops.insert(id, label);
+            return Ok(vec![Stmt::Block {
+                id,
+                body: Vec::new(),
+            }]);
+        }
+        let statement = stop(&label);
         self.state.disables.targets.push(label);
-        Ok(vec![Stmt::If {
-            condition: Expr::Ident(armed.clone()),
-            then_body: vec![
-                Stmt::Eval(events::call(
-                    celox_design::ProcessOp::Kill,
-                    vec![Expr::Ident(process.clone())],
-                )),
-                Stmt::Assign {
-                    lhs: LValue::Ident(armed),
-                    rhs: Expr::Literal("1'b0".into()),
-                    nonblocking: false,
-                },
-                Stmt::Assign {
-                    lhs: LValue::Ident(process),
-                    rhs: Expr::Literal("32'b0".into()),
-                    nonblocking: false,
-                },
-            ],
-            else_body: Vec::new(),
-        }])
+        Ok(vec![statement])
+    }
+
+    /// Bind only a task declared directly in this module. Keep other scopes,
+    /// shadowing declarations and external entry points out of the set of
+    /// calls whose activations we can account for.
+    fn module_task(&self, label: &str) -> Converted<bool> {
+        use celox_sv_syntax::{BodyItemKind, SubroutineKind, UnitKind};
+        let native = self.syntax().declarations();
+        let Some(unit) = self.syntax().scope_handle().unit(native) else {
+            return Ok(false);
+        };
+        if unit.kind != UnitKind::Module
+            || !unit.items.iter().any(|id| {
+                let BodyItemKind::Subroutine(id) = native.body_item(*id).kind else {
+                    return false;
+                };
+                let task = native.subroutine(id);
+                task.kind == SubroutineKind::Task
+                    && task.scope.is_empty()
+                    && !task.prototype
+                    && task.name.value() == label
+            })
+        {
+            return Ok(false);
+        }
+        let within = |range: celox_sv_syntax::TokenRange| {
+            unit.body.start <= range.start && range.end <= unit.body.end
+        };
+        if self.owner.is_some()
+            || self.dims.scope_name.is_some()
+            || self.names.binds(label)
+            || self.dims.get(label).is_some()
+            || native
+                .subroutines
+                .iter()
+                .filter(|s| within(s.tokens) && s.name.value() == label)
+                .count()
+                != 1
+            || native.statements.iter().any(|s| {
+                within(s.tokens) && s.block_name().is_some_and(|name| name.value() == label)
+            })
+            || native
+                .dpi_declarations
+                .iter()
+                .any(|dpi| within(dpi.tokens) && !dpi.import && dpi.name.value() == label)
+        {
+            return Err(unsupported(format!(
+                "disable statement targeting task `{label}`"
+            )));
+        }
+        Ok(true)
+    }
+}
+
+fn assign(name: &str, rhs: Expr) -> Stmt {
+    Stmt::Assign {
+        lhs: LValue::Ident(name.to_string()),
+        rhs,
+        nonblocking: false,
+    }
+}
+
+fn guarded_branch(label: &str, body: Vec<Stmt>) -> Stmt {
+    let (process, armed) = variables(label);
+    let mut branch = vec![
+        assign(
+            &process,
+            events::call(celox_design::ProcessOp::SelfHandleInternal, Vec::new()),
+        ),
+        assign(&armed, Expr::Literal("1'b1".into())),
+    ];
+    branch.extend(body);
+    branch.push(assign(&armed, Expr::Literal("1'b0".into())));
+    // Release the handle, so the heap collects it and its activation
+    // may be reused: it names the branch only while it runs.
+    branch.push(assign(&process, Expr::Literal("32'b0".into())));
+    Stmt::Fork {
+        join: celox_design::ForkJoin::All,
+        unseeded: false,
+        branches: vec![branch],
+    }
+}
+
+fn stop(label: &str) -> Stmt {
+    let (process, armed) = variables(label);
+    Stmt::If {
+        condition: Expr::Ident(armed.clone()),
+        then_body: vec![
+            Stmt::Eval(events::call(
+                celox_design::ProcessOp::Kill,
+                vec![Expr::Ident(process.clone())],
+            )),
+            Stmt::Assign {
+                lhs: LValue::Ident(armed),
+                rhs: Expr::Literal("1'b0".into()),
+                nonblocking: false,
+            },
+            Stmt::Assign {
+                lhs: LValue::Ident(process),
+                rhs: Expr::Literal("32'b0".into()),
+                nonblocking: false,
+            },
+        ],
+        else_body: Vec::new(),
+    }
+}
+
+/// Each call site has at most one active call: a regular process runs
+/// sequentially even when it loops, and waits for every branch of a
+/// `fork`-`join` before returning to that site. Detached forks and calls
+/// inside subroutines can re-enter a site, so leave these unsupported.
+/// Independent sites, including parallel callers of the same task, get
+/// distinct branches. A `disable` stops *all* of them (9.6.2).
+pub(in crate::ast) fn task_calls<'a>(
+    disables: &mut ExternalDisables,
+    subroutines: impl Iterator<Item = &'a Subroutine>,
+    other_bodies: impl Iterator<Item = &'a [Stmt]>,
+    processes: &mut [InitialProcess],
+    counter: &mut usize,
+) -> Converted<()> {
+    if disables.task_stops.is_empty() {
+        return Ok(());
+    }
+    let mut found = HashSet::default();
+    let mut sites: HashMap<String, Vec<String>> = HashMap::default();
+    for process in processes.iter() {
+        for stmt in &process.body {
+            stmt.walk(&mut |stmt| {
+                if let Stmt::Block { id, .. } = stmt
+                    && let Some(name) = disables.task_stops.get(id)
+                {
+                    found.insert(*id);
+                    sites.entry(name.clone()).or_default();
+                }
+            });
+        }
+    }
+    let unsupported_call =
+        || unsupported("disable statement targeting a task with untracked calls");
+    if found.len() != disables.task_stops.len() {
+        return Err(unsupported_call());
+    }
+    let mut untracked = Vec::new();
+    let mut known = HashMap::default();
+    for subroutine in subroutines {
+        module_elaboration::subroutine_calls(subroutine, &mut untracked);
+        known.insert(subroutine.name.as_str(), subroutine);
+    }
+    for body in other_bodies {
+        module_elaboration::stmt_calls(body, &mut untracked);
+    }
+    if untracked.iter().any(|name| sites.contains_key(*name))
+        || sites.keys().any(|name| {
+            !known
+                .get(name.as_str())
+                .is_some_and(|task| task.is_task && !task.class_member)
+        })
+    {
+        return Err(unsupported_call());
+    }
+    let mut branches: HashMap<u64, Stmt> = HashMap::default();
+    for process in processes.iter_mut() {
+        let mut calls = Vec::new();
+        module_elaboration::stmt_calls(&process.body, &mut calls);
+        let count = calls
+            .iter()
+            .filter(|name| sites.contains_key(**name))
+            .count();
+        if count == 0 {
+            continue;
+        }
+        // The process checks below need the whole call graph, including
+        // the caller's other calls. A hierarchical signature, for example,
+        // does not yet have its body at this stage.
+        let mut seen = HashSet::default();
+        while let Some(name) = calls.pop() {
+            if seen.insert(name) {
+                let subroutine = known.get(name).ok_or_else(unsupported_call)?;
+                // Unexpanded default arguments are outside the process scan.
+                if subroutine.params.iter().any(|p| p.default.is_some()) {
+                    return Err(unsupported_call());
+                }
+                module_elaboration::subroutine_calls(subroutine, &mut calls);
+            }
+        }
+        // An enclosing named branch would have to disarm this new child
+        // when killed. Its cleanup has already been emitted at this stage.
+        let mut detached = false;
+        for stmt in &process.body {
+            stmt.walk(&mut |stmt| {
+                detached |= matches!(stmt, Stmt::Fork { join, .. } if *join != celox_design::ForkJoin::All)
+                    || branch_label(stmt, disables).is_some();
+            });
+        }
+        if process.kind != celox_design::ProcessKind::Regular
+            || process.synthetic
+            || process.assertion_actions
+            || detached
+        {
+            return Err(unsupported_call());
+        }
+        // Mark the call sites first. Installing the branches during the
+        // walk would revisit the calls in the branches themselves.
+        let first = branches.len();
+        for stmt in &mut process.body {
+            stmt.walk_mut(&mut |stmt| {
+                let Stmt::Call { name, .. } = stmt else {
+                    return;
+                };
+                let Some(labels) = sites.get_mut(name) else {
+                    return;
+                };
+                let label = task_site(name, labels.len());
+                labels.push(label.clone());
+                disables.calls.insert(label.clone(), vec![name.clone()]);
+                disables.targets.push(label.clone());
+                if !disables.blocks.insert(label.clone()) {
+                    disables.ambiguous.insert(label.clone());
+                }
+                let id = *counter as u64;
+                *counter += 1;
+                let call = std::mem::replace(
+                    stmt,
+                    Stmt::Block {
+                        id,
+                        body: Vec::new(),
+                    },
+                );
+                branches.insert(id, guarded_branch(&label, vec![call]));
+            });
+        }
+        if branches.len() - first != count {
+            return Err(unsupported_call());
+        }
+    }
+    if sites.values().any(Vec::is_empty) {
+        return Err(unsupported_call());
+    }
+    for process in processes {
+        for stmt in &mut process.body {
+            stmt.walk_mut(&mut |stmt| {
+                let Stmt::Block { id, body } = stmt else {
+                    return;
+                };
+                if let Some(branch) = branches.remove(id) {
+                    *stmt = branch;
+                } else if let Some(name) = disables.task_stops.get(id) {
+                    body.extend(sites[name].iter().map(|label| stop(label)));
+                }
+            });
+        }
+    }
+    if !branches.is_empty() {
+        return Err(unsupported_call());
+    }
+    Ok(())
+}
+
+fn task_site(task: &str, index: usize) -> String {
+    format!("task%{task}%{index}")
+}
+
+impl crate::ir::Module {
+    /// Whether `task` has local callers tracked by `disable`. Importing
+    /// this task into another module would bypass those call sites.
+    pub fn tracks_task_calls(&self, task: &str) -> bool {
+        let (first, _) = variables(&task_site(task, 0));
+        self.signals().iter().any(|signal| signal.name() == first)
     }
 }
 
@@ -1048,6 +1286,31 @@ mod tests {
 
     fn analyze(source: &str) -> Result<crate::ir::Ir, crate::AnalyzerError> {
         crate::analyze_source(source, Path::new("external_disable.sv"))
+    }
+
+    #[test]
+    fn task_disable_rejects_untracked_calls_and_changes_to_the_calling_process() {
+        for (task, other) in [
+            ("#5;", "task caller; worker(); endtask initial caller();"),
+            ("#5;", "initial repeat (2) fork worker(); join_none"),
+            ("#5;", "initial repeat (2) fork worker(); #1; join_any"),
+            ("#5;", r#"export "DPI-C" task worker;"#),
+            ("#5; worker();", ""),
+            ("#5; disable worker;", ""),
+            ("if (process::self() != null) #5;", ""),
+            ("fork #5; join_none", ""),
+            ("fork #5; join_any", ""),
+            ("wait fork;", ""),
+            ("disable fork;", ""),
+            ("if ($urandom()) #5;", ""),
+        ] {
+            let source = format!(
+                "module Top; task worker; {task} endtask {other}
+                initial worker(); initial #1 disable worker; endmodule"
+            );
+            let error = analyze(&source).unwrap_err();
+            assert!(error.to_string().contains("disable"), "{source}: {error}");
+        }
     }
 
     #[test]
