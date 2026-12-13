@@ -1,0 +1,3 @@
+Address #5586 CI failures: keep floating switch outcomes, align SV case labels and Veryl conditional lowering with Table 11-20, and avoid re-projecting unrolled loops.
+
+Omit normalization when logic arms exclude Z or the selector compares two-state values. Preserve Veryl word scans and stay below the Wasm local limit in the transition table test.
