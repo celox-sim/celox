@@ -91,24 +91,28 @@ impl<const N: usize> Compiler<'_, N> {
         }
         // Eliminate a minimum-degree vertex. Its neighbours become a
         // clique, so all separator bits will be available in the parent.
-        let mut live = self.projected;
+        // Keep a bit set per admissible degree. A vertex above WIDTH
+        // may become eligible later as its neighbours are eliminated.
+        self.b.tick(n as u64)?;
+        let mut degrees = [Mask::EMPTY; WIDTH + 1];
+        for (x, adjacent) in graph.iter().enumerate() {
+            if let Some(bucket) = degrees.get_mut(adjacent.len() as usize) {
+                *bucket = bucket.union(Mask::bit(x));
+            }
+        }
         let mut rank = vec![0; n];
         let mut scopes = Vec::with_capacity(n);
         let mut bags = Vec::with_capacity(n);
         let mut cells = 0usize;
         for i in 0..n {
-            self.b.tick(live.len() as u64)?;
-            let x = live.indices().min_by_key(|&x| graph[x].len()).unwrap();
-            let degree = graph[x].len() as usize;
-            if degree > WIDTH {
+            let Some(degree) = degrees.iter().position(|s| *s != Mask::EMPTY) else {
                 return Ok(None);
-            }
-            let mut best = (u32::MAX, x);
+            };
+            self.b.tick(1 + 2 * degree as u64)?;
+            let candidates = degrees[degree];
+            let mut best = (u32::MAX, candidates.indices().next().unwrap());
             if degree >= 6 {
-                for y in live
-                    .indices()
-                    .filter(|&y| graph[y].len() as usize == degree)
-                {
+                for y in candidates.indices() {
                     self.b.tick(degree as u64)?;
                     let fill = graph[y]
                         .indices()
@@ -119,17 +123,28 @@ impl<const N: usize> Compiler<'_, N> {
             }
             let x = best.1;
             let separator = graph[x];
-            live = live.without(Mask::bit(x));
+            degrees[degree] = candidates.without(Mask::bit(x));
             cells += 1usize << degree;
             if cells > self.b.limits.max_clauses
                 || cells as u64 > self.b.limits.max_work - self.b.work
             {
                 return Ok(None);
             }
+            // Only neighbours of the pivot gain fill edges or lose
+            // an incident edge. Keep the old index as the tie-breaker.
             for j in separator.indices() {
-                graph[j] = graph[j]
-                    .union(separator)
-                    .without(Mask::bit(x).union(Mask::bit(j)));
+                let before = graph[j].len() as usize;
+                let bit = Mask::bit(j);
+                graph[j] = graph[j].union(separator).without(Mask::bit(x).union(bit));
+                let after = graph[j].len() as usize;
+                if before != after {
+                    if let Some(bucket) = degrees.get_mut(before) {
+                        *bucket = bucket.without(bit);
+                    }
+                    if let Some(bucket) = degrees.get_mut(after) {
+                        *bucket = bucket.union(bit);
+                    }
+                }
             }
             rank[x] = i;
             scopes.push(
