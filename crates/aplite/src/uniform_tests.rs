@@ -1011,3 +1011,26 @@ fn bucket_projection_keeps_free_bits_and_merges_overlapping_witnesses() {
         .collect();
     check_ranks(&formula, &projection, tuples);
 }
+
+#[test]
+fn released_separator_tables_recover_every_rank() {
+    // A clique of 16 variables produces consecutive large separators.
+    // Only the all-true tuple and its 16 one-bit neighbours are allowed.
+    let env: Env = (0..16)
+        .map(|i| {
+            let name = format!("v{i:02}");
+            (name.clone(), var(name, Sort::Bool))
+        })
+        .collect();
+    let mut clauses = Vec::new();
+    for (i, x) in env.values().enumerate() {
+        for y in env.values().take(i) {
+            clauses.push(node(Sort::Bool, "or", vec![x.clone(), y.clone()]));
+        }
+    }
+    let formula = clauses.into_iter().reduce(and).unwrap();
+    let tuples = (0..=16)
+        .map(|zero| (0..16).map(|i| u64::from(i != zero)).collect())
+        .collect();
+    check_ranks(&formula, &env, tuples);
+}
