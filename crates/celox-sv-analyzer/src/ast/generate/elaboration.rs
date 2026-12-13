@@ -430,6 +430,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                 .or_default()
                 .insert(label.clone());
         }
+        let unnamed = name.is_none();
         let name = name.unwrap_or_else(|| format!("genblk{ordinal}"));
         if self.keep_parameters && parent.path.is_empty() {
             self.scopes.roots.insert(name.clone());
@@ -446,6 +447,9 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         } else {
             format!("{}.{name}", parent.path)
         };
+        if unnamed {
+            scope.unnamed_scope_len = scope.path.len();
+        }
         let imported = scope::imported(&self.tree);
         if let Some(bindings) = imported.generate_imports.get(&id) {
             for (name, target) in bindings {

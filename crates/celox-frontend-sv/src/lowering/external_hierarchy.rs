@@ -351,6 +351,13 @@ fn prepare_external_hierarchy_collecting(
         let key = queue[index].clone();
         index += 1;
         if foreign_modules.contains_key(&key.name) {
+            if !key.defparams.is_empty() {
+                return Err(sv::AnalyzerError::Unsupported(format!(
+                    "defparam below foreign module `{}`",
+                    key.name
+                ))
+                .into());
+            }
             let specialized;
             let signature = if key.parameter_overrides.is_empty() {
                 &foreign.modules[&foreign.roots[&key.name]]
@@ -622,7 +629,7 @@ fn prepare_external_hierarchy_collecting(
     }
     let mut roots: HashMap<_, _> = module_ids
         .iter()
-        .filter(|(key, _)| key.parameter_overrides.is_empty())
+        .filter(|(key, _)| key.parameter_overrides.is_empty() && key.defparams.is_empty())
         .map(|(key, &module_id)| (key.name.clone(), module_id))
         .collect();
     roots.extend(

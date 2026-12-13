@@ -205,7 +205,7 @@ pub(super) struct PreparedSpecialization<'a> {
     source: SpecializedSource<'a>,
     implicit_nets_allowed: bool,
     interface_member_paths: &'a HashMap<String, sv::InterfaceMemberPath>,
-    force_signals: &'a [String],
+    key: &'a LoweredSvModuleKey,
     four_state: bool,
     ff_parts: bool,
     level_lists: LevelLists<'a>,
@@ -319,7 +319,7 @@ pub(super) fn prepare_specialization<'a>(
         source,
         implicit_nets_allowed: module.implicit_nets_allowed,
         interface_member_paths: &module.interface_member_paths,
-        force_signals: &key.force_signals,
+        key,
         four_state,
         ff_parts,
         level_lists,
@@ -347,7 +347,7 @@ pub(super) fn lower_specialization(
         source,
         implicit_nets_allowed,
         interface_member_paths,
-        force_signals,
+        key,
         four_state,
         ff_parts,
         level_lists,
@@ -381,7 +381,7 @@ pub(super) fn lower_specialization(
                 &name,
                 implicit_nets_allowed,
                 interface_member_paths,
-                force_signals,
+                key,
                 four_state,
                 ff_parts,
                 level_lists,
@@ -400,7 +400,7 @@ pub(super) fn lower_specialization(
         &name,
         implicit_nets_allowed,
         interface_member_paths,
-        force_signals,
+        key,
         four_state,
         ff_parts,
         level_lists,
@@ -422,7 +422,7 @@ fn lower_specialized(
     name: &str,
     implicit_nets_allowed: bool,
     interface_member_paths: &HashMap<String, sv::InterfaceMemberPath>,
-    force_signals: &[String],
+    key: &LoweredSvModuleKey,
     four_state: bool,
     ff_parts: bool,
     level_lists: LevelLists<'_>,
@@ -466,6 +466,7 @@ fn lower_specialized(
     } else {
         specialized
     };
+    let force_signals = &key.force_signals;
     let local_forces = force_signals
         .iter()
         .map(|path| {
@@ -499,6 +500,7 @@ fn lower_specialized(
         hierarchical.next_state,
         warnings,
         &local_forces,
+        &key.defparams,
         level_lists,
         hierarchical.foreign_writes,
         interface_member_paths,
@@ -597,7 +599,7 @@ pub(super) fn specialize_module_declarations(
         .iter()
         .find(|candidate| candidate.name() == module.name)
         .ok_or_else(|| sv::AnalyzerError::Unsupported(format!("module `{}`", module.name)))?;
-    hierarchy::ElaboratedModule::from_declarations(specialized, &key.force_signals)
+    hierarchy::ElaboratedModule::from_declarations(specialized, key)
 }
 
 pub(super) fn scope_time_scale(

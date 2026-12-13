@@ -37,6 +37,7 @@ pub(super) fn lower_instances(
     module: &sv::ir::Module,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
+    defparams: &[LoweredDefparam],
 ) -> Result<Vec<LoweredSvInstance>, sv::AnalyzerError> {
     // A string parameter longer than an `i128` has no entry in `constants`;
     // keep its literal so a `$sformatf` override can still take its value.
@@ -67,8 +68,18 @@ pub(super) fn lower_instances(
             );
         }
     }
+    // Resolve each downward path in this specialization. A parent
+    // override can itself change generate blocks and array bounds.
+    let mut inherited: HashMap<usize, Vec<LoweredDefparam>> = HashMap::default();
+    for binding in defparams {
+        let (index, target) = binding.target.descend(module.instances())?;
+        inherited.entry(index).or_default().push(LoweredDefparam {
+            target,
+            value: binding.value.clone(),
+        });
+    }
     let mut instances = Vec::new();
-    for instance in module.instances() {
+    for (index, instance) in module.instances().iter().enumerate() {
         if let Some(condition) = instance.condition() {
             let condition =
                 sv::typecheck::eval_const_expr_with_types(condition, constants, parameter_types)
@@ -116,22 +127,63 @@ pub(super) fn lower_instances(
         let descending = instance
             .array_range()
             .is_some_and(|(left, right)| left >= right);
+        let lower = |parameter: &sv::ir::ParameterOverride| {
+            lower_parameter_override(parameter, constants, parameter_types, &literals)
+        };
+        let mut bindings: HashMap<Option<i128>, Vec<LoweredDefparam>> = HashMap::default();
+        for binding in inherited.remove(&index).unwrap_or_default() {
+            bindings
+                .entry(binding.target.element)
+                .or_default()
+                .push(binding);
+        }
+        if let Some(local) = instance.defparams() {
+            for (target, value) in local.forwarded() {
+                bindings
+                    .entry(target.element)
+                    .or_default()
+                    .push(LoweredDefparam {
+                        target: target.clone(),
+                        value: lower(value),
+                    });
+            }
+        }
         for offset in 0..count {
             let array_element = array_len.map(|len| {
                 let position = if descending { len - 1 - offset } else { offset };
                 (position, len)
             });
+            let mut parameter_overrides: Vec<_> =
+                instance.parameter_overrides().iter().map(lower).collect();
+            let mut defparams = Vec::new();
+            let element = array_len.map(|_| (array_index_base + offset) as i128);
+            if let Some(mut assigned) = bindings.remove(&element) {
+                // Source order, independent of how many scopes the paths
+                // traversed. A defparam supersedes an instance assignment.
+                assigned.sort_by_key(|binding| binding.target.position);
+                for binding in assigned {
+                    if !binding.target.reached() {
+                        defparams.push(binding);
+                        continue;
+                    }
+                    let name = &binding.value.name;
+                    if instance
+                        .defparams()
+                        .is_some_and(|local| !local.accepts(name, binding.target.position))
+                    {
+                        continue;
+                    }
+                    parameter_overrides.retain(|p| p.name != *name);
+                    parameter_overrides.push(binding.value);
+                }
+            }
             instances.push(LoweredSvInstance {
                 module_name: instance.module_name().to_string(),
                 instance_name: instance.name().to_string(),
                 force_signals: Vec::new(),
                 interconnect_descriptor: Vec::new(),
-                parameter_overrides: lower_parameter_overrides(
-                    instance,
-                    constants,
-                    parameter_types,
-                    &literals,
-                ),
+                parameter_overrides,
+                defparams,
                 port_connections: instance
                     .port_connections()
                     .iter()
@@ -149,6 +201,11 @@ pub(super) fn lower_instances(
                 interface_actuals: instance.interface_actuals().to_vec(),
             });
         }
+    }
+    if !inherited.is_empty() {
+        return Err(sv::AnalyzerError::InvalidDefparam(
+            "target is in an inactive generate block".into(),
+        ));
     }
     Ok(instances)
 }
@@ -217,52 +274,45 @@ fn substitute_parameter_literals(
     }
 }
 
-fn lower_parameter_overrides(
-    instance: &sv::ir::Instance,
+fn lower_parameter_override(
+    parameter: &sv::ir::ParameterOverride,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     literals: &HashMap<String, sv::ir::ConstExpr>,
-) -> Vec<LoweredSvParameterOverride> {
-    instance
-        .parameter_overrides()
-        .iter()
-        .map(|parameter| {
-            let value = parameter.value().cloned().map(|value| {
-                let value = substitute_parameter_literals(value, literals);
-                let value =
-                    sv::typecheck::substitute_typed_constants(value, constants, parameter_types);
-                // `$sformatf` of constants is the string it makes (IEEE
-                // 1800-2023 11.2.1), which specializes the instance.
-                if let sv::ir::ConstExpr::Function {
-                    callee: sv::ir::Callee::String(sv::ir::StringOp::Format { .. }),
-                    ..
-                } = &value
-                    && let Some(literal) = sv::typecheck::eval_const_integral_literal_with_types(
-                        &value,
-                        constants,
-                        parameter_types,
-                    )
-                {
-                    return sv::ir::ConstExpr::Literal(
-                        sv::typecheck::format_integral_literal_binary(&literal),
-                    );
-                }
-                if const_expr_references_identifier(&value) {
-                    sv::typecheck::eval_const_expr_with_types(&value, constants, parameter_types)
-                        .map(const_expr_from_i128)
-                        .unwrap_or(value)
-                } else {
-                    value
-                }
-            });
-            LoweredSvParameterOverride {
-                name: parameter.name().to_string(),
-                value,
-                bound_type: parameter.bound_type().cloned(),
-                bound_pattern: parameter.bound_pattern().cloned(),
-            }
-        })
-        .collect()
+) -> LoweredSvParameterOverride {
+    let value = parameter.value().cloned().map(|value| {
+        let value = substitute_parameter_literals(value, literals);
+        let value = sv::typecheck::substitute_typed_constants(value, constants, parameter_types);
+        // `$sformatf` of constants is the string it makes (IEEE
+        // 1800-2023 11.2.1), which specializes the instance.
+        if let sv::ir::ConstExpr::Function {
+            callee: sv::ir::Callee::String(sv::ir::StringOp::Format { .. }),
+            ..
+        } = &value
+            && let Some(literal) = sv::typecheck::eval_const_integral_literal_with_types(
+                &value,
+                constants,
+                parameter_types,
+            )
+        {
+            return sv::ir::ConstExpr::Literal(sv::typecheck::format_integral_literal_binary(
+                &literal,
+            ));
+        }
+        if const_expr_references_identifier(&value) {
+            sv::typecheck::eval_const_expr_with_types(&value, constants, parameter_types)
+                .map(const_expr_from_i128)
+                .unwrap_or(value)
+        } else {
+            value
+        }
+    });
+    LoweredSvParameterOverride {
+        name: parameter.name().to_string(),
+        value,
+        bound_type: parameter.bound_type().cloned(),
+        bound_pattern: parameter.bound_pattern().cloned(),
+    }
 }
 
 pub(super) fn const_expr_references_identifier(expr: &sv::ir::ConstExpr) -> bool {

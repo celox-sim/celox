@@ -72,6 +72,7 @@ fn interface_signatures_collecting(
                 NextStateOptions::default(),
                 warnings,
                 &[],
+                &[],
                 LevelLists::Processes,
                 &HashMap::default(),
                 &HashMap::default(),

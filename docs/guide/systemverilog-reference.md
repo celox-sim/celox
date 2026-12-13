@@ -46,7 +46,7 @@ These constructs and clauses are not implemented and are always rejected at comp
 | **Undriven nets and `inout` ports** | Top-module `inout` ports; internal nets without a driver ([#460](https://github.com/celox-sim/celox/issues/460)) except undriven bits of a net with an independent delay |
 | **Gate and switch primitives (Clause 28)** | Switches across input, inout or instance connections, independently delayed nets, three-state gate outputs, wired and user-defined resolution, dynamic selects and procedural force. Switch elaboration has a topology limit. Multiple drivers on MOS outputs or on three-state gates with delays, wired logic, concatenated targets or calls in their inputs (28.12.2). |
 | **Timing specifications (6.20.5, 30.3–30.7)** | Real specparams in guards, edge-sensitive and vector paths, paths combined with distributed delays or additional drivers, timing checks, explicit pulse controls, and SDF annotation. Each driver input needs a path to the output. Multiple sources require matching guards and transition delays. |
-| **`defparam` assignments** | Paths through a child instance (`a.b.P`), paths starting at `$root`, elements of instance arrays, interface instances, and parameters of the statement's own scope |
+| **`defparam` assignments** | Paths starting at `$root` or outside the enclosing module, interface instances, and parameters of the statement's own scope |
 | **`let` declarations (11.12)** | `let` at compilation-unit scope or in packages, checkers, or clocking blocks; shadowed free names other than signals or scalar value parameters of the declaring module |
 
 ### Design configurations {#configurations}
