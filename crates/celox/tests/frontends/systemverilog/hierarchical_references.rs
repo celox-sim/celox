@@ -544,6 +544,34 @@ fn forced_targets_of_hierarchical_names_stay_forceable() {
 }
 
 #[test]
+fn a_relative_generate_name_stops_at_the_nearest_declaration() {
+    for (outer, inner, name) in [
+        ("if (1)", "if (1)", "g"),
+        (
+            "for (genvar i = 0; i < 1; i++)",
+            "for (genvar i = 0; i < 0; i++)",
+            "g[0]",
+        ),
+    ] {
+        let error = build_error(&format!(
+            "module Top(output wire y);
+                {outer} begin : g wire x = 1; end
+                if (1) begin : outer
+                    assign y = {name}.x;
+                    {inner} begin : g end
+                end
+            endmodule"
+        ));
+        assert!(
+            error.contains(&format!(
+                "unresolved hierarchical reference `outer.{name}.x`"
+            )),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn an_empty_local_generate_scope_hides_its_ancestors_parameter() {
     let error = build_error(
         "
