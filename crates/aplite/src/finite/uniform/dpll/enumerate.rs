@@ -47,6 +47,35 @@ pub(in crate::finite::uniform) fn prefer_search(
     Ok(false)
 }
 
+// The blocker contains one false literal per projected variable, with
+// no duplicates. Keep the longest possible prefix of the current trail
+// while restoring a valid pair of watches (or a single asserting literal).
+fn block_tuple(solver: &mut Sat, mut clause: Vec<Lit>, b: &mut Budget) -> Res<bool> {
+    b.tick(1 + clause.len() as u64)?;
+    let level = |lit: Lit| solver.levels[lit.unsigned_abs() as usize];
+    clause.retain(|&lit| level(lit) != 0);
+    if clause.is_empty() {
+        return Ok(false);
+    }
+    if solver.clauses.len() >= b.limits.max_clauses {
+        return Err("uniform blocking-clause budget exhausted".into());
+    }
+    for i in 0..clause.len().min(2) {
+        let best = (i..clause.len()).max_by_key(|&j| level(clause[j])).unwrap();
+        clause.swap(i, best);
+    }
+    let first = clause[0];
+    let top = level(first);
+    let second = clause.get(1).map_or(0, |&lit| level(lit));
+    // A tie leaves both watches unset. Otherwise the highest literal
+    // becomes forced exactly at the second-highest decision level.
+    solver.backtrack(second.min(top - 1), b)?;
+    let id = solver.clauses.len();
+    solver.clauses.push(clause);
+    solver.attach(id);
+    Ok(top == second || solver.enqueue(first, Some(id)))
+}
+
 impl<const N: usize> Compiler<'_, N> {
     pub(super) fn enumerate(&mut self, rows: &[Clause<N>], n: usize) -> Res<Option<usize>> {
         if !can_enumerate(n, self.projected.len() as usize)
@@ -97,8 +126,7 @@ impl<const N: usize> Compiler<'_, N> {
                 }
             }
             models.push(model.into_boxed_slice());
-            solver.backtrack(0, self.b)?;
-            if !prepared::add_blocking_clause(&mut solver, blocking, self.b)? {
+            if !block_tuple(&mut solver, blocking, self.b)? {
                 break;
             }
         }
@@ -114,6 +142,60 @@ impl<const N: usize> Compiler<'_, N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blockers_preserve_all_projections_across_implied_and_free_decisions() {
+        // The first two variables always move together. The fourth has
+        // a one-way implication, the fifth is free and the sixth fixed.
+        let clauses = vec![
+            vec![1, -2],
+            vec![-1, 2],
+            vec![2, 3, 4],
+            vec![-3, 4],
+            vec![-6],
+        ];
+        for mask in 0u32..64 {
+            let expected = (0u32..64)
+                .filter(|&bits| {
+                    clauses.iter().all(|row| {
+                        row.iter().any(|&lit: &Lit| {
+                            (bits & (1 << (lit.unsigned_abs() - 1)) != 0) == (lit > 0)
+                        })
+                    })
+                })
+                .map(|bits| bits & mask)
+                .collect::<HashSet<_>>();
+            let mut budget = Budget {
+                limits: Limits::default(),
+                start: Instant::now(),
+                work: 0,
+                time_check_in: 0,
+            };
+            let mut solver = Sat::new(6, clauses.clone());
+            let mut seen = HashSet::new();
+            while solver.run_slice(&mut budget, u64::MAX).unwrap() == Search::Complete(Verdict::Sat)
+            {
+                let mut tuple = 0;
+                let mut clause = Vec::new();
+                for lit in 1..=6 {
+                    let bit = 1 << (lit - 1);
+                    if mask & bit != 0 {
+                        if truth(&solver.values, lit) > 0 {
+                            tuple |= bit;
+                            clause.push(-lit);
+                        } else {
+                            clause.push(lit);
+                        }
+                    }
+                }
+                assert!(seen.insert(tuple), "repeated tuple for mask {mask}");
+                if !block_tuple(&mut solver, clause, &mut budget).unwrap() {
+                    break;
+                }
+            }
+            assert_eq!(seen, expected);
+        }
+    }
 
     #[test]
     fn search_first_keeps_the_diagram_fallback_for_large_projections() {

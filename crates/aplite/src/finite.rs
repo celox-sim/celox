@@ -1664,6 +1664,11 @@ impl Sat {
                     }
                     continue;
                 }
+                // A complete trail needs no more decisions. Keep assigned
+                // entries in the lazy heap for subsequent incremental calls.
+                if self.trail.len() + 1 == self.values.len() {
+                    return Ok(Search::Complete(Verdict::Sat));
+                }
                 let v = loop {
                     let Some(v) = self.order.pop(&self.activity, b)? else {
                         #[cfg(test)]
