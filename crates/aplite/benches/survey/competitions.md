@@ -115,6 +115,40 @@ wire lower bound alone supplies neither an elimination order nor exact
 branch counts. Aplite uses discrete support sizes and measures actual
 table storage. It does not assume this preprint or approximate counts.
 
+### Testing the geometry on a line
+
+Place clauses one unit apart on a line. A Boolean variable shared by
+several clauses now has a half-perimeter equal to the distance between
+its first and last occurrences. Summing these spans counts each bit
+once at each cut it crosses. With `w` shared bits at a cut, an explicit
+dense table has 2ʷ entries. The two costs therefore weight wide cuts
+differently. This elementary identity needs no tensor lower bound.
+
+```sh
+python3 crates/aplite/benches/survey/compare_layouts.py work/mc2024
+```
+
+Compare a linear scan of the clauses with two local searches. Each
+gets the same eight shuffled starts and 2,048 swap proposals per start.
+The table shows the **peak shared bits** of the best order found for
+each objective. These are structural measurements, independent of
+literal signs. They do not measure Aplite's tree-shaped elimination
+order, memory consumption or runtime.
+
+| Track 1 | Input order | Minimize total span | Minimize total dense entries |
+| --- | ---: | ---: | ---: |
+| 028 | 63 | 23 | 23 |
+| 029 | 75 | 29 | 29 |
+| 030 | 66 | 21 | 22 |
+| 031 | 78 | 30 | 26 |
+
+On 030 the span search found a smaller peak. On 031 it left four
+extra bits, a factor of 16 in the largest dense table. This suggests
+trying span to generate candidate orders and checking their actual
+table costs before allocation. Neither search certifies an optimum.
+
+### Projected counting
+
 A closer algorithmic reference is
 [ProCount and its graded project-join trees](https://github.com/vardigroup/DPMC).
 In track 3 cases 039 and 054, joining only the factors that mention the
