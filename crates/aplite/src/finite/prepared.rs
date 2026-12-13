@@ -2,6 +2,7 @@
 use super::*;
 
 mod cell;
+pub(super) use cell::add_blocking_clause;
 mod hashing;
 mod sampler;
 pub use cell::{Cell, CellStatus};
