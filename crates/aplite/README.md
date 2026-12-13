@@ -269,9 +269,16 @@ projected bits suggest neighbors. Wider clauses still participate in
 elimination. The union of the low and high branches accepts an input
 once even when both branches work. Only the final projected diagram
 receives counts. Decoding visits the saved relations in reverse order
-to choose one compatible value for each hidden bit. A failed attempt
-leaves at least half the remaining work for other methods, subject to
-the common deadline.
+to choose one compatible value for each hidden bit.
+
+When a large projection drives a circuit of hidden gates, Aplite can
+also propagate values from the projected inputs. For each hidden bit
+it computes which inputs allow false and which allow true. Disjoint
+sets determine the bit, and their union excludes inputs with no legal
+value. Between rounds, the solver can swap adjacent variables to reduce
+the number of decision nodes. If any constraints remain unresolved,
+it discards the partial result. Both methods share a trial budget of
+half the remaining work and the common deadline.
 
 The general path builds a reduced ordered binary decision diagram from the
 bit-blasted circuit. It groups independent operands and reclaims
@@ -308,8 +315,8 @@ cargo bench --locked -p aplite --bench constrained_random -- --uniform --samples
 
 ### Coverage survey
 
-Use `--survey` to run 64 counted cases offline, including the original 18
-as controls. The first command compares cold CDCL and hybrid searches.
+Use `--survey` to run 64 counted cases offline, including 18
+controls. The first command compares cold CDCL and hybrid searches.
 The second measures exact sampling. A substring filters either mode.
 
 ```sh
@@ -357,7 +364,7 @@ measured latencies under default limits.
 
 ### Aggregate constraints
 
-The optional `--ranges` suite adds 24 synthetic SV-style workloads.
+The optional `--ranges` suite covers 24 synthetic SV-style workloads.
 It varies the number of slots (4, 8, 12 or 16), the aggregate (a 32-bit
 credit ceiling, a signed sum between −6 and 6, or a wrapping six-bit sum
 between 8 and 12), and the projection (every slot or all but the last
@@ -427,11 +434,10 @@ cargo bench --locked -p aplite --bench constrained_random -- --satlib="$PWD/work
 
 ### Model Counting Competition
 
-The [competition survey](benches/survey/competitions.md) adds two sets of 20 optional
-MC 2024 cases with independent reference counts. Use `--mc2024=DIR` or
-`--mc2024-extra=DIR` for
-ordinary and projected counts, including problems that exceed the default
-limits. The survey notes also map SAT, SMT and finite-domain techniques
+The [competition survey](benches/survey/competitions.md) covers 40 MC 2024
+cases with independent reference counts. Run both `--mc2024=DIR` and
+`--mc2024-extra=DIR` separately. Each set contains ten ordinary and ten
+projected problems, including some that exceed the default limits. The survey notes also map SAT, SMT and finite-domain techniques
 to constrained random generation.
 
 ## Development and releases

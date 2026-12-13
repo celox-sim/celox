@@ -1,5 +1,6 @@
 //! Eliminate hidden CNF inputs before joining all clauses. The Boolean
 //! union of the two cofactors accepts each visible assignment once.
+mod propagate;
 use super::*;
 use std::collections::BTreeSet;
 
@@ -205,7 +206,12 @@ impl Buckets {
             time_check_in: 0,
             start: b.start,
         };
-        let result = Self::compile(formula, names, projected, &mut trial);
+        let mut result = Self::compile(formula, &names, projected, &mut trial);
+        // A large projection may drive a circuit of hidden gates. On a
+        // diagram limit try the opposite direction in the same budget.
+        if result.is_err() && projected >= 64 && trial.work < trial.limits.max_work {
+            result = Self::propagate(formula, &names, projected, &mut trial);
+        }
         b.tick(trial.work)?;
         b.check_time()?;
         Ok(result.unwrap_or(None))
@@ -213,11 +219,11 @@ impl Buckets {
 
     fn compile(
         formula: &Term,
-        names: Vec<&str>,
+        names: &[&str],
         projected: usize,
         b: &mut Budget,
     ) -> Res<Option<Self>> {
-        let Some(rows) = dpll::factors(formula, &names, b)? else {
+        let Some(rows) = dpll::factors(formula, names, b)? else {
             return Ok(None);
         };
         let size = names.len();
