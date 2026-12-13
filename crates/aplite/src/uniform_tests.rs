@@ -325,3 +325,83 @@ fn cyclic_and_competing_definitions_and_conditional_equalities() {
         (1..4).map(|v| vec![2, v]).collect(),
     );
 }
+
+#[test]
+fn independent_permutation_and_arithmetic_keep_their_own_plans() {
+    let mut projection = Env::new();
+    let mut relation = boolv(true);
+    for i in 0..16 {
+        let id = var(format!("id{i}"), Sort::Bv(4));
+        for other in projection.values() {
+            relation = and(relation, crate::not(eq(id.clone(), other.clone())));
+        }
+        projection.insert(format!("slot{i}"), id);
+    }
+    let [a, b, p] = ["a", "b", "p"].map(|s| var(s.into(), Sort::Bv(32)));
+    for t in [&a, &b, &p] {
+        projection.insert(t.0.op.clone(), t.clone());
+    }
+    let equation = eq(p, node(Sort::Bv(32), "bvmul", vec![a, b]));
+    let formula = and(relation, equation);
+    let sampler = UniformSampler::new(&formula, &projection, Limits::default()).unwrap();
+    assert_eq!(
+        *sampler.count(),
+        BigUint::from(20_922_789_888_000u64) << 64usize
+    );
+    for rank in [BigUint::ZERO, 42u8.into(), sampler.count() - 1u8] {
+        assert!(sampler.model_at(&rank).unwrap().original_formula_validated);
+    }
+}
+
+#[test]
+fn components_include_hidden_connections_and_free_projected_words() {
+    let [x, y, h, z, free] =
+        ["x", "y", "hidden", "z", "free"].map(|name| var(name.into(), Sort::Bv(2)));
+    let projection = Env::from([
+        ("a".into(), x.clone()),
+        ("b".into(), y.clone()),
+        ("c".into(), z.clone()),
+        ("d".into(), free),
+    ]);
+    // The two equalities share only the hidden input. Splitting on
+    // projection alone would allow x and y to disagree.
+    let shared = and(eq(x, h.clone()), eq(h, y));
+    let independent = node(Sort::Bool, "bvult", vec![z, bv(2, 3)]);
+    let formula = and(shared.clone(), independent);
+    let mut expected = BTreeSet::new();
+    for value in 0..4 {
+        for z in 0..3 {
+            for free in 0..4 {
+                expected.insert(vec![value, value, z, free]);
+            }
+        }
+    }
+    check_ranks(&formula, &projection, expected);
+    check_ranks(&and(formula, boolv(false)), &projection, BTreeSet::new());
+}
+
+#[test]
+fn independent_components_charge_one_query_budget() {
+    let x = var("x".into(), Sort::Bool);
+    let y = var("y".into(), Sort::Bool);
+    let projection = Env::from([("a".into(), x.clone()), ("b".into(), y.clone())]);
+    let formula = and(x, y);
+    let prepare = |limits| UniformSampler::new(&formula, &projection, limits);
+    let ok = prepare(Limits::default()).unwrap();
+    for limits in [
+        Limits {
+            max_work: ok.preparation_work() - 1,
+            ..Limits::default()
+        },
+        Limits {
+            max_variables: 2,
+            ..Limits::default()
+        },
+        Limits {
+            max_clauses: 4,
+            ..Limits::default()
+        },
+    ] {
+        assert!(prepare(limits).is_err());
+    }
+}

@@ -396,6 +396,19 @@ pub(super) struct Diagram {
 }
 
 impl Diagram {
+    pub(super) fn storage(&self) -> (usize, usize) {
+        let nodes =
+            self.graph.nodes.len() - 2 + self.witness.as_ref().map_or(0, |g| g.nodes.len() - 2);
+        let words = self
+            .counts
+            .iter()
+            .skip(2)
+            .chain([&self.total])
+            .map(|c| c.bits().div_ceil(64) as usize)
+            .sum();
+        (nodes, words)
+    }
+
     pub(super) fn new(
         circuit: Circuit,
         root: Lit,
