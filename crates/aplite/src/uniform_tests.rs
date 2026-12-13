@@ -476,3 +476,88 @@ fn modular_products_span_wide_classes_and_keep_square_constraints() {
         (0..8).map(|i| vec![i | 1, i & 1]).collect(),
     );
 }
+
+#[test]
+fn nested_exclusions_give_one_rank_per_legal_injection() {
+    let [x, y, z] = ["x", "y", "z"].map(|name| var(name.into(), Sort::Bv(2)));
+    let env = Env::from([
+        ("a".into(), x.clone()),
+        ("b".into(), y.clone()),
+        ("c".into(), z.clone()),
+    ]);
+    let ne = |x: &Term, y: &Term| crate::not(eq(x.clone(), y.clone()));
+    let graph = and(ne(&x, &y), and(ne(&y, &z), ne(&x, &z)));
+    // A different variable starts with the smallest domain, and two
+    // adjacent gaps can give the same dense index. Include incomparable
+    // domains to exercise the decision diagram fallback.
+    for deny in [
+        [0, 3, 1],
+        [1, 7, 3],
+        [1, 2, 0],
+        [8, 8, 8],
+        [0, 15, 1],
+        [5, 5, 5],
+        [0, 9, 9],
+    ] {
+        let mut formula = graph.clone();
+        for (v, set) in [&x, &y, &z].into_iter().zip(deny) {
+            for k in 0..4 {
+                if set & (1 << k) != 0 {
+                    let pred = ne(&bv(2, k), v);
+                    formula = and(
+                        formula,
+                        crate::not(eq(ite(pred, bv(1, 1), bv(1, 0)), bv(1, 0))),
+                    );
+                    formula = and(formula, ne(v, &bv(2, k)));
+                }
+            }
+        }
+        let mut expected = BTreeSet::new();
+        for a in 0..4 {
+            for b in 0..4 {
+                for c in 0..4 {
+                    if a != b
+                        && b != c
+                        && a != c
+                        && [a, b, c]
+                            .into_iter()
+                            .zip(deny)
+                            .all(|(v, s)| s & (1 << v) == 0)
+                    {
+                        expected.insert(vec![a, b, c]);
+                    }
+                }
+            }
+        }
+        check_ranks(&formula, &env, expected);
+    }
+}
+
+#[test]
+fn wide_injection_releases_the_last_value() {
+    let x = var("x".into(), Sort::Bv(64));
+    let y = var("y".into(), Sort::Bv(64));
+    let env = Env::from([("x".into(), x.clone()), ("y".into(), y.clone())]);
+    let formula = and(
+        crate::not(eq(x.clone(), y.clone())),
+        crate::not(eq(y, bv(64, u64::MAX))),
+    );
+    let sampler = UniformSampler::new(&formula, &env, Limits::default()).unwrap();
+    let size = BigUint::from(u64::MAX);
+    assert_eq!(*sampler.count(), &size * &size);
+    let last = sampler.model_at(&(sampler.count() - 1u8)).unwrap();
+    assert_eq!(
+        last.assignments["y"],
+        Scalar::Bv {
+            width: 64,
+            value: u64::MAX - 1
+        }
+    );
+    assert_eq!(
+        last.assignments["x"],
+        Scalar::Bv {
+            width: 64,
+            value: u64::MAX
+        }
+    );
+}
