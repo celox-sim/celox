@@ -4,6 +4,8 @@ Celox tracks compile time and simulation throughput against its own backends and
 Verilator. The dashboard is useful for trends; it is not a universal prediction
 for every RTL design.
 
+For constrained random generation, see the [Aplite benchmarks](../guide/aplite#benchmarks).
+
 ## Dashboard
 
 <ClientOnly><BenchmarkDashboard /></ClientOnly>
