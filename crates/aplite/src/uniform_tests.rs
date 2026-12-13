@@ -1182,3 +1182,35 @@ fn projected_pairs_stay_interleaved_under_wide_disjunctions() {
         assert!(sampler.model_at(&rank).unwrap().original_formula_validated);
     }
 }
+
+#[test]
+fn high_degree_hub_becomes_eligible_after_its_leaves() {
+    // Initially the hub has too many neighbours for a local table.
+    // Each removed leaf lowers its degree until the hub fits.
+    let hub = var("hub".into(), Sort::Bool);
+    let mut env = Env::from([("hub".into(), hub.clone())]);
+    let clauses = (0..1024)
+        .map(|i| {
+            let name = format!("leaf{i}");
+            let leaf = var(name.clone(), Sort::Bool);
+            env.insert(name, leaf.clone());
+            node(Sort::Bool, "or", vec![hub.clone(), leaf])
+        })
+        .collect::<Vec<_>>();
+    let formula = clauses
+        .chunks(32)
+        .map(|chunk| chunk.iter().cloned().reduce(and).unwrap())
+        .reduce(and)
+        .unwrap();
+    let limits = Limits {
+        max_work: 300_000,
+        ..Limits::default()
+    };
+    let sampler = UniformSampler::new(&formula, &env, limits).unwrap();
+    // A true hub permits every leaf pattern. A false hub forces all leaves.
+    let last = BigUint::from(1u8) << 1024usize;
+    assert_eq!(sampler.count(), &(&last + 1u8));
+    for rank in [BigUint::ZERO, last] {
+        assert!(sampler.model_at(&rank).unwrap().original_formula_validated);
+    }
+}
