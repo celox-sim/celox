@@ -5,7 +5,7 @@
 //! out-of-range read. Two-state backends evaluate only value bits, which would
 //! expose the arbitrary value-bit half of those encodings. A two-state
 //! simulation instead converts every unknown bit to 0, as a four-state to
-//! two-state conversion does (IEEE 1800-2023 6.3.2.2).
+//! two-state conversion does (IEEE 1800-2023 6.11.2).
 //!
 //! After this conversion no register can hold an unknown bit, so the X/Z test
 //! `index === ToTwoState(index)` that guards dynamic accesses is always true
