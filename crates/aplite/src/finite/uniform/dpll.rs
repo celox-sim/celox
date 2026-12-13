@@ -122,6 +122,32 @@ fn clauses<const N: usize>(
     Ok(Some(result))
 }
 
+// Share literal recognition with the projected decision-diagram path.
+pub(super) type Literals = Vec<(usize, bool)>;
+pub(super) fn factors(
+    formula: &Term,
+    names: &[&str],
+    b: &mut Budget,
+) -> Res<Option<Vec<Literals>>> {
+    let Some(rows) = clauses::<16>(formula, names, b)? else {
+        return Ok(None);
+    };
+    if rows.len() > b.limits.max_clauses {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    for c in rows {
+        b.tick(1 + c.vars().len() as u64)?;
+        out.push(
+            c.vars()
+                .indices()
+                .map(|i| (i, c.pos.overlaps(Mask::bit(i))))
+                .collect(),
+        );
+    }
+    Ok(Some(out))
+}
+
 enum Kind {
     Separate(Box<separate::Tables>),
     Parity(Box<parity::Parity>),
