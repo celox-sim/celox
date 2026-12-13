@@ -361,7 +361,7 @@ impl Ff<'_, '_> {
                 | sv::ir::SystemTask::Writemem(_)
                 | sv::ir::SystemTask::WritememContainer(..)
         ) {
-            return self.file_task(task, args);
+            return self.file_task(task, args, site);
         }
         if let sv::ir::SystemTask::Sreadmem(format) = task {
             let source = StringMemoryLoad::from_args(task, args)?;
@@ -431,7 +431,7 @@ impl Ff<'_, '_> {
             None
         };
         let (template, mut values) = system_task_template(self.m, &kind, args)?;
-        prepare_time_operands(self.m, template.as_deref(), &mut values)?;
+        prepare_format_operands(self.m, template.as_deref(), &mut values, site)?;
         // Arguments are evaluated left to right. A later argument's call can
         // change what an earlier one reads, or suspend the process (a host
         // request) so that a value read before it would not survive the

@@ -239,7 +239,7 @@ impl Comb<'_, '_> {
             None
         };
         let (template, mut values) = system_task_template(self.m, &kind, args)?;
-        prepare_time_operands(self.m, template.as_deref(), &mut values)?;
+        prepare_format_operands(self.m, template.as_deref(), &mut values, site)?;
         let mut captured = Vec::with_capacity(values.len());
         let mut arg_widths = Vec::with_capacity(values.len());
         let mut arg_signed = Vec::with_capacity(values.len());

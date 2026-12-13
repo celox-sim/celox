@@ -3,6 +3,7 @@
 //! the visible value of either terminal back into the other.
 use super::*;
 use crate::ir::DriveStrength;
+mod strength;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Terminal {
@@ -194,6 +195,10 @@ impl Circuit<'_> {
                 break name;
             }
         };
+        self.named_wire(name, width)
+    }
+
+    fn named_wire(&mut self, name: String, width: usize) -> String {
         let ty = procedural::vector_type(width, false);
         self.dims
             .insert(name.clone(), procedural::dimensions_from_type(&ty));
@@ -246,7 +251,9 @@ fn encoded(low: u8, high: u8) -> Expr {
     Expr::Literal(format!("8'd{}", (high << 4) | low))
 }
 
-fn driven(value: &Expr, strength: DriveStrength) -> Expr {
+/// Encode a scalar driver on the strength continuum (28.12). The
+/// expression must be safe to read more than once.
+pub fn driven(value: &Expr, strength: DriveStrength) -> Expr {
     let (lo, hi) = (7 - strength.zero, 8 + strength.one);
     let eq = |v: &str| compare(value.clone(), BinaryOp::EqCase, literal(v));
     mux(
@@ -260,17 +267,18 @@ fn driven(value: &Expr, strength: DriveStrength) -> Expr {
     )
 }
 
-fn decode(range: Option<Expr>) -> Expr {
-    let Some(range) = range else {
-        return literal("1'bz");
-    };
-    let field = |high, low| Expr::Select {
+fn field(range: &Expr, high: bool) -> Expr {
+    let (msb, lsb) = if high { ("7", "4") } else { ("3", "0") };
+    Expr::Select {
         expr: Box::new(range.clone()),
-        msb: ConstExpr::Literal(format!("{high}")),
-        lsb: ConstExpr::Literal(format!("{low}")),
+        msb: ConstExpr::Literal(msb.into()),
+        lsb: ConstExpr::Literal(lsb.into()),
         signed: false,
-    };
-    let (low, high) = (field(3, 0), field(7, 4));
+    }
+}
+
+fn decode(range: Expr) -> Expr {
+    let (low, high) = (field(&range, false), field(&range, true));
     let zero = compare(high.clone(), BinaryOp::Lt, literal("4'd7"));
     let one = compare(low.clone(), BinaryOp::Gt, literal("4'd8"));
     let z = compare(
@@ -304,6 +312,13 @@ impl Circuit<'_> {
             (Some(left), _) => Some(left),
             (_, right) => right,
         }
+    }
+
+    fn pass(&mut self, range: Expr, resistive: bool) -> Expr {
+        self.value(
+            8,
+            strength_call(SystemFunction::PassStrength { resistive }, vec![range]),
+        )
     }
 }
 
@@ -376,23 +391,13 @@ fn solve(
                 let finished = stack.pop().unwrap();
                 visited[node] = false;
                 if let Some(parent) = stack.last_mut() {
-                    let value = finished.value.map(|v| {
-                        circuit.value(
-                            8,
-                            strength_call(
-                                SystemFunction::PassStrength {
-                                    resistive: finished.resistive,
-                                },
-                                vec![v],
-                            ),
-                        )
-                    });
+                    let value = finished.value.map(|v| circuit.pass(v, finished.resistive));
                     if tree {
                         messages.insert((node, finished.parent), value.clone());
                     }
                     parent.value = circuit.combine(parent.value.take(), value);
                 } else {
-                    solutions.push(circuit.value(1, decode(finished.value)));
+                    solutions.push(finished.value.unwrap_or_else(|| encoded(7, 8)));
                 }
             }
         }
@@ -471,6 +476,9 @@ pub(super) fn lower(
         edges.push((pair, switch.resistive, control));
     }
 
+    // A terminal can be read through a hierarchical name (23.6) even
+    // without an output port or local %v. Keep each resolved range until
+    // elaboration can see all readers and discard unused samples.
     let mut drivers = vec![Vec::new(); terminals.len()];
     for mut process in std::mem::take(processes) {
         if process.kind == CombProcessKind::ContinuousAssign {
@@ -590,6 +598,7 @@ pub(super) fn lower(
             .collect();
         if sources.is_empty() {
             for &node in &nodes {
+                circuit.capture(&terminals[node], encoded(7, 8));
                 circuit.drive(terminals[node].lvalue(), literal("1'bz"), None);
             }
             continue;
@@ -600,15 +609,22 @@ pub(super) fn lower(
             // With all drivers at one terminal, attenuation cannot change its
             // resolved logic level. A tree has just one path to each leaf;
             // collect the conducting enables along that path.
-            let source = circuit.value(1, decode(Some((*value).clone())));
-            let mut pending = vec![(*start, usize::MAX, None::<Expr>)];
-            while let Some((here, parent, enabled)) = pending.pop() {
+            let source = circuit.value(1, decode((*value).clone()));
+            // Reuse the tree walk, applying the accumulated enable once
+            // at each terminal and sharing the attenuated ranges.
+            let mut pending = vec![(*start, usize::MAX, None::<Expr>, (*value).clone())];
+            while let Some((here, parent, enabled, range)) = pending.pop() {
+                let output = match &enabled {
+                    Some(en) => strength::select(en.clone(), range.clone(), encoded(7, 8)),
+                    None => range.clone(),
+                };
+                circuit.capture(&terminals[nodes[here]], output);
                 let value = enabled.as_ref().map_or_else(
                     || source.clone(),
                     |en| switch_value(en.clone(), source.clone(), literal("1'bz")),
                 );
                 circuit.drive(terminals[nodes[here]].lvalue(), value, None);
-                for &(next, _, control) in &graph[here] {
+                for &(next, resistive, control) in &graph[here] {
                     if next == parent {
                         continue;
                     }
@@ -624,7 +640,8 @@ pub(super) fn lower(
                         (Some(i), None) => Some(Expr::Ident(controls[i].clone())),
                         (None, _) => enabled.clone(),
                     };
-                    pending.push((next, here, path));
+                    let passed = circuit.pass(range.clone(), resistive);
+                    pending.push((next, here, path, passed));
                 }
             }
             continue;
@@ -657,16 +674,16 @@ pub(super) fn lower(
                     .0
                     .iter()
                     .map(|[off, on]| {
-                        // Share the solution between the equality test and the
-                        // selector in the next level of the topology tree.
                         circuit.value(
-                            1,
-                            switch_value(Expr::Ident(control.clone()), on.clone(), off.clone()),
+                            8,
+                            strength::select(Expr::Ident(control.clone()), on.clone(), off.clone()),
                         )
                     })
                     .collect();
             }
-            circuit.drive(terminals[node].lvalue(), results.pop().unwrap(), None);
+            let result = results.pop().unwrap();
+            let value = decode(circuit.capture(&terminals[node], result));
+            circuit.drive(terminals[node].lvalue(), value, None);
         }
     }
     *processes = circuit.processes;

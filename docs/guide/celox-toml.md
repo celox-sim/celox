@@ -183,6 +183,12 @@ IEEE 1800-2023 §20.6.3 requires a value parameter name. At `warn` (the
 default) or `allow`, an integer literal returns 0. At `error` (the strict
 default), the call is rejected.
 
+`vector_strength_format` reports a vector argument to `%v` or `%V` in a
+format string literal. IEEE 1800-2023 §21.2.1.4 requires a scalar reference.
+At `warn` (the default) or `allow`, Celox displays each bit's strength
+from the most significant bit to the least significant bit, separated by
+`_`. At `error` (the strict default), Celox rejects the vector argument.
+
 `interface_array_query` defaults to `warn` (`error` in strict mode). Set it to `allow` to enable it silently, or keep `warn` to enable
 `$size` on fixed-size interface arrays and index-selected subarrays as a compatibility
 extension. IEEE 1800-2023 §20.7 specifies queries on data arrays; interface

@@ -390,6 +390,57 @@ impl DriverFacts<'_> {
     }
 }
 
+/// Preserve each writer's locally resolved range in its own instance,
+/// just like the private logic drivers. Pair the paths by net, including
+/// connections that target the input port of a particular child instance.
+fn separate_samples(
+    owner: ModuleId,
+    module: &mut SimModule,
+    lowered: &HashMap<ModuleId, LoweredSvModule>,
+    samples: &HashSet<Net>,
+    relevant: &[(usize, SourceVarId)],
+    next: &mut u32,
+    local: &mut HashMap<(ModuleId, usize), SourceVarId>,
+) {
+    let signal = |module: &SimModule, id| {
+        module
+            .instance_ports
+            .get(id)
+            .map_or((None, owner, id), |port| {
+                let pos = port.index - module.instance_index(&port.name, 0);
+                let child = module.instances[&port.name][pos];
+                (Some((port.name.clone(), port.index)), child, port.variable)
+            })
+    };
+    let mut slots = HashMap::default();
+    for index in 0..module.comb_blocks.len() {
+        if let Some(&target) = module.comb_blocks[index].target.var()
+            && may_drive(module, owner, target.id, samples)
+        {
+            let (instance, scope, sample) = signal(module, target.id);
+            let id = *slots.entry((instance, scope, sample)).or_insert_with(|| {
+                let variable = lowered[&scope].variables[&sample].to_symbolic_variable();
+                private_variable(module, next, variable)
+            });
+            module.comb_blocks[index].target =
+                LogicPathTarget::Var(VarAtomBase::new(id, target.access.lsb, target.access.msb));
+        }
+    }
+    if slots.is_empty() {
+        return;
+    }
+    for &(index, id) in relevant {
+        let (instance, scope, var) = signal(module, id);
+        let info = &lowered[&scope];
+        let name = &info.variables[&var].path[0];
+        if let Some(&sample) = info.signal_names.get(&strength_format::sample(name))
+            && let Some(&slot) = slots.get(&(instance, scope, sample))
+        {
+            local.insert((owner, index), slot);
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Contribution {
     instance: Path,
@@ -477,6 +528,8 @@ pub(super) fn resolve(
     }
 
     let mut kinds = HashMap::default();
+    let mut observed = HashMap::<_, HashMap<_, _>>::default();
+    let mut samples = HashSet::default();
     for &(owner, id) in &nets {
         let source = &lowered[&owner];
         let name = &source.variables[&id].path[0];
@@ -514,6 +567,14 @@ pub(super) fn resolve(
             })
             .ok_or_else(|| unsupported(format!("missing net declaration for `{name}`")))?;
         kinds.insert((owner, id), resolution);
+        if matches!(
+            resolution,
+            sv::ast::NetResolution::Wire | sv::ast::NetResolution::Single
+        ) && let Some(&sample) = source.signal_names.get(&strength_format::sample(name))
+        {
+            observed.entry(owner).or_default().insert(id, sample);
+            samples.insert((owner, sample));
+        }
     }
     let mut instances = HashMap::default();
     let mut pending = vec![(Vec::new(), root_id)];
@@ -617,6 +678,28 @@ pub(super) fn resolve(
             LogicPathTarget::Var(VarAtomBase::new(id, target.access.lsb, target.access.msb));
         private.insert((owner, index), id);
     }
+    let mut local_samples = HashMap::default();
+    if !observed.is_empty() {
+        for (&owner, module) in modules.iter_mut() {
+            separate_samples(
+                owner,
+                module,
+                lowered,
+                &samples,
+                &relevant[&owner],
+                next.get_mut(&owner).unwrap(),
+                &mut local_samples,
+            );
+        }
+        // A specialization may also have entirely undriven instances.
+        for (path, owner) in &instances {
+            if let Some(nets) = observed.get(owner) {
+                for &id in nets.keys() {
+                    groups.entry((path.clone(), id)).or_default();
+                }
+            }
+        }
+    }
     for (address, mut sources) in groups {
         let owner = instances[&address.0];
         let metadata = modules[&owner].variables[&address.1].clone();
@@ -681,10 +764,20 @@ pub(super) fn resolve(
                 metadata.path.join(".")
             )));
         }
+        let storage = observed
+            .get(&owner)
+            .and_then(|nets| nets.get(&address.1))
+            .map(|&id| (id, modules[&owner].variables[&id].clone()));
         let root = modules.get_mut(&root_id).unwrap();
         let next = next.get_mut(&root_id).unwrap();
         let target = root_reference(root, next, &address, owner, &metadata);
+        let sample = storage.as_ref().map(|(id, variable)| {
+            let width = lowered[&owner].variables[&address.1].width;
+            let id = root_reference(root, next, &(address.0, *id), owner, variable);
+            (id, width)
+        });
         let mut drivers = Vec::new();
+        let mut ranges = Vec::new();
         for Contribution {
             instance: path,
             owner: module,
@@ -693,6 +786,13 @@ pub(super) fn resolve(
             ..
         } in sources
         {
+            if let Some((_, variable)) = &storage {
+                ranges.push(
+                    local_samples.get(&(module, index)).map(|&id| {
+                        root_reference(root, next, &(path.clone(), id), module, variable)
+                    }),
+                );
+            }
             let id = root_reference(
                 root,
                 next,
@@ -726,9 +826,11 @@ pub(super) fn resolve(
             target,
             resolution,
             drivers,
-            explicit.then_some(strengths.as_slice()),
+            (explicit || sample.is_some()).then_some(strengths.as_slice()),
             four_state,
             !metadata.metadata.is_4state,
+            sample,
+            &ranges,
         )
         .map_err(|error| unsupported(error.to_string()))?;
         root.comb_blocks.extend(joined);

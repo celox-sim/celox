@@ -216,19 +216,46 @@ impl<A: std::hash::Hash + Eq + Clone> Planes<'_, A> {
         }
         Ok((low, high))
     }
+
+    /// One byte per observed bit, least significant bit first. Keep the
+    /// endpoints in the same nibbles as a switch channel. In particular,
+    /// don't collapse L and H to X or drop a range such as 651 (21.2.1.4).
+    fn pack(
+        &mut self,
+        (low, high): (Level, Level),
+        width: usize,
+    ) -> Result<NodeId, sv::AnalyzerError> {
+        let mut parts = Vec::new();
+        for bit in (0..width).rev() {
+            for plane in high.0.into_iter().rev().chain(low.0.into_iter().rev()) {
+                let digit = if self.width == 1 {
+                    plane
+                } else {
+                    self.node(SLTNode::Slice {
+                        expr: plane,
+                        access: BitAccess::new(bit, bit),
+                    })?
+                };
+                parts.push((digit, 1));
+            }
+        }
+        self.node(SLTNode::Concat(parts))
+    }
 }
 
 /// The value of a net whose drivers' `values` drive it with `strengths`,
 /// each `width` bits: with `planes`, as a four-state value, else as a
 /// two-state one. A range of levels of both values, or of a value and high
-/// impedance (L, H), is x; one of only high impedance is z.
+/// impedance (L, H), is x; one of only high impedance is z. Return the
+/// original strength ranges alongside the value only for observed nets.
 pub(super) fn resolve(
     arena: &mut SLTNodeArena<SourceVarId>,
     values: &[NodeId],
     strengths: &[DriveStrength],
     width: usize,
     planes: bool,
-) -> Result<NodeId, sv::AnalyzerError> {
+    observed: bool,
+) -> Result<(NodeId, Option<NodeId>), sv::AnalyzerError> {
     let padded = if planes {
         width.next_multiple_of(64)
     } else {
@@ -263,13 +290,24 @@ pub(super) fn resolve(
         });
     }
     let (low, high) = resolved.expect("a driver");
+    let ranges = observed
+        .then(|| builder.pack((low, high), width))
+        .transpose()?;
+    // Observing an ordinary single driver must leave the value path a
+    // transparent copy. Only a high-impedance polarity changes its value.
+    if let [strength] = strengths
+        && strength.zero != 0
+        && strength.one != 0
+    {
+        return Ok((values[0], ranges));
+    }
     let six = builder.constant(6)?;
     let nine = builder.constant(9)?;
     let zero = builder.at_most(high, six)?;
     let one = builder.at_most(nine, low)?;
     if !planes {
         // A two-state net stores x and z as 0 (6.11.2).
-        return Ok(one);
+        return Ok((one, ranges));
     }
     let seven = builder.constant(7)?;
     let eight = builder.constant(8)?;
@@ -283,14 +321,15 @@ pub(super) fn resolve(
     let value = builder.or(one, x)?;
     let both = builder.node(SLTNode::Concat(vec![(mask, padded), (value, padded)]))?;
     let resolved = builder.node(SLTNode::Unary(UnaryOp::FromPlanes, both))?;
-    if padded == width {
-        Ok(resolved)
+    let value = if padded == width {
+        resolved
     } else {
         builder.node(SLTNode::Slice {
             expr: resolved,
             access: BitAccess::new(0, width - 1),
-        })
-    }
+        })?
+    };
+    Ok((value, ranges))
 }
 
 /// Resolve or attenuate a scalar strength range. The low endpoint occupies
@@ -347,12 +386,5 @@ pub(super) fn channel<A: std::hash::Hash + Eq + Clone>(
         };
         (pass(endpoints.0)?, pass(endpoints.1)?)
     };
-    planes.node(SLTNode::Concat(
-        high.0
-            .into_iter()
-            .rev()
-            .chain(low.0.into_iter().rev())
-            .map(|id| (id, 1))
-            .collect(),
-    ))
+    planes.pack((low, high), 1)
 }

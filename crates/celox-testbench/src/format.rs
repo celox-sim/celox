@@ -393,6 +393,9 @@ pub fn format_sv_display_arg(arg: &DisplayFormatArg<'_>, spec: char, field: Fiel
         is_string: arg.is_string && spec == 's',
         float_precision: arg.float_precision,
     };
+    if spec == 'v' {
+        return pad_veryl_field(format_strength(arg), spec, field);
+    }
     if matches!(spec, 'u' | 'z') {
         return celox_design::unformatted_integral_bytes(
             arg.value,
@@ -642,6 +645,70 @@ pub fn format_veryl_display_arg(
     pad_veryl_field(body, spec, field)
 }
 
+/// IEEE 1800-2023 21.2.1.4 defines scalar strength formatting. For a
+/// vector, follow Icarus and separate the bits with underscores, MSB first.
+/// The SV frontend supplies one resolved range byte per bit.
+fn format_strength(arg: &DisplayFormatArg<'_>) -> Vec<u8> {
+    if arg.width == 1 {
+        // A plain scalar carries only its four-state value.
+        return match (arg.mask.is_some_and(|m| m.bit(0)), arg.value.bit(0)) {
+            (false, false) => b"St0",
+            (false, true) => b"St1",
+            (true, false) => b"HiZ",
+            (true, true) => b"StX",
+        }
+        .to_vec();
+    }
+    if arg.width == 0 || !arg.width.is_multiple_of(8) {
+        return b"StX".to_vec();
+    }
+    let ranges = arg.value.to_bytes_le();
+    let masks = arg.mask.map(BigUint::to_bytes_le).unwrap_or_default();
+    let bits = arg.width / 8;
+    let mut out = Vec::with_capacity(4 * bits - 1);
+    for i in (0..bits).rev() {
+        if !out.is_empty() {
+            out.push(b'_');
+        }
+        if masks.get(i).is_some_and(|&mask| mask != 0) {
+            out.extend_from_slice(b"StX");
+        } else {
+            // Leading zero range bytes are supply-strength zeros.
+            out.extend(scalar_strength(ranges.get(i).copied().unwrap_or(0)));
+        }
+    }
+    out
+}
+
+/// The range endpoints are levels on the Figure 28-5 continuum, low in
+/// bits 3:0 and high in bits 7:4. Levels 7 and 8 are high impedance.
+fn scalar_strength(code: u8) -> [u8; 3] {
+    let (low, high) = (code & 15, code >> 4);
+    if low > high {
+        return *b"StX";
+    }
+    // For a known value the digits give maximum then minimum. For X they
+    // instead give the 0 and 1 strengths, in that order.
+    let (first, second, value) = if high < 7 {
+        (7 - low, 7 - high, b'0')
+    } else if low > 8 {
+        (high - 8, low - 8, b'1')
+    } else if low < 7 && high > 8 {
+        (7 - low, high - 8, b'X')
+    } else if low < 7 {
+        (7 - low, 7 - low, b'L')
+    } else if high > 8 {
+        (high - 8, high - 8, b'H')
+    } else {
+        return *b"HiZ";
+    };
+    if first != second {
+        return [b'0' + first, b'0' + second, value];
+    }
+    let [a, b] = *[b"Hi", b"Sm", b"Me", b"We", b"La", b"Pu", b"St", b"Su"][usize::from(first)];
+    [a, b, value]
+}
+
 /// Pads a converted value to its field width as Veryl's simulator does: on
 /// the left with spaces, on the right with `-`, or with zeros behind the sign
 /// for a number with a leading `0`. A longer value is never truncated.
@@ -784,6 +851,62 @@ mod tests {
             float_precision: None,
         };
         String::from_utf8(format_sized_display_arg(&arg, spec, None)).unwrap()
+    }
+
+    #[test]
+    fn displays_scalar_strengths_and_ranges() {
+        assert_eq!(four_state(0, 0, 1, 'v'), "St0");
+        assert_eq!(four_state(1, 0, 1, 'V'), "St1");
+        assert_eq!(four_state(0, 1, 1, 'v'), "HiZ");
+        assert_eq!(four_state(1, 1, 1, 'V'), "StX");
+        for (range, expected) in [
+            (0x00, "Su0"),
+            (0xee, "St1"),
+            (0xdd, "Pu1"),
+            (0x33, "La0"),
+            (0xbb, "We1"),
+            (0x55, "Me0"),
+            (0x99, "Sm1"),
+            (0x77, "HiZ"),
+            (0x87, "HiZ"),
+            (0x88, "HiZ"),
+            (0x71, "StL"),
+            (0x81, "StL"),
+            (0xd7, "PuH"),
+            (0xd8, "PuH"),
+            (0xe1, "StX"),
+            (0xd1, "65X"),
+            (0xe2, "56X"),
+            (0x52, "520"),
+            (0xda, "521"),
+        ] {
+            assert_eq!(sized(range, 8, false, 'v', None), expected);
+            assert_eq!(sized(range, 8, false, 'V', Some(0)), expected);
+        }
+        assert_eq!(sized(0x52, 8, false, 'v', Some(5)), "  520");
+    }
+
+    #[test]
+    fn displays_vector_strengths_most_significant_bit_first() {
+        assert_eq!(sized(0x11dd_dd11, 32, false, 'v', None), "St0_Pu1_Pu1_St0");
+        assert_eq!(
+            sized(0x0087_d7e2, 32, false, 'V', Some(0)),
+            "Su0_HiZ_PuH_56X"
+        );
+        assert_eq!(four_state(0x11_dd_ee, 0x0100, 24, 'v'), "St0_StX_St1");
+        let value = (BigUint::from(0xd1u8) << 64usize) | BigUint::from(0xeeu8);
+        let arg = DisplayFormatArg {
+            value: &value,
+            mask: None,
+            width: 72,
+            signed: false,
+            is_string: false,
+            float_precision: None,
+        };
+        assert_eq!(
+            format_sized_display_arg(&arg, 'v', None),
+            b"65X_Su0_Su0_Su0_Su0_Su0_Su0_Su0_St1"
+        );
     }
 
     #[test]

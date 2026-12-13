@@ -99,15 +99,21 @@ pub(super) fn lower_comb_processes(
     };
     // The nets that several continuous assignments drive on common bits get
     // one definition, the resolution of their drivers.
-    let resolved_nets = if continuous_targets_repeat(module) || high_impedance_drivers(module) {
-        net_resolution::ResolvedNets::of(
-            module,
-            &ModuleDrivers::new(module, constants, parameter_types),
-            four_state,
-        )
-    } else {
-        net_resolution::ResolvedNets::default()
-    };
+    let observing = pm
+        .name_to_id
+        .keys()
+        .any(|name| strength_format::is_sample(name));
+    let resolved_nets =
+        if observing || continuous_targets_repeat(module) || high_impedance_drivers(module) {
+            net_resolution::ResolvedNets::of(
+                module,
+                &ModuleDrivers::new(module, constants, parameter_types),
+                four_state,
+                |name| observing && pm.id(&strength_format::sample(name)).is_some(),
+            )
+        } else {
+            net_resolution::ResolvedNets::default()
+        };
     let resolved_ids: HashMap<SourceVarId, &str> = resolved_nets
         .names()
         .filter_map(|name| Some((pm.id(name)?, name)))
@@ -497,6 +503,13 @@ pub(super) fn lower_comb_processes(
                 .then_some(strengths.as_slice()),
             four_state,
             !pm.var(id).is_4state,
+            if observing {
+                pm.id(&strength_format::sample(name))
+            } else {
+                None
+            }
+            .map(|strength| (strength, pm.var(id).width)),
+            &[],
         )?);
     }
     for (target, body) in port_assignments {

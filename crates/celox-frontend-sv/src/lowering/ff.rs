@@ -26,6 +26,7 @@ pub(in crate::lowering) mod events;
 mod expr;
 mod file_io;
 mod format;
+pub(super) use format::literal_text;
 mod frame_liveness;
 mod fread;
 mod hoist;

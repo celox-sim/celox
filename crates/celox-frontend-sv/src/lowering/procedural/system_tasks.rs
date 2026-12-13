@@ -91,11 +91,12 @@ pub(in crate::lowering) fn system_task_kind(task: sv::ir::SystemTask) -> Option<
     })
 }
 
-/// How many arguments the conversions of `template` consume, as the runtime
-/// renders them.
-pub(super) fn template_arguments(template: &str) -> usize {
+/// The conversions of `template` that take an argument, in order
+/// (IEEE 1800-2023 21.2.1.2): flags, a width and a precision may precede
+/// each.
+pub(in crate::lowering) fn format_conversions(template: &str) -> Vec<char> {
+    let mut conversions = Vec::new();
     let mut chars = template.chars().peekable();
-    let mut count = 0;
     while let Some(ch) = chars.next() {
         if ch != '%' {
             continue;
@@ -109,47 +110,54 @@ pub(super) fn template_arguments(template: &str) -> usize {
             while chars.next_if(char::is_ascii_digit).is_some() {}
         }
         if let Some(spec) = chars.next()
-            && "bBoOhHxXdDiIcCsStTeEfFgGpPuUzZ".contains(spec)
+            && "bBoOhHxXdDiIcCsStTeEfFgGpPvVuUzZ".contains(spec)
         {
-            count += 1;
+            conversions.push(spec);
         }
     }
-    count
+    conversions
 }
 
-/// Prepare each value that a `%t` of `template` converts. A system task
+/// Capture the resolved strength for `%v` and scale `%t` operands. A system task
 /// argument is self-determined (IEEE 1800-2023 11.6.1, 21.2.1), so the
 /// operand of the analyzer's scaling `value * factor` keeps its own width
 /// and signedness. A `string` value has no time value, and Celox would print
 /// its storage handle: it is rejected, as Verilator rejects it, while Icarus
 /// prints the conversion unformatted.
-pub(in crate::lowering) fn prepare_time_operands(
-    module: &ProcModule<'_>,
+pub(in crate::lowering) fn prepare_format_operands(
+    module: &mut ProcModule<'_>,
     template: Option<&str>,
     values: &mut [sv::ir::SystemTaskArg<sv::ir::Expr>],
+    site: Option<&sv::ir::SourceSpan>,
 ) -> Result<(), sv::AnalyzerError> {
     let Some(template) = template else {
         return Ok(());
     };
-    let mut chars = template.chars().peekable();
-    let mut index = 0;
-    while let Some(ch) = chars.next() {
-        if ch != '%' {
-            continue;
-        }
-        while chars
-            .next_if(|ch| matches!(ch, '-' | '+' | ' ' | '#' | '0'))
-            .is_some()
-        {}
-        while chars.next_if(char::is_ascii_digit).is_some() {}
-        if chars.next_if_eq(&'.').is_some() {
-            while chars.next_if(char::is_ascii_digit).is_some() {}
-        }
-        let Some(spec) = chars.next() else {
-            break;
-        };
-        if !"bBoOhHxXdDiIcCsStTeEfFgGpPuUzZ".contains(spec) {
-            continue;
+    for (index, spec) in format_conversions(template).into_iter().enumerate() {
+        if matches!(spec, 'v' | 'V') {
+            let Some(sv::ir::SystemTaskArg::Expr(expr)) = values.get_mut(index) else {
+                return Err(unsupported("expected a scalar argument for %v (21.2.1.4)"));
+            };
+            if !matches!(expr, sv::ir::Expr::Ident(_) | sv::ir::Expr::Select { .. }) {
+                return Err(unsupported("expected a scalar reference for %v (21.2.1.4)"));
+            }
+            let width = sv_expr_natural_width(
+                &module.typed_calls(expr),
+                module.variables,
+                module.name_to_id,
+                module.constants,
+                module.parameter_types,
+            );
+            if width.is_some_and(|n| n > 1) {
+                module.warn(crate::FrontendWarningKind::VectorStrengthFormat, site);
+            }
+            if let Some(bits) = strength_format::operand(module, expr, false) {
+                *expr = bits;
+            } else if width != Some(1) {
+                return Err(unsupported(
+                    "expected a scalar or packed vector reference for %v (21.2.1.4)",
+                ));
+            }
         }
         if matches!(spec, 't' | 'T')
             && let Some(sv::ir::SystemTaskArg::Expr(expr)) = values.get_mut(index)
@@ -185,7 +193,6 @@ pub(in crate::lowering) fn prepare_time_operands(
                 }
             }
         }
-        index += 1;
     }
     Ok(())
 }
@@ -226,7 +233,9 @@ pub(in crate::lowering) fn system_task_template(
         SystemTaskKind::Control(_) | SystemTaskKind::Assertion(_) => None,
     };
     if let Some(radix) = radix {
-        let converted = template.as_deref().map_or(0, template_arguments);
+        let converted = template
+            .as_deref()
+            .map_or(0, |text| format_conversions(text).len());
         let rest = values.len().saturating_sub(converted);
         if rest > 0 {
             let mut text = template.unwrap_or_default();
@@ -266,7 +275,7 @@ fn template_text(bytes: &[u8], values: &mut Vec<sv::ir::SystemTaskArg<sv::ir::Ex
     for chunk in bytes.utf8_chunks() {
         text.push_str(chunk.valid());
         for byte in chunk.invalid() {
-            let index = template_arguments(&text).min(values.len());
+            let index = format_conversions(&text).len().min(values.len());
             values.insert(
                 index,
                 sv::ir::SystemTaskArg::Expr(sv::ir::Expr::Literal(format!("8'h{byte:02x}"))),

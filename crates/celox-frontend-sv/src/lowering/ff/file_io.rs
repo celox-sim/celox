@@ -307,6 +307,7 @@ impl Ff<'_, '_> {
         &mut self,
         task: sv::ir::SystemTask,
         args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
+        site: Option<&sv::ir::SourceSpan>,
     ) -> Result<bool, sv::AnalyzerError> {
         use sv::ir::SystemTask;
         if !self.can_request() {
@@ -328,7 +329,7 @@ impl Ff<'_, '_> {
                 let descriptor = self.file_io_arg(&args[0])?;
                 let kind = SystemTaskKind::Print(RuntimeEventKind::Write, radix.letter());
                 let (template, mut args) = system_task_template(self.m, &kind, &args[1..])?;
-                prepare_time_operands(self.m, template.as_deref(), &mut args)?;
+                prepare_format_operands(self.m, template.as_deref(), &mut args, site)?;
                 let mut values = vec![descriptor];
                 for arg in &args {
                     values.push(self.file_io_arg(arg)?);
