@@ -2,7 +2,7 @@
 //! type resolves their values bit by bit (IEEE 1800-2023 6.5, 6.6): Table
 //! 6-2 for `wire` and `tri`, Table 6-3 for `wand` and `triand`, Table 6-4
 //! for `wor` and `trior`. A two-state build stores the X of the resolved
-//! value as 0, and resolves only drivers without an X or Z literal.
+//! value as 0, after resolving high impedance.
 use celox::Simulation;
 use num_bigint::BigUint;
 use std::path::Path;
@@ -133,14 +133,10 @@ fn tri_state_drivers_share_a_net() {
         display(source, true),
         ["t=z p=zz1", "t=1 p=z11", "t=0 p=001", "t=x p=0x1"]
     );
-    // The values of a two-state build have no Z that could yield, so there
-    // the bus keeps the single-driver rule.
-    let error = Simulation::from_sv_sources(vec![(source, Path::new("tri_state.sv"))], "Top")
-        .build()
-        .err()
-        .map(|error| error.to_string())
-        .unwrap_or_default();
-    assert!(error.contains("multiple net drivers"), "{error}");
+    assert_eq!(
+        display(source, false),
+        ["t=0 p=001", "t=1 p=011", "t=0 p=001", "t=0 p=001"]
+    );
 }
 
 /// Three drivers, one of them a constant.
@@ -255,6 +251,12 @@ fn other_drivers_stay_rejected() {
         // An unresolved net has one driver (6.6.2).
         (
             "module Top(input logic a, b, output uwire y); assign y = a; assign y = b; endmodule",
+            "multiple net drivers",
+        ),
+        // Impedance is lost through arithmetic. Splitting that expression
+        // would make a released driver out of an unknown result.
+        (
+            "module Top(input logic a, output wire y); assign y = a & 1'bz; assign y = 1; endmodule",
             "multiple net drivers",
         ),
         // Wired logic with drive strengths (28.12.4) is not modelled.
