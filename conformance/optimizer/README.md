@@ -71,6 +71,33 @@ remaining Z bits to X only on the ambiguous path. This extra step exists
 in Lean. The theorems about SIR optimization alone cannot establish that
 the Rust frontend performs a correct translation.
 
+### One nonblocking assignment batch through optimization
+
+[SvNBA.lean](SvNBA.lean) specifies one batch of delay-free nonblocking
+assignments using IEEE 1800-2023 §§4.4.2.2, 4.4.2.4, 4.5, 4.6, 4.9.4 and
+10.4.2. Assignments arrive in execution order. No particular order between
+concurrent processes is assumed. Each right-hand side reads the old state.
+The captured updates are applied in order, so a swap works and the final
+write to a repeated destination wins.
+
+[SvLowerNBA.lean](SvLowerNBA.lean) gives a reference lowering to one SIR
+Transition unit. It loads the operands, saves each result in a fresh
+register, then emits stores in queue order. Identical conditional arms use
+the same operand register. The theorem `source_to_optimized` compares the
+SV result with the completed request and final state after any sequence
+of the three modeled optimization stages. It quantifies over every source
+state, batch length and common variable width. The evaluator takes five
+machine steps to execute this single-block unit regardless of batch length.
+
+The source syntax covers whole, statically addressed four-state variables
+and pure reads or integral conditionals. `SafeBatch` requires that ambiguous
+conditionals have no shared Z bit because this lowering uses a plain Mux.
+`shared_z_observable` proves that the mismatch survives every modeled
+optimization sequence if this condition is dropped. Copies need no such
+assumption. No other process writes during sampling or observes intermediate
+stores. Delays, event feedback, races, region iteration and the Rust
+frontend's scheduling implementation remain outside this theorem.
+
 ### Observational equivalence for sequential SIR
 
 [SirExecution.lean](SirExecution.lean) defines `Execution.Equivalent`. For

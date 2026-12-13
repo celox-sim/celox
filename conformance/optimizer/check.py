@@ -51,6 +51,17 @@ MODULES = {
         "divergence",
         "equivalent_of_simulations",
     ],
+    "SvNBA": ["swap", "last_write"],
+    "SvLowerNBA": [
+        "view_memory",
+        "source_to_optimized",
+        "shared_z_observable",
+        "capture_sound",
+        "publish_sound",
+        "slot_sound",
+        "valid_program",
+        "optimized_slot",
+    ],
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
