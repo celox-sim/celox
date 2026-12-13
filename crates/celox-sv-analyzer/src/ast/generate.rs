@@ -78,6 +78,8 @@ pub(super) struct Item {
     /// hierarchical name spells it (`g[1]`): an escaped name may contain
     /// `.` (IEEE 1800-2023 5.6.1), so `scope` cannot be split into them.
     blocks: Arc<[String]>,
+    /// Named blocks instantiated below each generate scope in this module.
+    nested_blocks: Option<Arc<NestedBlocks>>,
 }
 
 /// The names the imports of the enclosing generate blocks bind to another
@@ -456,6 +458,32 @@ impl Item {
                 signedness.insert(name.clone(), value.signed);
             }
         }
+        // Bind the first component of a dotted name in the nearest
+        // enclosing scope (IEEE 1800-2023 23.7, 23.8). A missing member
+        // of that block never restarts the search further out.
+        if let Some(blocks) = &self.nested_blocks {
+            for depth in (1..=self.blocks.len()).rev() {
+                let path = &self.blocks[..depth];
+                let Some(labels) = blocks.get(path) else {
+                    continue;
+                };
+                let scope = path.join(".");
+                let prefix: Arc<[String]> = path.into();
+                for label in labels {
+                    if local.generate_blocks.contains_key(label)
+                        || self.names.get(label).is_some_and(|name| {
+                            name.strip_prefix(&scope)
+                                .is_some_and(|tail| tail.starts_with('.'))
+                        })
+                    {
+                        continue;
+                    }
+                    local.remove(label);
+                    signedness.remove(label);
+                    local.generate_blocks.insert(label.clone(), prefix.clone());
+                }
+            }
+        }
         local.expression_signedness = signedness;
         local
     }
@@ -666,6 +694,8 @@ pub(super) struct ElaboratedItems {
     pub parameters: crate::ir::GeneratedParameterLiterals,
 }
 
+type NestedBlocks = HashMap<Vec<String>, HashSet<String>>;
+
 struct Elaborator<'a, 'b> {
     /// The context of the scope being elaborated, whose constant functions
     /// change with the imports of each generate block.
@@ -678,6 +708,7 @@ struct Elaborator<'a, 'b> {
     functions: HashMap<String, Function>,
     items: Vec<Item>,
     scopes: crate::ir::GenerateScopes,
+    nested_blocks: NestedBlocks,
     keep_parameters: bool,
 }
 
@@ -783,6 +814,7 @@ fn elaborate(
         functions,
         items: Vec::new(),
         scopes: Default::default(),
+        nested_blocks: Default::default(),
         keep_parameters: literal_use == LiteralUse::All,
     };
     let is_package = tree
@@ -1046,6 +1078,7 @@ impl<'a> Elaborator<'a, '_> {
             shadowed: scope.shadowed.clone(),
             scope: scope.path.clone(),
             blocks: scope.blocks.clone().into(),
+            nested_blocks: None,
         });
     }
 
@@ -1923,6 +1956,7 @@ fn module_constant_functions(
             shadowed: Arc::default(),
             scope: String::new(),
             blocks: Arc::default(),
+            nested_blocks: None,
         });
     }
     let mut functions = functions::native_functions(
