@@ -152,18 +152,20 @@ clauses and can reconstruct hidden gate outputs from hidden inputs.
 A projected output is eliminated only when projected operands uniquely
 determine it.
 
-For a fixed sum of distinct words with independent interval bounds, the
-sampler subtracts each lower bound modulo the word width. When only one
-residual total is feasible, it tabulates cumulative counts for successive
-suffixes of the projected words. The hidden intervals together cover a
-contiguous range of sums. Each feasible remainder counts once regardless
-of the number of hidden assignments. A draw uses binary search in each
-row and assigns the hidden remainder greedily before replay.
+For a sum of distinct words with independent interval bounds, the sampler
+accepts a fixed result or an interval of results. Each bound may be signed
+or unsigned, using one ordering per expression. After subtracting each
+slot's minimum, the accepted totals form a repeating interval modulo
+the word width. The hidden slots cover a contiguous range of offsets.
+Each visible tuple counts once if any hidden offset reaches the interval,
+even across several wraps. A draw uses binary search in cumulative suffix
+counts and assigns the smallest required hidden offset greedily.
 
-The table uses one row per projected word and one column per residual
-value from zero through the target. Table entries share the `max_terms`
-budget with decision diagram nodes. Multiple feasible totals after wrap,
-oversized tables and additional predicates use the general path.
+The table uses one row per projected word. The sampler measures offsets
+from the minima or from the maxima, whichever gives a smaller largest
+feasible visible total. Table entries share the `max_terms` budget with
+decision diagram nodes. Oversized tables and unsupported predicates can
+use the general path.
 
 For an isolated fixed-width equation `x * y == k` with distinct word
 variables and a constant target, the sampler groups nonzero factors by

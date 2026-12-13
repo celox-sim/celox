@@ -1034,3 +1034,68 @@ fn released_separator_tables_recover_every_rank() {
         .collect();
     check_ranks(&formula, &env, tuples);
 }
+
+#[test]
+fn sum_intervals_preserve_every_projected_tuple_across_wraps() {
+    let vars = ["x", "y", "z"].map(|name| var(name.into(), Sort::Bv(2)));
+    let sum = vars
+        .iter()
+        .cloned()
+        .reduce(|a, b| node(Sort::Bv(2), "bvadd", vec![a, b]))
+        .unwrap();
+    for signed in [false, true] {
+        let op = if signed { "bvsle" } else { "bvule" };
+        let sign = if signed { 2 } else { 0 };
+        for lo in 0..4 {
+            for hi in 0..4 {
+                let formula = and(
+                    node(Sort::Bool, op, vec![bv(2, lo), sum.clone()]),
+                    node(Sort::Bool, op, vec![sum.clone(), bv(2, hi)]),
+                );
+                for shown in 0..8 {
+                    let ids = (0..3).filter(|i| shown & (1 << i) != 0).collect::<Vec<_>>();
+                    let projection = ids
+                        .iter()
+                        .map(|&i| (format!("v{i}"), vars[i].clone()))
+                        .collect();
+                    let expected = (0..64u64)
+                        .filter_map(|v| {
+                            let xyz = [v & 3, (v >> 2) & 3, v >> 4];
+                            let value = (xyz.iter().sum::<u64>() & 3) ^ sign;
+                            ((lo ^ sign)..=(hi ^ sign))
+                                .contains(&value)
+                                .then(|| ids.iter().map(|&i| xyz[i]).collect())
+                        })
+                        .collect();
+                    check_ranks(&formula, &projection, expected);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_sum_near_upper_bound_uses_reflected_offsets() {
+    let vars = ["x", "y", "z"].map(|name| var(name.into(), Sort::Bv(64)));
+    let sum = vars
+        .iter()
+        .cloned()
+        .reduce(|x, y| node(Sort::Bv(64), "bvadd", vec![x, y]))
+        .unwrap();
+    let cap = u64::MAX / 3;
+    let mut formula = node(Sort::Bool, "bvult", vec![bv(64, u64::MAX - 2), sum]);
+    for v in &vars {
+        formula = and(
+            formula,
+            node(Sort::Bool, "bvule", vec![v.clone(), bv(64, cap)]),
+        );
+    }
+    let projection = Env::from([("a".into(), vars[0].clone()), ("b".into(), vars[1].clone())]);
+    check_ranks(
+        &formula,
+        &projection,
+        [vec![cap, cap], vec![cap - 1, cap], vec![cap, cap - 1]]
+            .into_iter()
+            .collect(),
+    );
+}
