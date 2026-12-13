@@ -210,6 +210,14 @@ pub(in crate::ast::expression_binding) fn path(
     }
     parts.reverse();
     if qualified.is_none() {
+        // Resolve a relative scope before appending any index to its
+        // name. An escaped identifier can itself contain brackets.
+        if let Some(prefix) = dimensions.generate_blocks.get(&parts[0])
+            && dimensions.get(&parts[0]).is_none()
+        {
+            parts[0] = generate::scope_component(&parts[0]);
+            parts.splice(..0, prefix.iter().cloned());
+        }
         unpacked_structs::collapse(&mut parts, &session.types, dimensions);
     }
     if qualified.is_none()

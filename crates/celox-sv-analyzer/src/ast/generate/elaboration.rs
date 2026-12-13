@@ -199,6 +199,16 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                 return Err(error);
             }
         }
+        // A reference may precede the declaration it names. Publish the
+        // selected blocks only once all generate constructs have run.
+        if !self.nested_blocks.is_empty() {
+            let blocks = Arc::new(std::mem::take(&mut self.nested_blocks));
+            for item in &mut self.items {
+                if !item.scope.is_empty() {
+                    item.nested_blocks = Some(blocks.clone());
+                }
+            }
+        }
         if !contexts.0.is_empty() {
             return Err(mismatch());
         }
@@ -316,8 +326,23 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                     variable,
                     initial,
                     step,
+                    body,
                     ..
                 } => {
+                    // Even a loop with no iterations declares its block array (27.4).
+                    if !scope.path.is_empty()
+                        && let BodyItemKind::Block {
+                            label,
+                            leading_label,
+                            ..
+                        } = &self.tree.declarations().body_item(*body).kind
+                        && let Some(label) = label.as_ref().or(leading_label.as_ref())
+                    {
+                        self.nested_blocks
+                            .entry(scope.blocks.clone())
+                            .or_default()
+                            .insert(instances::normalize_identifier(&label.spelling));
+                    }
                     let name = instances::normalize_identifier(&variable.spelling);
                     if step_name(step, self.tree.declarations()).as_deref() != Some(name.as_str()) {
                         return Err(unsupported("genvar update targets a different variable"));
@@ -396,6 +421,15 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             ),
             _ => (None, vec![id]),
         };
+        if index.is_none()
+            && !parent.path.is_empty()
+            && let Some(label) = &name
+        {
+            self.nested_blocks
+                .entry(parent.blocks.clone())
+                .or_default()
+                .insert(label.clone());
+        }
         let name = name.unwrap_or_else(|| format!("genblk{ordinal}"));
         if self.keep_parameters && parent.path.is_empty() {
             self.scopes.roots.insert(name.clone());

@@ -964,3 +964,58 @@ module Top(output logic [15:0] values);
 endmodule
 "#)
   (top Top) (eval) (assert_eq values 0x9475))
+
+(case relative_nearest_generate_block
+  ; Both relative paths start at the inner stage (IEEE 1800-2023 23.8).
+  (source "relative_nearest_generate_block.sv" #"
+module Top;
+  wire [3:0] from_self, from_parent;
+  if (1) begin : stage
+    wire [3:0] sample = 4'd2;
+    if (1) begin : stage
+      wire [3:0] sample = 4'd9;
+      assign from_self = stage.sample;
+    end
+    assign from_parent = stage.sample;
+  end
+  initial begin
+    #1;
+    $display("%0d %0d %0d", stage.sample, from_self, from_parent);
+    $finish;
+  end
+endmodule
+"#)
+  (top Top)
+  (run_to_finish)
+  (expect_output "2 9 9\n"))
+
+(case relative_sibling_bit_selects
+  (source "relative_sibling_bit_selects.sv" #"
+module Top;
+  logic [3:0] stimulus;
+  wire [3:0] result;
+  for (genvar i = 0; i < 2; ++i) begin : lane
+    if (1) begin : sink
+      wire [1:0] data;
+    end
+    if (1) begin : source
+      wire [1:0] data = stimulus[2*i+:2];
+      if (1) begin : swap_bits
+        assign sink.data[0] = source.data[1];
+        assign sink.data[1] = source.data[0];
+      end
+    end
+    assign result[2*i+:2] = sink.data;
+  end
+  initial begin
+    stimulus = 4'b0111;
+    #1 $display("%b", result);
+    stimulus = 4'b1000;
+    #1 $display("%b", result);
+    $finish;
+  end
+endmodule
+"#)
+  (top Top)
+  (run_to_finish)
+  (expect_output "1011\n0100\n"))
