@@ -3,6 +3,9 @@
 //! Boolean circuit in allocation order, without counting Tseitin variables.
 use super::*;
 
+mod buckets;
+pub(super) use buckets::Buckets;
+
 const NO: usize = 0;
 const YES: usize = 1;
 
@@ -127,6 +130,19 @@ struct Builder {
 }
 
 impl Builder {
+    fn new(size: usize) -> Self {
+        let terminal = Branch {
+            level: size,
+            low: NO,
+            high: YES,
+        };
+        Self {
+            nodes: vec![terminal; 2],
+            unique: HashMap::new(),
+            memo: HashMap::new(),
+        }
+    }
+
     fn branch(&mut self, level: usize, low: usize, high: usize, b: &mut Budget) -> Res<usize> {
         b.tick(1)?;
         if low == high {
@@ -417,16 +433,7 @@ impl Diagram {
         projected: usize,
         b: &mut Budget,
     ) -> Res<Self> {
-        let terminal = Branch {
-            level: inputs.len(),
-            low: NO,
-            high: YES,
-        };
-        let mut builder = Builder {
-            nodes: vec![terminal; 2],
-            unique: HashMap::new(),
-            memo: HashMap::new(),
-        };
+        let mut builder = Builder::new(inputs.len());
         let root = builder.circuit(circuit, root, inputs, b)?;
         let mut graph = Graph::compact(&builder.nodes, root, slots, b)?;
         let mut witness = None;
@@ -440,6 +447,15 @@ impl Diagram {
             graph = Graph::compact(&builder.nodes, root, slots, b)?;
         }
 
+        Self::counted(graph, witness, projected, b)
+    }
+
+    fn counted(
+        graph: Graph,
+        witness: Option<Graph>,
+        projected: usize,
+        b: &mut Budget,
+    ) -> Res<Self> {
         let mut diagram = Self {
             counts: vec![BigUint::ZERO, 1u8.into()],
             graph,

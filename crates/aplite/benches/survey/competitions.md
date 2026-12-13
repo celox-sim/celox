@@ -48,7 +48,7 @@ count, checks witnesses and visits every rank when the count is at most 256.
 
 ## Sparse three-literal problems with larger tables
 
-At the default limits, exact sampling finishes six ordinary and seven
+At the default limits, exact sampling finishes six ordinary and nine
 projected cases. To repeat the four remaining **ordinary** problems with
 more space for conditional counts, run the following after preparing the data.
 
@@ -70,6 +70,29 @@ of each clause and searches for an elimination order that reduces the
 total table size. Measure `preparation_ns` separately from `p50_ns`.
 The former includes finding the order and filling the tables, while
 each subsequent draw reuses those counts.
+
+## What can tensor methods contribute?
+
+A clause is a Boolean table indexed by its variables. In ordinary counting
+we multiply the tables and sum over assignments. An intermediate table
+over `k` shared bits can need 2ᵏ entries. With a projection we first take
+the Boolean union over hidden assignments. Adding those assignments would
+give extra probability to tuples with multiple witnesses.
+
+[Arithmetic tensor geometry](https://github.com/openai/math/tree/main/preprints/Arithmetic-tensor-geometry-December-11-2026)
+studies an asymptotic lower bound for reproducing shared indices in a
+geometric network under specified error conditions. Its wire cost depends
+on a placement in the plane. We have no such placement in a CNF, and a
+wire lower bound alone supplies neither an elimination order nor exact
+branch counts. Aplite uses discrete support sizes and measures actual
+table storage. It does not assume this preprint or approximate counts.
+
+A closer algorithmic reference is
+[ProCount and its graded project-join trees](https://github.com/vardigroup/DPMC).
+In track 3 cases 039 and 054, joining only the factors that mention the
+next hidden bit lets Aplite finish at default limits. Case 050 still
+exhausts the diagram budget. Matching an expected power of two requires
+proving coverage of the full projection and reconstructing witnesses.
 
 ## Which techniques transfer?
 

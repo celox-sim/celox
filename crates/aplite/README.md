@@ -236,6 +236,17 @@ subject to the same deadline.
 Larger components, other expressions and unsuccessful attempts can use
 the decision diagram within the remaining limits.
 
+For a Boolean CNF component with hidden and projected inputs (up to
+2,048 bits total), Aplite first tries **bucket elimination**. It groups
+clauses mentioning a hidden bit and existentially quantifies that bit
+in their decision diagram. Each step picks the smallest union of current
+variable sets. The union of the low and high branches accepts an input
+once even when both branches work. Only the final projected diagram
+receives counts. Decoding visits the saved relations in reverse order
+to choose one compatible value for each hidden bit. A failed attempt
+leaves at least half the remaining work for other methods, subject to
+the common deadline.
+
 The general path builds a reduced ordered binary decision diagram from the
 bit-blasted circuit. It groups independent operands and reclaims
 intermediate nodes after their last use. Eliminating a hidden decision takes the union of its

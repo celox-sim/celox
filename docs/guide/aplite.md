@@ -142,7 +142,7 @@ distinct tuples on the six requested bits. Each tuple gets one rank.
 | Task at default limits | Ordinary | Projected |
 | --- | ---: | ---: |
 | Find one witness | 10/10 | 10/10 |
-| Count and draw 32 samples | 6/10 | 7/10 |
+| Count and draw 32 samples | 6/10 | 9/10 |
 
 For problems 079–083 in track 1, Aplite detects complete XOR encodings
 and solves the resulting equations by Gaussian elimination over GF(2).
@@ -152,7 +152,12 @@ the same values. In track 3 problems 115 and 138, it eliminates hidden
 bits and restores them after the draw. A projected bit can be removed
 only after proving that the remaining projection fixes its value.
 
-Seven problems reached the decision diagram node limit at default settings.
+For projected problems 039 and 054, Aplite combines only the constraints
+that mention a particular hidden bit, then eliminates it. After drawing
+a tuple it uses the saved constraints to recover the hidden bits in
+reverse order. Problem 050 still exceeds the diagram budget.
+
+Five problems reached the decision diagram node limit at default settings.
 We reran the four ordinary problems (028–031) with `--large-count`, which
 allows up to 1 GiB of count words and increases the work and time limits.
 All four matched the reference counts and passed 32 draws each. Aplite

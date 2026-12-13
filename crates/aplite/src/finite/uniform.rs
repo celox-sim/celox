@@ -28,6 +28,7 @@ enum Plan {
     },
     Distinct(distinct::Distinct),
     Dpll(dpll::Dpll),
+    Buckets(Box<diagram::Buckets>),
     Modular(modular::Product),
     Sum(sum::Sum),
     Product {
@@ -93,7 +94,7 @@ impl UniformSampler {
             &selected,
             &mut budget,
         )?;
-        if matches!(plan, Plan::Dpll(_)) {
+        if matches!(plan, Plan::Dpll(_) | Plan::Buckets(_)) {
             derived.clear();
         }
         budget.check_time()?;
@@ -161,6 +162,10 @@ impl UniformSampler {
             result.assignments.insert(name.clone(), value);
         }
         result.context_values = match self.plan.as_ref() {
+            Plan::Buckets(tree) => {
+                tree.replay
+                    .run(&self.projection, &result.assignments, &mut replay)
+            }
             Plan::Dpll(tree) => tree
                 .replay
                 .run(&self.projection, &result.assignments, &mut replay),
@@ -214,6 +219,7 @@ impl Plan {
             Self::Modular(product) => &product.total,
             Self::Sum(sum) => &sum.total,
             Self::Dpll(tree) => tree.count(),
+            Self::Buckets(tree) => tree.count(),
             Self::Product { total, .. } => total,
         }
     }
@@ -228,6 +234,12 @@ impl Plan {
     ) -> Res<Self> {
         // Resolve the original CNF before aliases hide potential
         // dependencies. This plan reconstructs all its own inputs.
+        if blast.vars + variables.len() <= budget.limits.max_variables
+            && let Some(tree) = diagram::Buckets::new(formula, &variables, selected, budget)?
+        {
+            blast.vars += variables.len();
+            return Ok(Self::Buckets(Box::new(tree)));
+        }
         if blast.vars + variables.len() <= budget.limits.max_variables
             && let Some(tree) = dpll::Dpll::new(formula, &variables, selected, budget)?
         {
@@ -312,6 +324,7 @@ impl Plan {
             Self::Modular(product) => return product.unrank(rank),
             Self::Sum(sum) => return sum.unrank(rank),
             Self::Dpll(tree) => return tree.unrank(rank),
+            Self::Buckets(tree) => return tree.unrank(rank),
             Self::Bits { diagram, inputs } => (diagram, inputs),
         };
         let bits = diagram.unrank(rank.clone());
