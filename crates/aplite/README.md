@@ -346,6 +346,20 @@ cargo bench --locked -p aplite --bench constrained_random -- --guards --samples=
 cargo bench --locked -p aplite --bench constrained_random -- --guards --uniform --samples=32
 ```
 
+Use `--guard-batches` to compare preparing a fresh query for each cycle
+with reusing one `PreparedQuery`. Each round tries all 16 polarities of
+four guards on the same 8-bit input in Gray code order. An exhaustive
+8-bit oracle checks every verdict and the benchmark checks each witness.
+Both runs solve the same predicates with the same seeds. The fresh run
+includes preparation in each latency. The reused run reports one-time
+preparation separately. Compare `total_ns` for the full cost of both.
+The benchmark measures feasibility only. After UNSAT the solver keeps
+the encoding and resets its search state.
+
+```sh
+cargo bench --locked -p aplite --bench constrained_random -- --guard-batches --samples=128
+```
+
 ### SATLIB random 3-SAT
 
 For a separate test of unstructured clauses, extract the
