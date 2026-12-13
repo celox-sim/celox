@@ -269,6 +269,20 @@ over all selected cases, including how many completed cases returned the
 first result within 10, 100, 1000 and 10000 ms. These thresholds classify
 measured latencies under default limits.
 
+### SATLIB random 3-SAT
+
+For a separate test of unstructured clauses, extract the
+[SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) archives
+`uf20-91.tar.gz`, `uf50-218.tar.gz` and `uuf50-218.tar.gz` into the
+same directory, preserving the `UUF50.218.1000` subdirectory. Pass that
+directory to select instances 1 through 10 of each series. The benchmark
+reads local files only. Reference counts were cross-checked with Ganak
+and SPUR. Omit `--uniform` to compare seeded witness searches.
+
+```sh
+cargo bench --locked -p aplite --bench constrained_random -- --satlib="$PWD/work/satlib" --uniform --samples=32
+```
+
 ## Development and releases
 
 Aplite is a member of the Celox Cargo workspace, sharing the lockfile, build
