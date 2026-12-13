@@ -24,6 +24,7 @@ export default defineConfig({
             text: "プロジェクト",
             items: [
               { text: "アーキテクチャ", link: "/internals/architecture" },
+              { text: "Aplite", link: "/ja/guide/aplite" },
               { text: "ベンチマーク", link: "/ja/benchmarks/" },
               { text: "検証結果", link: "/ja/verification/" },
             ],
@@ -54,6 +55,7 @@ export default defineConfig({
                     },
                   ],
                 },
+                { text: "Aplite", link: "/ja/guide/aplite" },
                 {
                   text: "外部フロントエンド",
                   link: "/ja/guide/external-frontends",
@@ -150,6 +152,7 @@ export default defineConfig({
         text: "Project",
         items: [
           { text: "Architecture", link: "/internals/architecture" },
+          { text: "Aplite", link: "/guide/aplite" },
           { text: "Benchmarks", link: "/benchmarks/" },
           { text: "Verification", link: "/verification/" },
         ],
@@ -181,6 +184,7 @@ export default defineConfig({
                 },
               ],
             },
+            { text: "Aplite", link: "/guide/aplite" },
             {
               text: "External Frontends",
               link: "/guide/external-frontends",

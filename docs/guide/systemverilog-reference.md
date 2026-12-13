@@ -541,12 +541,13 @@ Clause 4.7 permits either order in the cases below; Celox is deterministic:
 - In combinational procedures, random draws occur when the process
   activates; repeated evaluation with unchanged inputs does not advance
   the stream.
-- Constrained `randomize()` searches for a satisfying assignment with the
-  object's seed and updates all selected properties together; the search
-  does not guarantee a uniform distribution
-  ([#2187](https://github.com/celox-sim/celox/issues/2187)). Proved
-  infeasibility returns `0`, preserves the properties, and skips the
-  post-hook (18.6.3); resource exhaustion is a runtime error.
+- Constrained class `randomize()` uses [Aplite](./aplite) with the object's
+  pseudorandom stream. For ordinary constraints, each legal tuple of selected
+  properties is equally likely given independent uniform random words.
+  `solve before`, `dist` and `randc` apply their own sampling policies.
+  Selected properties update together. Proved infeasibility returns `0`,
+  preserves the properties and skips the post-hook (18.6.3). Resource
+  exhaustion is a runtime error.
 - Soft constraints (18.5.13) are tried from the highest priority down
   (18.5.13.1): each is kept when the hard constraints and the soft ones
   kept before it allow it, and is otherwise discarded; a `disable soft`

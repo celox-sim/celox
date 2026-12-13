@@ -4,6 +4,8 @@ Celox は、各バックエンドおよび Verilator との間でコンパイル
 速度を継続的に計測しています。ダッシュボードは傾向の確認に使うもので、すべての
 RTL 設計の性能を予測するものではありません。
 
+制約付きランダム生成の測定は [Aplite のベンチマーク](../guide/aplite#benchmarks) を参照してください。
+
 ## ダッシュボード
 
 <ClientOnly><BenchmarkDashboard /></ClientOnly>
