@@ -20,6 +20,8 @@ pub(super) struct ResolvedNets {
     /// Those of the nets with a driver that states a drive strength, whose
     /// drivers combine by strength (28.12).
     strengths: HashSet<String>,
+    /// The zero-driving half of a two-state driver that can release its net.
+    zero_drivers: HashMap<usize, sv::ir::Stmt>,
 }
 
 impl ResolvedNets {
@@ -31,10 +33,8 @@ impl ResolvedNets {
     /// `triand` or `trior` states a drive strength (10.3.4, 28.12.4), or
     /// when a driver is a three-state gate, whose L and H outputs resolve
     /// by strength (28.12.2) in a way that is not modelled for such a
-    /// gate. So does, in a two-state
-    /// build, a net with an X or Z literal in a driver: the values of such
-    /// a build cannot carry the high impedance that yields to another
-    /// driver.
+    /// gate. In a two-state build a wire can still resolve literal Z
+    /// bits when the driver can be separated by polarity.
     pub(super) fn of(module: &sv::ir::Module, drivers: &ModuleDrivers, four_state: bool) -> Self {
         let mut resolved = Self::default();
         let processes = module.comb_processes();
@@ -83,34 +83,60 @@ impl ResolvedNets {
                 .local(name)
                 .iter()
                 .any(|driver| !participants.contains(&driver.0))
-                || participants.iter().any(|&process| {
-                    let process = &processes[process];
-                    process.is_three_state_gate()
-                        || (several
-                            && process.has_drive_strength()
-                            && resolution != NetResolution::Wire)
-                        || (!four_state
-                            && process.body().iter().any(|statement| match statement {
-                                sv::ir::Stmt::Assign { rhs, .. }
-                                | sv::ir::Stmt::AssignConcat { rhs, .. } => {
-                                    needs_state_mode_rewrite(rhs, false)
-                                }
-                                _ => true,
-                            }))
-                })
             {
                 continue;
             }
-            if participants
-                .iter()
-                .any(|&process| processes[process].has_drive_strength())
+            let mut split = Vec::new();
+            let compatible =
+                participants.iter().all(|&index| {
+                    let process = &processes[index];
+                    if process.is_three_state_gate()
+                        || (several
+                            && process.has_drive_strength()
+                            && resolution != NetResolution::Wire)
+                    {
+                        return false;
+                    }
+                    if four_state {
+                        return true;
+                    }
+                    for statement in process.body() {
+                        let (sv::ir::Stmt::Assign { rhs, .. }
+                        | sv::ir::Stmt::AssignConcat { rhs, .. }) = statement
+                        else {
+                            return false;
+                        };
+                        if needs_state_mode_rewrite(rhs, false) {
+                            if resolution != NetResolution::Wire || process.body().len() != 1 {
+                                return false;
+                            }
+                            let Some(zero) = zero_driver(statement) else {
+                                return false;
+                            };
+                            split.push((index, zero));
+                        }
+                    }
+                    true
+                });
+            if !compatible {
+                continue;
+            }
+            if !split.is_empty()
+                || participants
+                    .iter()
+                    .any(|&process| processes[process].has_drive_strength())
             {
                 resolved.strengths.insert(name.to_string());
             }
+            resolved.zero_drivers.extend(split);
             resolved.nets.insert(name.to_string(), resolution);
             resolved.drivers.extend(participants);
         }
         resolved
+    }
+
+    pub(super) fn zero_driver(&self, process: usize) -> Option<&sv::ir::Stmt> {
+        self.zero_drivers.get(&process)
     }
 
     /// Whether continuous assignment `process` drives a resolved net.
@@ -131,6 +157,66 @@ impl ResolvedNets {
     pub(super) fn names(&self) -> impl Iterator<Item = &str> {
         self.nets.keys().map(String::as_str)
     }
+}
+
+/// In a two-state build, keep the impedance of a literal until after
+/// resolution (6.6.1, 28.11). The usual Z-to-0 conversion gives the driver
+/// of ones, with highz0. Replacing Z by 1 instead gives the driver of
+/// zeros, with highz1. Both release exactly the Z bits. Preserve sizing
+/// and signedness through selections, concatenations and mux branches.
+/// Do not distribute through arithmetic, or evaluate calls twice.
+fn zero_driver(statement: &sv::ir::Stmt) -> Option<sv::ir::Stmt> {
+    use sv::ir::{Expr, Stmt};
+
+    fn replace_z(expr: &mut Expr) -> bool {
+        match expr {
+            Expr::Literal(text) => {
+                let Some(literal) = sv::typecheck::parse_integral_literal(text) else {
+                    return false;
+                };
+                if literal.mask == BigUint::default() {
+                    return true;
+                }
+                if (&literal.mask & &literal.value) != BigUint::default() {
+                    return false;
+                }
+                *text = if unbased_fill_literal(text).is_some() {
+                    "'1".into()
+                } else {
+                    let signed = if literal.signed { "s" } else { "" };
+                    format!(
+                        "{}'{signed}h{:x}",
+                        literal.width,
+                        literal.value | literal.mask
+                    )
+                };
+                true
+            }
+            Expr::Select { expr, .. } | Expr::Resize { expr, .. } => replace_z(expr),
+            Expr::Concat(parts) | Expr::RepeatConcat { parts, .. } => {
+                parts.iter_mut().all(replace_z)
+            }
+            Expr::Mux {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                !needs_state_mode_rewrite(condition, false)
+                    && replace_z(then_expr)
+                    && replace_z(else_expr)
+            }
+            _ => !needs_state_mode_rewrite(expr, false),
+        }
+    }
+
+    let mut zero = statement.clone();
+    let Stmt::Assign { rhs, .. } = &mut zero else {
+        return None;
+    };
+    if procedural::expr_calls(rhs, &mut |_| true) || !replace_z(rhs) {
+        return None;
+    }
+    Some(zero)
 }
 
 /// The error of a net whose drivers cannot be joined.
