@@ -408,6 +408,9 @@ fn main() {
         } else if let Some(dir) = arg.strip_prefix("--mc2024=") {
             suite = survey::Corpus::Mc2024(dir.into());
             survey = true;
+        } else if arg == "--guards" {
+            suite = survey::Corpus::Guards;
+            survey = true;
         } else if arg == "--test" {
             samples = 1;
         } else if arg == "--survey" {

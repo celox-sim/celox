@@ -2,6 +2,7 @@
 use super::*;
 use std::{collections::BTreeMap, io::Write};
 
+mod guards;
 mod research;
 mod sv_cases;
 
@@ -299,6 +300,7 @@ impl Coverage {
 
 pub(super) enum Corpus {
     Offline,
+    Guards,
     Satlib(std::path::PathBuf),
     Mc2024(std::path::PathBuf),
 }
@@ -310,6 +312,7 @@ pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus) {
     );
     let inputs = match suite {
         Corpus::Offline => cases(),
+        Corpus::Guards => guards::cases(),
         Corpus::Satlib(dir) => research::satlib(&dir),
         Corpus::Mc2024(dir) => research::mc2024(&dir),
     };

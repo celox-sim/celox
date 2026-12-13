@@ -309,6 +309,34 @@ over all selected cases, including how many completed cases returned the
 first result within 10, 100, 1000 and 10000 ms. These thresholds classify
 measured latencies under default limits.
 
+### Veryl combinational loop guards
+
+The 13 optional `--guards` cases model two-state conditions on dependency
+edges. Veryl's [path conditions](https://github.com/veryl-lang/veryl/blob/98c998d5aea1dbca8e3df760b3a00d1728dcc91b/crates/analyzer/src/comb_loop_detect/ssa.rs#L202-L208)
+keep choices of one branch together. Its
+[complementary conditionals test](https://github.com/veryl-lang/veryl/blob/98c998d5aea1dbca8e3df760b3a00d1728dcc91b/crates/analyzer/src/tests/comb_loop_conservative_tests.rs#L471-L487)
+documents a conservative warning for two separate statements guarded by
+`sel` and `!sel`. These benchmarks construct Aplite terms directly. They
+exercise the solver independently of Veryl's analyzer and Celox's scheduler.
+
+| Question | Query whose unsatisfiability proves the claim |
+| --- | --- |
+| Do two predicates always agree? | `P != Q` |
+| Can the then arm of P never coincide with the else arm of Q? | `P && !Q` |
+| Can a candidate cycle never activate? | Conjunction of **all** edge guards |
+
+For example, `a == b`, `b == c` and `a != c` are pairwise feasible but
+jointly impossible. Share inputs only for reads of the same SSA value.
+A write between two tests can make opposite guards compatible. A sound
+analyzer must retain the candidate on `Unknown` or unsupported semantics
+such as unmodeled X/Z values. A satisfying assignment shows guard overlap,
+which alone cannot establish oscillation.
+
+```sh
+cargo bench --locked -p aplite --bench constrained_random -- --guards --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- --guards --uniform --samples=32
+```
+
 ### SATLIB random 3-SAT
 
 For a separate test of unstructured clauses, extract the
