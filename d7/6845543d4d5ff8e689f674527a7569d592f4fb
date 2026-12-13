@@ -1,0 +1,1 @@
+Address both #5575 review findings with per-instance shared-library loading and packed typedef preservation, including regression tests. Sync after #5573 and #5574 merged.
