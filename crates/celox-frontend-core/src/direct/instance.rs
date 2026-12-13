@@ -17,6 +17,7 @@ pub struct Instance {
 #[derive(Clone, Copy)]
 struct Relocation<'a> {
     offset: usize,
+    sites: usize,
     aliases: &'a [usize],
 }
 
@@ -30,9 +31,9 @@ impl Relocation<'_> {
 }
 
 impl FunctionStep {
-    fn relocate(&mut self, base: Relocation<'_>, sites: usize) {
+    fn relocate(&mut self, base: Relocation<'_>) {
         let (first, second) = match self {
-            Self::Execute(s) => return s.relocate(base, sites),
+            Self::Execute(s) => return s.relocate(base),
             Self::If(e, yes, no) => {
                 e.relocate(base);
                 (yes, no)
@@ -44,11 +45,11 @@ impl FunctionStep {
                         label.relocate(base);
                     }
                     for stmt in body {
-                        stmt.relocate(base, sites);
+                        stmt.relocate(base);
                     }
                 }
                 for stmt in default {
-                    stmt.relocate(base, sites);
+                    stmt.relocate(base);
                 }
                 return;
             }
@@ -63,14 +64,14 @@ impl FunctionStep {
             }
             Self::Named(_, body) => {
                 for step in body {
-                    step.relocate(base, sites);
+                    step.relocate(base);
                 }
                 return;
             }
             Self::Disable(_) | Self::Return | Self::Break | Self::Continue => return,
         };
         for stmt in first.iter_mut().chain(second) {
-            stmt.relocate(base, sites);
+            stmt.relocate(base);
         }
     }
 }
@@ -79,11 +80,33 @@ impl Expr {
     fn relocate(&mut self, base: Relocation<'_>) {
         match &mut self.op {
             Op::Read(i) => *i = base.index(*i),
+            Op::Checked(site, condition, value) => {
+                *site += base.sites;
+                condition.relocate(base);
+                value.relocate(base);
+            }
+            Op::Array(call) => {
+                call.item = base.index(call.item);
+                call.position = base.index(call.position);
+                call.index = base.index(call.index);
+                for (slot, value) in &mut call.captures {
+                    *slot = base.index(*slot);
+                    value.relocate(base);
+                }
+                call.array.relocate(base);
+                call.projection.relocate(base);
+                if let ArrayMethod::Locate { result, .. } = &mut call.method {
+                    result.relocate(base);
+                }
+            }
             Op::Invoke(call) => {
                 call.function = base.index(call.function);
+                for slot in &mut call.parameters {
+                    *slot = base.index(*slot);
+                }
                 for (formal, actual) in &mut call.references {
                     *formal = base.index(*formal);
-                    *actual = base.index(*actual);
+                    actual.relocate(base);
                 }
                 for (slot, value) in &mut call.outputs {
                     *slot = base.index(*slot);
@@ -93,8 +116,12 @@ impl Expr {
                     arg.relocate(base);
                 }
             }
-            Op::String(..) | Op::Const(..) | Op::Time(_) => {}
-            Op::Unary(_, e) | Op::RealCount(e) | Op::Select(e, _) => e.relocate(base),
+            Op::Error(_) | Op::String(..) | Op::Const(..) | Op::Time(_) => {}
+            Op::Unary(_, e)
+            | Op::Index(_, e)
+            | Op::Window(e, ..)
+            | Op::RealCount(e)
+            | Op::Select(e, _) => e.relocate(base),
             Op::Binary(_, a, b)
             | Op::StringCompare(_, a, b)
             | Op::Power(a, b)
@@ -114,14 +141,18 @@ impl Expr {
             | Op::Lookup(parts)
             | Op::Object(_, parts)
             | Op::Container(_, _, parts)
+            | Op::Resolve(_, parts)
+            | Op::TimeFormat(_, parts)
+            | Op::ReadMemory(_, parts)
             | Op::StringMethod(_, parts)
+            | Op::CountBits(parts)
             | Op::Concat(parts) => parts.iter_mut().for_each(|p| p.relocate(base)),
         }
     }
 }
 
 impl Stmt {
-    fn relocate(&mut self, base: Relocation<'_>, sites: usize) {
+    fn relocate(&mut self, base: Relocation<'_>) {
         match self {
             Self::Assign(i, rhs) => {
                 *i = base.index(*i);
@@ -137,18 +168,44 @@ impl Stmt {
                 spec.start.relocate(base);
                 spec.end.relocate(base);
                 for stmt in &mut spec.body {
-                    stmt.relocate(base, sites);
+                    stmt.relocate(base);
                 }
             }
             Self::Emit(site, args) => {
-                *site += sites;
+                *site += base.sites;
                 for expr in args {
                     expr.relocate(base);
                 }
             }
             Self::Eval(e) => e.relocate(base),
-            Self::Break => {}
-            Self::Blocking(stmt) | Self::Active(stmt) => stmt.relocate(base, sites),
+            Self::Continue | Self::Disable(_) | Self::Break => {}
+            Self::Loop {
+                test,
+                body,
+                step,
+                progress,
+            } => {
+                if let Some((id, site)) = progress {
+                    *id = base.index(*id);
+                    *site += base.sites;
+                }
+                match test.as_mut() {
+                    LoopTest::Before(e) | LoopTest::After(e) | LoopTest::Repeat(e) => {
+                        e.relocate(base)
+                    }
+                    LoopTest::Always => {}
+                }
+                for stmt in body.iter_mut().chain(step) {
+                    stmt.relocate(base);
+                }
+            }
+            Self::Blocking(stmt) | Self::Active(stmt) => stmt.relocate(base),
+            Self::RandomStream { state, body, .. } => {
+                *state = base.index(*state);
+                for stmt in body {
+                    stmt.relocate(base);
+                }
+            }
             Self::OnChange(inputs, body, state) => {
                 if let Some(state) = state {
                     *state = base.index(*state);
@@ -157,18 +214,21 @@ impl Stmt {
                     *input = base.index(*input);
                 }
                 for stmt in body {
-                    stmt.relocate(base, sites);
+                    stmt.relocate(base);
                 }
             }
-            Self::Block(body) | Self::Call(body) | Self::Parallel(body) => {
+            Self::Named(_, _, body)
+            | Self::Block(body)
+            | Self::Call(body)
+            | Self::Parallel(body) => {
                 for stmt in body {
-                    stmt.relocate(base, sites);
+                    stmt.relocate(base);
                 }
             }
             Self::If(cond, a, b) => {
                 cond.relocate(base);
                 for stmt in a.iter_mut().chain(b) {
-                    stmt.relocate(base, sites);
+                    stmt.relocate(base);
                 }
             }
         }
@@ -176,40 +236,37 @@ impl Stmt {
 }
 
 impl Plan {
-    fn relocate(
-        &mut self,
-        base: Relocation<'_>,
-        sites: usize,
-        process_base: usize,
-        name: Option<&str>,
-    ) {
-        for i in &mut self.call_writes {
+    fn relocate(&mut self, base: Relocation<'_>, process_base: usize, name: Option<&str>) {
+        for i in self
+            .call_writes
+            .iter_mut()
+            .chain(&mut self.procedural_outputs)
+        {
             *i = base.index(*i);
         }
         for function in self.functions.values_mut() {
-            for i in function
-                .locals
-                .iter_mut()
-                .chain(&mut function.parameters)
-                .chain(&mut function.result)
-            {
+            for i in function.locals.iter_mut().chain(&mut function.result) {
                 *i = base.index(*i);
             }
             for stmt in &mut function.body {
-                stmt.relocate(base, sites);
+                stmt.relocate(base);
             }
         }
-        for (src, copy) in &mut self.sample_shadows {
+        for (src, copy) in self
+            .sample_shadows
+            .iter_mut()
+            .chain(&mut self.initial_copies)
+        {
             *src = base.index(*src);
             *copy = base.index(*copy);
         }
         for stmt in &mut self.comb {
-            stmt.relocate(base, sites);
+            stmt.relocate(base);
         }
         for (event, body) in &mut self.ff {
             *event = base.index(*event);
             for stmt in body {
-                stmt.relocate(base, sites);
+                stmt.relocate(base);
             }
         }
         if !self.reset_clock_map.is_empty() {
@@ -250,7 +307,7 @@ impl Plan {
             }
             for action in &mut p.actions {
                 match action {
-                    Action::Nonblocking(i, pos, _, e, delay, character) => {
+                    Action::Nonblocking(i, pos, _, e, delay, character, _) => {
                         if let Some(index) = character {
                             index.relocate(base);
                         }
@@ -273,10 +330,10 @@ impl Plan {
                         e.relocate(base);
                     }
                     Action::Eval(expr) => expr.relocate(base),
-                    Action::Execute(stmt) => stmt.relocate(base, sites),
+                    Action::Execute(stmt) => stmt.relocate(base),
                     Action::IfFalse(e, _) | Action::Pause(e, _) => e.relocate(base),
                     Action::Emit(site, args) => {
-                        *site += sites;
+                        *site += base.sites;
                         for arg in args {
                             arg.relocate(base);
                         }
@@ -313,7 +370,7 @@ impl Plan {
                             *signal = base.index(*signal);
                         }
                         Request::Assert { site, args, .. } | Request::Display { site, args } => {
-                            *site += sites;
+                            *site += base.sites;
                             for arg in args {
                                 arg.relocate(base);
                             }
@@ -324,6 +381,8 @@ impl Plan {
                         Request::NonProgressingLoop | Request::Settle | Request::Finish => {}
                     },
                     Action::Fork { .. }
+                    | Action::Postponed(_)
+                    | Action::EndPostponed
                     | Action::EndChild
                     | Action::Local(_)
                     | Action::WaitFork
@@ -331,6 +390,7 @@ impl Plan {
                     | Action::Delay(_)
                     | Action::Wait(_)
                     | Action::LevelWait(_)
+                    | Action::Pending(_)
                     | Action::Jump(_)
                     | Action::Exit
                     | Action::Finish => {}
@@ -344,7 +404,74 @@ impl Plan {
     pub fn bind_references(&mut self, aliases: &[usize]) {
         self.bindings
             .extend(aliases.iter().copied().enumerate().filter(|(a, b)| a != b));
-        self.relocate(Relocation { offset: 0, aliases }, 0, 0, None);
+        self.relocate(
+            Relocation {
+                offset: 0,
+                sites: 0,
+                aliases,
+            },
+            0,
+            None,
+        );
+    }
+
+    /// Resolve %m for imported routines once the whole hierarchy is linked.
+    /// Unqualified requests still use the scope of the executing process.
+    pub fn bind_host_scopes(&mut self, homes: &celox_design::SiteHomes) -> Option<()> {
+        use crate::shared::scopes::{HomeNames, bind_scope, elaborated_scope_name};
+        use crate::{HashSet, InstancePath};
+        use celox_design::InstanceId;
+
+        let mut requests = self
+            .processes
+            .iter_mut()
+            .filter_map(|p| {
+                let scope = p.origin.scope.as_deref();
+                let frame = p.frame.as_mut()?;
+                Some(
+                    frame
+                        .requests
+                        .iter_mut()
+                        .filter(|r| r.home.is_some())
+                        .map(move |r| (scope, r)),
+                )
+            })
+            .flatten()
+            .peekable();
+        if self.report_homes.is_empty() && requests.peek().is_none() {
+            return Some(());
+        }
+        let mut expanded = HashMap::default();
+        let mut indexed = HashSet::default();
+        expanded.insert(InstancePath(Vec::new()), InstanceId(0));
+        for (n, instance) in self.instances.iter().enumerate() {
+            let id = InstanceId(n + 1);
+            expanded.insert(InstancePath(instance.path.clone()), id);
+            if instance.indexed {
+                indexed.insert(id);
+            }
+        }
+        let holders: HashMap<_, _> = expanded
+            .keys()
+            .map(|path| {
+                (
+                    elaborated_scope_name(&self.name, path, &expanded, &indexed),
+                    path,
+                )
+            })
+            .collect();
+        let names = HomeNames::new(&self.name, &expanded, &indexed, homes);
+        for (index, home) in self.report_homes.drain(..) {
+            let report = self.sites.get_mut(index)?;
+            let holder = holders.get(report.scope.as_deref()?)?;
+            report.scope = Some(names.resolve(holder, &home)?);
+        }
+        for (scope, request) in requests {
+            let holder = holders.get(scope?)?;
+            let name = names.resolve(holder, &request.home.take()?)?;
+            bind_scope(request, name);
+        }
+        Some(())
     }
 
     /// Append a child after its parent's local declarations. The returned
@@ -354,9 +481,9 @@ impl Plan {
         child.relocate(
             Relocation {
                 offset: base,
+                sites: self.sites.len(),
                 aliases: &[],
             },
-            self.sites.len(),
             self.processes.len(),
             Some(name),
         );
@@ -377,9 +504,12 @@ impl Plan {
         self.imports
             .extend(child.imports.into_iter().map(|(i, p, v)| (base + i, p, v)));
         self.call_writes.append(&mut child.call_writes);
+        self.procedural_outputs
+            .append(&mut child.procedural_outputs);
         self.functions
             .extend(child.functions.into_iter().map(|(i, f)| (i + base, f)));
         self.sample_shadows.append(&mut child.sample_shadows);
+        self.initial_copies.append(&mut child.initial_copies);
         for mut init in child.initial {
             init.address += base;
             self.initial.push(init);
@@ -399,6 +529,12 @@ impl Plan {
             self.processes.push(p);
         }
         let site_base = self.sites.len();
+        self.report_homes.extend(
+            child
+                .report_homes
+                .into_iter()
+                .map(|(index, home)| (site_base + index, home)),
+        );
         for mut site in child.sites {
             if let Some(celox_design::DeferredSite::Action { queue, .. }) = &mut site.deferred {
                 *queue += site_base as u32;
@@ -431,6 +567,11 @@ impl Plan {
                     // the originating clock. Sampling the port connection
                     // before the first settle can invent an X-to-0 edge.
                     && (follow_assignments
+                        // A continuous copy of an existing event with
+                        // matching polarity shares its startup baseline.
+                        || self.variables[src].kind != celox_design::DomainKind::Other
+                            && self.variables[src].kind == self.variables[*dst].kind
+                            && !self.procedural_outputs.contains(dst)
                         || self.variables[*dst].var_kind == crate::VariableKind::Input
                         || self.variables[src].var_kind == crate::VariableKind::Output
                             && self.instances.iter().any(|child| *dst < child.first && child.first <= src))
@@ -453,12 +594,14 @@ impl Plan {
                 if chain.len() >= inputs.len() {
                     return None;
                 }
-                chain.push(*event);
-                *event = parent;
                 let target = &mut self.variables[parent].metadata;
                 if target.kind != celox_design::DomainKind::Other && target.kind != source.kind {
-                    return None;
+                    // This assignment is itself an event source when its
+                    // input is observed with another edge or reset role.
+                    break;
                 }
+                chain.push(*event);
+                *event = parent;
                 target.kind = source.kind;
                 target.type_kind = source.type_kind;
             }

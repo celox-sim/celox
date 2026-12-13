@@ -41,6 +41,8 @@ mod comb;
 mod comb_processes;
 mod comb_retention;
 mod dataflow;
+mod direct;
+mod direct_process;
 mod driver_validation;
 mod drivers;
 mod elaboration;
@@ -90,7 +92,7 @@ pub use interfaces::{
     interface_signatures_for_with_options,
 };
 pub use schedule::{
-    schedule_sources, schedule_sources_with_force_signals,
+    lower_sources, schedule_sources, schedule_sources_with_force_signals,
     schedule_sources_with_force_signals_and_latch_policy, schedule_sources_with_latch_policy,
     schedule_sources_with_options, schedule_sources_with_parameter_expressions,
     schedule_sources_with_parameter_expressions_and_latch_policy,

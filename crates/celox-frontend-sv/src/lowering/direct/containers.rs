@@ -1,0 +1,388 @@
+//! Bind analyzed container expressions to the shared simulator heap.
+//! Mutating methods retain their receiver as a writable place so nested
+//! calls can change its contents before the outer method reads them.
+use super::*;
+use celox_frontend_core::direct::ContainerMethod as Method;
+use celox_heap::containers as heap;
+use ff::containers::{self, Operand};
+use sv::ir::{ContainerKind, ContainerLayout, ContainerOp, HandleProperty, ObjectOp};
+
+// The heap represents a missing row by handle zero. A fixed-size row
+// instead has a full shape, including default values for its inner rows.
+fn default_row(layout: &ContainerLayout, four_state: bool) -> Option<Expr> {
+    let fixed = layout.fixed_elements.as_ref()?;
+    let constant = |value: u32| Expr {
+        width: 32,
+        signed: false,
+        op: Op::Const(value.into(), BigUint::default()),
+    };
+    let row = Expr {
+        width: 32,
+        signed: false,
+        op: Op::Container(
+            Method::Call(heap::FILLED),
+            containers::parameter(&fixed.layout, four_state),
+            vec![constant(0), constant(fixed.count)],
+        ),
+    };
+    Some(fill_rows(row, &fixed.layout, four_state))
+}
+
+fn fill_rows(value: Expr, layout: &ContainerLayout, four_state: bool) -> Expr {
+    let Some(row) = default_row(layout, four_state) else {
+        return value;
+    };
+    Expr {
+        width: 32,
+        signed: false,
+        op: Op::Container(
+            Method::Call(heap::FILL_NULL),
+            containers::parameter(layout, four_state),
+            vec![value, row],
+        ),
+    }
+}
+
+// A source-only marker, replaced before a subexpression can be
+// resized or its function arguments inlined a second time.
+pub(super) const FIXED_SOURCE: &str = "$fixed%source";
+
+impl Context<'_> {
+    pub(super) fn container(
+        &mut self,
+        object: &ObjectOp,
+        args: &[Option<SourceExpr>],
+    ) -> Option<Expr> {
+        use ContainerOp::*;
+        let ObjectOp::Container { op, layout } = object else {
+            return None;
+        };
+        let op = *op;
+        let associative = matches!(layout.kind, ContainerKind::Associative { .. });
+        if let Position { left, right } = op {
+            let index = self.expr(args.first()?.as_ref()?, None)?;
+            return Some(Expr {
+                width: 64,
+                signed: true,
+                op: Op::Container(Method::Position { left, right }, 0, vec![index]),
+            });
+        }
+        if let Fixed { count } = op {
+            let [Some(source), Some(elements)] = args else {
+                return None;
+            };
+            let input = self.expr(source, Some(32))?;
+            let elements = containers::replace_expr(
+                elements,
+                source,
+                &SourceExpr::Ident(FIXED_SOURCE.to_owned()),
+            );
+            let unpacked = if let SourceExpr::Concat(parts) = &elements {
+                let width = parts
+                    .iter()
+                    .try_fold(0usize, |n, part| n.checked_add(self.natural(part)?.0))?;
+                self.concat(parts, 1, width)?
+            } else {
+                self.expr(&elements, None)?
+            };
+            return Some(Expr {
+                width: unpacked.width,
+                signed: unpacked.signed,
+                op: Op::Container(
+                    Method::Fixed(count),
+                    containers::parameter(layout, self.four_state),
+                    vec![input, unpacked],
+                ),
+            });
+        }
+        if layout.width > 64 {
+            return None;
+        }
+        if op == Conditional {
+            let [
+                Some(SourceExpr::Mux {
+                    condition,
+                    then_expr,
+                    else_expr,
+                }),
+            ] = args
+            else {
+                return None;
+            };
+            let values = vec![
+                self.condition(condition)?,
+                self.expr(then_expr, Some(32))?,
+                self.expr(else_expr, Some(32))?,
+            ];
+            return Some(fill_rows(
+                Expr {
+                    width: 32,
+                    signed: false,
+                    op: Op::Container(
+                        Method::Conditional,
+                        containers::parameter(layout, self.four_state),
+                        values,
+                    ),
+                },
+                layout,
+                self.four_state,
+            ));
+        }
+        let wide = containers::wide_key(layout);
+        let wildcard = layout.kind.wildcard_index();
+        let method = match op {
+            Get => Method::Element,
+            Bound { .. } => Method::Call(heap::BOUND),
+            BitSize { .. } => Method::Call(heap::BIT_SIZE),
+            First | Last | Next | Prev => {
+                self.process_random?;
+                let (key_width, signed) = if wildcard {
+                    (None, false)
+                } else {
+                    let (bits, signed) = containers::key_context(layout.kind, op)?;
+                    (Some(bits), signed)
+                };
+                Method::Traverse {
+                    opcode: match op {
+                        First => heap::FIRST,
+                        Last => heap::LAST,
+                        Next => heap::NEXT,
+                        _ => heap::PREV,
+                    },
+                    signed,
+                    key_width,
+                }
+            }
+            New => Method::Call(heap::NEW),
+            Size => Method::Call(heap::LEN),
+            LowestKey | HighestKey => {
+                let opcode = if op == LowestKey {
+                    heap::FIRST
+                } else {
+                    heap::LAST
+                };
+                if let Some((key_width, _)) = wide {
+                    Method::KeyBound { opcode, key_width }
+                } else if wildcard {
+                    return None;
+                } else {
+                    Method::Call(opcode)
+                }
+            }
+            Exists => Method::Call(heap::EXISTS),
+            Concat => Method::Call(heap::CONCAT),
+            Merge => Method::Call(heap::MERGE),
+            Slice => Method::Slice,
+            Convert if associative => Method::Call(heap::REF_VALUE),
+            Convert => Method::Convert,
+            Literal => Method::Literal,
+            WithDefault => Method::Keyed { default: true },
+            Keyed { default } => Method::Keyed { default },
+            Equal | CaseEqual => Method::Equal {
+                case: op == CaseEqual,
+            },
+            Set | Insert | Delete | Clear | PushFront | PushBack | PopFront | PopBack | Sort
+            | Rsort | Reverse | Shuffle | SwapNext => Method::Update {
+                pop: matches!(op, PopFront | PopBack),
+                opcode: match op {
+                    Set => heap::SET,
+                    Insert | PushFront | PushBack => heap::INSERT,
+                    Clear => heap::CLEAR,
+                    Sort => heap::SORT,
+                    Rsort => heap::RSORT,
+                    Reverse => heap::REVERSE,
+                    Shuffle => heap::SHUFFLE,
+                    SwapNext => heap::SWAP_NEXT,
+                    _ => heap::DELETE,
+                },
+                back: matches!(op, PushBack | PopBack),
+            },
+            WideReduction {
+                operator,
+                field,
+                legacy_empty_zero,
+            } => Method::Reduce {
+                op: binary_op_from_sv(operator, field.signed)?,
+                empty_zero: legacy_empty_zero,
+                associative,
+                field: Some(celox_frontend_core::direct::Field {
+                    offset: field.offset as usize,
+                    width: field.width as usize,
+                    nullable: field.nullable,
+                    four_state: self.four_state && field.four_state,
+                }),
+            },
+            _ if op.reduction().is_some() => Method::Reduce {
+                op: binary_op_from_sv(op.reduction()?, layout.signed)?,
+                field: None,
+                empty_zero: matches!(op, LegacyReduceAnd | LegacyReduceProduct),
+                associative,
+            },
+            _ => return None,
+        };
+        let mut values = Vec::with_capacity(args.len());
+        for (i, arg) in args.iter().enumerate() {
+            let arg = arg.as_ref()?;
+            if i == 1 && matches!(method, Method::Traverse { .. }) {
+                let SourceExpr::Ident(name) = arg else {
+                    return None;
+                };
+                let (slot, width) = self.target(name, Driver::Comb)?;
+                let variable = self.variables.get(&SourceVarId(slot as u32))?;
+                self.calls.writes.push(slot);
+                values.push(Expr {
+                    width,
+                    signed: variable.signed,
+                    op: Op::Read(slot),
+                });
+                continue;
+            }
+            let value = match containers::operand(op, i, args.len()) {
+                Operand::Receiver | Operand::Container => self.expr(
+                    arg,
+                    Some(if i == 2 && matches!(op, Equal | CaseEqual) {
+                        64
+                    } else {
+                        32
+                    }),
+                )?,
+                Operand::Element if layout.handle == Some(HandleProperty::String) => {
+                    self.string_value(arg)?
+                }
+                Operand::Element => {
+                    let mut element = self.expr(arg, Some(layout.width as usize))?;
+                    if self.four_state && layout.two_state {
+                        element = Expr {
+                            width: element.width,
+                            signed: element.signed,
+                            op: Op::Unary(UnaryOp::ToTwoState, Box::new(element)),
+                        };
+                    }
+                    element
+                }
+                Operand::Key if wildcard || wide.is_some() => {
+                    let key = self.expr(arg, wide.map(|(width, _)| width))?;
+                    let signed = wide.is_some_and(|(_, signed)| signed);
+                    Expr {
+                        width: 64,
+                        signed: false,
+                        op: Op::Container(Method::IntegralKey { signed, wildcard }, 0, vec![key]),
+                    }
+                }
+                Operand::Key
+                    if matches!(layout.kind, ContainerKind::Associative { string: true, .. }) =>
+                {
+                    self.string_value(arg)?
+                }
+                Operand::Key => {
+                    let (width, signed) = containers::key_context(layout.kind, op)?;
+                    let key = self.expr(arg, Some(width))?;
+                    resize(key, 64, signed)
+                }
+                Operand::Size => self.expr(arg, Some(64))?,
+                Operand::Bound => self.expr(arg, None)?,
+            };
+            values.push(value);
+        }
+        if op.mutates() {
+            if !self.clocked {
+                self.process_random?;
+            }
+            // The mutable root can be several indexed containers away.
+            // Retain every index in the expression for capture at execution.
+            let mut place = values.first()?;
+            let mut source = args.first()?.as_ref()?;
+            loop {
+                match &place.op {
+                    Op::Read(slot) => {
+                        let SourceExpr::Ident(name) = source else {
+                            return None;
+                        };
+                        self.target(name, Driver::Comb)?;
+                        if !self.clocked {
+                            self.calls.writes.push(*slot);
+                        }
+                        break;
+                    }
+                    Op::Object(method, _)
+                        if matches!(
+                            **method,
+                            celox_frontend_core::direct::ObjectMethod::Load(_)
+                        ) =>
+                    {
+                        break;
+                    }
+                    Op::Container(Method::Element, _, parts) => {
+                        let SourceExpr::Call { args, .. } = source else {
+                            return None;
+                        };
+                        source = args.first()?.as_ref()?;
+                        place = parts.first()?;
+                    }
+                    Op::Checked(_, _, inner) => {
+                        let SourceExpr::Call { args, .. } = source else {
+                            return None;
+                        };
+                        source = args.get(1)?.as_ref()?;
+                        place = inner;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        let constant = |n: u64| Expr {
+            width: 64,
+            signed: false,
+            op: Op::Const(n.into(), BigUint::default()),
+        };
+        match op {
+            BitSize {
+                depth,
+                element_bits,
+            } => {
+                values.push(constant(depth.into()));
+                values.push(constant(element_bits.map_or(heap::STRING_BITS, u64::from)));
+            }
+            Bound { depth } => values.push(constant(depth.into())),
+            Shuffle => values.push(self.random(sv::ir::SystemFunction::Urandom, &[])?),
+            _ => {}
+        }
+        // Normalize the index argument for insertions at either end.
+        if matches!(
+            op,
+            PushFront | PushBack | PopFront | PopBack | Sort | Rsort | Reverse | Clear
+        ) {
+            let signed = matches!(op, Sort | Rsort) && layout.signed;
+            values.insert(
+                1,
+                Expr {
+                    width: 64,
+                    signed: false,
+                    op: Op::Const(u8::from(signed).into(), BigUint::default()),
+                },
+            );
+        }
+        // Element reads and pops evaluate the optional third operand
+        // lazily, only for a missing fixed-size row.
+        if matches!(op, Get | PopFront | PopBack)
+            && let Some(row) = default_row(layout, self.four_state)
+        {
+            values.push(row);
+        }
+        let (width, signed) = op.result_type(layout);
+        let result = Expr {
+            width,
+            signed,
+            op: Op::Container(
+                method,
+                containers::parameter(layout, self.four_state),
+                values,
+            ),
+        };
+        Some(if matches!(op, New | Merge) {
+            fill_rows(result, layout, self.four_state)
+        } else {
+            result
+        })
+    }
+}

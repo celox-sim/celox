@@ -11,8 +11,22 @@ pub(super) fn precision(
     variables: &HashMap<SourceVarId, SvVariable>,
     names: &VariableNames,
 ) -> Option<FP> {
+    precision_with(expr, variables, names, &|_| None)
+}
+
+pub(super) fn precision_with(
+    expr: &sv::ir::Expr,
+    variables: &HashMap<SourceVarId, SvVariable>,
+    names: &VariableNames,
+    result: &impl Fn(&str) -> Option<FP>,
+) -> Option<FP> {
+    let infer = |e| precision_with(e, variables, names, result);
     use sv::ir::{Expr as E, SystemFunction as F};
     match expr {
+        E::Call {
+            callee: sv::ir::Callee::Subroutine(name),
+            ..
+        } => result(name),
         E::Ident(name) => variables
             .get(names.get(name)?)
             .filter(|variable| variable.array_dims.is_empty())
@@ -20,6 +34,10 @@ pub(super) fn precision(
         // An element of an unpacked array of `real` or `shortreal` values
         // is one; a real has no bits to select (6.12, 7.4).
         E::Select { expr, .. } => match &**expr {
+            E::Call {
+                callee: sv::ir::Callee::Subroutine(name),
+                ..
+            } => result(name),
             E::Ident(name) => variables
                 .get(names.get(name)?)
                 .filter(|v| !v.array_dims.is_empty())
@@ -86,24 +104,18 @@ pub(super) fn precision(
         E::Unary {
             op: sv::ir::UnaryOp::Plus | sv::ir::UnaryOp::Minus | sv::ir::UnaryOp::ToTwoState,
             expr,
-        } => precision(expr, variables, names),
+        } => infer(expr),
         E::Mux {
             then_expr,
             else_expr,
             ..
-        } => match (
-            precision(then_expr, variables, names),
-            precision(else_expr, variables, names),
-        ) {
+        } => match (infer(then_expr), infer(else_expr)) {
             (Some(FP::F64), _) | (_, Some(FP::F64)) => Some(FP::F64),
             (Some(FP::F32), _) | (_, Some(FP::F32)) => Some(FP::F32),
             _ => None,
         },
         E::Binary { left, op, right } if binary(*op).is_some_and(|(_, comparison)| !comparison) => {
-            match (
-                precision(left, variables, names),
-                precision(right, variables, names),
-            ) {
+            match (infer(left), infer(right)) {
                 (Some(FP::F64), _) | (_, Some(FP::F64)) => Some(FP::F64),
                 (Some(FP::F32), _) | (_, Some(FP::F32)) => Some(FP::F32),
                 _ => None,
@@ -143,7 +155,7 @@ pub(super) fn field_precision(field: &sv::ir::ObjectField) -> Option<FP> {
         .then_some(if field.width == 32 { FP::F32 } else { FP::F64 })
 }
 
-fn binary(op: sv::ir::BinaryOp) -> Option<(FB, bool)> {
+pub(super) fn binary(op: sv::ir::BinaryOp) -> Option<(FB, bool)> {
     use sv::ir::BinaryOp as B;
     Some(match op {
         B::Add => (FB::Add, false),

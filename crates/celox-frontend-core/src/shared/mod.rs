@@ -4,6 +4,7 @@
 
 mod artifact;
 mod lookup;
+pub(crate) mod scopes;
 
 pub use artifact::{EventWriteHints, ScheduledRtl, ScheduledRtlOutput};
 pub use lookup::{

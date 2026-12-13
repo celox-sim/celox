@@ -1,4 +1,4 @@
-//! An unpacked output port may drive only the middle of a larger array.
+//! A child output may drive just one element or a slice of a larger array.
 //! Unconnected elements are not procedural latches. Accept the connection
 //! only when all consumers read elements that the child actually supplies.
 
@@ -38,7 +38,7 @@ impl Plan {
                 || low.checked_add(*width)? > var.width
                 || index < first
                 || child.var_kind != VariableKind::Output
-                || child.array_dims.is_empty()
+                || child.array_dims.is_empty() && *width != child.width
                 || rhs.width != *width
                 || start.checked_add(*width)? > child.width
             {

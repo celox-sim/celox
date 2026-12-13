@@ -752,7 +752,7 @@ pub(super) fn automatic_names(subroutine: &sv::ir::Subroutine) -> impl Iterator<
 
 /// The static storage of `subroutine` (see [`automatic_names`]): what it
 /// declares, formals and result included, that is not automatic.
-fn static_names(subroutine: &sv::ir::Subroutine) -> Vec<&String> {
+pub(super) fn static_names(subroutine: &sv::ir::Subroutine) -> Vec<&String> {
     let automatic: HashSet<&String> = automatic_names(subroutine).collect();
     let mut own: Vec<&String> = subroutine
         .params

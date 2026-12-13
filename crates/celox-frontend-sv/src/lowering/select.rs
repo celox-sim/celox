@@ -903,6 +903,21 @@ pub(super) fn runtime_select_width(
     if msb == lsb {
         return Some(1);
     }
+    // Flattened array accesses have the form [base + (size - 1):base].
+    // The base may contain calls or a division whose divisor vanishes
+    // when sampled at zero. Only the constant distance matters.
+    if let sv::ir::ConstExpr::Binary {
+        left,
+        op: sv::ir::BinaryOp::Add,
+        right,
+    } = msb
+        && left.as_ref() == lsb
+        && let Some(distance) = constant(right)
+    {
+        return usize::try_from(distance.unsigned_abs())
+            .ok()?
+            .checked_add(1);
+    }
     // The width is the same for every value of the runtime operands: sample
     // them at zero, also the elements and bits selected from variables,
     // such as `idx[x][y]` of an unpacked array in `v[idx[x][y]*4 +: 4]`,

@@ -98,6 +98,273 @@ pub(super) struct FfEventRole {
     pub(super) clock_kind: DomainKind,
 }
 
+/// Storage shared by both execution paths, before adding the private
+/// slots and controls used by the scheduled kernels.
+pub(super) struct Declarations {
+    pub(super) package_variables: Vec<(SourceVarId, String, String)>,
+    pub(super) next_id: SourceVarId,
+    pub(super) variables: HashMap<SourceVarId, SvVariable>,
+    pub(super) name_to_id: VariableNames,
+    pub(super) port_order: Vec<SourceVarId>,
+    pub(super) initial_memory_values: Vec<InitialStateValue<SourceVarId>>,
+}
+
+// The analyzer splits scalar unpacked structures into their member
+// signals. The parent declaration carries type information only.
+pub(super) fn is_structure_parent(ty: &sv::ir::Type) -> bool {
+    ty.structure_identity().is_some() && ty.unpacked_ranges().is_empty()
+}
+
+pub(super) fn declare_variables(
+    module: &sv::ir::Module,
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+    reflected_paths: &HashMap<String, sv::InterfaceMemberPath>,
+    warnings: &mut Vec<crate::warning::PendingWarning>,
+) -> Result<Declarations, sv::AnalyzerError> {
+    let mut package_variables = Vec::new();
+    let mut next_id = SourceVarId::default();
+    let mut variables = HashMap::default();
+    let mut name_to_id = VariableNames::of(module);
+    let mut port_order = Vec::new();
+    let mut initial_memory_values = Vec::new();
+
+    for port in module.ports() {
+        if port.r#type().structure_identity().is_some() {
+            continue;
+        }
+        if name_to_id.contains_key(port.name()) {
+            return Err(sv::AnalyzerError::Unsupported(format!(
+                "duplicate port name `{}`",
+                port.name()
+            )));
+        }
+        let id = next_var_id(&mut next_id);
+        let type_info = signal_type_from_sv(port.r#type(), constants, parameter_types)?;
+        let path = vec![port.name().to_string()];
+        let kind = signal_kind_from_port_direction(port.direction())?;
+        let variable = SvVariable {
+            float: type_info.float,
+
+            value_kind: type_info.value_kind,
+            path,
+            width: type_info.width,
+            signed: type_info.signed,
+            is_4state: type_info.is_4state,
+            is_unpacked_struct: type_info.is_unpacked_struct,
+            union_default: type_info.union_default,
+            packed_ranges: type_info.packed_ranges,
+            array_dims: type_info.array_dims,
+            unpacked_ranges: type_info.unpacked_ranges,
+            domain_kind: DomainKind::Other,
+            kind,
+            type_kind: type_info.type_kind,
+            source: None,
+            hidden: false,
+            force_control: None,
+            sampled_from: None,
+            history_of: None,
+            activation_scratch: false,
+        };
+        name_to_id.insert(port.name().to_string(), id);
+        port_order.push(id);
+        if let Some(default) = port.default() {
+            if !variable.array_dims.is_empty() {
+                warnings.push((
+                    crate::FrontendWarningKind::UnpackedPortDefault {
+                        module: module.name().to_string(),
+                        port: port.name().to_string(),
+                    },
+                    None,
+                ));
+            }
+            let literal = sv::typecheck::context_size_const_integral_literal(
+                default,
+                constants,
+                parameter_types,
+                type_info.width,
+                type_info.signed,
+            )
+            .ok_or_else(|| {
+                sv::AnalyzerError::Unsupported(format!(
+                    "nonconstant input port default `{}`",
+                    port.name()
+                ))
+            })?;
+            initial_memory_values.push(InitialStateValue {
+                address: id,
+                data: InitialStateData::Packed {
+                    value: literal.value,
+                    mask: literal.mask,
+                    written_mask: (BigUint::from(1u8) << type_info.width) - BigUint::from(1u8),
+                },
+            });
+        } else if port.direction() != sv::ir::PortDirection::Ref
+            && (port.is_net() || type_info.is_4state || variable.union_default.is_some())
+        {
+            let written_mask = (BigUint::from(1u8) << type_info.width) - BigUint::from(1u8);
+            let (value, mask) = if port.is_net() {
+                (BigUint::default(), written_mask.clone())
+            } else {
+                variable.default_bits(true)
+            };
+            initial_memory_values.push(InitialStateValue {
+                address: id,
+                data: InitialStateData::Packed {
+                    value,
+                    mask,
+                    written_mask,
+                },
+            });
+        }
+        variables.insert(id, variable);
+    }
+
+    for signal in module.signals() {
+        if is_structure_parent(signal.r#type()) {
+            continue;
+        }
+        if name_to_id.contains_key(signal.name()) {
+            return Err(sv::AnalyzerError::Unsupported(format!(
+                "duplicate port or signal name `{}`",
+                signal.name()
+            )));
+        }
+        let id = next_var_id(&mut next_id);
+        let type_info = signal_type_from_sv(signal.r#type(), constants, parameter_types)?;
+        let path = vec![signal.name().to_string()];
+        // A package variable is the package's object, not the module's.
+        if let Some((package, variable)) = signal.package_variable() {
+            package_variables.push((id, package.to_string(), variable.to_string()));
+        }
+        let variable = SvVariable {
+            float: type_info.float,
+
+            value_kind: type_info.value_kind,
+            path,
+            width: type_info.width,
+            signed: type_info.signed,
+            is_4state: type_info.is_4state,
+            is_unpacked_struct: type_info.is_unpacked_struct,
+            union_default: type_info.union_default,
+            packed_ranges: type_info.packed_ranges,
+            array_dims: type_info.array_dims,
+            unpacked_ranges: type_info.unpacked_ranges,
+            domain_kind: DomainKind::Other,
+            kind: VariableKind::Variable,
+            type_kind: type_info.type_kind,
+            source: None,
+            hidden: false,
+            force_control: None,
+            sampled_from: None,
+            history_of: None,
+            activation_scratch: false,
+        };
+        name_to_id.insert(signal.name().to_string(), id);
+        // The package's object, or the other instance's, has its own
+        // default value.
+        if (signal.is_net() || type_info.is_4state || variable.union_default.is_some())
+            && signal.package_variable().is_none()
+            && signal.hierarchical().is_none()
+        {
+            let written_mask = (BigUint::from(1u8) << type_info.width) - BigUint::from(1u8);
+            let (value, mask) = if signal.is_net() {
+                (BigUint::default(), written_mask.clone())
+            } else {
+                variable.default_bits(true)
+            };
+            initial_memory_values.push(InitialStateValue {
+                address: id,
+                data: InitialStateData::Packed {
+                    value,
+                    mask,
+                    written_mask,
+                },
+            });
+        }
+        variables.insert(id, variable);
+    }
+
+    // Retain integral parameters for external observation, without adding them
+    // to name_to_id: HDL expressions must still fold parameter references as
+    // constants rather than introduce runtime loads.
+    // Interface declarations are flattened into imported symbols, rather
+    // than authored module parameters. Retain their instance-local values as
+    // well; package imports remain owned by their package (IEEE 37.10).
+    let interface_parameters = module
+        .imported_parameters()
+        .iter()
+        .filter(|parameter| restore_interface_path(parameter.name(), reflected_paths).is_some());
+    for parameter in module.parameters().iter().chain(interface_parameters) {
+        let Some(width) = parameter.resolved_width().filter(|width| *width > 0) else {
+            continue;
+        };
+        let signed = parameter.resolved_signed().unwrap_or(false);
+        let expr = parameter.value().cloned().or_else(|| {
+            constants
+                .get(parameter.name())
+                .copied()
+                .map(const_expr_from_i128)
+        });
+        let Some(literal) = expr.and_then(|expr| {
+            sv::typecheck::context_size_const_integral_literal(
+                &expr,
+                constants,
+                parameter_types,
+                width,
+                signed,
+            )
+        }) else {
+            continue;
+        };
+        let id = next_var_id(&mut next_id);
+        let written_mask = (BigUint::from(1u8) << width) - BigUint::from(1u8);
+        initial_memory_values.push(InitialStateValue {
+            address: id,
+            data: InitialStateData::Packed {
+                value: literal.value,
+                mask: literal.mask,
+                written_mask,
+            },
+        });
+        variables.insert(
+            id,
+            SvVariable {
+                float: None,
+
+                value_kind: celox_design::ValueKind::Bits,
+                path: vec![parameter.name().to_string()],
+                width,
+                signed,
+                is_4state: true,
+                is_unpacked_struct: false,
+                union_default: None,
+                packed_ranges: vec![(width as i128 - 1, 0)],
+                array_dims: Vec::new(),
+                unpacked_ranges: Vec::new(),
+                domain_kind: DomainKind::Other,
+                kind: VariableKind::Parameter,
+                type_kind: PortTypeKind::Logic,
+                source: None,
+                hidden: false,
+                force_control: None,
+                sampled_from: None,
+                history_of: None,
+                activation_scratch: false,
+            },
+        );
+    }
+
+    Ok(Declarations {
+        package_variables,
+        next_id,
+        variables,
+        name_to_id,
+        port_order,
+        initial_memory_values,
+    })
+}
+
 /// `ff_parts` additionally keeps every `always_ff` process as an
 /// independently evaluated part, for lane-partitioned builds.
 #[allow(clippy::too_many_arguments)]
@@ -247,241 +514,21 @@ fn lower_module_with_overrides(
             })
         });
     let module = scheduled.as_ref().unwrap_or(module);
-    let mut package_variables = Vec::new();
     let name = module.name().to_string();
-    let mut next_id = SourceVarId::default();
-    let mut variables = HashMap::default();
-    let mut name_to_id = VariableNames::of(module);
-    let mut port_order = Vec::new();
-    let mut initial_memory_values = Vec::new();
-
-    for port in module.ports() {
-        if port.r#type().structure_identity().is_some() {
-            continue;
-        }
-        if name_to_id.contains_key(port.name()) {
-            return Err(sv::AnalyzerError::Unsupported(format!(
-                "duplicate port name `{}`",
-                port.name()
-            )));
-        }
-        let id = next_var_id(&mut next_id);
-        let type_info = signal_type_from_sv(port.r#type(), &constants, &parameter_types)?;
-        let path = vec![port.name().to_string()];
-        let kind = signal_kind_from_port_direction(port.direction())?;
-        let variable = SvVariable {
-            float: type_info.float,
-
-            value_kind: type_info.value_kind,
-            path,
-            width: type_info.width,
-            signed: type_info.signed,
-            is_4state: type_info.is_4state,
-            is_unpacked_struct: type_info.is_unpacked_struct,
-            union_default: type_info.union_default,
-            packed_ranges: type_info.packed_ranges,
-            array_dims: type_info.array_dims,
-            unpacked_ranges: type_info.unpacked_ranges,
-            domain_kind: DomainKind::Other,
-            kind,
-            type_kind: type_info.type_kind,
-            source: None,
-            hidden: false,
-            force_control: None,
-            sampled_from: None,
-            history_of: None,
-            activation_scratch: false,
-        };
-        name_to_id.insert(port.name().to_string(), id);
-        port_order.push(id);
-        if let Some(default) = port.default() {
-            if !variable.array_dims.is_empty() {
-                warnings.push((
-                    crate::FrontendWarningKind::UnpackedPortDefault {
-                        module: name.clone(),
-                        port: port.name().to_string(),
-                    },
-                    None,
-                ));
-            }
-            let literal = sv::typecheck::context_size_const_integral_literal(
-                default,
-                &constants,
-                &parameter_types,
-                type_info.width,
-                type_info.signed,
-            )
-            .ok_or_else(|| {
-                sv::AnalyzerError::Unsupported(format!(
-                    "nonconstant input port default `{}`",
-                    port.name()
-                ))
-            })?;
-            initial_memory_values.push(InitialStateValue {
-                address: id,
-                data: InitialStateData::Packed {
-                    value: literal.value,
-                    mask: literal.mask,
-                    written_mask: (BigUint::from(1u8) << type_info.width) - BigUint::from(1u8),
-                },
-            });
-        } else if port.direction() != sv::ir::PortDirection::Ref
-            && (port.is_net() || type_info.is_4state || variable.union_default.is_some())
-        {
-            let written_mask = (BigUint::from(1u8) << type_info.width) - BigUint::from(1u8);
-            let (value, mask) = if port.is_net() {
-                (BigUint::default(), written_mask.clone())
-            } else {
-                variable.default_bits(true)
-            };
-            initial_memory_values.push(InitialStateValue {
-                address: id,
-                data: InitialStateData::Packed {
-                    value,
-                    mask,
-                    written_mask,
-                },
-            });
-        }
-        variables.insert(id, variable);
-    }
-
-    for signal in module.signals() {
-        if signal.r#type().structure_identity().is_some()
-            && signal.r#type().unpacked_ranges().is_empty()
-        {
-            continue;
-        }
-        if name_to_id.contains_key(signal.name()) {
-            return Err(sv::AnalyzerError::Unsupported(format!(
-                "duplicate port or signal name `{}`",
-                signal.name()
-            )));
-        }
-        let id = next_var_id(&mut next_id);
-        let type_info = signal_type_from_sv(signal.r#type(), &constants, &parameter_types)?;
-        let path = vec![signal.name().to_string()];
-        // A package variable is the package's object, not the module's.
-        if let Some((package, variable)) = signal.package_variable() {
-            package_variables.push((id, package.to_string(), variable.to_string()));
-        }
-        let variable = SvVariable {
-            float: type_info.float,
-
-            value_kind: type_info.value_kind,
-            path,
-            width: type_info.width,
-            signed: type_info.signed,
-            is_4state: type_info.is_4state,
-            is_unpacked_struct: type_info.is_unpacked_struct,
-            union_default: type_info.union_default,
-            packed_ranges: type_info.packed_ranges,
-            array_dims: type_info.array_dims,
-            unpacked_ranges: type_info.unpacked_ranges,
-            domain_kind: DomainKind::Other,
-            kind: VariableKind::Variable,
-            type_kind: type_info.type_kind,
-            source: None,
-            hidden: false,
-            force_control: None,
-            sampled_from: None,
-            history_of: None,
-            activation_scratch: false,
-        };
-        name_to_id.insert(signal.name().to_string(), id);
-        // The package's object, or the other instance's, has its own
-        // default value.
-        if (signal.is_net() || type_info.is_4state || variable.union_default.is_some())
-            && signal.package_variable().is_none()
-            && signal.hierarchical().is_none()
-        {
-            let written_mask = (BigUint::from(1u8) << type_info.width) - BigUint::from(1u8);
-            let (value, mask) = if signal.is_net() {
-                (BigUint::default(), written_mask.clone())
-            } else {
-                variable.default_bits(true)
-            };
-            initial_memory_values.push(InitialStateValue {
-                address: id,
-                data: InitialStateData::Packed {
-                    value,
-                    mask,
-                    written_mask,
-                },
-            });
-        }
-        variables.insert(id, variable);
-    }
-
-    // Retain integral parameters for external observation, without adding them
-    // to name_to_id: HDL expressions must still fold parameter references as
-    // constants rather than introduce runtime loads.
-    // Interface declarations are flattened into imported symbols, rather
-    // than authored module parameters. Retain their instance-local values as
-    // well; package imports remain owned by their package (IEEE 37.10).
-    let interface_parameters = module
-        .imported_parameters()
-        .iter()
-        .filter(|parameter| restore_interface_path(parameter.name(), reflected_paths).is_some());
-    for parameter in module.parameters().iter().chain(interface_parameters) {
-        let Some(width) = parameter.resolved_width().filter(|width| *width > 0) else {
-            continue;
-        };
-        let signed = parameter.resolved_signed().unwrap_or(false);
-        let expr = parameter.value().cloned().or_else(|| {
-            constants
-                .get(parameter.name())
-                .copied()
-                .map(const_expr_from_i128)
-        });
-        let Some(literal) = expr.and_then(|expr| {
-            sv::typecheck::context_size_const_integral_literal(
-                &expr,
-                &constants,
-                &parameter_types,
-                width,
-                signed,
-            )
-        }) else {
-            continue;
-        };
-        let id = next_var_id(&mut next_id);
-        let written_mask = (BigUint::from(1u8) << width) - BigUint::from(1u8);
-        initial_memory_values.push(InitialStateValue {
-            address: id,
-            data: InitialStateData::Packed {
-                value: literal.value,
-                mask: literal.mask,
-                written_mask,
-            },
-        });
-        variables.insert(
-            id,
-            SvVariable {
-                float: None,
-
-                value_kind: celox_design::ValueKind::Bits,
-                path: vec![parameter.name().to_string()],
-                width,
-                signed,
-                is_4state: true,
-                is_unpacked_struct: false,
-                union_default: None,
-                packed_ranges: vec![(width as i128 - 1, 0)],
-                array_dims: Vec::new(),
-                unpacked_ranges: Vec::new(),
-                domain_kind: DomainKind::Other,
-                kind: VariableKind::Parameter,
-                type_kind: PortTypeKind::Logic,
-                source: None,
-                hidden: false,
-                force_control: None,
-                sampled_from: None,
-                history_of: None,
-                activation_scratch: false,
-            },
-        );
-    }
+    let Declarations {
+        package_variables,
+        mut next_id,
+        mut variables,
+        mut name_to_id,
+        port_order,
+        mut initial_memory_values,
+    } = declare_variables(
+        module,
+        &constants,
+        &parameter_types,
+        reflected_paths,
+        warnings,
+    )?;
 
     // The hidden variables a procedural force of a variable or net of the
     // module declares (IEEE 1800-2023 10.6.2).
@@ -830,19 +877,7 @@ fn lower_module_with_overrides(
         event_assignments,
         repeated_ff_writes,
         inout_driven_inside: HashSet::default(),
-        interconnect_names: module
-            .ports()
-            .iter()
-            .filter(|port| port.is_interconnect())
-            .map(|port| port.name().to_string())
-            .chain(
-                module
-                    .signals()
-                    .iter()
-                    .filter(|signal| signal.is_interconnect())
-                    .map(|signal| signal.name().to_string()),
-            )
-            .collect(),
+        interconnect_names: interconnect_names(module),
         interconnect_resolutions: HashMap::default(),
         interconnect_element_resolutions: HashMap::default(),
         calls: None,
@@ -920,4 +955,20 @@ pub(super) fn module_constants_with_overrides(
     }
 
     constants
+}
+
+pub(super) fn interconnect_names(module: &sv::ir::Module) -> HashSet<String> {
+    module
+        .ports()
+        .iter()
+        .filter(|port| port.is_interconnect())
+        .map(|port| port.name().to_string())
+        .chain(
+            module
+                .signals()
+                .iter()
+                .filter(|signal| signal.is_interconnect())
+                .map(|signal| signal.name().to_string()),
+        )
+        .collect()
 }

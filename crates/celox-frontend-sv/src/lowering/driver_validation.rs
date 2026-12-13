@@ -471,7 +471,7 @@ fn visit_child_outputs(
             Some((position, count)) => match array_element_connections(
                 &authored_connections,
                 None,
-                child,
+                (&child.signal_names, &child.variables),
                 position,
                 count,
                 &module.variables,

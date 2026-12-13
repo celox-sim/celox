@@ -130,36 +130,12 @@ impl Ff<'_, '_> {
         // A store of a class property bumps its change count, which the
         // wait watches; a property without one, such as in a design whose
         // waits were not collected, or a random mode, is never checked again.
-        let mut changes = Vec::new();
-        let reads = heap_reads(|name| self.m.subroutine(name), condition);
-        // A store of the same property of another object, or of its own
-        // value, or a `randomize` checks the condition again: it must be a
-        // value of what it reads, so that an extra evaluation is invisible.
-        if !reads.is_empty()
-            && let Some(name) = impure_call_reading(self.m, condition, |op| {
-                matches!(
-                    op,
-                    sv::ir::ObjectOp::Load(_)
-                        | sv::ir::ObjectOp::ClassOf
-                        | sv::ir::ObjectOp::Box(_)
-                        | sv::ir::ObjectOp::Locator(_)
-                        | sv::ir::ObjectOp::ProjectedReduction { .. }
-                        | sv::ir::ObjectOp::Concat(_)
-                ) || matches!(op, sv::ir::ObjectOp::Container { op, .. } if !op.mutates())
-            })
-        {
-            return Err(unsupported(format!(
-                "{name} in a wait condition that reads a class property"
-            )));
-        }
-        for op in reads {
-            match &op {
-                sv::ir::ObjectOp::Load(field) if let Some(id) = self.m.change_counter(field) => {
-                    changes.push(id);
-                }
-                _ => return Err(unsupported(format!("{op} in a wait condition"))),
-            }
-        }
+        let changes = property_wait_terms(
+            self.m,
+            condition,
+            |name| self.m.id(name).is_some_and(|id| self.m.is_hidden(id)),
+            |field| self.m.change_counter(field),
+        )?;
         let mut ids: Vec<_> = names
             .iter()
             .filter_map(|name| self.m.id(name))
@@ -269,6 +245,49 @@ pub(in crate::lowering) fn collect_level_reads<'a>(
             });
         }
     }
+}
+
+pub(in crate::lowering) fn property_read(op: &sv::ir::ObjectOp) -> bool {
+    matches!(
+        op,
+        sv::ir::ObjectOp::Load(_)
+            | sv::ir::ObjectOp::ClassOf
+            | sv::ir::ObjectOp::Box(_)
+            | sv::ir::ObjectOp::Locator(_)
+            | sv::ir::ObjectOp::ProjectedReduction { .. }
+            | sv::ir::ObjectOp::Concat(_)
+    ) || matches!(op, sv::ir::ObjectOp::Container { op, .. } if !op.mutates())
+}
+
+/// A property wait can run again after a write through any alias. Its
+/// predicate must be safe to reevaluate and every read must have a counter.
+pub(in crate::lowering) fn property_wait_terms<T>(
+    definitions: &impl CallDefinitions,
+    condition: &sv::ir::Expr,
+    hidden: impl Fn(&str) -> bool,
+    counter: impl Fn(&sv::ir::ObjectField) -> Option<T>,
+) -> Result<Vec<T>, sv::AnalyzerError> {
+    let mut changes = Vec::new();
+    let reads = heap_reads(|name| definitions.subroutine(name), condition);
+    // A store of the same property of another object, or of its own
+    // value, or a `randomize` checks the condition again: it must be a
+    // value of what it reads, so that an extra evaluation is invisible.
+    if !reads.is_empty()
+        && let Some(name) = impure_call_reading(definitions, condition, hidden, property_read)
+    {
+        return Err(unsupported(format!(
+            "{name} in a wait condition that reads a class property"
+        )));
+    }
+    for op in reads {
+        match &op {
+            sv::ir::ObjectOp::Load(field) if let Some(id) = counter(field) => {
+                changes.push(id);
+            }
+            _ => return Err(unsupported(format!("{op} in a wait condition"))),
+        }
+    }
+    Ok(changes)
 }
 
 /// The operations in `expr` that read the class object heap, directly or

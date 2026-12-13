@@ -1,0 +1,2911 @@
+//! Bind analyzed integral signals and processes directly to the interpreter.
+
+use super::*;
+use celox_frontend_core::{
+    VariableInfo,
+    direct::{Expr, Interpretation, Op, Plan, Stmt},
+};
+use sv::ir::{CombProcessKind, Expr as SourceExpr, Stmt as SourceStmt};
+
+mod access;
+mod arrays;
+mod calls;
+mod cases;
+mod containers;
+mod coverage;
+mod functions;
+mod history;
+mod nets;
+pub(super) use nets::join_references;
+mod objects;
+mod real;
+mod stateful;
+mod streams;
+mod strings;
+
+pub(super) fn lower(
+    module: &sv::ir::Module,
+    four_state: bool,
+    mode: Interpretation,
+) -> Option<Plan> {
+    // Virtual handles need the elaborated instance identities. Ref
+    // ports require hierarchy validation even on a single module.
+    if !module.interface_handles().is_empty()
+        || module.ports().iter().any(|p| {
+            matches!(
+                p.direction(),
+                sv::ir::PortDirection::Ref | sv::ir::PortDirection::Inout
+            )
+        })
+    {
+        return None;
+    }
+    let mut plan = lower_with(
+        module,
+        four_state,
+        mode,
+        false,
+        &[],
+        None,
+        &mut None,
+        |_, _| Some(()),
+    )?;
+    if !plan.report_homes.is_empty() {
+        plan.bind_host_scopes(&Default::default())?;
+    }
+    Some(plan)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn lower_with(
+    module: &sv::ir::Module,
+    four_state: bool,
+    mode: Interpretation,
+    allow_inferred_latches: bool,
+    shared_properties: &[u32],
+    nets: Option<&NetModule<ModuleId>>,
+    diagnostic: &mut Option<sv::AnalyzerError>,
+    connections: impl FnOnce(&mut Context<'_>, &mut Plan) -> Option<()>,
+) -> Option<Plan> {
+    if module
+        .locals()
+        .iter()
+        .any(|local| !supported_type(&local.r#type))
+        || !module.dpi_imports().is_empty()
+        || module.ports().iter().any(|port| {
+            use sv::ast::NetResolution::*;
+            use sv::ir::PortDirection::*;
+            let driver = port.direction() == Inout
+                && (nets.is_some()
+                    || port.is_net() && port.net_resolution() == Wire && !port.is_interconnect());
+            let resolved = nets.is_some()
+                && (port.is_interconnect()
+                    || driver && matches!(port.net_resolution(), And | Or)
+                    || port.direction() == Output && port.is_unresolved_net());
+            !(driver || matches!(port.direction(), Input | Output | Ref))
+                || !supported_type(port.r#type())
+                || port.is_const() && port.direction() != Ref
+                || port.is_net() && port.net_resolution() != Wire && !resolved
+        })
+        || module.signals().iter().any(|signal| {
+            signal.force_control().is_some()
+                || signal.is_const()
+                || !supported_type(signal.r#type())
+                || signal.is_net()
+                    && !matches!(
+                        signal.net_resolution(),
+                        sv::ast::NetResolution::Wire
+                            | sv::ast::NetResolution::And
+                            | sv::ast::NetResolution::Or
+                    )
+                    && signal.net_resolution() != sv::ast::NetResolution::Single
+                    && !(signal.is_interconnect() && nets.is_some())
+        })
+    {
+        return None;
+    }
+    let constants = module_constants_with_overrides(module, &[]);
+    let parameters = module_parameter_types(module);
+    let mut warnings = Vec::new();
+    let mut declarations = declare_variables(
+        module,
+        &constants,
+        &parameters,
+        &HashMap::default(),
+        &mut warnings,
+    )
+    .ok()?;
+    if !warnings.is_empty() {
+        return None;
+    }
+    // Port expressions and declared ranges must see the width and signing
+    // obtained from the entire connected hierarchy before sizing begins.
+    if let Some(nets) = nets {
+        for name in &nets.interconnect_names {
+            let id = *declarations.name_to_id.get(name)?;
+            let resolved = nets.variables.get(nets.signal_names.get(name)?)?;
+            resize_initials(id, resolved.width, &mut declarations.initial_memory_values);
+            declarations.variables.insert(id, resolved.clone());
+        }
+    }
+    procedural::register_locals(
+        module,
+        &mut declarations.variables,
+        &mut declarations.name_to_id,
+        &mut declarations.next_id,
+        &constants,
+        &parameters,
+    )
+    .ok()?;
+    // Locals can shadow module declarations. Keep the unique name chosen
+    // during analysis so the host still resolves the module signal.
+    for local in module.locals() {
+        let id = declarations.name_to_id.get(&local.name)?;
+        if local.r#type.container().is_some()
+            && let Some(var) = declarations.variables.get_mut(id)
+            && var.value_kind == celox_design::ValueKind::ObjRef
+            && var.array_dims.is_empty()
+        {
+            // A local sequence holds a heap handle even when its element
+            // declaration supplies different packed bounds.
+            var.width = celox_design::HANDLE_WIDTH;
+            var.packed_ranges = vec![(var.width as i128 - 1, 0)];
+        }
+        if declarations.name_to_id.contains_key(&local.source_name) {
+            declarations.variables.get_mut(id)?.path = vec![local.name.clone()];
+        }
+    }
+    // Static level lists can run during RTL settle if their events cover
+    // the inputs to the body. A guarded draw also needs the declaration
+    // baseline before time-zero initial blocks can change a child input.
+    let rtl = mode == Interpretation::Rtl;
+    // A task only contributes its actual arguments to implicit sensitivity.
+    // Timed latches must see transient input changes within one activation.
+    let timed = |p: &sv::ir::CombProcess| {
+        matches!(
+            p.kind(),
+            CombProcessKind::AlwaysLatch | CombProcessKind::AlwaysComb
+        ) && p.body().iter().any(|s| {
+            let mut needs_wait = false;
+            s.walk(&mut |s| needs_wait |= matches!(s, SourceStmt::Call { .. }));
+            needs_wait
+        })
+    };
+    let triggered;
+    let module = if !rtl && module.comb_processes().iter().any(timed) {
+        triggered = module.clone().run_comb_and_latch_processes(timed);
+        &triggered
+    } else {
+        module
+    };
+    let select_list = |p: &sv::ir::InitialProcess| {
+        rtl && p.level_sensitive().is_some()
+            || p.level_sensitive()
+                .is_some_and(|(_, body)| stateful::has_draw(body))
+    };
+    let has_lists = module.initial_processes().iter().any(select_list);
+    // A guarded wildcard may retain a value or share its destination
+    // with an initial block. In timed mode it needs its own activation.
+    // A simple two-state assignment without concurrent stimulus can
+    // still use the settle pass.
+    let timed_stimulus = !rtl
+        && !four_state
+        && module
+            .initial_processes()
+            .iter()
+            .any(|p| !p.is_initializer());
+    let star = |p: &sv::ir::CombProcess| {
+        p.kind() == CombProcessKind::AlwaysStar
+            && (four_state
+                || rtl
+                || timed_stimulus
+                || !matches!(
+                    p.body(),
+                    [SourceStmt::Assign {
+                        nonblocking: false,
+                        ..
+                    }]
+                ))
+    };
+    let feedback = !rtl
+        && module
+            .initial_processes()
+            .iter()
+            .any(|p| !p.is_initializer());
+    let has_star = module.comb_processes().iter().any(star);
+    let inferred =
+        |p: &sv::ir::CombProcess| allow_inferred_latches && p.kind() == CombProcessKind::AlwaysComb;
+    let has_stateful = module
+        .comb_processes()
+        .iter()
+        .any(|p| stateful::observed(p) || inferred(p));
+    let converted;
+    let with_stars;
+    let mut wildcard_waits = HashMap::default();
+    let mut sensitivity = HashMap::<_, Vec<_>>::default();
+    let module = if has_lists || has_star || has_stateful {
+        let tables = procedural::ModuleTables::new(module, SharedAlways::default());
+        let pm = procedural::ProcModule::new(
+            module,
+            &tables,
+            &mut declarations.variables,
+            &mut declarations.name_to_id,
+            &constants,
+            &parameters,
+            four_state,
+            &mut warnings,
+        );
+        let controls = if has_lists {
+            for p in module.initial_processes().iter().filter(|p| select_list(p)) {
+                let (items, body) = p.level_sensitive()?;
+                if !pm.can_lower_level_list(items, body) {
+                    return None;
+                }
+            }
+            converted = module.clone().lower_level_sensitive_processes(select_list);
+            &converted
+        } else {
+            module
+        };
+        // Wildcard sensitivity covers entire identifiers, including reads
+        // removed by constant folding. Explicit lists retain their slices.
+        for p in controls.comb_processes().iter().filter(|p| {
+            star(p)
+                || p.explicit_sensitivity().is_some() && p.kind() == CombProcessKind::AlwaysStar
+                || stateful::observed(p)
+                || inferred(p)
+        }) {
+            let mut reads: Vec<_> = pm
+                .comb_reads(p)
+                .into_iter()
+                .map(|a| {
+                    (
+                        a.id.0 as usize,
+                        a.access.lsb,
+                        a.access.msb - a.access.lsb + 1,
+                    )
+                })
+                .collect();
+            reads.sort_unstable();
+            if rtl || p.kind() != CombProcessKind::AlwaysStar || p.explicit_sensitivity().is_some()
+            {
+                // Generated charge-storage processes can share a source
+                // order. Keep each process's sensitivity in encounter order.
+                sensitivity
+                    .entry(p.creation_order())
+                    .or_default()
+                    .push(reads);
+            } else {
+                let reads = reads.into_iter().map(|(i, _, _)| i).collect();
+                if wildcard_waits.insert(p.creation_order(), reads).is_some() {
+                    return None;
+                }
+            }
+        }
+        if !rtl && has_star {
+            with_stars = controls
+                .clone()
+                .run_comb_processes_as_processes(!four_state, |_, p| {
+                    star(p) && p.explicit_sensitivity().is_none()
+                });
+            &with_stars
+        } else {
+            controls
+        }
+    } else {
+        module
+    };
+    // A vector edge watches the least significant bit. An edge list
+    // without a unique clock waits on each item independently. Neither
+    // case describes a single clock domain with optional reset.
+    // Ordinary event controls may share a target with another timed
+    // procedure. Publish their NBAs in the same queue, including when
+    // the other writer changes only a different slice of the value.
+    let mut timed_targets = HashSet::default();
+    if mode == Interpretation::Timed && !module.ff_processes().is_empty() {
+        for p in module
+            .initial_processes()
+            .iter()
+            .filter(|p| !p.is_initializer())
+        {
+            for stmt in p.body() {
+                stmt.visit(
+                    &mut |_| {},
+                    &mut |lhs| {
+                        timed_targets.insert(lhs.name());
+                    },
+                    &mut |_| {},
+                );
+            }
+        }
+    }
+    let needs_wait = |p: &sv::ir::FfProcess| {
+        p.events().len() > 2 || clock_event_from_ff_process(p).is_none()
+            || (!p.is_always_ff() && !timed_targets.is_empty() && p.body().iter().any(|s| {
+                let mut shared = false;
+                s.visit(&mut |_| {}, &mut |lhs| shared |= timed_targets.contains(lhs.name()), &mut |_| {});
+                shared
+            }))
+            // Internally driven clocks may pulse within an activation.
+            // For input clocks sample blocking writes in the domain, so
+            // several host writes before a settle see the final level.
+            || p.body().iter().any(|s| {
+                let external = |name: &str| declarations.name_to_id.get(name)
+                    .and_then(|id| declarations.variables.get(id))
+                    .is_some_and(|v| !v.hidden)
+                    && !p.events().iter().all(|event| declarations.name_to_id.get(event.signal())
+                        .and_then(|id| declarations.variables.get(id))
+                        .is_some_and(|v| v.kind == VariableKind::Input));
+                let mut wait = false;
+                s.walk(&mut |stmt| wait |= match stmt {
+                    SourceStmt::Assign { lhs, nonblocking: false, .. } => external(lhs.name()),
+                    SourceStmt::AssignConcat { parts, nonblocking: false, .. } => parts.iter().any(|p| external(p.name())),
+                    SourceStmt::DelayedNonblocking { .. } | SourceStmt::Eval(_) | SourceStmt::Call { .. }
+                    | SourceStmt::SystemTask { .. } => true,
+                    _ => false,
+                });
+                wait
+            })
+            || p.events().iter().any(|event| {
+                declarations
+                    .name_to_id
+                    .get(event.signal())
+                    .and_then(|id| declarations.variables.get(id))
+                    .is_some_and(|v| v.width != 1)
+            })
+    };
+    let with_waits;
+    let module = if mode == Interpretation::Timed && module.ff_processes().iter().any(needs_wait) {
+        with_waits = module.clone().run_edge_processes_as_processes(needs_wait);
+        &with_waits
+    } else {
+        module
+    };
+    // Concurrent monitors evaluate their operands in Observed, but read
+    // the static variables captured at the beginning of the time slot.
+    let mut sampled = HashMap::default();
+    let mut sample_shadows = Vec::new();
+    let mut initial_copies = Vec::new();
+    let mut sampling = history::Sampling::default();
+    if history::required(module) {
+        let tables = procedural::ModuleTables::new(module, SharedAlways::default());
+        let mut pm = procedural::ProcModule::new(
+            module,
+            &tables,
+            &mut declarations.variables,
+            &mut declarations.name_to_id,
+            &constants,
+            &parameters,
+            four_state,
+            &mut warnings,
+        );
+        let mut names = HashSet::default();
+        sampling = history::Sampling::declare(module, &mut pm, &mut initial_copies, &mut names)?;
+        let mut names: Vec<_> = names.into_iter().collect();
+        names.sort_unstable();
+        for name in names {
+            let Some(id) = pm.id(&name) else { continue };
+            if pm.is_hidden(id) {
+                continue;
+            }
+            if pm.var(id).value_kind.is_handle() {
+                return None;
+            }
+            let copy = pm.sampled_copy(id);
+            sample_shadows.push((id.0 as usize, pm.id(&copy)?.0 as usize));
+            sampled.insert(name, copy);
+        }
+        declarations.next_id = pm.next_id;
+    }
+    let mut plan = Plan {
+        name: module.name().to_owned(),
+        allow_undriven_parts: true,
+        sample_shadows,
+        initial_copies,
+        imports: declarations
+            .package_variables
+            .into_iter()
+            .map(|(slot, package, name)| (slot.0 as usize, package, name))
+            .collect(),
+        variables: (0..declarations.next_id.0)
+            .map(|index| {
+                let id = SourceVarId(index);
+                let var = declarations.variables.get(&id)?.to_symbolic_variable();
+                Some(VariableInfo {
+                    id,
+                    path: var.path,
+                    var_kind: var.kind,
+                    signed: var.signed,
+                    packed_ranges: var.packed_ranges,
+                    packed_dims: var.packed_dims,
+                    unpacked_ranges: var.unpacked_ranges,
+                    metadata: var.metadata,
+                })
+            })
+            .collect::<Option<_>>()?,
+        initial: declarations
+            .initial_memory_values
+            .into_iter()
+            .map(|initial| InitialStateValue {
+                address: initial.address.0 as usize,
+                data: initial.data,
+            })
+            .collect(),
+        ..Plan::default()
+    };
+    let mut context = Context {
+        diagnostic,
+        interconnects: nets.map(|m| &m.interconnect_names),
+        sampled,
+        sampling,
+        armed: procedural::ModuleTables::armed_inputs(module),
+        strings: declarations
+            .variables
+            .values()
+            .any(|v| v.value_kind == celox_design::ValueKind::StrRef),
+        unrolled: 0,
+        named_blocks: Vec::new(),
+        event_copies: Vec::new(),
+        indices: Vec::new(),
+        flush_site: None,
+        property_changes: HashMap::default(),
+        sites: Vec::new(),
+        report_homes: Vec::new(),
+        clocked: false,
+        comb_random: false,
+        rtl_random: false,
+        signed_random: false,
+        process_random: None,
+        calls: Default::default(),
+        detached: HashMap::default(),
+        pending_forks: 0,
+        expanding: Vec::new(),
+        active_tasks: Vec::new(),
+        disable_epochs: HashMap::default(),
+        array_positions: HashSet::default(),
+        host_functions: HashSet::default(),
+        module,
+        variables: &mut declarations.variables,
+        names: &mut declarations.name_to_id,
+        constants: &constants,
+        parameters: &parameters,
+        four_state,
+    };
+    for group in sensitivity.values_mut() {
+        group.reverse();
+    }
+    let mut seeds = None;
+    // Only consult the full alias table on a repeated whole-wire driver.
+    // Preserve the original process indices used by random streams.
+    let mut seen = vec![false; plan.variables.len()];
+    let mut redundant = None;
+    let mut strengths = HashMap::default();
+    for (index, process) in module.comb_processes().iter().enumerate() {
+        if process.kind() == CombProcessKind::ContinuousAssign
+            && let [
+                SourceStmt::Assign {
+                    lhs: sv::ir::LValue::Ident(name),
+                    ..
+                },
+            ] = process.body()
+            && std::mem::replace(seen.get_mut(context.lookup(name)?)?, true)
+            && redundant
+                .get_or_insert_with(|| drivers::redundant_net_drivers(module))
+                .contains(&index)
+        {
+            continue;
+        }
+        if let Some(condition) = process.condition()
+            && context.constant(condition)? == 0
+        {
+            continue;
+        }
+        let driver = if process.kind() == CombProcessKind::ContinuousAssign {
+            Driver::Continuous
+        } else {
+            Driver::Comb
+        };
+        if process.is_three_state_gate() {
+            // The analyzer models each controlled gate with a mux per lane,
+            // including a high-impedance drive strength. These values are
+            // sufficient only for a single driver. Expose each terminal to
+            // the scheduler so even overlaps within a concat are checked.
+            let [statement] = process.body() else {
+                return None;
+            };
+            match context.statement(statement, driver)? {
+                Stmt::Parallel(parts) => plan.comb.extend(parts),
+                stmt => plan.comb.push(stmt),
+            }
+            continue;
+        }
+        if process.has_drive_strength() {
+            nets::check_strength(&mut context, process)?;
+            strengths.insert(plan.comb.len(), process.drive_strength()?);
+        }
+        if (has_stateful || has_lists) && stateful::observed(process) {
+            let inputs = sensitivity.get_mut(&process.creation_order())?.pop()?;
+            let stmt = stateful::lower(&mut context, &mut plan, process, inputs, feedback, || {
+                seeds
+                    .get_or_insert_with(|| process_random_seeds(module))
+                    .get(&(2, index))
+                    .copied()
+            })?;
+            plan.comb.push(stmt);
+            continue;
+        }
+        if !rtl && process.explicit_sensitivity().is_some() {
+            return None;
+        }
+        if rtl && process.kind() == CombProcessKind::AlwaysStar {
+            let inputs = sensitivity.get_mut(&process.creation_order())?.pop()?;
+            plan.comb.push(Stmt::OnChange(
+                inputs,
+                context.body(process.body(), driver)?,
+                None,
+            ));
+            continue;
+        }
+        // Keep blocking assignments within a procedure in source order.
+        context.calls.continuous = driver == Driver::Continuous
+            && matches!(
+                process.body(),
+                [SourceStmt::Assign {
+                    lhs: sv::ir::LValue::Ident(_),
+                    ..
+                }]
+            );
+        context.comb_random = process.kind() == CombProcessKind::AlwaysComb;
+        let mut stmt = match process.body() {
+            [] => Stmt::Block(Vec::new()),
+            [statement] => context.statement(statement, driver)?,
+            body if driver == Driver::Comb => Stmt::Block(context.ordered_body(body, driver)?),
+            body => Stmt::Block(context.body(body, driver)?),
+        };
+        context.comb_random = false;
+        context.calls.continuous = false;
+        if driver == Driver::Comb {
+            stateful::mark_locals(&mut stmt, context.variables);
+            stmt.visit(&mut |_| {}, &mut |i| plan.procedural_outputs.push(i));
+        }
+        if std::mem::take(&mut context.rtl_random) {
+            // A draw belongs to an activation, not every settle pass. Use
+            // the source sensitivity including reads inside functions.
+            if stmt.retains(&plan.variables) {
+                return None;
+            }
+            let seed = seeds
+                .get_or_insert_with(|| process_random_seeds(module))
+                .get(&(2, index))
+                .copied()?;
+            stmt = stateful::random_comb(&mut context, &mut plan, process, stmt, seed)?;
+        }
+        if inferred(process) && stmt.retains(&plan.variables) {
+            let mut inputs = sensitivity.get_mut(&process.creation_order())?.pop()?;
+            stmt.visit(&mut |_| {}, &mut |v| inputs.retain(|&(i, _, _)| i != v));
+            stmt = stateful::observer(&mut plan, inputs, stmt)?;
+        }
+        plan.comb.push(stmt);
+    }
+    nets::resolve(&mut context, &mut plan, &strengths)?;
+    context.clocked = true;
+    for (index, process) in module.ff_processes().iter().enumerate() {
+        let clock = clock_event_from_ff_process(process)?;
+        let clock_id = context.event(&mut plan, clock, false)?;
+        context.sampling.select(true, index);
+        let mut body = context.ordered_body(process.body(), Driver::Ff)?;
+        if context.sampling.has_history() {
+            let updates = context.sampling.updates(&context.sampled)?;
+            body.extend(context.body(&updates, Driver::Ff)?);
+        }
+        let body = if std::mem::take(&mut context.rtl_random) {
+            let seed = seeds
+                .get_or_insert_with(|| process_random_seeds(module))
+                .get(&(0, index))
+                .copied()
+                .unwrap_or(UNSEEDED_PROCESS);
+            vec![Stmt::RandomStream {
+                state: stateful::slot(&mut plan, "urandom_state", 33, false)?,
+                seed: Some(seed),
+                body,
+            }]
+        } else {
+            body
+        };
+        let body = if std::mem::take(&mut context.signed_random) {
+            vec![Stmt::RandomStream {
+                state: stateful::slot(&mut plan, "random_seed", 32, false)?,
+                seed: None,
+                body,
+            }]
+        } else {
+            body
+        };
+        if process.events().len() > 1 {
+            let [first, second] = process.events() else {
+                return None;
+            };
+            let reset = if first == clock { second } else { first };
+            let reset_id = context.event(&mut plan, reset, true)?;
+            // Reflect the first associated clock. The reset still drives
+            // every process that lists it, across all clock domains.
+            plan.reset_clock_map.entry(reset_id).or_insert(clock_id);
+            plan.ff.push((reset_id, body.clone()));
+        }
+        plan.ff.push((clock_id, body));
+    }
+    context.clocked = false;
+    for &key in shared_properties {
+        let slot = context.lookup(&ff::property_changes(key))?;
+        context.property_changes.insert(
+            key,
+            Expr {
+                width: ff::PROPERTY_CHANGES_WIDTH,
+                signed: false,
+                op: Op::Read(slot),
+            },
+        );
+    }
+    super::direct_process::lower(module, &mut plan, &mut context, wildcard_waits, rtl)?;
+    plan.sites = std::mem::take(&mut context.sites);
+    plan.report_homes.append(&mut context.report_homes);
+    let first_connection = plan.comb.len();
+    connections(&mut context, &mut plan)?;
+    if let Some(nets) = nets
+        && !nets.interconnect_names.is_empty()
+    {
+        nets::join_ports(&mut plan, first_connection, nets, four_state)?;
+    }
+    // All detached calls must have been expanded into the invoking
+    // process. They cannot execute synchronously inside an expression.
+    if context.pending_forks != 0 {
+        return None;
+    }
+    plan.functions.extend(context.calls.functions);
+    plan.call_writes.extend(context.calls.writes);
+    Some(plan)
+}
+
+fn supported_type(ty: &sv::ir::Type) -> bool {
+    // Arrays of unpacked structures have one flat allocation. Member
+    // selects already include the analyzer's bounds checks. Unpacked
+    // unions use the initial bit pattern of their first member.
+    integral(ty)
+        || ty.structure_identity().is_some()
+        || ty.is_unpacked_union()
+        || ty.is_chandle()
+        || real::scalar(ty)
+        || ty.kind() == sv::ir::TypeKind::String && ty.container().is_none()
+        || matches!(
+            ty.kind(),
+            sv::ir::TypeKind::Object | sv::ir::TypeKind::Process
+        )
+}
+
+fn integral(ty: &sv::ir::Type) -> bool {
+    use sv::ir::TypeKind;
+    matches!(
+        ty.kind(),
+        TypeKind::Bit | TypeKind::Logic | TypeKind::Reg | TypeKind::Implicit | TypeKind::Event
+    ) && ty.structure_identity().is_none()
+        && !ty.is_unpacked_union()
+        && !ty.is_chandle()
+        && ty.container().is_none()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Driver {
+    Continuous,
+    Comb,
+    Ff,
+}
+
+pub(super) struct Context<'a> {
+    pub(super) diagnostic: &'a mut Option<sv::AnalyzerError>,
+    pub(super) interconnects: Option<&'a HashSet<String>>,
+    armed: HashSet<String>,
+    pub(super) sampled: HashMap<String, String>,
+    pub(super) sampling: history::Sampling,
+    pub(super) strings: bool,
+    pub(super) unrolled: usize,
+    named_blocks: Vec<u64>,
+    event_copies: Vec<(usize, DomainKind, usize)>,
+    indices: Vec<(String, sv::ir::ConstExpr)>,
+    pub(super) flush_site: Option<usize>,
+    // Calls can bind reports while a process is lowering an expression.
+    // All code in the module shares this table until children are linked.
+    pub(super) sites: Vec<RuntimeEventSite>,
+    pub(super) report_homes: Vec<(usize, celox_design::SiteHome)>,
+    clocked: bool,
+    comb_random: bool,
+    rtl_random: bool,
+    signed_random: bool,
+    pub(super) process_random: Option<bool>,
+    calls: calls::Calls,
+    pub(super) detached: HashMap<usize, &'a sv::ir::Subroutine>,
+    pub(super) pending_forks: usize,
+    pub(super) expanding: Vec<usize>,
+    pub(super) active_tasks: Vec<&'a str>,
+    pub(super) disable_epochs: HashMap<u64, usize>,
+    pub(super) array_positions: HashSet<String>,
+    pub(super) host_functions: HashSet<&'a str>,
+    pub(super) property_changes: HashMap<u32, Expr>,
+    pub(super) module: &'a sv::ir::Module,
+    variables: &'a mut HashMap<SourceVarId, SvVariable>,
+    names: &'a mut VariableNames,
+    constants: &'a HashMap<String, i128>,
+    parameters: &'a HashMap<String, (usize, bool)>,
+    pub(super) four_state: bool,
+}
+
+impl CallDefinitions for Context<'_> {
+    fn subroutine(&self, name: &str) -> Option<&sv::ir::Subroutine> {
+        self.module
+            .subroutines()
+            .iter()
+            .find(|sub| sub.name == name)
+            .map(AsRef::as_ref)
+    }
+
+    fn dpi_import(&self, _: &str) -> Option<&sv::ir::DpiImport> {
+        // Direct binding excludes modules with DPI imports.
+        None
+    }
+}
+
+impl<'module> Context<'module> {
+    /// A real step may round back to the previous bit pattern. Only
+    /// diagnose a stall if the body cannot end the loop independently.
+    fn loop_progress(
+        &mut self,
+        init: &[SourceStmt],
+        condition: Option<&SourceExpr>,
+        step: &[SourceStmt],
+        body: &[SourceStmt],
+    ) -> Option<(usize, usize)> {
+        let shape = procedural::counted_for_loop(init, condition, step)?;
+        let id = self.names.get(shape.var)?;
+        let var = self.variables.get(id)?;
+        if var.float.is_some() {
+            let test = condition?;
+            if (!shape.has_real_step() && shape.integral_step().is_none())
+                || procedural::expr_calls(test, &mut |_| true)
+                || procedural::stmts_may_jump(body, false)
+            {
+                return None;
+            }
+            let mut reads = HashSet::default();
+            procedural::expr_idents(test, &mut reads);
+            if reads
+                .iter()
+                .any(|name| procedural::body_writes(self, body, name))
+            {
+                return None;
+            }
+        } else {
+            shape.integral_step()?;
+        }
+        let process = if self.clocked {
+            "always_ff"
+        } else {
+            "combinational process"
+        };
+        let message = format!(
+            "Non-progressing for loop in {process} (loop variable `{}`)",
+            var.path.first()?
+        );
+        Some((
+            id.0 as usize,
+            super::direct_process::fatal_site(self, message),
+        ))
+    }
+
+    pub(super) fn loop_values(
+        &mut self,
+        init: &[SourceStmt],
+        condition: Option<&SourceExpr>,
+        step: &[SourceStmt],
+        body: &[SourceStmt],
+    ) -> Option<procedural::LoopVariable> {
+        let bounds = procedural::LoopBounds {
+            constants: self.constants,
+            parameter_types: self.parameters,
+            variable_type: &|name| {
+                let var = self.variables.get(self.names.get(name)?)?;
+                (var.hidden && !self.armed.contains(name)).then_some((var.width, var.signed))
+            },
+            calls: self,
+        };
+        let variable = bounds.values(init, condition, step, body)?;
+        let total = self.unrolled + variable.values.len();
+        if total > procedural::MAX_UNROLLED_ITERATIONS {
+            return None;
+        }
+        self.unrolled = total;
+        Some(variable)
+    }
+
+    fn event(&mut self, plan: &mut Plan, event: &sv::ir::FfEvent, reset: bool) -> Option<usize> {
+        use sv::ir::FfEdge;
+        let id = self.names.get(event.signal())?.0 as usize;
+        let kind = match (reset, event.edge()) {
+            (false, FfEdge::Pos) => DomainKind::ClockPosedge,
+            (false, FfEdge::Neg) => DomainKind::ClockNegedge,
+            (true, FfEdge::Pos) => DomainKind::ResetAsyncHigh,
+            (true, FfEdge::Neg) => DomainKind::ResetAsyncLow,
+        };
+        let variable = plan.variables.get(id)?;
+        if variable.width != 1 {
+            return None;
+        }
+        // The event table associates one polarity and role with each
+        // address. Additional edges follow the same signal through a
+        // one-bit copy with an independent edge history.
+        let id = if variable.kind != DomainKind::Other && variable.kind != kind {
+            if let Some((_, _, copy)) = self
+                .event_copies
+                .iter()
+                .find(|(src, k, _)| *src == id && *k == kind)
+            {
+                return Some(*copy);
+            }
+            let four_state = variable.is_4state;
+            let copy = stateful::slot(plan, "event", 1, four_state)?;
+            plan.comb.push(Stmt::Assign(
+                copy,
+                Expr {
+                    width: 1,
+                    signed: false,
+                    op: Op::Read(id),
+                },
+            ));
+            plan.initial_copies.push((id, copy));
+            self.event_copies.push((id, kind, copy));
+            copy
+        } else {
+            id
+        };
+        let variable = plan.variables.get_mut(id)?;
+        variable.metadata.kind = kind;
+        variable.metadata.type_kind = match kind {
+            DomainKind::ResetAsyncHigh => PortTypeKind::ResetAsyncHigh,
+            DomainKind::ResetAsyncLow => PortTypeKind::ResetAsyncLow,
+            _ => PortTypeKind::Clock,
+        };
+        Some(id)
+    }
+
+    fn body(&mut self, statements: &[SourceStmt], driver: Driver) -> Option<Vec<Stmt>> {
+        let mut body = Vec::with_capacity(statements.len());
+        for source in statements {
+            let stmt = self.statement_after(source, driver, body.last())?;
+            self.append_branch(&mut body, stmt, driver);
+        }
+        Some(body)
+    }
+
+    pub(super) fn task(&self, name: &str) -> Option<&'module sv::ir::Subroutine> {
+        self.module
+            .subroutines()
+            .iter()
+            .find(|s| s.name == name && s.is_task)
+            .map(AsRef::as_ref)
+    }
+
+    pub(super) fn observes_write(&self, stmt: &SourceStmt) -> bool {
+        if self.armed.is_empty() {
+            return false;
+        }
+        let mut armed = false;
+        stmt.visit(
+            &mut |_| {},
+            &mut |lhs| armed |= self.armed.contains(lhs.name()),
+            &mut |_| {},
+        );
+        armed
+    }
+
+    /// Give a captured host result its own source type while binding the
+    /// rest of the expression. The frame already owns the slot.
+    pub(super) fn temporary(
+        &mut self,
+        plan: &Plan,
+        value: Expr,
+        precision: Option<celox_design::FloatPrecision>,
+    ) -> Option<SourceExpr> {
+        let Op::Read(slot) = value.op else {
+            return None;
+        };
+        let info = plan.variables.get(slot)?;
+        let name = info.path.first()?.clone();
+        let mut var = SvVariable::temporary(name.clone(), info.width, info.signed, info.is_4state);
+        var.activation_scratch = true;
+        var.float = precision;
+        var.value_kind = info.value_kind;
+        self.strings |= info.value_kind == celox_design::ValueKind::StrRef;
+        self.variables.insert(info.id, var);
+        self.names.insert(name.clone(), info.id);
+        Some(SourceExpr::Ident(name))
+    }
+
+    fn hidden(&self, name: &str) -> bool {
+        self.names
+            .get(name)
+            .and_then(|id| self.variables.get(id))
+            .is_some_and(|v| v.hidden)
+    }
+
+    // Another activation may overwrite a static task argument during
+    // suspension. Hidden formals do not publish those changes to waiters.
+    fn check_wait_inputs(&mut self, expr: &SourceExpr, kind: &str) -> Option<()> {
+        if self.active_tasks.is_empty() {
+            return Some(());
+        }
+        let mut names = HashSet::default();
+        ff::collect_level_reads(expr, &mut names, |name| self.subroutine(name));
+        if self
+            .active_tasks
+            .iter()
+            .filter_map(|name| self.task(name))
+            .any(|task| {
+                task.params.iter().any(|p| {
+                    !task.automatic_locals.contains(&p.name)
+                        && names.contains(&p.name)
+                        && self.hidden(&p.name)
+                })
+            })
+        {
+            self.diagnostic.get_or_insert_with(|| {
+                procedural::unsupported(format!("{kind} reading a static task argument"))
+            });
+            return None;
+        }
+        Some(())
+    }
+
+    pub(super) fn check_event(
+        &mut self,
+        item: &sv::ir::EventItem,
+        process: &celox_frontend_core::direct::Process,
+    ) -> Option<()> {
+        self.check_wait_inputs(&item.expr, "event expression")?;
+        if let Some(gate) = &item.iff {
+            self.check_wait_inputs(gate, "event expression")?;
+        }
+        if matches!(item.expr, SourceExpr::Ident(_)) || ff::events::named_item(&item.expr).is_some()
+        {
+            return Some(());
+        }
+        let property = !ff::heap_reads(|name| self.subroutine(name), &item.expr).is_empty();
+        if ff::events::impure_call_reading(
+            self,
+            &item.expr,
+            |name| self.hidden(name),
+            |op| property && ff::property_read(op),
+        )
+        .is_some()
+        {
+            return None;
+        }
+        // A property event captures its gate on entry. It cannot depend
+        // on a value another activation may change during the wait.
+        if property && let Some(iff) = &item.iff {
+            let mut calls = Vec::new();
+            procedural::collect_calls(iff, &mut calls);
+            let mut names = HashSet::default();
+            procedural::expr_idents(iff, &mut names);
+            if !calls.is_empty()
+                || !names.iter().all(|name| {
+                    self.constants.contains_key(name)
+                        || self.lookup(name).is_some_and(|id| {
+                            process.frame.as_ref().is_some_and(|frame| {
+                                frame.locals.iter().any(|(slot, _)| *slot == id)
+                            })
+                        })
+                })
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    pub(super) fn wait_dependencies(&mut self, condition: &SourceExpr) -> Option<Vec<usize>> {
+        self.check_wait_inputs(condition, "wait condition")?;
+        let mut names = HashSet::default();
+        ff::collect_level_reads(condition, &mut names, |name| self.subroutine(name));
+        let mut inputs = BTreeSet::new();
+        for name in names {
+            if !self.hidden(&name)
+                && let Some(slot) = self.lookup(&name)
+            {
+                inputs.insert(slot);
+            }
+        }
+        for change in ff::property_wait_terms(
+            self,
+            condition,
+            |name| self.hidden(name),
+            |field| match field.key {
+                sv::ir::ChangeKey::Property(key) => self.property_changes.get(&key),
+                _ => None,
+            },
+        )
+        .ok()?
+        {
+            change.reads(&mut |i| {
+                inputs.insert(i);
+            });
+        }
+        Some(inputs.into_iter().collect())
+    }
+
+    pub(super) fn wait_condition(&mut self, condition: &SourceExpr) -> Option<Expr> {
+        self.check_wait_inputs(condition, "wait condition")?;
+        // Object loads already carry the counter as an input. Check the
+        // same restrictions as compiled waits before binding the predicate.
+        ff::property_wait_terms(
+            self,
+            condition,
+            |name| self.hidden(name),
+            |field| match field.key {
+                sv::ir::ChangeKey::Property(key) => self.property_changes.get(&key),
+                _ => None,
+            },
+        )
+        .ok()?;
+        self.condition(condition)
+    }
+
+    pub(super) fn lookup(&self, name: &str) -> Option<usize> {
+        Some(self.names.get(name)?.0 as usize)
+    }
+
+    /// A procedural @* watches identifiers even in folded branches. A
+    /// dynamic position on a write is a read, the destination itself isn't.
+    pub(super) fn implicit_sensitivity(
+        &mut self,
+        body: &[SourceStmt],
+        always_comb: bool,
+    ) -> Option<ff::events::ImplicitSensitivity> {
+        let tables = procedural::ModuleTables::new(self.module, SharedAlways::default());
+        let mut warnings = Vec::new();
+        let pm = procedural::ProcModule::new(
+            self.module,
+            &tables,
+            self.variables,
+            self.names,
+            self.constants,
+            self.parameters,
+            self.four_state,
+            &mut warnings,
+        );
+        pm.implicit_sensitivity(body, always_comb).ok()
+    }
+
+    pub(super) fn string_load(
+        &mut self,
+        format: sv::ir::MemoryFormat,
+        args: &[sv::ir::SystemTaskArg<SourceExpr>],
+        site: Option<&sv::ir::SourceSpan>,
+    ) -> Option<(usize, Expr)> {
+        let source =
+            procedural::StringMemoryLoad::from_args(sv::ir::SystemTask::Sreadmem(format), args)
+                .ok()?;
+        let tables = procedural::ModuleTables::new(self.module, SharedAlways::default());
+        let mut warnings = Vec::new();
+        let mut pm = procedural::ProcModule::new(
+            self.module,
+            &tables,
+            self.variables,
+            self.names,
+            self.constants,
+            self.parameters,
+            self.four_state,
+            &mut warnings,
+        );
+        let (id, load) = pm
+            .readmem_load(format, &source.args, None, None, site)
+            .ok()?;
+        let celox_design::MemoryFileAddressing::Range { start, finish, .. } = load.addressing
+        else {
+            return None;
+        };
+        let dest = id.0 as usize;
+        let width = self.variables.get(&id)?.width;
+        let mut values = vec![Expr {
+            width,
+            signed: false,
+            op: Op::Read(dest),
+        }];
+        for (arg, default) in source.args[2..].iter().zip([start, finish]) {
+            values.push(match arg {
+                sv::ir::SystemTaskArg::Expr(e) => self.expr(e, None)?,
+                sv::ir::SystemTaskArg::Empty => Expr {
+                    width: 128,
+                    signed: true,
+                    op: Op::Const(parameter_value_bits(default, 128), 0u8.into()),
+                },
+                _ => return None,
+            });
+        }
+        Some((
+            dest,
+            Expr {
+                width,
+                signed: false,
+                op: Op::ReadMemory(Box::new((load, source.text)), values),
+            },
+        ))
+    }
+
+    pub(super) fn file_shape(&mut self, name: &str) -> Option<(bool, i128, i128, usize)> {
+        let id = *self.names.get(name)?;
+        let var = self.variables.get(&id)?;
+        let memory = !var.array_dims.is_empty();
+        let (left, right, bits) = if memory {
+            if var.array_dims.len() != 1 {
+                return None;
+            }
+            let tables = procedural::ModuleTables::new(self.module, SharedAlways::default());
+            let mut warnings = Vec::new();
+            let pm = procedural::ProcModule::new(
+                self.module,
+                &tables,
+                self.variables,
+                self.names,
+                self.constants,
+                self.parameters,
+                self.four_state,
+                &mut warnings,
+            );
+            pm.file_memory_shape(id).ok()?
+        } else {
+            (0, 0, var.width)
+        };
+        Some((memory, left, right, bits))
+    }
+    pub(super) fn time_format(
+        &mut self,
+        args: &[sv::ir::SystemTaskArg<SourceExpr>],
+    ) -> Option<(usize, Expr)> {
+        use sv::ir::SystemTaskArg::{Empty, Expr as Value, Str};
+        let [
+            Value(units),
+            Value(precision),
+            suffix,
+            Value(width),
+            Value(tick),
+        ] = args
+        else {
+            return None;
+        };
+        let id = self.lookup(ff::TIME_FORMAT)?;
+        let number = |ctx: &mut Self, value| ctx.sized(value, 32, true);
+        let mut values = vec![number(self, units)?, number(self, precision)?];
+        let (string, suffix) = match suffix {
+            Value(e) if self.is_string(e) => (true, self.string_value(e)?),
+            Value(e) => (false, self.expr(e, None)?),
+            Str(_) | Empty => {
+                let bytes = if let Str(text) = suffix {
+                    procedural::unescape(text).ok()?
+                } else {
+                    Vec::new()
+                };
+                (
+                    true,
+                    Expr {
+                        width: celox_design::HANDLE_WIDTH,
+                        signed: false,
+                        op: Op::String(bytes),
+                    },
+                )
+            }
+        };
+        values.extend([suffix, number(self, width)?, number(self, tick)?]);
+        Some((
+            id,
+            Expr {
+                width: celox_design::time_format::WIDTH,
+                signed: false,
+                op: Op::TimeFormat(string, values),
+            },
+        ))
+    }
+
+    pub(super) fn default_format(&self, arg: &SourceExpr) -> Option<&'static str> {
+        if self.precision(arg).is_some() {
+            Some("#g")
+        } else {
+            self.is_string(arg).then_some("s")
+        }
+    }
+
+    pub(super) fn target(&self, name: &str, driver: Driver) -> Option<(usize, usize)> {
+        let index = self.lookup(name)?;
+        let variable = self.variables.get(&SourceVarId(index as u32))?;
+        // A structure parent has no storage. Its leaves do, so declaration
+        // ordinals can diverge from storage indices after the first parent.
+        let net = if variable.hidden {
+            false
+        } else if let Some(port) = self.module.ports().get(index).filter(|p| p.name() == name) {
+            port.is_net()
+        } else if let Some(signal) = index
+            .checked_sub(self.module.ports().len())
+            .and_then(|i| self.module.signals().get(i))
+            .filter(|s| s.name() == name)
+        {
+            signal.is_net()
+        } else if variable.kind.is_port() {
+            self.module
+                .ports()
+                .iter()
+                .find(|p| p.name() == name)?
+                .is_net()
+        } else {
+            self.module
+                .signals()
+                .iter()
+                .find(|s| s.name() == name)?
+                .is_net()
+        };
+        if variable.kind == VariableKind::Input || net && driver != Driver::Continuous {
+            return None;
+        }
+        Some((index, variable.width))
+    }
+
+    pub(super) fn assignment(
+        &mut self,
+        name: &str,
+        rhs: &SourceExpr,
+        driver: Driver,
+    ) -> Option<(usize, Expr)> {
+        let (index, width) = self.target(name, driver)?;
+        let variable = self.variables.get(&SourceVarId(index as u32))?;
+        let expr =
+            if let Some(precision) = variable.float.filter(|_| variable.array_dims.is_empty()) {
+                let rhs = self.prepare(rhs, self.four_state)?;
+                self.real_operand(&rhs, precision)?
+            } else if variable.value_kind == celox_design::ValueKind::StrRef
+                && variable.array_dims.is_empty()
+            {
+                self.string_value(rhs)?
+            } else {
+                self.expr(rhs, Some(width))?
+            };
+        Some((index, expr))
+    }
+
+    pub(super) fn statement(&mut self, statement: &SourceStmt, driver: Driver) -> Option<Stmt> {
+        self.statement_after(statement, driver, None)
+    }
+
+    fn statement_after(
+        &mut self,
+        statement: &SourceStmt,
+        driver: Driver,
+        previous: Option<&Stmt>,
+    ) -> Option<Stmt> {
+        if driver == Driver::Ff {
+            let local = |name: &str| {
+                self.names
+                    .get(name)
+                    .and_then(|id| self.variables.get(id))
+                    .is_some_and(|v| v.hidden)
+            };
+            // Local and visible blocking stores both execute while sampling.
+            // Only visible stores need the scheduler's active commit phase.
+            let blocking = match statement {
+                SourceStmt::Local { name, .. } => local(name),
+                SourceStmt::Assign {
+                    lhs,
+                    nonblocking: false,
+                    ..
+                } => local(lhs.name()),
+                SourceStmt::AssignConcat {
+                    parts,
+                    nonblocking: false,
+                    ..
+                } => parts.iter().all(|p| local(p.name())),
+                _ => false,
+            };
+            if blocking {
+                return Some(Stmt::Blocking(Box::new(
+                    self.statement(statement, Driver::Comb)?,
+                )));
+            }
+            if matches!(
+                statement,
+                SourceStmt::Assign {
+                    nonblocking: false,
+                    ..
+                } | SourceStmt::AssignConcat {
+                    nonblocking: false,
+                    ..
+                }
+            ) {
+                return Some(Stmt::Active(Box::new(
+                    self.statement(statement, Driver::Comb)?,
+                )));
+            }
+        }
+        match statement {
+            SourceStmt::Call {
+                name,
+                args,
+                arg_order,
+            } if driver != Driver::Continuous => self.call_statement(name, args, arg_order, driver),
+            SourceStmt::SystemTask {
+                task: sv::ir::SystemTask::Timeformat,
+                args,
+                ..
+            } => {
+                let (id, value) = self.time_format(args)?;
+                let store = Stmt::Assign(id, value);
+                Some(if driver == Driver::Ff {
+                    Stmt::Active(Box::new(store))
+                } else {
+                    store
+                })
+            }
+            // Clocked system tasks see the values before NBA publication.
+            // Elaboration folds scope and parameter queries to literals.
+            SourceStmt::Eval(SourceExpr::Literal(_)) => Some(Stmt::Block(Vec::new())),
+            SourceStmt::Eval(expr)
+                if driver == Driver::Ff || !procedural::tagged_actual_guards(expr).is_empty() =>
+            {
+                Some(Stmt::Eval(self.expr(expr, None)?))
+            }
+            SourceStmt::SystemTask {
+                task:
+                    task @ (sv::ir::SystemTask::Display(_)
+                    | sv::ir::SystemTask::Write(_)
+                    | sv::ir::SystemTask::Finish
+                    | sv::ir::SystemTask::Fatal),
+                args,
+                site,
+                assertion: None,
+                home,
+            } if driver == Driver::Ff || *task == sv::ir::SystemTask::Finish => {
+                let celox_frontend_core::direct::Action::Emit(index, operands) =
+                    super::direct_process::event(self, *task, args, site.as_ref(), home.as_ref())?
+                else {
+                    return None;
+                };
+                Some(Stmt::Emit(index, operands))
+            }
+            SourceStmt::Block { id, body } => {
+                // A lexical disable is local to this activation. A disable
+                // targeting another process requires its activation handle.
+                self.named_blocks.push(*id);
+                let prefix = body
+                    .iter()
+                    .take_while(|s| !procedural::stmt_may_jump(s, false))
+                    .count();
+                let stmts = self.body(body, driver)?;
+                self.named_blocks.pop();
+                Some(Stmt::Named(*id, prefix, stmts))
+            }
+            SourceStmt::DisableBlock(id) if self.named_blocks.contains(id) => {
+                Some(Stmt::Disable(*id))
+            }
+            SourceStmt::Break => Some(Stmt::Break),
+            SourceStmt::Continue => Some(Stmt::Continue),
+            SourceStmt::Loop {
+                kind,
+                init,
+                condition,
+                step,
+                body,
+            } if driver != Driver::Continuous => {
+                let mut statements = Vec::with_capacity(init.len() + 1);
+                for source in init {
+                    let stmt = self.statement(source, driver)?;
+                    // An iterator declared by this loop is private even if
+                    // a surrounding named block exits before reaching it.
+                    statements.push(
+                        if driver == Driver::Comb && matches!(source, SourceStmt::Local { .. }) {
+                            Stmt::Blocking(Box::new(stmt))
+                        } else {
+                            stmt
+                        },
+                    );
+                }
+                // Static combinational iteration proves coverage for slices
+                // such as y[i]. Runtime loops re-read their test each time.
+                if driver == Driver::Comb
+                    && matches!(kind, sv::ir::LoopKind::For)
+                    && !procedural::stmts_may_jump(body, false)
+                    && let Some(variable) = self.loop_values(init, condition.as_ref(), step, body)
+                {
+                    let advance = self.body(step, driver)?;
+                    for &value in &variable.values {
+                        self.indices
+                            .push((variable.name.clone(), variable.literal(value)?));
+                        statements.extend(self.body(body, driver)?);
+                        self.indices.pop();
+                        statements.extend_from_slice(&advance);
+                    }
+                } else {
+                    use celox_frontend_core::direct::LoopTest;
+                    let test = self.loop_test(kind, condition.as_ref())?;
+                    // An unconditional RTL loop with no exit cannot yield.
+                    // Preserve the frontend's rejection before running it.
+                    let unconditional = match &test {
+                        LoopTest::Always => true,
+                        LoopTest::Before(e) | LoopTest::After(e) => {
+                            matches!(&e.op, Op::Const(v, m) if v.bits() != 0 && m.bits() == 0)
+                        }
+                        LoopTest::Repeat(_) => false,
+                    };
+                    if unconditional && !procedural::stmts_may_jump(body, false) {
+                        return None;
+                    }
+                    let progress = if matches!(kind, sv::ir::LoopKind::For) {
+                        self.loop_progress(init, condition.as_ref(), step, body)
+                    } else {
+                        None
+                    };
+                    statements.push(Stmt::Loop {
+                        test: Box::new(test),
+                        body: self.body(body, driver)?,
+                        step: self.body(step, driver)?,
+                        progress,
+                    });
+                }
+                Some(Stmt::Block(statements))
+            }
+            SourceStmt::Local { name, init } if driver == Driver::Comb => {
+                let (index, width) = self.target(name, driver)?;
+                let var = self.variables.get(&SourceVarId(index as u32))?;
+                let value = if let Some(init) = init {
+                    self.assignment(name, init, driver)?.1
+                } else {
+                    let (v, m) = var.default_bits(self.four_state);
+                    Expr {
+                        width,
+                        signed: var.signed,
+                        op: Op::Const(v, m),
+                    }
+                };
+                Some(Stmt::Assign(index, value))
+            }
+            SourceStmt::Assign {
+                lhs: sv::ir::LValue::Ident(name),
+                rhs,
+                nonblocking,
+            } if *nonblocking == (driver == Driver::Ff) => {
+                let (index, rhs) = self.assignment(name, rhs, driver)?;
+                Some(Stmt::Assign(index, rhs))
+            }
+            SourceStmt::Assign {
+                lhs,
+                rhs,
+                nonblocking,
+            } if *nonblocking == (driver == Driver::Ff) => {
+                let width = self.target_width(lhs)?;
+                let variable = self.variables.get(self.names.get(lhs.name())?)?;
+                let value = if let Some(p) = floating::target_precision(variable, lhs, width) {
+                    self.real_operand(rhs, p)?
+                } else {
+                    self.expr(rhs, Some(width))?
+                };
+                self.write(lhs, value, driver)
+            }
+            SourceStmt::AssignConcat {
+                parts,
+                rhs,
+                nonblocking,
+            } if *nonblocking == (driver == Driver::Ff) => self.write_concat(parts, rhs, driver),
+            SourceStmt::If {
+                condition,
+                then_body,
+                else_body,
+            } => Some(Stmt::If(
+                self.condition(condition)?,
+                self.body(then_body, driver)?,
+                self.body(else_body, driver)?,
+            )),
+            SourceStmt::Case {
+                kind,
+                selector,
+                items,
+                default,
+            } => {
+                let mut tail = self.body(default.as_deref().unwrap_or_default(), driver)?;
+                let fold = driver == Driver::Comb
+                    && self.four_state
+                    && default.is_none()
+                    && *kind == sv::ir::CaseKind::Exact;
+                let conditions = self.case_conditions(*kind, selector, items, fold, Some)?;
+                let guaranteed = fold
+                    .then(|| self.guaranteed_match(&conditions, previous))
+                    .flatten();
+                for (index, (item, condition)) in items.iter().zip(conditions).enumerate().rev() {
+                    let body = self.body(&item.body, driver)?;
+                    // Keep earlier tests in source order, including calls.
+                    if guaranteed == Some(index) {
+                        tail = body;
+                    } else {
+                        tail = vec![Stmt::If(condition, body, tail)];
+                    }
+                }
+                Some(Stmt::Block(tail))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn case_conditions(
+        &mut self,
+        kind: sv::ir::CaseKind,
+        selector: &SourceExpr,
+        items: &[sv::ir::CaseItem],
+        fold: bool,
+        capture: impl FnOnce(Expr) -> Option<Expr>,
+    ) -> Option<Vec<Expr>> {
+        use sv::ir::{CaseKind, CaseLabel, InsideItem};
+        if kind == CaseKind::Inside {
+            let string = if self.is_string(selector) {
+                Some(capture(self.string_value(selector)?)?)
+            } else {
+                None
+            };
+            return items
+                .iter()
+                .map(|item| {
+                    let labels = item
+                        .labels
+                        .iter()
+                        .map(|label| match label {
+                            CaseLabel::Value(v) => InsideItem::Value(v.clone()),
+                            CaseLabel::Range { low, high } => InsideItem::Range {
+                                low: low.clone(),
+                                high: high.clone(),
+                            },
+                        })
+                        .collect::<Vec<_>>();
+                    if let Some(value) = &string {
+                        self.string_inside(value.clone(), &labels)
+                    } else {
+                        self.expr(&inside_as_comparisons(selector, &labels, false), None)
+                    }
+                })
+                .collect();
+        }
+        // Wildcard case on real values is a diagnostic, as in the
+        // combinational and clocked frontend paths.
+        let mut precision = self.precision(selector);
+        for label in items.iter().flat_map(|item| &item.labels) {
+            if let CaseLabel::Value(value) = label {
+                precision = real::common(precision, self.precision(value));
+            }
+        }
+        let (selector, labels) = if let Some(p) = precision {
+            if kind != CaseKind::Exact {
+                return None;
+            }
+            let selector = self.real_operand(selector, p)?;
+            let labels = items
+                .iter()
+                .map(|item| {
+                    item.labels
+                        .iter()
+                        .map(|label| {
+                            let CaseLabel::Value(value) = label else {
+                                return None;
+                            };
+                            self.real_operand(value, p)
+                        })
+                        .collect::<Option<Vec<_>>>()
+                })
+                .collect::<Option<Vec<_>>>()?;
+            (selector, labels)
+        } else {
+            self.case_operands(selector, items, fold)?
+        };
+        let selector = capture(selector)?;
+        let mut conditions = Vec::with_capacity(items.len());
+        for labels in labels {
+            let mut condition = None;
+            for right in labels {
+                let compare = if let Some(precision) = precision {
+                    BinaryOp::Float {
+                        op: celox_design::FloatBinaryOp::Eq,
+                        precision,
+                    }
+                } else if kind == CaseKind::Exact {
+                    BinaryOp::EqCase
+                } else {
+                    BinaryOp::EqWildcard
+                };
+                let mut test = predicate(
+                    Op::Binary(compare, Box::new(selector.clone()), Box::new(right)),
+                    1,
+                );
+                if kind == CaseKind::X {
+                    // An unknown selector bit does not rule out a casex
+                    // match. Reject only definite mismatches.
+                    let zero = Expr {
+                        width: 1,
+                        signed: false,
+                        op: Op::Const(BigUint::default(), BigUint::default()),
+                    };
+                    test = predicate(
+                        Op::Binary(BinaryOp::NeCase, Box::new(test), Box::new(zero)),
+                        1,
+                    );
+                }
+                condition = Some(match condition {
+                    None => test,
+                    Some(previous) => predicate(
+                        Op::Binary(BinaryOp::LogicOr, Box::new(previous), Box::new(test)),
+                        1,
+                    ),
+                });
+            }
+            conditions.push(condition?);
+        }
+        Some(conditions)
+    }
+
+    fn case_operands(
+        &mut self,
+        selector: &SourceExpr,
+        items: &[sv::ir::CaseItem],
+        fold: bool,
+    ) -> Option<(Expr, Vec<Vec<Expr>>)> {
+        // IEEE 1800-2023 12.5: even the last label can make the first
+        // comparison unsigned or widen its operands. Exact comparisons
+        // preserve X/Z literals even in a two-state simulation.
+        let selector = self.prepare(selector, true)?;
+        let (mut width, mut signed) = self.natural(&selector)?;
+        let mut labels = Vec::new();
+        for label in items.iter().flat_map(|item| &item.labels) {
+            let sv::ir::CaseLabel::Value(label) = label else {
+                return None;
+            };
+            let label = self.prepare(label, true)?;
+            let (w, s) = self.natural(&label)?;
+            width = width.max(w);
+            signed &= s;
+            labels.push(label);
+        }
+        let mut operand = |expr: &SourceExpr| {
+            if fold {
+                self.fold_case_operand(expr, width, signed)
+            } else {
+                self.sized(expr, width, signed)
+            }
+        };
+        let selector = operand(&selector)?;
+        let mut labels = labels.into_iter();
+        let mut arms = Vec::with_capacity(items.len());
+        for item in items {
+            arms.push(
+                labels
+                    .by_ref()
+                    .take(item.labels.len())
+                    .map(|label| operand(&label))
+                    .collect::<Option<Vec<_>>>()?,
+            );
+        }
+        Some((selector, arms))
+    }
+
+    pub(super) fn constant(&self, expr: &sv::ir::ConstExpr) -> Option<i128> {
+        // Preserve each induction variable's width and signedness when
+        // computing a packed offset, including in nested array loops.
+        let mut expr = std::borrow::Cow::Borrowed(expr);
+        for (name, value) in &self.indices {
+            expr = std::borrow::Cow::Owned(expr.substitute(name, value));
+        }
+        sv::typecheck::eval_const_expr_with_types(&expr, self.constants, self.parameters)
+    }
+
+    fn natural(&self, expr: &SourceExpr) -> Option<(usize, bool)> {
+        // A fixed-size conversion returns its unpacked expression, not
+        // the 32-bit handle used to check the element count. Nested rows
+        // contribute their complete width to the enclosing concatenation.
+        if let SourceExpr::Call {
+            callee: sv::ir::Callee::Object(op),
+            args,
+            ..
+        } = expr
+            && matches!(
+                **op,
+                sv::ir::ObjectOp::Container {
+                    op: sv::ir::ContainerOp::Fixed { .. },
+                    ..
+                }
+            )
+            && let [_, Some(SourceExpr::Concat(parts))] = args.as_slice()
+        {
+            let width = parts
+                .iter()
+                .try_fold(0usize, |n, part| n.checked_add(self.natural(part)?.0))?;
+            return Some((width, false));
+        }
+        if let SourceExpr::Call {
+            callee: sv::ir::Callee::Subroutine(name),
+            ..
+        } = expr
+        {
+            return self.result_shape(name);
+        }
+        let width = sv_expr_natural_width(
+            expr,
+            self.variables,
+            self.names,
+            self.constants,
+            self.parameters,
+        )?;
+        let signed =
+            sv_expr_is_signed_with_parameters(expr, self.variables, self.names, self.parameters);
+        (width > 0).then_some((width, signed))
+    }
+
+    /// A %t argument is self-determined before conversion to simulation
+    /// ticks. Keep the analyzer's scale factor from widening arithmetic
+    /// inside the argument. Real arguments already use their own precision.
+    pub(super) fn time_arguments(
+        &self,
+        template: Option<&str>,
+        values: &mut [sv::ir::SystemTaskArg<SourceExpr>],
+    ) -> Option<()> {
+        let Some(text) = template.filter(|t| ff::converts_time(t)) else {
+            return Some(());
+        };
+        procedural::prepare_time_operands_with(
+            Some(text),
+            values,
+            |expr| self.is_string(expr),
+            |expr| {
+                if self.precision(expr).is_none() {
+                    self.natural(expr)
+                } else {
+                    None
+                }
+            },
+        )
+        .ok()
+    }
+
+    fn prepare<'a>(
+        &self,
+        expr: &'a SourceExpr,
+        four_state: bool,
+    ) -> Option<std::borrow::Cow<'a, SourceExpr>> {
+        if !self.sampling.enabled
+            && (self.module.subroutines().is_empty()
+                || !procedural::expr_calls(expr, &mut |callee| {
+                    matches!(callee, sv::ir::Callee::Subroutine(_))
+                }))
+        {
+            return Some(expr_for_state_mode_with_patterns(expr, four_state, true));
+        }
+        let mut expanded = expr.clone();
+        self.inline(&mut expanded, &mut Vec::new())?;
+        if let std::borrow::Cow::Owned(rewritten) =
+            expr_for_state_mode_with_patterns(&expanded, four_state, true)
+        {
+            expanded = rewritten;
+        }
+        Some(std::borrow::Cow::Owned(expanded))
+    }
+
+    pub(super) fn expr(&mut self, expr: &SourceExpr, target: Option<usize>) -> Option<Expr> {
+        if matches!(expr, SourceExpr::Ident(name) if name == containers::FIXED_SOURCE) {
+            return Some(Expr {
+                width: target.unwrap_or(32),
+                signed: false,
+                op: Op::Container(
+                    celox_frontend_core::direct::ContainerMethod::FixedSource,
+                    0,
+                    Vec::new(),
+                ),
+            });
+        }
+        let expr = self.prepare(expr, self.four_state)?;
+        if let Some(p) = self.precision(&expr) {
+            let value = self.real_value(&expr, p)?;
+            return match target {
+                Some(bits) => Some(real::integer(value, p, bits, true, true)),
+                None => Some(value),
+            };
+        }
+        let (natural, signed) = self.natural(&expr)?;
+        let width = target.unwrap_or(natural);
+        let result = self.sized(&expr, natural.max(width), signed)?;
+        Some(resize(result, width, signed))
+    }
+
+    fn operand(&mut self, expr: &SourceExpr) -> Option<Expr> {
+        let (width, signed) = self.natural(expr)?;
+        self.sized(expr, width, signed)
+    }
+
+    fn concat(&mut self, parts: &[SourceExpr], count: usize, width: usize) -> Option<Expr> {
+        let mut values = Vec::with_capacity(parts.len());
+        for part in parts {
+            if matches!(part, SourceExpr::RepeatConcat { count, .. } if self.constant(count) == Some(0))
+            {
+                continue;
+            }
+            values.push(self.operand(part)?);
+        }
+        let bits = values
+            .iter()
+            .try_fold(0usize, |sum, p| sum.checked_add(p.width))?
+            .checked_mul(count)?;
+        if bits == 0 {
+            return None;
+        }
+        let parts = if count == 1 {
+            values
+        } else {
+            values
+                .iter()
+                .cycle()
+                .take(values.len().checked_mul(count)?)
+                .cloned()
+                .collect()
+        };
+        Some(resize(
+            Expr {
+                width: bits,
+                signed: false,
+                op: Op::Concat(parts),
+            },
+            width,
+            false,
+        ))
+    }
+
+    fn logical(&mut self, expr: &SourceExpr) -> Option<Expr> {
+        if let Some(p) = self.precision(expr) {
+            return Some(real::boolean(self.real_value(expr, p)?, p));
+        }
+        let value = self.operand(expr)?;
+        Some(if value.width == 1 {
+            value
+        } else {
+            predicate(Op::Unary(UnaryOp::Or, Box::new(value)), 1)
+        })
+    }
+
+    fn binary(
+        &mut self,
+        left: &SourceExpr,
+        op: &sv::ir::BinaryOp,
+        right: &SourceExpr,
+        width: usize,
+        signed: bool,
+    ) -> Option<Expr> {
+        use sv::ir::BinaryOp as Binary;
+        if matches!(op, Binary::LogicAnd | Binary::LogicOr) {
+            let left = self.logical(left)?;
+            let right = self.logical(right)?;
+            return Some(predicate(
+                Op::Binary(
+                    binary_op_from_sv(*op, false)?,
+                    Box::new(left),
+                    Box::new(right),
+                ),
+                width,
+            ));
+        }
+        if matches!(
+            op,
+            Binary::Eq
+                | Binary::Ne
+                | Binary::EqCase
+                | Binary::NeCase
+                | Binary::EqWildcard
+                | Binary::NeWildcard
+                | Binary::Lt
+                | Binary::Gt
+                | Binary::Le
+                | Binary::Ge
+        ) {
+            if let Some(p) = real::common(self.precision(left), self.precision(right)) {
+                let (op, _) = floating::binary(*op)?;
+                let left = self.real_operand(left, p)?;
+                let right = self.real_operand(right, p)?;
+                return Some(predicate(
+                    Op::Binary(
+                        BinaryOp::Float { op, precision: p },
+                        Box::new(left),
+                        Box::new(right),
+                    ),
+                    width,
+                ));
+            }
+            let (lw, ls) = self.natural(left)?;
+            let (rw, rs) = self.natural(right)?;
+            let mut operand = |expr| self.sized(expr, lw.max(rw), ls && rs).map(Box::new);
+            return Some(predicate(
+                Op::Binary(
+                    binary_op_from_sv(*op, ls && rs)?,
+                    operand(left)?,
+                    operand(right)?,
+                ),
+                width,
+            ));
+        }
+        if *op == Binary::Pow {
+            let (_, base_signed) = self.natural(left)?;
+            let base = self.sized(left, width, base_signed)?;
+            let exponent = self.operand(right)?;
+            return Some(Expr {
+                width,
+                signed,
+                op: Op::Power(Box::new(base), Box::new(exponent)),
+            });
+        }
+        let left = self.sized(left, width, signed)?;
+        let right = if matches!(op, Binary::Shl | Binary::Shr | Binary::Sar) {
+            self.operand(right)?
+        } else {
+            self.sized(right, width, signed)?
+        };
+        let op = Op::Binary(
+            binary_op_from_sv(*op, signed)?,
+            Box::new(left),
+            Box::new(right),
+        );
+        Some(Expr { width, signed, op })
+    }
+
+    /// Pass the operation's common type down through context-determined
+    /// operands. A comparison computes its own common type, while a shift
+    /// count, condition, concatenand or reduction operand sizes itself.
+    fn sized(&mut self, expr: &SourceExpr, width: usize, signed: bool) -> Option<Expr> {
+        // Long sums recurse with only the frame for their binary operands.
+        if let SourceExpr::Binary { left, op, right } = expr {
+            return self.binary(left, op, right, width, signed);
+        }
+        self.non_binary(expr, width, signed)
+    }
+
+    fn non_binary(&mut self, expr: &SourceExpr, width: usize, signed: bool) -> Option<Expr> {
+        let op = match expr {
+            SourceExpr::Ident(name) => {
+                let value = if let Some(&id) = self.names.get(name) {
+                    if self.calls.in_index
+                        && let Some(value) = self.calls.index_values.get(&id)
+                    {
+                        return Some(resize(value.clone(), width, signed));
+                    }
+                    let var = self.variables.get(&id)?;
+                    Expr {
+                        width: var.width,
+                        signed: var.signed,
+                        op: Op::Read(id.0 as usize),
+                    }
+                } else {
+                    let value = *self.constants.get(name)?;
+                    let (width, signed) = self.parameters.get(name).copied().unwrap_or((32, false));
+                    Expr {
+                        width,
+                        signed,
+                        op: Op::Const(parameter_value_bits(value, width), BigUint::default()),
+                    }
+                };
+                return Some(resize(value, width, signed));
+            }
+            SourceExpr::Literal(text) => {
+                if let Some(fill) = unbased_fill_literal(text) {
+                    let (value, mask) = unbased_fill_value(fill, width)?;
+                    Op::Const(value, mask)
+                } else {
+                    let literal = sv::typecheck::parse_integral_literal(text)?;
+                    let value = Expr {
+                        width: literal.width,
+                        signed: literal.signed,
+                        op: Op::Const(literal.value, literal.mask),
+                    };
+                    return Some(resize(value, width, signed));
+                }
+            }
+            SourceExpr::Unary { op, expr } => {
+                if *op == sv::ir::UnaryOp::LogicNot && self.precision(expr).is_some() {
+                    return Some(predicate(
+                        Op::Unary(UnaryOp::LogicNot, Box::new(self.logical(expr)?)),
+                        width,
+                    ));
+                }
+                let op = unary_op_from_sv(*op)?;
+                if matches!(
+                    op,
+                    UnaryOp::And | UnaryOp::Or | UnaryOp::Xor | UnaryOp::LogicNot
+                ) {
+                    let inner = self.operand(expr)?;
+                    return Some(predicate(Op::Unary(op, Box::new(inner)), width));
+                }
+                let operand = Box::new(self.sized(expr, width, signed)?);
+                if op == UnaryOp::Ident {
+                    // Unary plus is arithmetic and propagates an unknown
+                    // operand bit to the entire result.
+                    let zero = Expr {
+                        width,
+                        signed,
+                        op: Op::Const(BigUint::default(), BigUint::default()),
+                    };
+                    Op::Binary(BinaryOp::Add, operand, Box::new(zero))
+                } else {
+                    Op::Unary(op, operand)
+                }
+            }
+            SourceExpr::Mux {
+                condition,
+                then_expr,
+                else_expr,
+            } => Op::Mux(
+                Box::new(self.logical(condition)?),
+                Box::new(self.sized(then_expr, width, signed)?),
+                Box::new(self.sized(else_expr, width, signed)?),
+            ),
+            SourceExpr::Select {
+                expr,
+                msb,
+                lsb,
+                signed: element_signed,
+            } => {
+                let value = self.read_select(expr, msb, lsb, *element_signed)?;
+                return Some(resize(value, width, signed));
+            }
+            SourceExpr::Resize {
+                expr,
+                width: bits,
+                signed: cast_signed,
+            } => {
+                if let Some(p) = self.precision(expr) {
+                    let raw = self.real_value(expr, p)?;
+                    return Some(resize(
+                        real::integer(raw, p, *bits, *cast_signed, true),
+                        width,
+                        signed,
+                    ));
+                }
+                let (natural, _) = self.natural(expr)?;
+                let value = self.sized(expr, natural.max(*bits), *cast_signed)?;
+                let cast = resize(value, *bits, *cast_signed);
+                return Some(resize(cast, width, signed));
+            }
+            SourceExpr::Concat(parts) => return self.concat(parts, 1, width),
+            SourceExpr::RepeatConcat { parts, count } => {
+                return self.concat(parts, usize::try_from(self.constant(count)?).ok()?, width);
+            }
+            SourceExpr::Call {
+                callee: sv::ir::Callee::Stream(stream),
+                args,
+                ..
+            } => {
+                return Some(resize(self.stream(stream, args)?, width, signed));
+            }
+            SourceExpr::Call {
+                callee:
+                    sv::ir::Callee::Lookup {
+                        width: bits,
+                        signed: sign,
+                    },
+                args,
+                ..
+            } => {
+                let mut values = Vec::with_capacity(args.len());
+                let (first, rest) = args.split_first()?;
+                values.push(self.operand(first.as_ref()?)?);
+                let (default, pairs) = rest.split_last()?;
+                let (pairs, []) = pairs.as_chunks::<2>() else {
+                    return None;
+                };
+                let cast = |value: &SourceExpr| SourceExpr::Resize {
+                    expr: Box::new(value.clone()),
+                    width: *bits,
+                    signed: *sign,
+                };
+                for [key, value] in pairs {
+                    values.push(self.operand(key.as_ref()?)?);
+                    values.push(self.sized(&cast(value.as_ref()?), *bits, *sign)?);
+                }
+                values.push(self.sized(&cast(default.as_ref()?), *bits, *sign)?);
+                let lookup = Expr {
+                    width: *bits,
+                    signed: *sign,
+                    op: Op::Lookup(values),
+                };
+                return Some(resize(lookup, width, signed));
+            }
+            SourceExpr::Call {
+                callee:
+                    sv::ir::Callee::Checked {
+                        check,
+                        width: bits,
+                        signed: sign,
+                    },
+                args,
+                ..
+            } => {
+                let [Some(condition), Some(value)] = args.as_slice() else {
+                    return None;
+                };
+                let site = super::direct_process::access_check(self, *check);
+                let condition = self.condition(condition)?;
+                let value = self.expr(value, Some(*bits))?;
+                let checked = Expr {
+                    width: *bits,
+                    signed: *sign,
+                    op: Op::Checked(site, Box::new(condition), Box::new(value)),
+                };
+                return Some(resize(checked, width, signed));
+            }
+            SourceExpr::Call {
+                callee: sv::ir::Callee::Subroutine(name),
+                args,
+                arg_order,
+            } => {
+                return Some(resize(self.invoke(name, args, arg_order)?, width, signed));
+            }
+            SourceExpr::Call {
+                callee: sv::ir::Callee::Object(op),
+                args,
+                ..
+            } => {
+                return Some(resize(self.object(op, args)?, width, signed));
+            }
+            SourceExpr::Call {
+                callee: sv::ir::Callee::String(op),
+                args,
+                ..
+            } => {
+                return Some(resize(self.string_method(op, args)?, width, signed));
+            }
+            SourceExpr::Inside { expr, items } if self.is_string(expr) => {
+                let input = self.string_value(expr)?;
+                return Some(resize(self.string_inside(input, items)?, width, false));
+            }
+            SourceExpr::Inside { expr, items } => {
+                return self.sized(&inside_as_comparisons(expr, items, false), width, signed);
+            }
+            SourceExpr::Call {
+                callee: sv::ir::Callee::System(function),
+                args,
+                ..
+            } => {
+                let result = match function {
+                    sv::ir::SystemFunction::Bitstoreal
+                    | sv::ir::SystemFunction::Bitstoshortreal => {
+                        self.operand(args.first()?.as_ref()?)?
+                    }
+                    sv::ir::SystemFunction::Rtoi
+                    | sv::ir::SystemFunction::Realtobits
+                    | sv::ir::SystemFunction::Shortrealtobits => {
+                        self.real_conversion(*function, args)?
+                    }
+                    sv::ir::SystemFunction::Random | sv::ir::SystemFunction::DistUniform => {
+                        self.uniform(args)?
+                    }
+                    sv::ir::SystemFunction::Urandom
+                    | sv::ir::SystemFunction::UrandomRange
+                    | sv::ir::SystemFunction::ScopeRandomize
+                    | sv::ir::SystemFunction::ScopeRandomizeEnum => self.random(*function, args)?,
+                    _ => self.bit_function(*function, args)?,
+                };
+                return Some(resize(result, width, signed));
+            }
+            _ => return None,
+        };
+        Some(Expr { width, signed, op })
+    }
+}
+
+fn predicate(op: Op, width: usize) -> Expr {
+    resize(
+        Expr {
+            width: 1,
+            signed: false,
+            op,
+        },
+        width,
+        false,
+    )
+}
+
+pub(super) fn resize(value: Expr, width: usize, signed: bool) -> Expr {
+    // A widening Ident uses its own signedness to extend its operand.
+    // Reinterpreting the result must preserve that original extension.
+    let keep_extension = signed != value.signed
+        && matches!(&value.op, Op::Unary(UnaryOp::Ident, inner) if inner.width < value.width);
+    if width == value.width && !keep_extension {
+        Expr { signed, ..value }
+    } else {
+        Expr {
+            width,
+            signed,
+            op: Op::Unary(UnaryOp::Ident, Box::new(value)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(source: &str) -> Option<Plan> {
+        let ir = sv::analyze_source(source, Path::new("direct.sv")).unwrap();
+        lower(&ir.modules()[0], true, Interpretation::Timed)?.schedule()
+    }
+
+    #[test]
+    fn clocked_ownership_is_checked_per_lane_across_processes() {
+        let source = "module Top(input logic clk, en, input logic [7:0] data,
+                                  output logic [7:0] q);
+                          always_ff @(posedge clk)
+                              if (en) q[3:0] <= data[3:0]; else q[3:0] <= 0;
+                          always_ff @(posedge clk) q[7:4] <= data[7:4];
+                      endmodule";
+        assert_eq!(plan(source).unwrap().ff.len(), 2);
+        assert!(plan(&source.replace("q[7:4]", "q[6:3]")).is_none());
+        assert!(plan(&source.replace("q[7:4]", "q")).is_none());
+    }
+
+    #[test]
+    fn flat_rtl_uses_the_common_expression_width_and_both_event_controls() {
+        let plan = plan(
+            "module Top(input logic clk, rst_n, input logic signed [7:0] a, b,
+                        output logic [8:0] y, q);
+                always_comb y = a + b;
+                always_ff @(posedge clk or negedge rst_n)
+                    if (!rst_n) q <= '0; else q <= y;
+             endmodule",
+        )
+        .unwrap();
+        let [Stmt::Assign(_, expr)] = &plan.comb[..] else {
+            panic!("one driver")
+        };
+        let Op::Binary(BinaryOp::Add, left, right) = &expr.op else {
+            panic!("addition")
+        };
+        assert_eq!((expr.width, left.width, right.width), (9, 9, 9));
+        assert!(left.signed && right.signed);
+        assert_eq!(plan.ff.len(), 2);
+        assert_eq!(plan.reset_clock_map.get(&1), Some(&0));
+        assert_eq!(plan.variables[1].kind, DomainKind::ResetAsyncLow);
+    }
+
+    #[test]
+    fn a_shared_async_reset_drives_each_clock_domain() {
+        let plan = plan(
+            "module Top(input logic clk_a, clk_b, rst_n, d, output logic a, b);
+                always_ff @(posedge clk_a or negedge rst_n)
+                    if (!rst_n) a <= 0; else a <= d;
+                always_ff @(posedge clk_b or negedge rst_n)
+                    if (!rst_n) b <= 0; else b <= d;
+             endmodule",
+        )
+        .unwrap();
+        assert_eq!(plan.reset_clock_map.get(&2), Some(&0));
+        assert_eq!(plan.ff.iter().filter(|(event, _)| *event == 2).count(), 2);
+    }
+
+    #[test]
+    fn dynamic_array_element_reads_and_writes_preserve_the_declared_dimensions() {
+        let plan = plan(
+            "module Top(input logic clk, input logic [1:0] idx, input logic [7:0] d,
+                        output logic [7:0] y);
+                logic [7:0] mem [0:3];
+                always_ff @(posedge clk) mem[idx] <= d;
+                assign y = mem[idx];
+             endmodule",
+        )
+        .unwrap();
+        let [Stmt::Store(index, _, 8, _)] = &plan.ff[0].1[..] else {
+            panic!("array write {:?}", plan.ff);
+        };
+        assert_eq!(plan.variables[*index].array_dims, [4]);
+        assert_eq!(plan.variables[*index].width, 32);
+        assert!(matches!(
+            &plan.comb[..],
+            [Stmt::Assign(
+                _,
+                Expr {
+                    op: Op::Slice(..),
+                    width: 8,
+                    ..
+                }
+            )]
+        ));
+    }
+
+    #[test]
+    fn parameter_slices_keep_negative_offsets_for_partial_reads() {
+        let plan = plan(
+            "module Top(input logic [2:0] idx, output logic [1:0] y);
+                parameter logic [4:1] P = 4'h7;
+                assign y = P[idx+:2];
+             endmodule",
+        )
+        .unwrap();
+        let [
+            Stmt::Assign(
+                _,
+                Expr {
+                    op: Op::Slice(_, offset),
+                    ..
+                },
+            ),
+        ] = &plan.comb[..]
+        else {
+            panic!("expected a dynamic parameter slice")
+        };
+        // With idx=0 the missing bit is below the selected parameter,
+        // leaving P[1] at y[1].
+        assert!(offset.signed);
+    }
+
+    #[test]
+    fn indexed_part_selects_stop_at_the_unpacked_element_boundary() {
+        let plan = plan(
+            "module Top(input logic clk, input logic [2:0] idx, input logic [3:0] d,
+                        output logic [3:0] y);
+                logic [7:0] mem [2:0];
+                always_ff @(posedge clk) mem[1][idx +: 4] <= d;
+                assign y = mem[1][idx +: 4];
+             endmodule",
+        )
+        .unwrap();
+        let [
+            Stmt::Assign(
+                _,
+                Expr {
+                    op: Op::Slice(input, _),
+                    ..
+                },
+            ),
+        ] = &plan.comb[..]
+        else {
+            panic!("indexed read {:?}", plan.comb)
+        };
+        assert_eq!(input.width, 8);
+        assert!(matches!(input.op, Op::Select(_, 8)));
+        let [Stmt::Parallel(writes)] = &plan.ff[0].1[..] else {
+            panic!("guarded writes {:?}", plan.ff)
+        };
+        assert_eq!(writes.len(), 4);
+        assert!(writes.iter().all(|s| matches!(s, Stmt::If(..))));
+    }
+
+    #[test]
+    fn procedural_blocks_keep_partial_stores_in_order() {
+        let plan = plan(
+            "module Top(input logic [7:0] a, input logic [2:0] pos, output logic [7:0] y);
+                always_comb begin
+                    y[7:4] = {2{a[1:0]}};
+                    y[3:0] = a[pos +: 4];
+                    y[pos] = a[2];
+                end
+             endmodule",
+        )
+        .unwrap();
+        let [Stmt::Block(body)] = &plan.comb[..] else {
+            panic!("one procedure")
+        };
+        assert!(matches!(
+            &body[..],
+            [
+                Stmt::Store(_, _, 4, _),
+                Stmt::Store(_, _, 4, _),
+                Stmt::Store(_, _, 1, _)
+            ]
+        ));
+    }
+
+    #[test]
+    fn simple_case_and_parallel_lvalues_are_bound_to_the_same_process() {
+        let plan = plan(
+            "module Top(input logic [1:0] sel, input logic [7:0] a, output logic [3:0] hi, lo);
+                always_comb case (sel)
+                    0, 1: {hi, lo} = a;
+                    default: {lo, hi} = a;
+                endcase
+             endmodule",
+        )
+        .unwrap();
+        assert_eq!(plan.comb.len(), 1);
+    }
+
+    #[test]
+    fn exact_case_proves_coverage_only_with_distinct_four_state_labels() {
+        let source = "module Top(input logic s, a, output logic y);
+            always_comb case (s)
+                1'b0: y = 0;
+                1'b1: y = a;
+                (1'bx | 1'b0): y = ~a;
+                1'bz: y = 1;
+            endcase
+        endmodule";
+        assert!(plan(source).is_some());
+        assert!(plan(&source.replace("1'bz:", "1'bx:")).is_none());
+        let selection = "module Top(input logic a, output logic y);
+            always_comb case ({2'bz0}[1]) 1'bz: y = a; endcase
+        endmodule";
+        assert!(plan(selection).is_some());
+        assert!(plan(&selection.replace("1'bz:", "1'bx:")).is_none());
+    }
+
+    #[test]
+    fn exact_case_keeps_dynamic_labels_before_a_constant_match() {
+        let bound = plan(
+            "module Top(input logic s, a, output logic y);
+            always_comb case (1'bx + 1'b0)
+                s: y = a;
+                1'bx: y = ~a;
+            endcase
+        endmodule",
+        )
+        .unwrap();
+        let [Stmt::Block(body)] = &bound.comb[..] else {
+            panic!("one case")
+        };
+        assert!(matches!(&body[..], [Stmt::If(_, yes, no)] if !yes.is_empty() && !no.is_empty()));
+    }
+
+    #[test]
+    fn fixed_case_bits_require_all_values_of_the_remaining_input() {
+        let source = "module Top(input bit s, output logic y);
+            logic [2:0] tmp;
+            always_comb begin
+                tmp = {s, 2'bxz};
+                case (tmp[2:1])
+                    3'b00x: y = 0;
+                    3'b01x: y = 1;
+                endcase
+            end
+        endmodule";
+        assert!(plan(source).is_some());
+        assert!(plan(&source.replace("3'b01x", "3'b01z")).is_none());
+        assert!(plan(&source.replace("input bit", "input logic")).is_none());
+    }
+
+    #[test]
+    fn complementary_guards_require_a_single_two_state_bit() {
+        let source = "module Top(input bit s, output logic y);
+            always_comb begin
+                if (s) y = 0;
+                if (~s) y = 1;
+            end
+        endmodule";
+        assert!(plan(source).is_some());
+        assert!(plan(&source.replace("input bit", "input logic")).is_none());
+        assert!(plan(&source.replace("input bit", "input bit [1:0]")).is_none());
+    }
+
+    #[test]
+    fn case_uses_a_common_type_even_for_the_first_label() {
+        use celox_frontend_core::direct::Action;
+        let plan = plan(
+            "module Top(input logic signed [3:0] x, output logic a, b);
+                always_comb case (x)
+                    8'shff: a = 1;
+                    16'h00: a = 0;
+                    default: a = 0;
+                endcase
+                initial begin
+                    #1;
+                    case (x)
+                        8'shff: b = 1;
+                        16'h00: b = 0;
+                        default: b = 0;
+                    endcase
+                end
+             endmodule",
+        )
+        .unwrap();
+        let [Stmt::Block(body)] = &plan.comb[..] else {
+            panic!("combinational case")
+        };
+        let [Stmt::If(comb, _, _)] = &body[..] else {
+            panic!("first label")
+        };
+        let [
+            Action::Delay(_),
+            Action::Assign(slot, value),
+            Action::IfFalse(timed, _),
+            ..,
+        ] = &plan.processes[0].actions[..]
+        else {
+            panic!("timed case must capture its selector before the first label")
+        };
+        assert_eq!((value.width, value.signed), (16, false));
+        assert!(
+            matches!(&timed.op, Op::Binary(_, left, _) if matches!(left.op, Op::Read(i) if i == *slot))
+        );
+        for test in [comb, timed] {
+            let Op::Binary(BinaryOp::EqCase, left, right) = &test.op else {
+                panic!("exact match")
+            };
+            assert_eq!((left.width, right.width), (16, 16));
+            assert!(!left.signed && !right.signed);
+        }
+    }
+
+    #[test]
+    fn direct_comb_loop_requires_a_possible_exit() {
+        for kind in ["while (1)", "forever"] {
+            let source = format!(
+                "module Top(output int y);
+                always_comb begin y = 0; {kind} y++; end
+            endmodule"
+            );
+            assert!(plan(&source).is_none());
+        }
+    }
+
+    #[test]
+    fn cached_logical_operands_require_the_callers_own_driver() {
+        let source = "module Top(input logic a, b, output logic hit, y, z);
+            function automatic logic mark(); hit = 1; return 1; endfunction
+            always_comb begin
+                hit = 0;
+                y = a && mark();
+                z = b || mark();
+            end
+        endmodule";
+        let design = plan(source).unwrap();
+        assert_eq!(design.functions.len(), 1);
+        assert!(design.call_writes.is_empty());
+        assert_eq!(design.comb.len(), 1);
+        // Reusing the cached body in an independent driver would allow
+        // the second caller to write hit without owning it.
+        let conflict = source.replace("z = b", "end always_comb begin z = b");
+        assert!(plan(&conflict).is_none());
+    }
+
+    #[test]
+    fn continuous_static_calls_keep_partial_results_but_hide_scratch_storage() {
+        let design = plan(
+            "module Top(input logic en, input logic [3:0] d, output logic [7:0] q);
+            function static logic [7:0] held(input logic update, input logic [3:0] value);
+                logic [3:0] tmp;
+                tmp = value ^ 4'hf;
+                if (update) held[3:0] = tmp;
+            endfunction
+            assign q = held(en, d);
+        endmodule",
+        )
+        .unwrap();
+        let function = design.functions.values().next().unwrap();
+        let result = function.result.unwrap();
+        assert!(!function.locals.contains(&result));
+        assert!(design.call_writes.contains(&result));
+        let [Stmt::Assign(_, rhs)] = &design.comb[..] else {
+            panic!("one driver")
+        };
+        let mut inputs = Vec::new();
+        rhs.reads(&mut |slot| inputs.push(slot));
+        inputs.sort_unstable();
+        assert_eq!(inputs, [0, 1]);
+    }
+
+    #[test]
+    fn direct_comb_loop_covers_each_lane_with_a_function_result() {
+        let source = "module Top(input logic [3:0] a, output logic [3:0] y);
+                          function automatic logic invert(input logic b);
+                              logic result;
+                              if (b) result = 0;
+                              else result = 1;
+                              return result;
+                          endfunction
+                          always_comb begin
+                              for (int i = 0; i < 4; i++) y[i] = invert(a[i]);
+                          end
+                      endmodule";
+        let plan = plan(source).expect("the local loop covers all four bits");
+        assert_eq!(plan.functions.len(), 1);
+    }
+
+    #[test]
+    fn function_arguments_are_resized_before_evaluating_the_return() {
+        let plan = plan(
+            "module Top(input logic [3:0] x, output logic [7:0] y);
+                function automatic logic [7:0] twice(input logic [7:0] n);
+                    return n + n;
+                endfunction
+                assign y = twice(x) + 8'd1;
+             endmodule",
+        )
+        .unwrap();
+        let mut reads = Vec::new();
+        plan.comb[0].visit(&mut |i| reads.push(i), &mut |_| {});
+        assert_eq!(reads, [0, 0]);
+    }
+
+    #[test]
+    fn a_signed_formal_preserves_zero_extension_of_an_unsigned_actual() {
+        let plan = plan(
+            "module Top(input logic [7:0] x, output logic [15:0] y);
+                function automatic logic signed [15:0] pass_signed(input logic signed [15:0] n);
+                    return n;
+                endfunction
+                assign y = pass_signed(x);
+             endmodule",
+        )
+        .unwrap();
+        let [Stmt::Assign(_, value)] = &plan.comb[..] else {
+            panic!("one driver")
+        };
+        let Op::Unary(UnaryOp::Ident, extended) = &value.op else {
+            panic!("expected a signed conversion after widening")
+        };
+        assert!(value.signed);
+        assert_eq!(extended.width, 16);
+        assert!(!extended.signed);
+    }
+
+    #[test]
+    fn two_state_wildcard_patterns_retain_their_masks() {
+        let source = "module Top(input logic [3:0] a, output logic y, z);
+                          assign y = a inside {4'b11??};
+                          assign z = a ==? 4'b11xz;
+                      endmodule";
+        let ir = sv::analyze_source(source, Path::new("wildcard.sv")).unwrap();
+        let plan = lower(&ir.modules()[0], false, Interpretation::Rtl).unwrap();
+        assert_eq!(plan.comb.len(), 2);
+        for stmt in &plan.comb {
+            let Stmt::Assign(
+                _,
+                Expr {
+                    op: Op::Binary(BinaryOp::EqWildcard, _, pattern),
+                    ..
+                },
+            ) = stmt
+            else {
+                panic!("expected a wildcard comparison")
+            };
+            assert!(matches!(&pattern.op, Op::Const(_, mask) if *mask == BigUint::from(3u8)));
+        }
+    }
+
+    #[test]
+    fn ff_locals_are_blocking_and_the_module_register_is_queued() {
+        let plan = plan(
+            "module Top(input logic clk, input logic [7:0] x, output logic q);
+                always_ff @(posedge clk) begin
+                    logic [7:0] t;
+                    t = ~x;
+                    q <= $onehot(t);
+                end
+             endmodule",
+        )
+        .unwrap();
+        let body = &plan.ff[0].1;
+        assert!(matches!(body.last(), Some(Stmt::Assign(2, _))));
+        assert!(
+            body[..body.len() - 1]
+                .iter()
+                .all(|s| matches!(s, Stmt::Blocking(_)))
+        );
+    }
+
+    #[test]
+    fn untimed_wildcards_allow_retention_but_reject_cycles_and_driver_conflicts() {
+        let rtl = |body: &str| {
+            let source = format!("module Top(input logic en, output logic a, b); {body} endmodule");
+            let ir = sv::analyze_source(&source, Path::new("guards.sv")).unwrap();
+            lower(&ir.modules()[0], true, Interpretation::Rtl)?.schedule()
+        };
+        let plan = rtl("always @* if (en) a = ~a; assign b = a;").unwrap();
+        assert!(matches!(plan.comb[0], Stmt::OnChange(..)));
+        assert!(rtl("always @* a = b; always @* b = a;").is_none());
+        assert!(rtl("always @* a = en; always @* a = ~en;").is_none());
+        assert!(rtl("always_comb if (en) a = b;").is_none());
+    }
+
+    #[test]
+    fn controlled_gates_preserve_disabled_z_and_mos_data() {
+        let source = "module Top(input wire d, en, output wire b, s, n);
+                          bufif1 (b, d, en);
+                          nmos (s, d, en);
+                          notif0 (highz1, strong0) (n, d, en);
+                      endmodule";
+        let gates = plan(source).unwrap();
+        let mut driven = Vec::new();
+        for stmt in &gates.comb {
+            let Stmt::Assign(
+                _,
+                Expr {
+                    op: Op::Mux(enable, data, disabled),
+                    ..
+                },
+            ) = stmt
+            else {
+                panic!("gate control {stmt:?}")
+            };
+            // A MOS switch first tests whether both outcomes float.
+            let (data, disabled) = if let Op::Mux(_, on, off) = &disabled.op {
+                assert!(
+                    matches!(&data.op, Op::Const(v, m) if *v == BigUint::default() && *m == BigUint::from(1u8))
+                );
+                (on, off)
+            } else {
+                (data, disabled)
+            };
+            assert!(
+                matches!(&disabled.op, Op::Const(v, m) if *v == BigUint::default() && *m == BigUint::from(1u8))
+            );
+            driven.push(&data.op);
+            if driven.len() == 3 {
+                // A highz1 driver releases its output through the enable.
+                assert!(matches!(&enable.op, Op::Binary(BinaryOp::And, _, gate)
+                    if matches!(gate.op, Op::Binary(BinaryOp::NeCase, ..))));
+            }
+        }
+        assert!(matches!(
+            driven.as_slice(),
+            [
+                Op::Binary(BinaryOp::And, ..),
+                Op::Read(0),
+                Op::Unary(UnaryOp::BitNot, _)
+            ]
+        ));
+        let ir = sv::analyze_source(source, Path::new("gate.sv")).unwrap();
+        let two_state = lower(&ir.modules()[0], false, Interpretation::Rtl).unwrap();
+        assert_eq!(two_state.schedule().unwrap().comb.len(), 3);
+    }
+
+    #[test]
+    fn gate_arrays_preserve_per_lane_controls_and_require_disjoint_drivers() {
+        let gates = plan(
+            "module Top(input wire [7:4] d, en, output wire [11:8] y, output wire [1:0] z);
+                bufif1 g[3:0](y, d, en);
+                notif0 h[1:0]({z[1], z[0]}, d[5:4], en[5:4]);
+             endmodule",
+        )
+        .unwrap();
+        let Stmt::Assign(
+            _,
+            Expr {
+                op: Op::Concat(lanes),
+                ..
+            },
+        ) = &gates.comb[0]
+        else {
+            panic!("controlled array {:?}", gates.comb)
+        };
+        assert_eq!(lanes.len(), 4);
+        assert!(lanes.iter().all(|lane| matches!(&lane.op, Op::Mux(..))));
+        for gates in [
+            "bufif1 (y, d[0], en[0]); assign y = d[1];",
+            "bufif1 g[1:0](y, d, en);",
+            "bufif1 g[1:0]({y, y}, d, en);",
+        ] {
+            let source =
+                format!("module Top(input wire [1:0] d, en, output wire y); {gates} endmodule");
+            assert!(plan(&source).is_none(), "{gates}");
+        }
+    }
+
+    #[test]
+    fn parallel_wire_drivers_resolve_once_per_net() {
+        let source = "module Top(input wire [3:0] a, b, c, output wire [3:0] y);
+                         assign y = a;
+                         assign y = b;
+                         assign y = c;
+                      endmodule";
+        let four_state = plan(source).unwrap();
+        let [Stmt::Assign(3, value)] = &four_state.comb[..] else {
+            panic!("expected one resolved wire")
+        };
+        assert_eq!(value.width, 4);
+        assert!(matches!(value.op, Op::Unary(UnaryOp::FromPlanes, _)));
+        let ir = sv::analyze_source(source, Path::new("wire.sv")).unwrap();
+        let two_state = lower(&ir.modules()[0], false, Interpretation::Rtl)
+            .unwrap()
+            .schedule()
+            .unwrap();
+        let [Stmt::Assign(3, value)] = &two_state.comb[..] else {
+            panic!("expected one two-state wire")
+        };
+        assert!(matches!(value.op, Op::Binary(BinaryOp::And, ..)));
+    }
+
+    #[test]
+    fn scalar_wire_pairs_honor_stronger_definite_levels() {
+        let source = "module Top(input logic a, b, output wire y, z);
+                         assign (weak0, supply1) y = a;
+                         assign (strong0, strong1) y = b;
+                         pullup (z);
+                         buf (strong0, strong1) (z, a);
+                      endmodule";
+        for four_state in [true, false] {
+            let ir = sv::analyze_source(source, Path::new("strength.sv")).unwrap();
+            let plan = lower(&ir.modules()[0], four_state, Interpretation::Rtl)
+                .unwrap()
+                .schedule()
+                .unwrap();
+            assert_eq!(plan.comb.len(), 2);
+            for stmt in plan.comb {
+                let Stmt::Assign(
+                    id,
+                    Expr {
+                        op: Op::Resolve(drives, values),
+                        ..
+                    },
+                ) = stmt
+                else {
+                    panic!("expected strength resolution")
+                };
+                assert_eq!(values.len(), 2);
+                let expected = match plan.variables[id].path[0].as_str() {
+                    "y" => [(0, 3, 7), (0, 6, 6)],
+                    "z" => [(0, 5, 5), (0, 6, 6)],
+                    _ => unreachable!(),
+                };
+                assert_eq!(drives, expected);
+            }
+        }
+        let highz = plan(
+            "module Top(input wire a, output wire y);
+                   assign (strong0, highz1) y = a;
+             endmodule",
+        )
+        .unwrap();
+        assert!(matches!(&highz.comb[..],
+            [Stmt::Assign(_, Expr { op: Op::Resolve(drives, _), .. })] if drives == &[(0, 6, 0)]
+        ));
+    }
+
+    #[test]
+    fn simple_result_assignment_stays_inline_in_a_continuous_driver() {
+        let design = plan(
+            "module Top(input wire [2:0] a, output wire [1:0] w);
+                function [1:0] f;
+                    input [1:0] b;
+                    f = ~b;
+                endfunction
+                assign w = f(a[1:0]);
+             endmodule",
+        )
+        .unwrap();
+        assert!(design.functions.is_empty());
+    }
+
+    #[test]
+    fn ordinary_gate_array_can_share_a_scalar_wire() {
+        let plan = plan(
+            "module Top(input logic [1:0] d, output wire y);
+                buf drivers[1:0](y, d);
+             endmodule",
+        )
+        .unwrap();
+        assert_eq!(plan.comb.len(), 1);
+    }
+
+    #[test]
+    fn blocking_port_clock_commits_in_the_active_region() {
+        let design = plan(
+            "module Top(input wire clk, input logic a, output logic y);
+                always @(posedge clk) y = a;
+             endmodule",
+        )
+        .unwrap();
+        let [(clock, body)] = design.ff.as_slice() else {
+            panic!("one clock domain")
+        };
+        assert_eq!(*clock, 0);
+        assert!(matches!(body.as_slice(), [Stmt::Active(_)]));
+    }
+
+    #[test]
+    fn reject_unresolved_drivers_and_latches() {
+        for source in [
+            "module Top(input logic en, a, output logic y); always_comb if (en) y = a; endmodule",
+            "module Top(input wire a, b, output uwire y); assign y = a; assign y = b; endmodule",
+            "module Top(input wire a, b, output logic y); assign y = a; assign y = b; endmodule",
+        ] {
+            assert!(plan(source).is_none(), "{source}");
+        }
+    }
+}

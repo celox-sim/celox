@@ -640,22 +640,7 @@ impl<'a> SemanticTestbenchBuilder<'a> {
                 four_state,
                 capacity,
             } => {
-                use celox_testbench::QueueOp as Q;
-                use veryl_analyzer::ir::QueueOp as V;
-                let op = match op {
-                    V::PushBack => Q::PushBack,
-                    V::PushFront => Q::PushFront,
-                    V::PopFront => Q::PopFront,
-                    V::PopBack => Q::PopBack,
-                    V::DropFront => Q::DropFront,
-                    V::DropBack => Q::DropBack,
-                    V::Front => Q::Front,
-                    V::Back => Q::Back,
-                    V::Clear => Q::Clear,
-                    V::Size => Q::Size,
-                    V::IsEmpty => Q::IsEmpty,
-                    V::IsFull => Q::IsFull,
-                };
+                let op = super::queue_op(*op);
                 let mut value_mask = num_bigint::BigUint::default();
                 let mut value_width = *width as usize;
                 let mut value_signed = false;
