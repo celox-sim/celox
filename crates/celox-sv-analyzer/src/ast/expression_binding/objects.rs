@@ -255,11 +255,20 @@ pub(in crate::ast) fn super_class(
         .clone()
 }
 
-/// Whether native expression `id` is `super`, which passes the enclosing
-/// method's `this`.
+/// Both `super` and `this.super` select the base class on the enclosing
+/// method's `this` (IEEE 1800-2023 8.15, A.8.4).
 pub(in crate::ast) fn is_super(id: ExprId, native: &Declarations) -> bool {
-    matches!(&native.expression(ungroup(id, native)).kind,
-        ExprKind::Name(name) if name.spelling == "super")
+    match &native.expression(ungroup(id, native)).kind {
+        ExprKind::Name(name) => name.spelling == "super",
+        ExprKind::Member {
+            expression,
+            separator,
+            name,
+        } if separator == "." && name.spelling == "super" => {
+            matches!(&native.expression(*expression).kind, ExprKind::Name(root) if root.spelling == THIS)
+        }
+        _ => false,
+    }
 }
 
 /// The class that native expression `id` names, as the scope of `C::name`:
