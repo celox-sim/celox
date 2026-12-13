@@ -7,33 +7,61 @@ use crate::procedural::LoopKind;
 mod module_path;
 pub(super) use module_path::{PathChoices, PathDelay};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DelayValue {
+    Fixed(u64),
+    Runtime(Box<Expr>),
+}
+
+impl DelayValue {
+    fn ticks(&self) -> Expr {
+        match self {
+            Self::Fixed(ticks) => Expr::Literal(format!("64'd{ticks}")),
+            Self::Runtime(expr) => (**expr).clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PropagationDelay {
-    rise: u64,
-    fall: u64,
-    off: u64,
+    /// Keep the one, two or three authored values distinct. In particular,
+    /// turn-off and X delays can depend on the same sampled expression.
+    values: Vec<DelayValue>,
     per_bit: bool,
 }
 
 impl PropagationDelay {
-    pub(super) fn is_zero(self) -> bool {
-        self.rise == 0 && self.fall == 0 && self.off == 0
+    pub(super) fn is_zero(&self) -> bool {
+        self.values
+            .iter()
+            .all(|d| matches!(d, DelayValue::Fixed(0)))
     }
 
-    pub(super) fn per_bit(self) -> Self {
-        Self {
-            per_bit: true,
-            ..self
+    pub(super) fn per_bit(mut self) -> Self {
+        self.per_bit = true;
+        self
+    }
+
+    pub(super) fn qualify(&mut self, item: &generate::Item) {
+        for value in &mut self.values {
+            if let DelayValue::Runtime(expr) = value {
+                item.expr(expr);
+            }
         }
     }
 
-    /// The sampled RHS is already converted to the destination width.
-    /// A scalar transition to X uses the shortest delay (Table 28-9).
-    /// On a vector, only all-zero and all-Z have special delays (10.3.3).
-    fn amount(self, sample: &str, width: usize) -> Expr {
-        let ticks = |value: u64| Expr::Literal(format!("64'd{value}"));
-        if self.rise == self.fall && self.rise == self.off {
-            return ticks(self.rise);
+    /// Select the needed expressions and their values with the same rule.
+    /// The RHS is already sized. A scalar transition to X uses the minimum
+    /// delay (Table 28-9). Only all-zero and all-Z are special on vectors
+    /// (10.3.3). A two-delay turn-off also uses the minimum.
+    fn amount(
+        &self,
+        sample: &str,
+        width: usize,
+        mut capture: impl FnMut(Expr, Expr) -> Expr,
+    ) -> Expr {
+        if let [only] = self.values.as_slice() {
+            return only.ticks();
         }
         let select = |value: &str, delay, otherwise| Expr::Mux {
             condition: Box::new(Expr::Binary {
@@ -41,19 +69,51 @@ impl PropagationDelay {
                 op: BinaryOp::EqCase,
                 right: Box::new(Expr::Literal(format!("{width}'b{value}"))),
             }),
-            then_expr: Box::new(ticks(delay)),
+            then_expr: Box::new(delay),
             else_expr: Box::new(otherwise),
         };
-        let other = if width == 1 {
-            select(
-                "1",
-                self.rise,
-                ticks(self.rise.min(self.fall).min(self.off)),
-            )
-        } else {
-            ticks(self.rise)
+        let choose = |rise, fall, off, unknown| {
+            let other = if width == 1 {
+                select("1", rise, unknown)
+            } else {
+                rise
+            };
+            select("0", fall, select("z", off, other))
         };
-        select("0", self.fall, select("z", self.off, other))
+        let bit = |value: bool| Expr::Literal(if value { "1'b1" } else { "1'b0" }.into());
+        let sampled = self
+            .values
+            .iter()
+            .enumerate()
+            .map(|(index, delay)| match delay {
+                DelayValue::Fixed(_) => delay.ticks(),
+                DelayValue::Runtime(_) => {
+                    let needed = choose(
+                        bit(index == 0),
+                        bit(index == 1),
+                        bit(index == 2 || self.values.len() == 2),
+                        bit(true),
+                    );
+                    capture(needed, delay.ticks())
+                }
+            })
+            .collect::<Vec<_>>();
+        // Only constants and saved tick values occur in this comparison.
+        let shortest = sampled
+            .iter()
+            .cloned()
+            .reduce(|left, right| Expr::Mux {
+                condition: Box::new(Expr::Binary {
+                    left: Box::new(left.clone()),
+                    op: BinaryOp::Lt,
+                    right: Box::new(right.clone()),
+                }),
+                then_expr: Box::new(left),
+                else_expr: Box::new(right),
+            })
+            .expect("one to three propagation delays");
+        let off = sampled.get(2).cloned().unwrap_or_else(|| shortest.clone());
+        choose(sampled[0].clone(), sampled[1].clone(), off, shortest)
     }
 }
 
@@ -63,29 +123,52 @@ pub(super) fn ticks(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<PropagationDelay> {
-    let mut value = |id| {
-        timescales::constant_delay(id, tree, session, dimensions, || {
-            unsupported(
-                "delayed continuous assignment with nonconstant, negative or overflowing delay",
-            )
-        })
-    };
-    let (rise, fall, off) = match *delay.values.as_slice() {
-        [rise] => {
-            let rise = value(rise)?;
-            (rise, rise, rise)
+    if !(1..=3).contains(&delay.values.len()) {
+        return Err(unsupported("invalid propagation delay"));
+    }
+    let mut values = Vec::with_capacity(delay.values.len());
+    for &id in &delay.values {
+        if let Some(ticks) =
+            timescales::constant_propagation_ticks(id, tree, session, dimensions, false, || {
+                unsupported("delayed continuous assignment with negative or overflowing delay")
+            })?
+        {
+            values.push(DelayValue::Fixed(ticks));
+            continue;
         }
-        [rise, fall] => {
-            let (rise, fall) = (value(rise)?, value(fall)?);
-            (rise, fall, rise.min(fall))
-        }
-        [rise, fall, off] => (value(rise)?, value(fall)?, value(off)?),
-        _ => return Err(unsupported("invalid propagation delay")),
-    };
+        // Bind each expression in its own scope. DelayTicks preserves the
+        // self-determined operand width (11.6.1) and rounds real values at
+        // that scope's precision before converting to global ticks (3.14.1).
+        expression_binding::check_chandle_array_operand(
+            id,
+            tree.declarations(),
+            tree,
+            session,
+            dimensions,
+        )?;
+        let amount = expression_binding::bind(id, tree, session, dimensions)?;
+        let amount = constants::substitute_expr_constants_with_parameter_literals(
+            tree,
+            session,
+            amount,
+            &dimensions.const_env,
+            &dimensions.parameter_values,
+        );
+        values.push(DelayValue::Runtime(Box::new(Expr::Call {
+            callee: Callee::System(SystemFunction::DelayTicks {
+                unit_exponent: timescales::time_divisor(id, tree)?.ilog10() as u8,
+                precision_exponent: timescales::precision_divisor(id, tree)?.ilog10() as u8,
+                subtick_exponent: timescales::precision_steps_per_tick(id, tree)?.ilog10() as u8,
+            }),
+            args: vec![Some(amount)],
+            arg_order: Vec::new(),
+        })));
+    }
+    if matches!(values[0], DelayValue::Fixed(_)) && values.iter().all(|v| *v == values[0]) {
+        values.truncate(1);
+    }
     Ok(PropagationDelay {
-        rise,
-        fall,
-        off,
+        values,
         per_bit: false,
     })
 }
@@ -106,7 +189,8 @@ pub(super) fn lower(
     let mut intermediates = Vec::new();
     let mut serial = 0;
     for (index, process) in processes.iter_mut().enumerate() {
-        let ticks = match (paths.get(&index), process.delay.take()) {
+        let delay = process.delay.take();
+        let ticks = match (paths.get(&index), delay.as_ref()) {
             (Some(path), None) if path.uniform() != Some(0) => DriverDelay::Path(path),
             (None, Some(gate)) if !gate.is_zero() => DriverDelay::Gate(gate),
             (Some(_), Some(_)) => {
@@ -205,6 +289,13 @@ pub(super) fn lower(
             Expr::Concat(bits)
         } else {
             let initial_value = driver.process.delay_initial.take();
+            // Compare the RHS and the saved sample in the same state
+            // representation. In two-state simulation an X or Z expression
+            // would otherwise differ from its stored value on every wake.
+            let value = match value {
+                Expr::Ident(_) => value,
+                _ => Expr::Ident(driver.bind_input(value, ty.width, &mut intermediates)),
+            };
             driver.schedule(value, ty.width, ty.signed, initial_value)
         };
         match &mut process.body[0] {
@@ -264,7 +355,7 @@ fn target_type(
 
 #[derive(Clone, Copy)]
 enum DriverDelay<'a> {
-    Gate(PropagationDelay),
+    Gate(&'a PropagationDelay),
     Path(&'a PathChoices),
 }
 
@@ -374,8 +465,26 @@ impl DelayedDriver<'_> {
             classes::unsigned_type(celox_design::PROCESS_DEADLINE_WIDTH),
         );
         let mut changed_body = Vec::new();
+        let mut schedule = Vec::new();
         let amount = match self.ticks {
-            DriverDelay::Gate(delay) => delay.amount(&sample, width),
+            DriverDelay::Gate(delay) => delay.amount(&sample, width, |condition, rhs| {
+                // A dynamic operand can feed several paths through a minimum.
+                // Sample it just once, and only for a transition that uses it.
+                let name = self.storage_signal(
+                    "ticks",
+                    classes::unsigned_type(celox_design::PROCESS_DELAY_WIDTH),
+                );
+                schedule.push(Stmt::If {
+                    condition,
+                    then_body: vec![Stmt::Assign {
+                        lhs: LValue::Ident(name.clone()),
+                        rhs,
+                        nonblocking: false,
+                    }],
+                    else_body: Vec::new(),
+                });
+                Expr::Ident(name)
+            }),
             DriverDelay::Path(path) => match path.uniform() {
                 Some(ticks) => Expr::Literal(format!("64'd{ticks}")),
                 None => {
@@ -458,16 +567,19 @@ impl DelayedDriver<'_> {
         // they wait for, so a cancelled update leaves no event. A `due` past
         // the end of simulation time wraps to an earlier time, which the
         // wait does not take as due: the schedulers report the overflow.
+        // A cancellation needs no delay evaluation. Changes to the delay
+        // alone must never shift a pending deadline (10.3.2, 10.3.3).
+        schedule.push(assign(
+            &due,
+            armed(binary(now.clone(), BinaryOp::Add, amount)),
+        ));
         changed_body.extend([
             assign(&sample, value.clone()),
-            assign(
-                &due,
-                Expr::Mux {
-                    condition: Box::new(binary(ident(&sample), BinaryOp::NeCase, ident(&driven))),
-                    then_expr: Box::new(armed(binary(now.clone(), BinaryOp::Add, amount))),
-                    else_expr: Box::new(never.clone()),
-                },
-            ),
+            Stmt::If {
+                condition: binary(ident(&sample), BinaryOp::NeCase, ident(&driven)),
+                then_body: schedule,
+                else_body: vec![assign(&due, never.clone())],
+            },
         ]);
         let body = forever(vec![
             Stmt::Wait(binary(

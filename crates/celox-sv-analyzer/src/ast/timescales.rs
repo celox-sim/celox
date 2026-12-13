@@ -1204,7 +1204,7 @@ pub(super) fn constant_delay(
     dimensions: &PackedDimensions,
     invalid: impl Fn() -> AnalyzerError,
 ) -> Converted<u64> {
-    constant_propagation_ticks(id, tree, session, dimensions, false, invalid)
+    constant_propagation_ticks(id, tree, session, dimensions, false, &invalid)?.ok_or_else(invalid)
 }
 
 /// Module path delays clamp negative values to zero (30.5.1).
@@ -1215,17 +1215,19 @@ pub(super) fn module_path_delay(
     dimensions: &PackedDimensions,
 ) -> Converted<u64> {
     let invalid = || unsupported("nonconstant or overflowing module path delay");
-    constant_propagation_ticks(id, tree, session, dimensions, true, invalid)
+    constant_propagation_ticks(id, tree, session, dimensions, true, invalid)?.ok_or_else(invalid)
 }
 
-fn constant_propagation_ticks(
+/// An unevaluated expression may need the runtime delay conversion. Keep
+/// invalid constant values distinct, including negative or overflowing delays.
+pub(super) fn constant_propagation_ticks(
     id: celox_sv_syntax::ExprId,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
     negative_to_zero: bool,
     invalid: impl Fn() -> AnalyzerError,
-) -> Converted<u64> {
+) -> Converted<Option<u64>> {
     let native = tree.declarations();
     let mut id = expression_binding::ungroup(id, native);
     if let celox_sv_syntax::ExprKind::MinTypMax { typical, .. } = native.expression(id).kind {
@@ -1233,10 +1235,10 @@ fn constant_propagation_ticks(
     }
     if let celox_sv_syntax::ExprKind::Literal(text) = &native.expression(id).kind {
         if let Some(ticks) = delay_literal(id, text, tree)? {
-            return Ok(ticks);
+            return Ok(Some(ticks));
         }
         if let Some(ticks) = fixed_point_delay(id, text, tree)? {
-            return Ok(ticks);
+            return Ok(Some(ticks));
         }
     }
     let expr = match constant_binding::bind_in(id, native, tree, session, dimensions)? {
@@ -1248,7 +1250,7 @@ fn constant_propagation_ticks(
             selects::indexed_expression_value(tree, session, value, dimensions)
                 .ok_or_else(&invalid)?
         }
-        None => return Err(invalid()),
+        None => return Ok(None),
     };
     let numeric = expr.clone().into();
     if typecheck::const_expr_has_real_type_with(&numeric, Some(&tree.functions)) {
@@ -1259,27 +1261,29 @@ fn constant_propagation_ticks(
                 functions: &tree.functions,
             },
         ) else {
-            return Err(invalid());
+            return Ok(None);
         };
         if negative_to_zero && value < 0.0 {
-            return Ok(0);
+            return Ok(Some(0));
         }
         if !value.is_finite() || value < 0.0 {
             return Err(invalid());
         }
-        return scaled_delay(id, &value.to_string(), None, tree);
+        return scaled_delay(id, &value.to_string(), None, tree).map(Some);
     }
+    let Some(value) = eval_ast_const_expr(&tree.functions, &expr, &dimensions.const_env) else {
+        return Ok(None);
+    };
     let divisor = time_divisor(id, tree)?;
-    eval_ast_const_expr(&tree.functions, &expr, &dimensions.const_env)
-        .map(|value| {
-            if negative_to_zero {
-                value.max(0)
-            } else {
-                value
-            }
-        })
-        .and_then(|value| u64::try_from(value).ok())
+    let value = if negative_to_zero {
+        value.max(0)
+    } else {
+        value
+    };
+    u64::try_from(value)
+        .ok()
         .and_then(|value| value.checked_mul(divisor))
+        .map(Some)
         .ok_or_else(invalid)
 }
 
