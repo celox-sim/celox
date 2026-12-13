@@ -27,6 +27,17 @@ pub struct Term(pub Rc<Node>);
 // so collisions cannot establish expression equality or a proof.
 impl PartialEq for Term {
     fn eq(&self, other: &Self) -> bool {
+        // Repeated leaves and shared DAG nodes dominate clause indexing.
+        // Neither case needs a worklist or a set of visited pairs.
+        if Rc::ptr_eq(&self.0, &other.0) {
+            return true;
+        }
+        if self.0.args.is_empty() {
+            return self.0.structural_hash == other.0.structural_hash
+                && other.0.args.is_empty()
+                && self.0.sort == other.0.sort
+                && self.0.op == other.0.op;
+        }
         let mut pending = vec![(self, other)];
         let mut seen = HashSet::new();
         while let Some((a, b)) = pending.pop() {

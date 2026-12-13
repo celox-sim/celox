@@ -23,7 +23,7 @@ fn partition(
     let mut pending = vec![formula];
     let mut seen = HashSet::new();
     let mut terms = Vec::new();
-    let mut groups = Aliases::default();
+    let mut groups = Groups::default();
     let mut owners = HashMap::new();
     while let Some(term) = pending.pop() {
         b.tick(1)?;
@@ -34,7 +34,7 @@ fn partition(
             pending.extend(term.0.args.iter().rev());
             continue;
         }
-        let index = groups.intern(terms.len().to_string());
+        let index = groups.push();
         terms.push(term);
         let mut todo = vec![term];
         while let Some(t) = todo.pop() {
@@ -43,7 +43,7 @@ fn partition(
                 continue;
             }
             if let Some(previous) = owners.insert(t, index) {
-                groups.join(index.to_string(), previous.to_string(), b)?;
+                groups.join(index, previous, b)?;
             } else {
                 todo.extend(&t.0.args);
             }
