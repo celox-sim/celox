@@ -84,19 +84,16 @@ impl UniformSampler {
         };
         let mut blast = Blast::new();
         let variables = validate_scalar(&mut blast, formula, projection, &mut budget, true)?;
-        let selected = projection_names(projection, &mut budget)?;
-        let mut derived = functional::eliminate(formula, &selected, &mut blast, &mut budget)?;
-        let plan = components::compile(
-            blast,
+        let mut derived = Vec::new();
+        let plan = Plan::compile(
+            &mut blast,
             formula,
             projection,
             variables,
-            &selected,
+            true,
+            &mut derived,
             &mut budget,
         )?;
-        if matches!(plan, Plan::Dpll(_) | Plan::Buckets(_)) {
-            derived.clear();
-        }
         budget.check_time()?;
         Ok(Self {
             formula: formula.clone(),
@@ -229,26 +226,43 @@ impl Plan {
         formula: &Term,
         projection: &Env,
         variables: HashMap<String, Sort>,
-        selected: &HashSet<&str>,
+        split: bool,
+        derived: &mut Vec<(String, Term)>,
         budget: &mut Budget,
     ) -> Res<Self> {
-        // Resolve the original CNF before aliases hide potential
-        // dependencies. This plan reconstructs all its own inputs.
-        if blast.vars + variables.len() <= budget.limits.max_variables {
-            let search_first =
-                dpll::prefer_search(formula, variables.len(), projection.len(), selected, budget)?;
-            for search in [search_first, !search_first] {
-                let plan = if search {
-                    dpll::Dpll::new(formula, &variables, selected, budget)?.map(Self::Dpll)
-                } else {
-                    diagram::Buckets::new(formula, &variables, selected, budget)?
-                        .map(|tree| Self::Buckets(Box::new(tree)))
-                };
-                let Some(plan) = plan else { continue };
+        let selected = &projection_names(projection, budget)?;
+        // Dense CNFs with small projections often have very few tuples.
+        // Try a bounded search before building a component index. A miss
+        // still pays for the attempt and retains the diagram fallback.
+        let fits = blast.vars + variables.len() <= budget.limits.max_variables;
+        let search_first = fits
+            && dpll::prefer_search(formula, variables.len(), projection.len(), selected, budget)?;
+        if search_first && let Some(tree) = dpll::Dpll::new(formula, &variables, selected, budget)?
+        {
+            blast.vars += variables.len();
+            return Ok(Self::Dpll(tree));
+        }
+        if split
+            && let Some(plan) =
+                components::compile(blast, formula, &variables, selected, derived, budget)?
+        {
+            return Ok(plan);
+        }
+        if fits {
+            if let Some(tree) = diagram::Buckets::new(formula, &variables, selected, budget)? {
                 blast.vars += variables.len();
-                return Ok(plan);
+                return Ok(Self::Buckets(Box::new(tree)));
+            }
+            if !search_first
+                && let Some(tree) = dpll::Dpll::new(formula, &variables, selected, budget)?
+            {
+                blast.vars += variables.len();
+                return Ok(Self::Dpll(tree));
             }
         }
+        // Raw CNF plans already reconstruct every hidden input. Only
+        // recover aliases for components that actually need bit blasting.
+        derived.extend(functional::eliminate(formula, selected, blast, budget)?);
         let mut inputs = Vec::new();
         let mut order = Vec::new();
         for (name, sort) in BTreeMap::from_iter(variables) {

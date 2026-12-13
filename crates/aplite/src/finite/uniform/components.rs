@@ -91,15 +91,15 @@ fn conjunction(terms: &[Term]) -> Term {
 }
 
 pub(super) fn compile(
-    mut blast: Blast,
+    blast: &Blast,
     formula: &Term,
-    projection: &Env,
-    variables: HashMap<String, Sort>,
+    variables: &HashMap<String, Sort>,
     selected: &HashSet<&str>,
+    derived: &mut Vec<(String, Term)>,
     b: &mut Budget,
-) -> Res<Plan> {
-    let Some(parts) = partition(formula, &variables, selected, b)? else {
-        return Plan::compile(&mut blast, formula, projection, variables, selected, b);
+) -> Res<Option<Plan>> {
+    let Some(parts) = partition(formula, variables, selected, b)? else {
+        return Ok(None);
     };
 
     let original = b.limits.clone();
@@ -111,23 +111,14 @@ pub(super) fn compile(
         b.tick((part.terms.len() + part.variables.len()) as u64)?;
         let mut local = Blast::new();
         local.lookup.source_nodes = blast.lookup.source_nodes;
-        for name in part.variables.keys() {
-            if let Some(rhs) = blast.aliases.definitions.remove(name) {
-                local.aliases.definitions.insert(name.clone(), rhs);
-            }
-        }
-        for term in &part.terms {
-            if let Some(bits) = blast.memo.remove(term) {
-                local.memo.insert(term.clone(), bits);
-            }
-        }
         b.limits.max_clauses = clauses.min(count_words);
         let plan = Plan::compile(
             &mut local,
             &conjunction(&part.terms),
             &part.projection,
             part.variables,
-            selected,
+            false,
+            derived,
             b,
         )?;
         // One budget across all components. Each new encoder reserves
@@ -160,5 +151,5 @@ pub(super) fn compile(
         plans.push(plan);
     }
     b.limits = original;
-    Ok(Plan::Product { plans, total })
+    Ok(Some(Plan::Product { plans, total }))
 }

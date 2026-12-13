@@ -71,19 +71,17 @@ impl<const N: usize> Clause<N> {
 
 // Accept only conjunctions of disjunctions of Boolean literals. Do not
 // distribute arbitrary formulas or expand shared subexpressions into trees.
-fn clauses<const N: usize>(
+pub(super) type Literals = Vec<(usize, bool)>;
+pub(super) fn factors(
     formula: &Term,
     inputs: &[&str],
     b: &mut Budget,
-) -> Res<Option<Vec<Clause<N>>>> {
-    let ids: HashMap<_, _> = inputs
-        .iter()
-        .enumerate()
-        .map(|(i, v)| (*v, Mask::<N>::bit(i)))
-        .collect();
+) -> Res<Option<Vec<Literals>>> {
+    let ids: HashMap<_, _> = inputs.iter().enumerate().map(|(i, v)| (*v, i)).collect();
     let mut pending = vec![formula];
     let mut seen = HashSet::new();
     let mut result = Vec::new();
+    let mut space = b.limits.max_clauses;
     while let Some(t) = pending.pop() {
         b.tick(1)?;
         if !seen.insert(t) || t.0.op == "true" {
@@ -93,10 +91,7 @@ fn clauses<const N: usize>(
             pending.extend(&t.0.args);
             continue;
         }
-        let mut c = Clause {
-            pos: Mask::EMPTY,
-            neg: Mask::EMPTY,
-        };
+        let mut row = Vec::new();
         let mut todo = vec![t];
         let mut visited = HashSet::new();
         while let Some(literal) = todo.pop() {
@@ -108,47 +103,27 @@ fn clauses<const N: usize>(
                 todo.extend(&literal.0.args);
                 continue;
             }
-            let (v, bits) = if literal.0.op == "not" {
-                (&literal.0.args[0], &mut c.neg)
-            } else {
-                (literal, &mut c.pos)
-            };
-            let Some(id) = v.0.op.strip_prefix('@').and_then(|name| ids.get(name)) else {
+            let pos = literal.0.op != "not";
+            let v = if pos { literal } else { &literal.0.args[0] };
+            let Some(&id) = v.0.op.strip_prefix('@').and_then(|name| ids.get(name)) else {
                 return Ok(None);
             };
-            *bits = bits.union(*id);
+            row.push((id, pos));
         }
-        if !c.pos.overlaps(c.neg) {
-            result.push(c);
+        b.tick(1 + row.len() as u64)?;
+        row.sort_unstable();
+        row.dedup();
+        // Opposite signs of one variable make the whole clause true.
+        if !row.windows(2).any(|w| w[0].0 == w[1].0) {
+            // A shared disjunction may occur in many different rows.
+            let Some(left) = space.checked_sub(row.len().max(1)) else {
+                return Ok(None);
+            };
+            space = left;
+            result.push(row);
         }
     }
     Ok(Some(result))
-}
-
-// Share literal recognition with the projected decision-diagram path.
-pub(super) type Literals = Vec<(usize, bool)>;
-pub(super) fn factors(
-    formula: &Term,
-    names: &[&str],
-    b: &mut Budget,
-) -> Res<Option<Vec<Literals>>> {
-    let Some(rows) = clauses::<16>(formula, names, b)? else {
-        return Ok(None);
-    };
-    if rows.len() > b.limits.max_clauses {
-        return Ok(None);
-    }
-    let mut out = Vec::new();
-    for c in rows {
-        b.tick(1 + c.vars().len() as u64)?;
-        out.push(
-            c.vars()
-                .indices()
-                .map(|i| (i, c.pos.overlaps(Mask::bit(i))))
-                .collect(),
-        );
-    }
-    Ok(Some(out))
 }
 
 enum Kind {
@@ -416,16 +391,24 @@ impl Dpll {
         b: &mut Budget,
     ) -> Res<Option<Self>> {
         if !matches!(formula.0.op.as_str(), "and" | "or")
-            || !(1..=2048).contains(&variables.len())
+            || variables.is_empty()
+            || variables.len() > (Lit::MAX - 1) as usize
             || variables.values().any(|s| *s != Sort::Bool)
         {
             return Ok(None);
         }
         // Some small diagrams require exponential branching. Reserve work
         // for the diagram path, charging this attempt even on a miss.
+        // Beyond the dense masks only enumeration is available here.
+        // Reserve an eighth for the general diagram in that case.
+        let remaining = b.limits.max_work - b.work;
         let mut trial = Budget {
             limits: Limits {
-                max_work: (b.limits.max_work - b.work) / 4,
+                max_work: if variables.len() > 2048 {
+                    remaining - remaining / 8
+                } else {
+                    remaining / 4
+                },
                 ..b.limits.clone()
             },
             start: b.start,
@@ -438,7 +421,8 @@ impl Dpll {
             0..=128 => Self::compile::<1>,
             129..=256 => Self::compile::<2>,
             257..=1024 => Self::compile::<8>,
-            _ => Self::compile::<16>,
+            1025..=2048 => Self::compile::<16>,
+            _ => Self::sparse,
         };
         let result = compile(formula, &inputs, selected, &mut trial);
         b.tick(trial.work)?;
@@ -454,9 +438,23 @@ impl Dpll {
         selected: &HashSet<&str>,
         b: &mut Budget,
     ) -> Res<Option<Self>> {
-        let Some(rows) = clauses::<N>(formula, inputs, b)? else {
+        let Some(factors) = factors(formula, inputs, b)? else {
             return Ok(None);
         };
+        let rows = factors
+            .iter()
+            .map(|row| {
+                let mut c = Clause {
+                    pos: Mask::<N>::EMPTY,
+                    neg: Mask::EMPTY,
+                };
+                for &(i, pos) in row {
+                    let bits = if pos { &mut c.pos } else { &mut c.neg };
+                    *bits = bits.union(Mask::bit(i));
+                }
+                c
+            })
+            .collect::<Vec<_>>();
         let projected = inputs
             .iter()
             .enumerate()
@@ -477,7 +475,17 @@ impl Dpll {
         let root = match compiler.parity(&rows, inputs.len())? {
             Some(root) => root,
             None if let Some(root) = compiler.local(&rows, inputs.len())? => root,
-            None if let Some(root) = compiler.enumerate(&rows, inputs.len())? => root,
+            None if enumerate::can_enumerate(inputs.len(), projected.len() as usize)
+                && let Some(tree) = Self::enumerate(
+                    formula,
+                    inputs,
+                    factors,
+                    projected.indices().collect(),
+                    compiler.b,
+                )? =>
+            {
+                return Ok(Some(tree));
+            }
             None if inputs.len() > 1024 => return Ok(None),
             None if projected.len() as usize != inputs.len()
                 || rows.iter().any(|c| c.vars().len() <= 2) =>

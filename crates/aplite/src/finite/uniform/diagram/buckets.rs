@@ -185,7 +185,7 @@ impl Buckets {
         b: &mut Budget,
     ) -> Res<Option<Self>> {
         if selected.is_empty()
-            || variables.len() > 2048
+            || variables.len() > (Lit::MAX - 1) as usize
             || variables.values().any(|s| *s != Sort::Bool)
         {
             return Ok(None);
@@ -243,6 +243,11 @@ impl Buckets {
             && let Some(plan) = Self::gates(formula, names, projected, &rows, b)?
         {
             return Ok(Some(plan));
+        }
+        // Gate recovery uses sparse literals. The bucket order and
+        // pivot heuristics below need a dense bit for every variable.
+        if size > 2048 {
+            return Ok(None);
         }
         let order = variable_order(&rows, size, projected, b)?;
         let mut level = vec![0; size];
