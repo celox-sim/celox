@@ -1,9 +1,10 @@
-//! Eliminate acyclic definitions among mandatory projected equalities.
+//! Eliminate acyclic definitions implied by mandatory conjuncts.
+mod gates;
 use super::*;
 use crate::{bv, node};
 
 struct Definition<'a> {
-    equation: &'a Term,
+    equation: Option<&'a Term>,
     name: String,
     value: Term,
     inputs: Vec<&'a str>,
@@ -23,6 +24,7 @@ pub(super) fn eliminate(
     let mut seen = HashSet::new();
     let mut outputs = HashMap::new();
     let mut defs = Vec::new();
+    let mut clauses = gates::Clauses::default();
     // Shared RHSs can have many more dependencies than source DAG nodes.
     let mut edges_left = b.limits.max_terms;
     while let Some(t) = pending.pop() {
@@ -32,6 +34,8 @@ pub(super) fn eliminate(
         }
         if t.0.op == "and" {
             pending.extend(t.0.args.iter().rev());
+        } else if t.0.op == "or" {
+            clauses.add(t);
         } else if let Some(def) = recoverable(t, selected, b)?
             && !outputs.contains_key(&def.name)
         {
@@ -42,6 +46,18 @@ pub(super) fn eliminate(
             outputs.insert(def.name.clone(), defs.len());
             defs.push(def);
         }
+    }
+
+    for def in clauses.definitions(selected, b)? {
+        if outputs.contains_key(&def.name) {
+            continue;
+        }
+        let Some(left) = edges_left.checked_sub(def.inputs.len()) else {
+            break;
+        };
+        edges_left = left;
+        outputs.insert(def.name.clone(), defs.len());
+        defs.push(def);
     }
 
     // Process definitions in dependency order. Cycles and anything
@@ -68,13 +84,15 @@ pub(super) fn eliminate(
         let def = &defs[i];
         // Skip the defining conjunct. The encoder expands the RHS lazily
         // if a remaining constraint actually observes this word.
-        blast.memo.insert(
-            def.equation.clone(),
-            Bits {
-                sort: Sort::Bool,
-                bits: vec![TRUE],
-            },
-        );
+        if let Some(equation) = def.equation {
+            blast.memo.insert(
+                equation.clone(),
+                Bits {
+                    sort: Sort::Bool,
+                    bits: vec![TRUE],
+                },
+            );
+        }
         blast
             .aliases
             .definitions
@@ -179,7 +197,7 @@ fn recoverable<'a>(
             pending.extend(t.0.args.iter().rev().map(|arg| (arg, depth + 1)));
         }
         return Ok(Some(Definition {
-            equation: formula,
+            equation: Some(formula),
             name: output,
             value,
             inputs,
