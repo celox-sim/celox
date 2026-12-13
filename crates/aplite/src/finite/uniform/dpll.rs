@@ -4,6 +4,7 @@ use super::*;
 
 mod parity;
 mod reduce;
+mod separate;
 
 // Specialize small components to one pair of 128-bit masks. Larger
 // components share the same compiler with additional words per mask.
@@ -122,6 +123,7 @@ fn clauses<const N: usize>(
 }
 
 enum Kind {
+    Separate(Box<separate::Tables>),
     Parity(Box<parity::Parity>),
     Terminal,
     // Free projected bits and true literals fixed by propagation or a branch.
@@ -309,6 +311,12 @@ impl<const N: usize> Compiler<'_, N> {
             return self.push(count, Kind::Product(a, b));
         }
 
+        if depth == 0
+            && visible == active
+            && let Some(id) = self.separate(rows, active)?
+        {
+            return Ok(id);
+        }
         let low = self.solve(rows.to_vec(), active, bit, Mask::EMPTY, depth + 1)?;
         if visible == Mask::EMPTY && low != DEAD {
             return Ok(low);
@@ -466,6 +474,7 @@ impl Dpll {
         let mut stack = vec![(self.root, rank.clone())];
         while let Some((id, mut r)) = stack.pop() {
             match self.nodes[id].kind {
+                Kind::Separate(ref plan) => plan.unrank(&r, &mut bits),
                 Kind::Parity(ref plan) => plan.unrank(&r, &mut bits),
                 Kind::Terminal => debug_assert_eq!(id, UNIT),
                 Kind::Assign {

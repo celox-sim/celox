@@ -778,6 +778,9 @@ fn clause_counting_matches_every_projection_after_propagation() {
         &[(16, 0), (1, 16), (0, 3), (0, 2)],
         &[(0, 16), (16, 0), (3, 4), (8, 1)],
         &[(1, 1), (2, 0), (12, 0), (16, 8)],
+        // Binary cycles with a nontrivial separator and mixed signs.
+        &[(3, 0), (2, 4), (8, 4), (0, 24), (17, 0)],
+        &[(3, 0), (6, 0), (12, 0), (9, 0), (0, 3), (20, 0)],
         // The two parity blocks imply a != d. Add a redundant equation
         // and then its opposite to exercise dependent and inconsistent rows.
         &system,
@@ -883,5 +886,78 @@ fn resolution_preserves_projected_dependencies_and_hidden_extensions() {
             .map(|v| ids.iter().map(|&i| (v >> i) & 1).collect())
             .collect();
         check_ranks(&formula, &projection, expected);
+    }
+}
+
+#[test]
+fn separator_tables_decode_large_products() {
+    let vars = (0..122)
+        .map(|i| var(format!("v{i:03}"), Sort::Bool))
+        .collect::<Vec<_>>();
+    let env: Env = vars
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (format!("slot{i}"), t.clone()))
+        .collect();
+    // Two hubs joined by an OR. Each true hub releases its 60 leaves.
+    // The two child counts must multiply even when the product exceeds u64.
+    let edge = |i: usize, j: usize| node(Sort::Bool, "or", vec![vars[i].clone(), vars[j].clone()]);
+    let formula = (2..122).map(|i| edge(i % 2, i)).fold(edge(0, 1), and);
+    let count = (BigUint::from(1u8) << 120usize) + (BigUint::from(1u8) << 61usize);
+    let sampler = UniformSampler::new(&formula, &env, Limits::default()).unwrap();
+    assert_eq!(sampler.count(), &count);
+    let mut seen = BTreeSet::new();
+    for rank in [
+        BigUint::ZERO,
+        BigUint::from(1u8) << 60usize,
+        BigUint::from(1u8) << 100usize,
+        &count - 1u8,
+    ] {
+        let model = sampler.model_at(&rank).unwrap();
+        assert!(model.original_formula_validated);
+        assert!(
+            seen.insert(
+                model
+                    .context_values
+                    .values()
+                    .map(|v| v.smt())
+                    .collect::<Vec<_>>()
+            )
+        );
+    }
+}
+
+#[test]
+fn wide_separator_can_fall_back_to_branching() {
+    let env: Env = (0..14)
+        .map(|i| (i.to_string(), var(format!("x{i}"), Sort::Bool)))
+        .collect();
+    // Every pair contains a true bit. The first separator alone needs
+    // 8192 entries, but branching quickly leaves at most one false bit.
+    let mut clauses = Vec::new();
+    for (i, x) in env.values().enumerate() {
+        for y in env.values().take(i) {
+            clauses.push(node(Sort::Bool, "or", vec![x.clone(), y.clone()]));
+        }
+    }
+    let f = clauses.into_iter().reduce(and).unwrap();
+    let sampler = UniformSampler::new(
+        &f,
+        &env,
+        Limits {
+            max_clauses: 640,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(sampler.count(), &BigUint::from(15u8));
+    let mut zeros = BTreeSet::new();
+    for rank in 0..15u8 {
+        let m = sampler.model_at(&rank.into()).unwrap();
+        let zero = m
+            .context_values
+            .iter()
+            .find(|(_, v)| **v == Scalar::Bool(false));
+        assert!(zeros.insert(zero.map(|(label, _)| label.clone())));
     }
 }

@@ -210,6 +210,15 @@ and no assignment of the other. Eliminating hidden columns first leaves
 one rank bit per free projected column. Back substitution gives a complete
 witness with every free hidden bit set to zero.
 
+For a connected residual formula of two-literal clauses on at most 127
+active, all-projected bits, Aplite can tabulate counts on separators.
+It repeatedly removes the variable that requires the fewest new edges
+between its remaining neighbours. Those neighbours form its separator.
+Each entry sums the two pivot choices, multiplying independent subtree
+counts within a choice. Decoding reverses these sums and products.
+Separators wider than 20 bits or tables that exceed the storage budget
+fall back to ordinary branching within the remaining limits.
+
 The compiler uses one, two or eight 128-bit words per polarity. It bounds
 the live and cached clause buffers separately, charges stored assignments
 against the count-word budget and caps recursive decisions and splits at
