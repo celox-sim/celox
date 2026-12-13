@@ -965,7 +965,7 @@ pub enum ObjectPlace {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CombProcess {
-    /// Elaborated ticks, consumed by continuous_delays before IR publication.
+    /// Propagation delays, consumed by continuous_delays before IR publication.
     delay: Option<continuous_delays::PropagationDelay>,
     /// The value a delayed assignment drives before its first delay ends:
     /// the initial value of a sequential UDP's output (IEEE 1800-2023
