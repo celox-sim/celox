@@ -1238,11 +1238,11 @@ let builder = celox::Simulation::from_sv_sources(files, "Top");
 let mut sim = unsafe { builder.dpi_sources(&model)? }.build()?;
 ```
 
-Each builder gets its own callback scopes. Use `svGetScopeFromName` and
-`svSetScope` to select a package or module instance, `svGetTime` to read
-simulation time, and `svPutUserData` and `svGetUserData` to store data per
-scope. When `disable fork` kills the caller, a suspended C task receives
-a disable notification.
+Each builder gets its own callback scopes. Use `svGetScopeFromName` to
+look up a registered package, module, program, interface or generate block.
+Use `svGetTime` to read simulation time and `svPutUserData` and
+`svGetUserData` to store data per scope. When `disable fork` kills the
+caller, the suspended C task receives a disable notification.
 
 Callbacks support local and package typedefs, enums, packed structs and
 unions, and fixed-size arrays. For unpacked structs, use a named typedef.
@@ -1255,9 +1255,11 @@ queues can be passed to `input` and `inout` open arrays, including sequences
 of unpacked structs with integral or string fields. Nested dynamic containers
 and sequences of structs with array or floating-point members are unsupported.
 
-Call exports after scope registration, for example from an `initial` block.
-A module export can access its own module variables. Hierarchical references
-from an exported module subroutine are unsupported by the callback dispatcher.
+Call exports after registration, for example from an `initial` block.
+After `svSetScope` selects a module instance, reads and writes of hierarchical
+variables in an export resolve relative to that instance. Exports declared
+inside an interface or generate block require a context import in the same
+instance of that scope.
 `svGetCallerInfo` returns 0 because the call location is unavailable. Run
 and drop a simulation on the same host thread while a C task is suspended.
 Checkpoints cannot capture a suspended C stack.

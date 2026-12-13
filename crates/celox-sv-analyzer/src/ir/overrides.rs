@@ -450,7 +450,6 @@ impl Module {
         for signal in &self.signals {
             if VirtualInterfaceSignal::of(&signal.name).is_none()
                 && signal.package_variable.is_none()
-                && signal.hierarchical.is_none()
             {
                 items.insert(&signal.name, (signal.r#type.clone(), signal.is_net));
             }
@@ -486,26 +485,6 @@ impl Module {
                         callees.push(callee);
                         pending.push(callee);
                     }
-                }
-            }
-            // A hierarchical name the override or its helpers read is bound
-            // where the module's hierarchy is: a scope receiving the export
-            // has no binding of it.
-            let hierarchical: HashSet<&str> = self
-                .signals
-                .iter()
-                .filter(|signal| signal.hierarchical.is_some())
-                .map(|signal| signal.name.as_str())
-                .collect();
-            for reached in std::iter::once(subroutine).chain(callees.iter().copied()) {
-                if let Some(name) = subroutine_names(reached)
-                    .into_iter()
-                    .find(|name| hierarchical.contains(name.as_str()))
-                {
-                    return Err(crate::AnalyzerError::Unsupported(format!(
-                        "override `{target}` of a class of module `{}` that reads the hierarchical name `{name}`",
-                        self.name
-                    )));
                 }
             }
             for callee in &callees {

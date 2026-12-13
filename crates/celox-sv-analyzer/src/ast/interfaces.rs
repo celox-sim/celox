@@ -3366,6 +3366,13 @@ impl InterfaceDecl {
                     },
                 });
             }
+            native::BodyItemKind::Dpi(id) => {
+                let decl = native.dpi_declaration(*id);
+                if decl.import {
+                    self.declare(native_name(&decl.name))?;
+                    self.items.push(Item::Function);
+                }
+            }
             native::BodyItemKind::Subroutine(id) => {
                 let subroutine = native.subroutine(*id);
                 if subroutine.prototype {

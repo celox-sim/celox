@@ -592,7 +592,7 @@ module top; m u(); initial begin #1 $display("get %0d", agent::h.get()); end end
 }
 
 #[test]
-fn overrides_reading_hierarchical_names_are_rejected() {
+fn overrides_read_hierarchical_names_from_the_declaring_instance() {
     // `top.tick` is bound where `m`'s hierarchy is, not in the scopes that
     // call the override.
     let source = r#"`timescale 1ns/1ns
@@ -600,12 +600,7 @@ package agent; class base; virtual function int get(); return -1; endfunction en
 module m; import agent::*; class c extends base; function int get(); return top.tick; endfunction endclass initial begin c x = new; h = x; end endmodule
 module top; int tick = 5; m u(); initial begin #1 $display("get %0d", agent::h.get()); end endmodule
 "#;
-    let Err(error) =
-        celox::Simulation::from_sv_sources(vec![(source, Path::new("overrides.sv"))], "top")
-            .build()
-    else {
-        panic!("the override is rejected");
-    };
-    let error = error.to_string();
-    assert!(error.contains("reads the hierarchical name"), "{error}");
+    for displays in run(source, "top", 2) {
+        assert_eq!(displays, ["get 5"]);
+    }
 }
