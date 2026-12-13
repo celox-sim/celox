@@ -396,6 +396,7 @@ fn paired(case: &Case, samples: usize, survey: bool) -> [(&'static str, Results)
 fn main() {
     let mut samples = if cfg!(debug_assertions) { 1usize } else { 64 };
     let mut filter = String::new();
+    let mut large = false;
     let mut exact = false;
     let mut survey = false;
     let mut suite = survey::Corpus::Offline;
@@ -415,6 +416,8 @@ fn main() {
             samples = 1;
         } else if arg == "--survey" {
             survey = true;
+        } else if arg == "--large-count" {
+            large = true;
         } else if arg == "--uniform" {
             exact = true;
         } else if arg != "--bench" {
@@ -422,8 +425,12 @@ fn main() {
         }
     }
     assert!(samples > 0);
+    assert!(
+        !large || survey && exact,
+        "--large-count requires a survey and --uniform"
+    );
     if survey {
-        return survey::run(samples, &filter, exact, suite);
+        return survey::run(samples, &filter, exact, suite, large);
     }
     if exact {
         return uniform(samples, &filter);

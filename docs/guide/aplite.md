@@ -152,7 +152,12 @@ the same values. In track 3 problems 115 and 138, it eliminates hidden
 bits and restores them after the draw. A projected bit can be removed
 only after proving that the remaining projection fixes its value.
 
-The other seven problems reached the decision diagram node limit.
+Seven problems reached the decision diagram node limit at default settings.
+We reran the four ordinary problems (028–031) with `--large-count`, which
+allows up to 1 GiB of count words and increases the work and time limits.
+All four matched the reference counts and passed 32 draws each. Aplite
+searches for a variable order that keeps the tables small enough to fit.
+
 These figures describe a
 [development subset](https://github.com/celox-sim/celox/blob/master/crates/aplite/benches/survey/competitions.md)
 with independently computed counts. The competition measures counting,

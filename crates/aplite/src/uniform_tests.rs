@@ -778,6 +778,9 @@ fn clause_counting_matches_every_projection_after_propagation() {
         &[(16, 0), (1, 16), (0, 3), (0, 2)],
         &[(0, 16), (16, 0), (3, 4), (8, 1)],
         &[(1, 1), (2, 0), (12, 0), (16, 8)],
+        // Overlapping ternary clauses with both signs and binary neighbours.
+        &[(3, 4), (8, 6), (16, 9), (5, 16), (10, 0)],
+        &[(7, 0), (12, 2), (17, 8), (18, 4)],
         // Binary cycles with a nontrivial separator and mixed signs.
         &[(3, 0), (2, 4), (8, 4), (0, 24), (17, 0)],
         &[(3, 0), (6, 0), (12, 0), (9, 0), (0, 3), (20, 0)],
@@ -886,6 +889,39 @@ fn resolution_preserves_projected_dependencies_and_hidden_extensions() {
             .map(|v| ids.iter().map(|&i| (v >> i) & 1).collect())
             .collect();
         check_ranks(&formula, &projection, expected);
+    }
+}
+
+#[test]
+fn ternary_separators_count_strings_without_three_consecutive_zeroes() {
+    let env: Env = (0..100)
+        .map(|i| {
+            let name = format!("x{i:03}");
+            (name.clone(), var(name, Sort::Bool))
+        })
+        .collect();
+    let vars = env.values().cloned().collect::<Vec<_>>();
+    let formula = vars
+        .windows(3)
+        .map(|triple| {
+            triple
+                .iter()
+                .cloned()
+                .reduce(|a, b| node(Sort::Bool, "or", vec![a, b]))
+                .unwrap()
+        })
+        .reduce(and)
+        .unwrap();
+    // Classify valid strings by the number of trailing zeroes.
+    let mut ways = [1u128, 0, 0];
+    for _ in &vars {
+        ways = [ways.iter().sum(), ways[0], ways[1]];
+    }
+    let count = BigUint::from(ways.iter().sum::<u128>());
+    let sampler = UniformSampler::new(&formula, &env, Limits::default()).unwrap();
+    assert_eq!(sampler.count(), &count);
+    for rank in [BigUint::ZERO, &count >> 1usize, &count - 1u8] {
+        assert!(sampler.model_at(&rank).unwrap().original_formula_validated);
     }
 }
 
