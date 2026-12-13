@@ -741,11 +741,9 @@ fn eval_ternary_expression(
 
     Ok((
         (
-            arena.alloc(SLTNode::Mux {
-                cond: cond_expr,
-                then_expr,
-                else_expr,
-            })?,
+            celox_frontend_core::symbolic::conditional::integral_conditional(
+                arena, cond_expr, then_expr, else_expr,
+            )?,
             sources,
         ),
         merge_boundaries(cond_bounds, merge_boundaries(then_bounds, else_bounds)),

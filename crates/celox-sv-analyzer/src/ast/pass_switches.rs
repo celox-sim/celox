@@ -217,6 +217,16 @@ fn mux(condition: Expr, then_expr: Expr, else_expr: Expr) -> Expr {
     }
 }
 
+/// Switches merge possible network states (IEEE 1800-2023 4.9.5, 28.7–9).
+/// Unlike the conditional operator, two floating outcomes still float.
+pub(super) fn switch_value(enable: Expr, on: Expr, off: Expr) -> Expr {
+    mux(
+        compare(on.clone(), BinaryOp::EqCase, off.clone()),
+        off.clone(),
+        mux(enable, on, off),
+    )
+}
+
 fn compare(left: Expr, op: BinaryOp, right: Expr) -> Expr {
     Expr::Binary {
         left: Box::new(left),
@@ -592,7 +602,7 @@ pub(super) fn lower(
             while let Some((here, parent, enabled)) = pending.pop() {
                 let value = enabled.as_ref().map_or_else(
                     || source.clone(),
-                    |en| mux(en.clone(), source.clone(), literal("1'bz")),
+                    |en| switch_value(en.clone(), source.clone(), literal("1'bz")),
                 );
                 circuit.drive(terminals[nodes[here]].lvalue(), value, None);
                 for &(next, _, control) in &graph[here] {
@@ -643,7 +653,14 @@ pub(super) fn lower(
                     .as_chunks::<2>()
                     .0
                     .iter()
-                    .map(|[off, on]| mux(Expr::Ident(control.clone()), on.clone(), off.clone()))
+                    .map(|[off, on]| {
+                        // Share the solution between the equality test and the
+                        // selector in the next level of the topology tree.
+                        circuit.value(
+                            1,
+                            switch_value(Expr::Ident(control.clone()), on.clone(), off.clone()),
+                        )
+                    })
                     .collect();
             }
             circuit.drive(terminals[node].lvalue(), results.pop().unwrap(), None);

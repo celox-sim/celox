@@ -56,6 +56,7 @@ MODULES = {
         "view_memory",
         "source_to_optimized",
         "shared_z_observable",
+        "normalize_sound",
         "capture_sound",
         "publish_sound",
         "slot_sound",

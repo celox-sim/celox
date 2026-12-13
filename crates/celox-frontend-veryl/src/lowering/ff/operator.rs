@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Normalize shared Z bits to X on the ambiguous branch of an integral
+/// conditional, after evaluating both arms exactly once (Table 11-20).
+fn normalize_merge<A>(builder: &mut SIRBuilder<A>, value: RegisterId, width: usize) -> RegisterId {
+    let zero = builder.alloc_logic(width);
+    builder.emit(SIRInstruction::Imm(zero, SIRValue::new(0u8)));
+    let result = builder.alloc_logic(width);
+    builder.emit(SIRInstruction::Binary(result, value, BinaryOp::Xor, zero));
+    result
+}
+
 impl<'a> FfParser<'a> {
     pub(super) fn op_binary<A>(
         &mut self,
@@ -675,8 +685,26 @@ impl<'a> FfParser<'a> {
                     Pending::Merge(cond, width) => {
                         let els = self.stack.pop_back().unwrap();
                         let then = self.stack.pop_back().unwrap();
+                        let raw = ir_builder.alloc_logic(width);
+                        ir_builder.emit(SIRInstruction::Mux(raw, cond, then, els));
+                        let merged = normalize_merge(ir_builder, raw, width);
+                        let truth = ir_builder.alloc_logic(1);
+                        ir_builder.emit(SIRInstruction::Unary(truth, UnaryOp::Or, cond));
+                        let projected = ir_builder.alloc_bit(1, false);
+                        ir_builder.emit(SIRInstruction::Unary(
+                            projected,
+                            UnaryOp::ToTwoState,
+                            truth,
+                        ));
+                        let known = ir_builder.alloc_bit(1, false);
+                        ir_builder.emit(SIRInstruction::Binary(
+                            known,
+                            truth,
+                            BinaryOp::EqCase,
+                            projected,
+                        ));
                         let result = ir_builder.alloc_logic(width);
-                        ir_builder.emit(SIRInstruction::Mux(result, cond, then, els));
+                        ir_builder.emit(SIRInstruction::Mux(result, known, raw, merged));
                         self.stack.push_back(result);
                     }
                     Pending::Eval(expr, context) => {
@@ -853,7 +881,7 @@ impl<'a> FfParser<'a> {
         let direct_else_block = ir_builder.new_block();
         let mut else_merge_state = Vec::new();
         else_merge_state.extend(self.array_view_state_args(&merge_view_params, ir_builder)?);
-        let mut merged_args = vec![merged];
+        let mut merged_args = vec![normalize_merge(ir_builder, merged, result_width)];
         merged_args.extend(else_merge_state.iter().copied());
         ir_builder.seal_block(SIRTerminator::Branch {
             cond: needs_merge,

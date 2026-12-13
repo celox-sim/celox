@@ -2061,9 +2061,9 @@ endmodule
   "#)
   (top Top)
   (set b 0)
-  (assert_eq q 0x1fef6)
+  (assert_eq q 0x17ef6) ; Table 11-20 gives {b, X}, so q[15] is false.
   (set b 1)
-  (assert_eq q 0x1b9ed))
+  (assert_eq q 0x139ed))
 
 (case constant_function_case_context
   ; Explicit local assignments avoid an Icarus 13.0 automatic-initializer abort.
@@ -2585,3 +2585,40 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq a 4) (assert_eq b 7) (assert_eq c 1)
   (assert_eq d 10) (assert_eq e 13) (assert_eq f 5))
+
+; IEEE 1800-2023 11.4.11, Table 11-20. Z with Z becomes X only
+; during an ambiguous merge. A known true condition may contain X.
+(case conditional_shared_z
+  (four_state)
+  (source "conditional_shared_z.sv" #"
+    module Top(input logic [1:0] sel, a, b,
+               output logic [1:0] y, same, literal, fixed_sel, equal_z,
+               output logic [65:0] wide);
+      assign y = sel ? a : b;
+      assign same = sel ? a : a;
+      assign literal = 1'bx ? 2'bz0 : 2'bz1;
+      assign fixed_sel = 1'bz ? a : b;
+      assign equal_z = sel ? 2'bz1 : 2'bz1;
+      assign wide = sel ? {a, 64'd9} : {b, 64'd9};
+    endmodule
+  "#)
+  (top Top)
+  (modify
+    (set sel (fourstate 1 1))
+    (set a (fourstate 0 2))
+    (set b (fourstate 1 2)))
+  (assert_eq same (fourstate 2 2))
+  (assert_eq y (fourstate 3 3))
+  (assert_eq literal (fourstate 3 3))
+  (assert_eq fixed_sel (fourstate 3 3))
+  (assert_eq equal_z (fourstate 3 2))
+  (assert_eq wide (fourstate (| (<< 3 64) 9) (<< 3 64)))
+  (modify (set sel (fourstate 0 1)))
+  (assert_eq y (fourstate 3 3))
+  (modify (set sel 0))
+  (assert_eq y (fourstate 1 2))
+  (assert_eq equal_z (fourstate 1 2))
+  (assert_eq same (fourstate 0 2))
+  (modify (set sel (fourstate 3 1)))
+  (assert_eq y (fourstate 0 2))
+  (assert_eq same (fourstate 0 2)))

@@ -66,10 +66,12 @@ There is a concrete gap at the conditional operator. With an ambiguous
 selector, Table 11-20 merges two Z bits to X. SIR Mux preserves a shared Z.
 For `1'bx ? 2'bz0 : 2'bz1`, the SV model returns `xx` and a direct Mux
 returns `zx`. A direct Mux agrees exactly when the selector is unambiguous
-or the arms have no shared Z position. The reference translation converts
-remaining Z bits to X only on the ambiguous path. This extra step exists
-in Lean. The theorems about SIR optimization alone cannot establish that
-the Rust frontend performs a correct translation.
+or the arms have no shared Z position. The [shared lowering](../../crates/celox-frontend-core/src/symbolic/conditional.rs)
+tests the reduced condition for ambiguity. On that path, XOR with zero
+converts remaining Z bits to X. A known condition preserves the selected
+arm. The frontend can skip normalization when a two-state guard or a
+comparison of two-state operands decides the result. A Z-free constant
+or a logical result in either arm also rules out shared Z bits.
 
 ### One nonblocking assignment batch through optimization
 
@@ -90,13 +92,16 @@ state, batch length and common variable width. The evaluator takes five
 machine steps to execute this single-block unit regardless of batch length.
 
 The source syntax covers whole, statically addressed four-state variables
-and pure reads or integral conditionals. `SafeBatch` requires that ambiguous
-conditionals have no shared Z bit because this lowering uses a plain Mux.
-`shared_z_observable` proves that the mismatch survives every modeled
-optimization sequence if this condition is dropped. Copies need no such
-assumption. No other process writes during sampling or observes intermediate
-stores. Delays, event feedback, races, region iteration and the Rust
-frontend's scheduling implementation remain outside this theorem.
+and pure reads or integral conditionals. All four-state operands are
+allowed. `normalize_sound` proves the correspondence of the operations
+following a plain Mux, modeled as one straight-line region with private
+temporaries. `shared_z_observable` checks that the completed request exposes
+X at the shared Z bit after every modeled optimization sequence.
+
+No other process writes during sampling or observes intermediate stores.
+Delays, event feedback, races and region iteration remain outside this
+theorem. The reference lowering is handwritten. The proof does not verify
+the Rust frontend's construction or scheduling of the instruction list.
 
 ### Observational equivalence for sequential SIR
 

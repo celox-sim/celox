@@ -423,11 +423,11 @@ fn logic_gate_processes(
                     },
                     None => data,
                 };
-                lanes.push(Expr::Mux {
-                    condition: Box::new(bit(&control, index)),
-                    then_expr: Box::new(data),
-                    else_expr: Box::new(Expr::Literal("1'bz".into())),
-                });
+                lanes.push(pass_switches::switch_value(
+                    bit(&control, index),
+                    data,
+                    Expr::Literal("1'bz".into()),
+                ));
             }
             rhs = if count == 1 {
                 lanes.pop().unwrap()
