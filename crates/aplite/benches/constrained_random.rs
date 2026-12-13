@@ -9,7 +9,7 @@ use num_bigint::BigUint;
 use std::{collections::BTreeSet, hint::black_box, time::Instant};
 
 struct Case {
-    name: &'static str,
+    name: String,
     formula: Term,
     context: Env,
     expected: Verdict,
@@ -42,13 +42,13 @@ fn all(mut terms: Vec<Term>) -> Term {
 
 fn corpus() -> Vec<Case> {
     let mut cases = Vec::new();
-    let mut add = |name, vars: &[Term], constraints, expected| {
+    let mut add = |name: &str, vars: &[Term], constraints, expected| {
         let context = vars
             .iter()
             .map(|t| (t.0.op[1..].into(), t.clone()))
             .collect();
         cases.push(Case {
-            name,
+            name: name.into(),
             formula: all(constraints),
             context,
             expected,
@@ -271,7 +271,7 @@ fn uniform_cases() -> Vec<(Case, BigUint)> {
     let mut cases: Vec<_> = corpus()
         .into_iter()
         .map(|case| {
-            let count = match case.name {
+            let count = match case.name.as_str() {
                 "packet" => BigUint::from(2u32),
                 "packet_impossible" | "conflicting_bits" => BigUint::ZERO,
                 "enum_1024" => BigUint::from(1024u32),
@@ -305,7 +305,7 @@ fn uniform_cases() -> Vec<(Case, BigUint)> {
     ] {
         cases.push((
             Case {
-                name,
+                name: name.into(),
                 context,
                 formula: formula.clone(),
                 expected: Verdict::Sat,
@@ -398,9 +398,13 @@ fn main() {
     let mut filter = String::new();
     let mut exact = false;
     let mut survey = false;
+    let mut satlib = None;
     for arg in std::env::args().skip(1) {
         if let Some(value) = arg.strip_prefix("--samples=") {
             samples = value.parse().expect("positive sample count");
+        } else if let Some(dir) = arg.strip_prefix("--satlib=") {
+            satlib = Some(std::path::PathBuf::from(dir));
+            survey = true;
         } else if arg == "--test" {
             samples = 1;
         } else if arg == "--survey" {
@@ -413,7 +417,7 @@ fn main() {
     }
     assert!(samples > 0);
     if survey {
-        return survey::run(samples, &filter, exact);
+        return survey::run(samples, &filter, exact, satlib.as_deref());
     }
     if exact {
         return uniform(samples, &filter);
