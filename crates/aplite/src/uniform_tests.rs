@@ -809,20 +809,31 @@ fn clause_counting_matches_every_projection_after_propagation() {
 
 #[test]
 fn clause_counting_covers_the_top_bit_and_larger_diagrams() {
-    for n in [128, 129] {
+    fn disjunction(terms: &[Term]) -> Term {
+        if let [v] = terms {
+            return v.clone();
+        }
+        let (a, b) = terms.split_at(terms.len() / 2);
+        node(Sort::Bool, "or", vec![disjunction(a), disjunction(b)])
+    }
+    for n in [128, 129, 256, 257, 1024, 1025] {
         let env: Env = (0..n)
             .map(|i| {
                 let name = format!("v{i:03}");
                 (name.clone(), var(name, Sort::Bool))
             })
             .collect();
-        let formula = env
-            .values()
-            .cloned()
-            .reduce(|a, b| node(Sort::Bool, "or", vec![a, b]))
-            .unwrap();
+        let vars = env.values().cloned().collect::<Vec<_>>();
+        let formula = disjunction(&vars);
+        let projection = Env::from([("high".into(), vars[n - 1].clone())]);
+        check_ranks(
+            &formula,
+            &projection,
+            [vec![0], vec![1]].into_iter().collect(),
+        );
+
         let sampler = UniformSampler::new(&formula, &env, Limits::default()).unwrap();
-        let count = (BigUint::from(1u8) << n as usize) - 1u8;
+        let count = (BigUint::from(1u8) << n) - 1u8;
         assert_eq!(sampler.count(), &count);
         for rank in [BigUint::ZERO, &count - 1u8] {
             assert!(sampler.model_at(&rank).unwrap().original_formula_validated);

@@ -187,7 +187,7 @@ All prior choices remain in the larger domain, so the number of remaining
 choices is independent of the values already selected. Incomparable
 domains use the general path.
 
-For Boolean clauses on at most 128 inputs per component, Aplite can
+For Boolean clauses on at most 1,024 inputs per component, Aplite can
 count with #DPLL. Unit propagation fixes forced values. If the remaining
 clauses separate, their counts multiply. A cache indexed by the complete
 residual clauses reuses the same subproblem across different decisions.
@@ -195,8 +195,11 @@ Each free projected bit doubles the count. A branch on a projected bit
 adds the two counts. Once only hidden variables remain, one satisfying
 completion suffices.
 
-This path uses two 128-bit masks per clause and spends at most a quarter
-of the remaining work budget on the attempt, subject to the same deadline.
+The compiler uses one, two or eight 128-bit words per polarity. It bounds
+the live and cached clause buffers separately, charges stored assignments
+against the count-word budget and caps recursive decisions and splits at
+depth 128. An attempt spends at most a quarter of the remaining work budget,
+subject to the same deadline.
 Larger components, other expressions and unsuccessful attempts can use
 the decision diagram within the remaining limits.
 

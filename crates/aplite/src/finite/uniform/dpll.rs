@@ -2,25 +2,77 @@
 //! decisions add counts. An entirely hidden component needs one witness.
 use super::*;
 
-#[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
-struct Clause {
-    pos: u128,
-    neg: u128,
+// Specialize small components to one pair of 128-bit masks. Larger
+// components share the same compiler with additional words per mask.
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct Mask<const N: usize>([u128; N]);
+
+impl<const N: usize> Mask<N> {
+    const EMPTY: Self = Self([0; N]);
+
+    fn bit(i: usize) -> Self {
+        let mut mask = Self::EMPTY;
+        mask.0[i / 128] = 1 << (i % 128);
+        mask
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] | other.0[i]))
+    }
+
+    fn intersect(self, other: Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] & other.0[i]))
+    }
+
+    fn without(self, other: Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] & !other.0[i]))
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        self.intersect(other) != Self::EMPTY
+    }
+
+    fn len(self) -> u32 {
+        self.0.iter().map(|w| w.count_ones()).sum()
+    }
+
+    fn indices(self) -> impl Iterator<Item = usize> {
+        self.0.into_iter().enumerate().flat_map(|(i, mut word)| {
+            std::iter::from_fn(move || {
+                if word == 0 {
+                    return None;
+                }
+                let index = i * 128 + word.trailing_zeros() as usize;
+                word &= word - 1;
+                Some(index)
+            })
+        })
+    }
 }
 
-impl Clause {
-    fn vars(self) -> u128 {
-        self.pos | self.neg
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct Clause<const N: usize> {
+    pos: Mask<N>,
+    neg: Mask<N>,
+}
+
+impl<const N: usize> Clause<N> {
+    fn vars(self) -> Mask<N> {
+        self.pos.union(self.neg)
     }
 }
 
 // Accept only conjunctions of disjunctions of Boolean literals. Do not
 // distribute arbitrary formulas or expand shared subexpressions into trees.
-fn clauses(formula: &Term, inputs: &[Input], b: &mut Budget) -> Res<Option<Vec<Clause>>> {
+fn clauses<const N: usize>(
+    formula: &Term,
+    inputs: &[Input],
+    b: &mut Budget,
+) -> Res<Option<Vec<Clause<N>>>> {
     let ids: HashMap<_, _> = inputs
         .iter()
         .enumerate()
-        .map(|(i, v)| (v.name.as_str(), 1u128 << i))
+        .map(|(i, v)| (v.name.as_str(), Mask::<N>::bit(i)))
         .collect();
     let mut pending = vec![formula];
     let mut seen = HashSet::new();
@@ -34,7 +86,10 @@ fn clauses(formula: &Term, inputs: &[Input], b: &mut Budget) -> Res<Option<Vec<C
             pending.extend(&t.0.args);
             continue;
         }
-        let mut c = Clause::default();
+        let mut c = Clause {
+            pos: Mask::EMPTY,
+            neg: Mask::EMPTY,
+        };
         let mut todo = vec![t];
         let mut visited = HashSet::new();
         while let Some(literal) = todo.pop() {
@@ -54,9 +109,9 @@ fn clauses(formula: &Term, inputs: &[Input], b: &mut Budget) -> Res<Option<Vec<C
             let Some(id) = v.0.op.strip_prefix('@').and_then(|name| ids.get(name)) else {
                 return Ok(None);
             };
-            *bits |= id;
+            *bits = bits.union(*id);
         }
-        if c.pos & c.neg == 0 {
+        if !c.pos.overlaps(c.neg) {
             result.push(c);
         }
     }
@@ -68,8 +123,8 @@ enum Kind {
     // Free projected bits and true literals fixed by propagation or a branch.
     Assign {
         child: usize,
-        ones: u128,
-        free: u128,
+        ones: Box<[u16]>,
+        free: Box<[u16]>,
     },
     Choice(usize, usize),
     Product(usize, usize),
@@ -91,16 +146,17 @@ pub(super) struct Dpll {
     words: usize,
 }
 
-struct Compiler<'a> {
+struct Compiler<'a, const N: usize> {
     b: &'a mut Budget,
-    projected: u128,
+    projected: Mask<N>,
     nodes: Vec<Node>,
     words: usize,
-    cache: HashMap<Vec<Clause>, usize>,
+    cache: HashMap<Vec<Clause<N>>, usize>,
     cache_left: usize,
+    live_left: usize,
 }
 
-impl Compiler<'_> {
+impl<const N: usize> Compiler<'_, N> {
     fn push(&mut self, count: BigUint, kind: Kind) -> Res<usize> {
         self.b.tick(1)?;
         self.words += count.bits().div_ceil(64) as usize;
@@ -113,13 +169,15 @@ impl Compiler<'_> {
 
     fn solve(
         &mut self,
-        mut rows: Vec<Clause>,
-        scope: u128,
-        mut fixed: u128,
-        mut ones: u128,
+        mut rows: Vec<Clause<N>>,
+        scope: Mask<N>,
+        mut fixed: Mask<N>,
+        mut ones: Mask<N>,
         depth: usize,
     ) -> Res<usize> {
-        if depth > self.b.limits.max_depth {
+        // Bound both the recursive stack and the total capacity of clause
+        // vectors retained down this path, including propagated-away rows.
+        if depth > self.b.limits.max_depth.min(128) {
             return Err("uniform counting depth limit exceeded".into());
         }
         loop {
@@ -128,17 +186,17 @@ impl Compiler<'_> {
             let mut keep = 0;
             for i in 0..rows.len() {
                 let mut c = rows[i];
-                if c.pos & ones != 0 || c.neg & fixed & !ones != 0 {
+                if c.pos.overlaps(ones) || c.neg.overlaps(fixed.without(ones)) {
                     continue;
                 }
-                c.pos &= !fixed;
-                c.neg &= !fixed;
-                if c.vars() == 0 {
+                c.pos = c.pos.without(fixed);
+                c.neg = c.neg.without(fixed);
+                if c.vars() == Mask::EMPTY {
                     return Ok(DEAD);
                 }
-                if c.vars().is_power_of_two() {
-                    fixed |= c.vars();
-                    ones |= c.pos;
+                if c.vars().len() == 1 {
+                    fixed = fixed.union(c.vars());
+                    ones = ones.union(c.pos);
                 } else {
                     rows[keep] = c;
                     keep += 1;
@@ -149,7 +207,7 @@ impl Compiler<'_> {
                 break;
             }
         }
-        let active = rows.iter().fold(0, |set, c| set | c.vars());
+        let active = rows.iter().fold(Mask::EMPTY, |set, c| set.union(c.vars()));
         // Cache only the live clauses. The path's fixed values and variables
         // freed by satisfied clauses are attached outside the shared node.
         let child = if rows.is_empty() {
@@ -157,32 +215,57 @@ impl Compiler<'_> {
         } else if let Some(&id) = self.cache.get(&rows) {
             id
         } else {
+            let capacity = rows.capacity();
+            self.live_left = self
+                .live_left
+                .checked_sub(capacity)
+                .ok_or("uniform live clause storage limit exceeded")?;
             let id = self.branch(&rows, active, depth)?;
-            if rows.len() <= self.cache_left {
-                self.cache_left -= rows.len();
+            self.live_left += capacity;
+            if capacity <= self.cache_left {
+                self.cache_left -= capacity;
                 self.cache.insert(rows, id);
             }
             id
         };
-        let free = self.projected & scope & !(active | fixed);
-        if child == DEAD || (ones == 0 && free == 0) {
+        let free = self.projected.intersect(scope).without(active.union(fixed));
+        if child == DEAD || (ones == Mask::EMPTY && free == Mask::EMPTY) {
             return Ok(child);
         }
-        let count = &self.nodes[child].count << free.count_ones();
+        let count = &self.nodes[child].count << free.len();
+        // Store only the assigned indices so a wide query does not enlarge
+        // every decision node. Charge the lists to the count-word budget.
+        self.words += ones.len().div_ceil(4) as usize + free.len().div_ceil(4) as usize;
+        let indices = |m: Mask<N>| m.indices().map(|i| i as u16).collect();
+        let (ones, free) = (indices(ones), indices(free));
         self.push(count, Kind::Assign { child, ones, free })
     }
 
-    fn branch(&mut self, rows: &[Clause], active: u128, depth: usize) -> Res<usize> {
-        let visible = active & self.projected;
-        let (part, bit) = split(rows, if visible == 0 { active } else { visible }, self.b)?;
+    fn branch(&mut self, rows: &[Clause<N>], active: Mask<N>, depth: usize) -> Res<usize> {
+        let visible = active.intersect(self.projected);
+        let (part, bit) = split(
+            rows,
+            if visible == Mask::EMPTY {
+                active
+            } else {
+                visible
+            },
+            self.b,
+        )?;
         if part != active {
             // Propagation can disconnect clauses that were initially linked.
-            let (left, right) = rows.iter().copied().partition(|c| c.vars() & part != 0);
-            let a = self.solve(left, part, 0, 0, depth + 1)?;
+            let (left, right) = rows.iter().copied().partition(|c| c.vars().overlaps(part));
+            let a = self.solve(left, part, Mask::EMPTY, Mask::EMPTY, depth + 1)?;
             if a == DEAD {
                 return Ok(DEAD);
             }
-            let b = self.solve(right, active ^ part, 0, 0, depth + 1)?;
+            let b = self.solve(
+                right,
+                active.without(part),
+                Mask::EMPTY,
+                Mask::EMPTY,
+                depth + 1,
+            )?;
             if b == DEAD {
                 return Ok(DEAD);
             }
@@ -190,8 +273,8 @@ impl Compiler<'_> {
             return self.push(count, Kind::Product(a, b));
         }
 
-        let low = self.solve(rows.to_vec(), active, bit, 0, depth + 1)?;
-        if visible == 0 && low != DEAD {
+        let low = self.solve(rows.to_vec(), active, bit, Mask::EMPTY, depth + 1)?;
+        if visible == Mask::EMPTY && low != DEAD {
             return Ok(low);
         }
         let high = self.solve(rows.to_vec(), active, bit, bit, depth + 1)?;
@@ -208,35 +291,39 @@ impl Compiler<'_> {
 
 // Merge intersecting supports. Also score occurrences in short clauses,
 // breaking ties by input order to make the rank map reproducible.
-fn split(rows: &[Clause], candidates: u128, b: &mut Budget) -> Res<(u128, u128)> {
-    let mut groups = Vec::<u128>::new();
-    let mut scores = [0u64; 128];
+fn split<const N: usize>(
+    rows: &[Clause<N>],
+    candidates: Mask<N>,
+    b: &mut Budget,
+) -> Res<(Mask<N>, Mask<N>)> {
+    let mut groups = Vec::<Mask<N>>::new();
+    let mut scores = [[0u64; 128]; N];
     for c in rows {
         let mut group = c.vars();
-        let mut bits = group & candidates;
-        b.tick(1 + groups.len() as u64 + bits.count_ones() as u64)?;
-        let weight = 1 << 8u32.saturating_sub(group.count_ones());
-        while bits != 0 {
-            scores[bits.trailing_zeros() as usize] += weight;
-            bits &= bits - 1;
+        let bits = group.intersect(candidates);
+        b.tick(1 + groups.len() as u64 + bits.len() as u64)?;
+        let weight = 1 << 8u32.saturating_sub(group.len());
+        for i in bits.indices() {
+            scores[i / 128][i % 128] += weight;
         }
         groups.retain(|&g| {
-            if group & g == 0 {
+            if !group.overlaps(g) {
                 true
             } else {
-                group |= g;
+                group = group.union(g);
                 false
             }
         });
         groups.push(group);
     }
     let pivot = scores
+        .as_flattened()
         .iter()
         .enumerate()
         .max_by_key(|(_, score)| *score)
         .unwrap()
         .0;
-    Ok((groups[0], 1u128 << pivot))
+    Ok((groups[0], Mask::bit(pivot)))
 }
 
 impl Dpll {
@@ -248,7 +335,7 @@ impl Dpll {
     ) -> Res<Option<Self>> {
         if !matches!(formula.0.op.as_str(), "and" | "or")
             || inputs.is_empty()
-            || inputs.len() > 128
+            || inputs.len() > 1024
             || inputs.iter().any(|x| x.sort != Sort::Bool)
         {
             return Ok(None);
@@ -264,7 +351,12 @@ impl Dpll {
             work: 0,
             time_check_in: 0,
         };
-        let result = Self::compile(formula, inputs, selected, &mut trial);
+        let compile = match inputs.len() {
+            0..=128 => Self::compile::<1>,
+            129..=256 => Self::compile::<2>,
+            _ => Self::compile::<8>,
+        };
+        let result = compile(formula, inputs, selected, &mut trial);
         b.tick(trial.work)?;
         b.check_time()?;
         // All failures here are local resource limits. A partial DAG never
@@ -272,20 +364,23 @@ impl Dpll {
         Ok(result.unwrap_or(None))
     }
 
-    fn compile(
+    fn compile<const N: usize>(
         formula: &Term,
         inputs: &[Input],
         selected: &HashSet<&str>,
         b: &mut Budget,
     ) -> Res<Option<Self>> {
-        let Some(rows) = clauses(formula, inputs, b)? else {
+        let Some(rows) = clauses::<N>(formula, inputs, b)? else {
             return Ok(None);
         };
-        let projected = inputs.iter().enumerate().fold(0, |mask, (i, x)| {
-            mask | (u128::from(selected.contains(x.name.as_str())) << i)
-        });
+        let projected = inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| selected.contains(x.name.as_str()))
+            .fold(Mask::EMPTY, |mask, (i, _)| mask.union(Mask::bit(i)));
         let mut compiler = Compiler {
-            cache_left: b.limits.max_clauses,
+            cache_left: b.limits.max_clauses / N,
+            live_left: b.limits.max_clauses / N,
             b,
             projected,
             nodes: Vec::new(),
@@ -294,7 +389,7 @@ impl Dpll {
         };
         compiler.push(BigUint::ZERO, Kind::Terminal)?;
         compiler.push(BigUint::from(1u8), Kind::Terminal)?;
-        let root = compiler.solve(rows, projected, 0, 0, 0)?;
+        let root = compiler.solve(rows, projected, Mask::EMPTY, Mask::EMPTY, 0)?;
         Ok(Some(Self {
             replay: replay::Replay::new(formula, compiler.b)?,
             names: inputs.iter().map(|x| x.name.clone()).collect(),
@@ -313,22 +408,21 @@ impl Dpll {
     }
 
     pub(super) fn unrank(&self, rank: &BigUint) -> BTreeMap<String, Scalar> {
-        let mut bits = 0u128;
+        let mut bits = vec![false; self.names.len()];
         let mut stack = vec![(self.root, rank.clone())];
         while let Some((id, mut r)) = stack.pop() {
             match self.nodes[id].kind {
                 Kind::Terminal => debug_assert_eq!(id, UNIT),
                 Kind::Assign {
                     child,
-                    ones,
-                    mut free,
+                    ref ones,
+                    ref free,
                 } => {
-                    bits |= ones;
-                    while free != 0 {
-                        if r.bit(0) {
-                            bits |= free.isolate_lowest_one();
-                        }
-                        free &= free - 1;
+                    for &i in ones {
+                        bits[i as usize] = true;
+                    }
+                    for &i in free {
+                        bits[i as usize] = r.bit(0);
                         r >>= 1usize;
                     }
                     stack.push((child, r));
@@ -347,7 +441,7 @@ impl Dpll {
         self.names
             .iter()
             .enumerate()
-            .map(|(i, n)| (n.clone(), Scalar::Bool(bits & (1u128 << i) != 0)))
+            .map(|(i, n)| (n.clone(), Scalar::Bool(bits[i])))
             .collect()
     }
 }
