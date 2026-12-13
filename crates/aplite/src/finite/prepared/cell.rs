@@ -165,7 +165,11 @@ impl PreparedQuery {
 /// permanent within this scoped database. Simplify by them before watching the
 /// clause, so a newly inserted unit is propagated and an empty clause closes
 /// the cell immediately. Assumption decisions have already been removed.
-fn add_blocking_clause(solver: &mut Sat, clause: Vec<Lit>, budget: &mut Budget) -> Res<bool> {
+pub(in crate::finite) fn add_blocking_clause(
+    solver: &mut Sat,
+    clause: Vec<Lit>,
+    budget: &mut Budget,
+) -> Res<bool> {
     debug_assert!(solver.starts.is_empty());
     let mut remaining = BTreeSet::new();
     for lit in clause {
