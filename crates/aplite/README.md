@@ -160,6 +160,13 @@ use ranking without replacement even when a separate arithmetic constraint
 needs a decision diagram. Larger partitions use the joint plan to bound
 the number of divisions per draw.
 
+A complete set of pairwise word disequalities can also exclude constants
+from individual domains. When the domains are nested, the sampler starts
+with the smallest domain and releases newly allowed values at each step.
+All prior choices remain in the larger domain, so the number of remaining
+choices is independent of the values already selected. Incomparable
+domains use the general path.
+
 The general path builds a reduced ordered binary decision diagram from the
 bit-blasted circuit. It groups independent operands and reclaims
 intermediate nodes after their last use. Eliminating a hidden decision takes the union of its
