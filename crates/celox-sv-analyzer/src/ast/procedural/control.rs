@@ -84,6 +84,7 @@ enum Job {
     BlockEnd {
         id: u64,
         start: usize,
+        parallel: bool,
     },
     ForkNext {
         items: Vec<StatementId>,
@@ -458,6 +459,12 @@ impl BodyBuilder<'_, '_, '_> {
                         self.push_scope();
                         if let Some(label) = native.statement(id).block_name() {
                             jobs.push(self.enter_scope_name(label));
+                            jobs.push(self.named_block(
+                                label,
+                                native.statement(id).tokens.start,
+                                output.len(),
+                                true,
+                            ));
                         }
                         let join = match join.as_str() {
                             "join" => celox_design::ForkJoin::All,
@@ -500,30 +507,15 @@ impl BodyBuilder<'_, '_, '_> {
                         });
                     }
                     StatementKind::Block { items, .. } => {
-                        let label = native.statement(id).block_name();
                         self.push_scope();
-                        if let Some(label) = label {
+                        if let Some(label) = native.statement(id).block_name() {
                             jobs.push(self.enter_scope_name(label));
-                        }
-                        // A named block is a candidate to stay a block in
-                        // the IR when a `disable` in its body can leave
-                        // it: no fork in the body, whose children a
-                        // disable would also have to kill. Others flatten
-                        // as before, and a `disable` naming them stays
-                        // unsupported. A candidate no `disable` names
-                        // flattens too (see `Job::BlockEnd`).
-                        let named = label.filter(|_| !contains_parallel(items, native));
-                        if let Some(label) = named {
-                            let block_id = self.block_id(native.statement(id).tokens.start);
-                            self.named_blocks.push((
-                                instances::normalize_identifier(&label.spelling),
-                                block_id,
-                                false,
+                            jobs.push(self.named_block(
+                                label,
+                                native.statement(id).tokens.start,
+                                output.len(),
+                                contains_parallel(items, native),
                             ));
-                            jobs.push(Job::BlockEnd {
-                                id: block_id,
-                                start: output.len(),
-                            });
                         }
                         jobs.push(Job::EndScope);
                         jobs.extend(items.iter().rev().map(|id| Job::Enter(*id)));
@@ -1308,7 +1300,11 @@ impl BodyBuilder<'_, '_, '_> {
                 },
                 Job::EndScope => self.pop_scope(),
                 Job::EndScopeName(previous) => self.dims.scope_name = previous,
-                Job::BlockEnd { id, start } => {
+                Job::BlockEnd {
+                    id,
+                    start,
+                    parallel,
+                } => {
                     let Some((label, registered, targeted)) = self.named_blocks.pop() else {
                         return Err(disagreement());
                     };
@@ -1317,11 +1313,13 @@ impl BodyBuilder<'_, '_, '_> {
                     // code: keeping it flat leaves every analysis of the
                     // enclosing statement list as it is without the label.
                     let mut body = output.split_off(start);
-                    if targeted {
+                    if targeted && !parallel {
                         body = vec![Stmt::Block { id, body }];
                     }
-                    // A `disable` elsewhere may end it too (9.6.2).
-                    output.extend(self.external_disable_block(label, body));
+                    // A lexical jump cannot end other branches. Bind those
+                    // exits to the same process as an outside disable (9.6.2).
+                    let exit = (targeted && parallel).then_some(id);
+                    output.extend(self.external_disable_block(label, body, exit)?);
                 }
                 Job::ImplicitEvent { start, sensitivity } => {
                     let wait = timing::implicit_event(
@@ -3254,6 +3252,23 @@ enum Argument {
 }
 
 impl BodyBuilder<'_, '_, '_> {
+    fn named_block(
+        &mut self,
+        label: &celox_sv_syntax::Name,
+        declaration: usize,
+        start: usize,
+        parallel: bool,
+    ) -> Job {
+        let id = self.block_id(declaration);
+        self.named_blocks
+            .push((instances::normalize_identifier(&label.spelling), id, false));
+        Job::BlockEnd {
+            id,
+            start,
+            parallel,
+        }
+    }
+
     /// Enter the named block or fork `label`, which `%m` in it names
     /// (IEEE 1800-2023 21.2.1.5), and the job that leaves it.
     fn enter_scope_name(&mut self, label: &celox_sv_syntax::Name) -> Job {

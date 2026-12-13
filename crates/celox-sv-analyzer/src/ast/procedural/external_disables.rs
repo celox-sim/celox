@@ -1,4 +1,4 @@
-//! `disable` of a named block or task from outside it (IEEE 1800-2023 9.6.2).
+//! Process-based `disable` of a named block or task (IEEE 1800-2023 9.6.2).
 //!
 //! A `disable` names a block that runs in another process, or in the same
 //! process outside the statement: the block's activity ends and its process
@@ -39,6 +39,11 @@ pub(in crate::ast) struct ExternalDisables {
     /// The labels whose block sits in a fork; a repeating process starts
     /// such a fork again, which `concurrent` cannot see in the tokens.
     in_fork: HashSet<String>,
+    /// A block in a loop may leave children from several iterations alive.
+    in_loop: HashSet<String>,
+    /// The handles kept after a `join_any` so that even a later `disable`
+    /// reaches surviving children through their completed parent.
+    retained: HashSet<String>,
     /// The subroutines each block that runs as a branch calls, by label,
     /// which the scope checks once every subroutine is known.
     pub(in crate::ast) calls: HashMap<String, Vec<String>>,
@@ -89,14 +94,12 @@ impl BodyBuilder<'_, '_, '_> {
             // A block in a fork that a loop or an enclosing fork around the
             // fork can start again may run in two processes at once.
             for statement in &scoped {
-                if !matches!(statement.kind, celox_sv_syntax::StatementKind::Block { .. }) {
-                    continue;
-                }
                 let Some(label) = statement.block_name() else {
                     continue;
                 };
                 let label = instances::normalize_identifier(&label.spelling);
                 let range = statement.tokens;
+                blocks.entry(label.clone()).or_default().push(range);
                 let contains = |outer: celox_sv_syntax::TokenRange| {
                     outer.start <= range.start && range.end <= outer.end && outer != range
                 };
@@ -104,6 +107,12 @@ impl BodyBuilder<'_, '_, '_> {
                     .iter()
                     .filter(|other| contains(other.tokens))
                     .collect();
+                if ancestors
+                    .iter()
+                    .any(|other| matches!(other.kind, celox_sv_syntax::StatementKind::Loop { .. }))
+                {
+                    self.state.disables.in_loop.insert(label.clone());
+                }
                 let Some(fork) = ancestors
                     .iter()
                     .filter(|other| {
@@ -129,23 +138,11 @@ impl BodyBuilder<'_, '_, '_> {
                 }
             }
             for statement in scoped {
-                match &statement.kind {
-                    celox_sv_syntax::StatementKind::Block { .. } => {
-                        if let Some(label) = statement.block_name() {
-                            blocks
-                                .entry(instances::normalize_identifier(&label.spelling))
-                                .or_default()
-                                .push(statement.tokens);
-                        }
-                    }
-                    celox_sv_syntax::StatementKind::Disable(tokens) => {
-                        if let Ok(name) = disable_target::resolve(native, *tokens)
-                            && name != "fork"
-                        {
-                            disables.push((instances::normalize_identifier(name), tokens.start));
-                        }
-                    }
-                    _ => {}
+                if let celox_sv_syntax::StatementKind::Disable(tokens) = &statement.kind
+                    && let Ok(name) = disable_target::resolve(native, *tokens)
+                    && name != "fork"
+                {
+                    disables.push((instances::normalize_identifier(name), tokens.start));
                 }
             }
             let outside = disables
@@ -168,21 +165,33 @@ impl BodyBuilder<'_, '_, '_> {
             .is_some_and(|names| names.contains(label))
     }
 
-    /// The statements of named block `label`, `body`, as the branch that a
-    /// `disable` from outside it ends, when some `disable` of the scope
-    /// outside the block names it; otherwise `body` itself. A block whose statements leave it
-    /// otherwise, or in a context without processes, stays as it is, and a
-    /// `disable` from outside it remains unsupported.
-    pub(super) fn external_disable_block(&mut self, label: String, body: Vec<Stmt>) -> Vec<Stmt> {
-        // Only a hierarchical name reaches a block of a subroutine from
-        // outside it (23.6), and those stay unsupported.
-        if self.owner.is_some()
-            || !self.disabled_from_outside(&label)
-            || self
-                .allow_timing("disable of a named block from outside it")
-                .is_err()
-        {
-            return body;
+    /// A block can be disabled from outside it or, when it contains a
+    /// fork, by a branch stopping its own enclosing block. In the latter
+    /// case `exit` identifies the lexical exits that must stop the process
+    /// and all its children, including the issuing branch (9.6.2).
+    pub(super) fn external_disable_block(
+        &mut self,
+        label: String,
+        mut body: Vec<Stmt>,
+        exit: Option<u64>,
+    ) -> Converted<Vec<Stmt>> {
+        // A block with no local exits may stay unwrapped. Any external
+        // reference to it is then rejected when the module is complete.
+        let unwrapped = |body| {
+            if exit.is_some() {
+                Err(unsupported(
+                    "disable of an enclosing block with untracked fork processes",
+                ))
+            } else {
+                Ok(body)
+            }
+        };
+        if self.owner.is_some() || self.allow_timing("disable of a named block").is_err() {
+            return unwrapped(body);
+        }
+        let outside = self.disabled_from_outside(&label);
+        if !outside && exit.is_none() {
+            return Ok(body);
         }
         // The branch is a process of its own. A statement that would see
         // the difference keeps the block in its process, and a `disable`
@@ -197,12 +206,13 @@ impl BodyBuilder<'_, '_, '_> {
         if self.state.disables.concurrent.contains(&label)
             || (self.repeating && self.state.disables.in_fork.contains(&label))
         {
-            return body;
+            return unwrapped(body);
         }
         let mut asks_for_process = false;
         let mut defined = HashSet::default();
         let mut outward = false;
         let mut children = false;
+        let mut retain = false;
         let mut calls = Vec::new();
         for stmt in &body {
             let mut target_asks = false;
@@ -219,8 +229,10 @@ impl BodyBuilder<'_, '_, '_> {
                     defined.insert(*id);
                 }
                 Stmt::WaitFork | Stmt::DisableFork => children = true,
-                // A fork its children outlive leaves them with the
-                // branch instead of the process that runs the block.
+                Stmt::Fork {
+                    join: celox_design::ForkJoin::Any,
+                    ..
+                } => retain = true,
                 Stmt::Fork { join, .. } if *join != celox_design::ForkJoin::All => children = true,
                 Stmt::Call { name, .. } => calls.push(name.clone()),
                 _ => {}
@@ -229,16 +241,42 @@ impl BodyBuilder<'_, '_, '_> {
         for stmt in &body {
             stmt.walk(&mut |stmt| {
                 if let Stmt::DisableBlock(id) = stmt {
-                    outward |= !defined.contains(id);
+                    outward |= Some(*id) != exit && !defined.contains(id);
                 }
             });
         }
-        if leaves_block(&body, false) || asks_for_process || outward || children {
-            return body;
+        // The retained handle belongs to one activation. Another iteration
+        // must not overwrite it while previous children can still run.
+        if leaves_block(&body, false)
+            || asks_for_process
+            || outward
+            || children
+            || (retain && (self.repeating || self.state.disables.in_loop.contains(&label)))
+        {
+            return unwrapped(body);
         }
+        // A purely lexical target has the identity of its declaration,
+        // even if other scopes contain unrelated blocks of the same name.
+        let label = match exit {
+            Some(id) if !outside => format!("block%{id}"),
+            _ => label,
+        };
         if !self.state.disables.blocks.insert(label.clone()) {
             self.state.disables.ambiguous.insert(label);
-            return body;
+            return unwrapped(body);
+        }
+        if let Some(id) = exit {
+            for statement in &mut body {
+                statement.walk_mut(&mut |stmt| {
+                    if matches!(stmt, Stmt::DisableBlock(target) if *target == id) {
+                        *stmt = stop(&label);
+                    }
+                });
+            }
+            self.state.disables.targets.push(label.clone());
+        }
+        if retain {
+            self.state.disables.retained.insert(label.clone());
         }
         self.state.disables.calls.insert(label.clone(), calls);
         // The branches of blocks inside this one: killing this branch
@@ -250,19 +288,24 @@ impl BodyBuilder<'_, '_, '_> {
             stmt.walk(&mut |stmt| {
                 if let Some(inner) = branch_label(stmt, &self.state.disables)
                     && inner != label
+                    && !self.state.disables.retained.contains(&inner)
                     && !nested.contains(&inner)
                 {
                     nested.push(inner);
                 }
             });
         }
-        let mut output = vec![guarded_branch(&label, body)];
+        let mut output = vec![guarded_branch(&label, body, retain)];
+        if exit.is_some() && !retain {
+            // Killing one's own branch also skips stop()'s cleanup.
+            nested.push(label);
+        }
         for inner in nested {
             let (process, armed) = variables(&inner);
             output.push(assign(&armed, Expr::Literal("1'b0".into())));
             output.push(assign(&process, Expr::Literal("32'b0".into())));
         }
-        output
+        Ok(output)
     }
 
     /// `disable label` of a block outside the statement.
@@ -350,7 +393,7 @@ fn assign(name: &str, rhs: Expr) -> Stmt {
     }
 }
 
-fn guarded_branch(label: &str, body: Vec<Stmt>) -> Stmt {
+fn guarded_branch(label: &str, body: Vec<Stmt>, retain: bool) -> Stmt {
     let (process, armed) = variables(label);
     let mut branch = vec![
         assign(
@@ -360,10 +403,12 @@ fn guarded_branch(label: &str, body: Vec<Stmt>) -> Stmt {
         assign(&armed, Expr::Literal("1'b1".into())),
     ];
     branch.extend(body);
-    branch.push(assign(&armed, Expr::Literal("1'b0".into())));
-    // Release the handle, so the heap collects it and its activation
-    // may be reused: it names the branch only while it runs.
-    branch.push(assign(&process, Expr::Literal("32'b0".into())));
+    // A later disable can still reach children of a completed process
+    // through its handle. Otherwise release it so the heap can collect it.
+    if !retain {
+        branch.push(assign(&armed, Expr::Literal("1'b0".into())));
+        branch.push(assign(&process, Expr::Literal("32'b0".into())));
+    }
     Stmt::Fork {
         join: celox_design::ForkJoin::All,
         unseeded: false,
@@ -516,7 +561,7 @@ pub(in crate::ast) fn task_calls<'a>(
                         body: Vec::new(),
                     },
                 );
-                branches.insert(id, guarded_branch(&label, vec![call]));
+                branches.insert(id, guarded_branch(&label, vec![call], false));
             });
         }
         if branches.len() - first != count {
@@ -761,10 +806,19 @@ pub(in crate::ast) fn own_process_may_be_named<'a>(
     bodies.into_iter().any(|body| {
         let mut present = false;
         let mut named = false;
+        let mut retained = false;
+        let mut waits = false;
         for stmt in body {
             stmt.walk(&mut |stmt| {
-                present |= branch_label(stmt, disables)
-                    .is_some_and(|label| disables.targets.contains(&label));
+                if let Some(label) = branch_label(stmt, disables)
+                    && disables.targets.contains(&label)
+                {
+                    present = true;
+                    retained |= disables.retained.contains(&label);
+                }
+                // The waiting process must see the original direct children,
+                // not the synthetic process that ran their join_any (9.6.1).
+                waits |= matches!(stmt, Stmt::WaitFork);
             });
             let mut target_asks = false;
             let mut called = Vec::new();
@@ -792,7 +846,7 @@ pub(in crate::ast) fn own_process_may_be_named<'a>(
             called.extend(named_calls);
             named |= target_asks || called.iter().any(|name| needs.contains(name));
         }
-        present && named
+        (present && named) || (retained && waits)
     })
 }
 
@@ -1454,9 +1508,13 @@ mod tests {
             "module Top; bit done; initial begin : work \
              fork #5 done = 1; join_none #1; end \
              initial #10 disable work; endmodule",
-            "module Top; bit done; initial begin : work \
-             fork #5 done = 1; join_any #1; end \
-             initial #10 disable work; endmodule",
+            // Surviving children from two activations need distinct handles.
+            "module Top; bit done; initial repeat (2) begin : work \
+             fork #5 done = 1; #1; join_any #1; end \
+             initial #2 disable work; endmodule",
+            // Moving surviving children would change a subsequent wait fork.
+            "module Top; initial begin fork : work #5; #1; join_any \
+             wait fork; end initial #2 disable work; endmodule",
             // The process, asked for in a bit selector of the block.
             "module Top; process p; bit [3:0] bits; int q; \
              initial begin p = process::self(); \

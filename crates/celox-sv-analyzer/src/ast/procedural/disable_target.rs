@@ -44,7 +44,7 @@ pub(super) fn resolve(native: &Declarations, tokens: TokenRange) -> Result<&str,
 }
 
 /// `module_name.label` can use the module's simple-name block machinery
-/// when it identifies one sequential block, that block is visible at
+/// when it identifies one block, that block is visible at
 /// module scope, and a nearer scope cannot shadow the module name (23.8).
 fn module_block(native: &Declarations, tokens: TokenRange, module: &str, label: &str) -> bool {
     let Some(unit) = classes::enclosing_unit(native, tokens) else {
@@ -99,7 +99,7 @@ fn module_block(native: &Declarations, tokens: TokenRange, module: &str, label: 
     while let Some(id) = pending.pop() {
         let statement = native.statement(id);
         if let Some(name) = statement.block_name() {
-            if name.value() == label && matches!(statement.kind, StatementKind::Block { .. }) {
+            if name.value() == label {
                 return true;
             }
         } else {
