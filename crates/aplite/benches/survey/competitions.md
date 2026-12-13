@@ -1,5 +1,25 @@
 # Solver competitions and exact sampling
 
+## What the benchmark measures
+
+The benchmark covers 40 MC 2024 problems. To finish one, Aplite must
+match the reference count and produce 32 valid samples. Ordinary counting treats every assignment
+as distinct. Projected counting treats assignments that agree on the
+requested variables as one tuple. For example, track 3 problem 131 has
+48 full solutions and 34 projected tuples. Each of the 34 tuples gets
+the same probability, regardless of how many full solutions it has.
+
+| Default limits | Find one witness | Count and sample |
+| --- | ---: | ---: |
+| Ordinary (track 1) | 20/20 | 16/20 |
+| Projected (track 3) | 20/20 | 17/20 |
+
+The [first manifest](mc2024.csv) and [second manifest](mc2024_extra.csv)
+each contain ten distinct cases per track. Selection used formula size,
+availability of independent reference counts and the structures below.
+The sample covers public and formerly private instances from a corpus
+of 400. Its completion rates describe these workloads only.
+
 ## Running the MC 2024 subset
 
 Download `mc2024-track1-mc_competition.tar` and
@@ -12,25 +32,28 @@ the selected CNFs without changing them. The benchmark runs offline.
 
 ```sh
 python3 crates/aplite/benches/survey/prepare_mc2024.py work/mc2024
-cargo bench --locked -p aplite --bench constrained_random -- --mc2024="$PWD/work/mc2024" --uniform --samples=32
-cargo bench --locked -p aplite --bench constrained_random -- --mc2024="$PWD/work/mc2024" --samples=1
+for suite in mc2024 mc2024-extra; do
+  cargo bench --locked -p aplite --bench constrained_random -- \
+    "--$suite=$PWD/work/mc2024" --uniform --samples=32
+  cargo bench --locked -p aplite --bench constrained_random -- \
+    "--$suite=$PWD/work/mc2024" --samples=1
+done
 ```
 
-The first run counts and samples. The second measures seeded witness search
-and CDCL. Keep the number of completed cases alongside timing statistics.
-A `limit` row means the solver did not finish within the default limits.
+The first command in the loop counts and samples. The second measures
+seeded witness search and CDCL. A `limit` row means the solver ran out
+of resources. Include the completion rate when reporting timing results.
 
-[The manifest](mc2024.csv) selects ten cases per track for development.
-Selection used the size of the formula, availability of an independent
-reference count and the structures below. It includes both public and
-formerly private instances. This is a targeted regression set drawn from
-400 inputs, unsuitable for inferring contest standings.
+## Choosing a test case
 
 | Track | IDs | What to check |
 | --- | --- | --- |
 | 1 | 028–031 | Sparse three-literal clauses with very large solution sets |
 | 1 | 079–083 | Five-variable parity equations encoded as ordinary clauses |
 | 1 | 183 | The 256-variable boundary and unit propagation |
+| 1 | 118 | Six-literal clauses on 39 variables |
+| 3 | 047 | Propagate hidden circuit values from projected inputs |
+| 3 | 093, 096, 165 | Exhaustively check 10, 50 and 108 projected tuples |
 | 3 | 091, 183, 193 | 32 projected bits with different counts near powers of two |
 | 3 | 131, 153 | Exhaustive rank checks for 34 and 77 distinct tuples |
 | 3 | 039, 050, 054, 115, 138 | Large hidden supports and arbitrary-precision counts |
@@ -46,31 +69,10 @@ Treat these numbers as regression references. Ganak supports
 alone cannot prove correctness. The benchmark compares every completed
 count, checks witnesses and visits every rank when the count is at most 256.
 
-## Additional development cases
-
-The same preparation command extracts the [second manifest](mc2024_extra.csv)
-from the two verified archives. Rerun it if your directory contains only
-the original twenty files. The sets have no common instances.
-
-```sh
-cargo bench --locked -p aplite --bench constrained_random -- --mc2024-extra="$PWD/work/mc2024" --uniform --samples=32
-cargo bench --locked -p aplite --bench constrained_random -- --mc2024-extra="$PWD/work/mc2024" --samples=1
-```
-
-We selected ten more problems per track using input size and availability
-of Ganak references before timing Aplite. These cases include ordinary
-counts over 1,040–1,254 declared variables, clauses of six literals on
-39 variables (118), and projections with only 10, 50 and 108 distinct
-tuples (093, 096, 165). Check each of those small projections exhaustively
-when preparation succeeds. Report each set independently so the historical
-comparison stays reproducible. The same reference procedure and sampling
-checks apply to both sets.
-
 ## Sparse three-literal problems with larger tables
 
-At the default limits, exact sampling finishes six ordinary and nine
-projected cases. To repeat the four remaining **ordinary** problems with
-more space for conditional counts, run the following after preparing the data.
+Use the following command to allocate more space for conditional counts
+on ordinary problems 028–031 after preparing the data.
 
 ```sh
 for id in 028 029 030 031; do
@@ -103,21 +105,17 @@ case with GNU time.
   --uniform --large-count --samples=32 track1_029
 ```
 
-A local comparison on Linux measured the following process peaks,
-including loading the corpus. The original tables stored 32-bit entries
-and placed large values in a side array. The new tables choose an integer
-width per table and release some intermediate tables. Reconstructing
-a row on demand trades work for storage.
+The following single runs on Linux include loading the corpus. Other
+builds were active, so allow for variation in preparation times.
+Aplite selects an integer width per table and releases some intermediate
+tables to save memory. It reconstructs the rows needed for each draw.
 
-| Track 1 | Original peak MiB | New peak MiB | Original preparation s | New preparation s |
-| --- | ---: | ---: | ---: | ---: |
-| 028 | 49.8 | 40.3 | 0.36 | 0.53 |
-| 029 | 723.5 | 339.1 | 1.68 | 2.76 |
-| 030 | 54.8 | 35.8 | 0.33 | 0.42 |
-| 031 | 543.4 | 256.9 | 1.43 | 1.66 |
-
-These are single runs with other builds active. The timings include
-machine load and are unsuitable for estimating a stable slowdown.
+| Track 1 | Peak resident memory (MiB) | Preparation (s) |
+| --- | ---: | ---: |
+| 028 | 40.3 | 0.53 |
+| 029 | 339.1 | 2.76 |
+| 030 | 35.8 | 0.42 |
+| 031 | 256.9 | 1.66 |
 
 ## What can tensor methods contribute?
 
@@ -172,8 +170,10 @@ table costs before allocation. Neither search certifies an optimum.
 A closer algorithmic reference is
 [ProCount and its graded project-join trees](https://github.com/vardigroup/DPMC).
 In track 3 cases 039 and 054, joining only the factors that mention the
-next hidden bit lets Aplite finish at default limits. Case 050 still
-exhausts the diagram budget. Matching an expected power of two requires
+next hidden bit lets Aplite finish at default limits. Case 047 works
+in the opposite direction. The solver represents hidden bits as functions
+of projected inputs, reordering the decision diagram as it grows.
+Cases 026, 037 and 050 exhaust the default budget. Matching an expected power of two requires
 proving coverage of the full projection and reconstructing witnesses.
 
 ## Which techniques transfer?

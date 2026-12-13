@@ -121,7 +121,7 @@ limits. The table shows which workloads finished exact sampling at those limits.
 | Veryl combinational loop examples | Whether branch conditions along a path can hold together | 13/13 |
 | [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) | Random 3-SAT and infeasible formulas | 30/30 |
 | MC 2024 ordinary | Count assignments to all variables | 16/20 |
-| MC 2024 projected | Count distinct values of selected variables | 16/20 |
+| MC 2024 projected | Count distinct values of selected variables | 17/20 |
 
 Completion requires a matching reference count and, for satisfiable
 inputs, 32 draws checked against the original formula. With the larger
