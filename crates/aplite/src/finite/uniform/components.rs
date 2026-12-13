@@ -137,6 +137,7 @@ pub(super) fn compile(
         let (nodes, words) = match &plan {
             Plan::Bits { diagram, .. } => diagram.storage(),
             Plan::Sum(sum) => sum.storage(),
+            Plan::Dpll(tree) => tree.storage(),
             Plan::Distinct(_) | Plan::Modular(_) => (0, plan.count().bits().div_ceil(64) as usize),
             Plan::Product { .. } => unreachable!("flat partition"),
         };
