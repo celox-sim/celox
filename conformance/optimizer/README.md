@@ -41,6 +41,36 @@ traces on arbitrary finite CFGs, including loops and parallel phi reads.
 Effects can record memory changes, calls, events and status. Pure operations
 must be total, and all register reads must be listed.
 
+### SystemVerilog reference semantics
+
+[SvSpec.lean](SvSpec.lean) imports only Lean Std. It defines a subset of
+[IEEE 1800-2023](https://standards.ieee.org/ieee/1800/7743/) using four
+distinct logic values and vectors indexed from the least significant bit.
+Expressions are pure and already elaborated. The caller supplies the
+operand widths and propagated signedness.
+
+| Language rule | Correspondence with the SIR model |
+| --- | --- |
+| §§6.3.1, 6.11.2, 11.8.2, logic values and integer conversion | [SvValues.lean](SvValues.lean) proves both encoding round trips and the ordinary two-state immediate path. Signed widening by SIR Ident is covered up to 64 output bits. Unsigned extension and truncation have no such limit. |
+| §§11.4.8, 11.4.10, bitwise operators and shifts | [SvOperators.lean](SvOperators.lean) relates four-state XOR trees to guarded parity folding, and unsigned two-state logical right shifts with known counts and low masks to field extraction. |
+| §§11.4.5, 11.4.11, conditional expressions | `direct_mux_iff` gives the exact condition for using a plain SIR Mux. `conditional_sound` proves a reference translation for every pair of equally sized integral arms. |
+
+The two-state conversion is a language operation. The modeled path for an
+ordinary immediate first clears unknown bits in the payload, as in
+[canonicalize_unit](../../crates/celox-sir/src/two_state.rs), then drops
+the mask when executing the immediate. Dropping the mask alone would
+turn X into one. Wildcard patterns and the choice to simulate a whole
+design in two-state mode are outside this conversion theorem.
+
+There is a concrete gap at the conditional operator. With an ambiguous
+selector, Table 11-20 merges two Z bits to X. SIR Mux preserves a shared Z.
+For `1'bx ? 2'bz0 : 2'bz1`, the SV model returns `xx` and a direct Mux
+returns `zx`. A direct Mux agrees exactly when the selector is unambiguous
+or the arms have no shared Z position. The reference translation converts
+remaining Z bits to X only on the ambiguous path. This extra step exists
+in Lean. The theorems about SIR optimization alone cannot establish that
+the Rust frontend performs a correct translation.
+
 ### Observational equivalence for sequential SIR
 
 [SirExecution.lean](SirExecution.lean) defines `Execution.Equivalent`. For
