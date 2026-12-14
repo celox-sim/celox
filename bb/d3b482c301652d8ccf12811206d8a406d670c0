@@ -1,0 +1,1 @@
+Use a slice in the clock alias regression to pass CI Clippy.
