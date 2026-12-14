@@ -1,0 +1,1 @@
+Preserve both planes of replicated declaration initializers by sharing direct identity-cast semantics across folding and runtime evaluation.
