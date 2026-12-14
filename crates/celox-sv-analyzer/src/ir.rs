@@ -1900,14 +1900,14 @@ fn convert_type(
     let packed_ranges: Vec<_> = r#type
         .packed_ranges()
         .iter()
-        .map(|range| PackedRange::new(range.left().clone().into(), range.right().clone().into()))
+        .map(|range| PackedRange::new(range.left().clone(), range.right().clone()))
         .collect();
     let unpacked_ranges: Vec<_> = r#type
         .unpacked_ranges()
         .iter()
         .map(|range| {
-            let left = range.left().clone().into();
-            let right = range.right().clone().into();
+            let left = range.left().clone();
+            let right = range.right().clone();
             let resolved_bounds = typecheck::eval_const_expr_in_env(&left, constants)
                 .zip(typecheck::eval_const_expr_in_env(&right, constants));
             UnpackedRange {
@@ -1990,91 +1990,9 @@ impl PackedRange {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum ConstExpr {
-    Literal(String),
-    Ident(String),
-    Select {
-        expr: Box<ConstExpr>,
-        bit: Box<ConstExpr>,
-    },
-    /// A typed selection used inside another selection's index.
-    SelectRange {
-        expr: Box<ConstExpr>,
-        msb: Box<ConstExpr>,
-        lsb: Box<ConstExpr>,
-        signed: bool,
-    },
-    /// An integral cast whose width and signedness remain independent of
-    /// the enclosing index arithmetic.
-    Resize {
-        expr: Box<ConstExpr>,
-        width: usize,
-        signed: bool,
-    },
-    Function {
-        callee: Callee,
-        args: Vec<ConstExpr>,
-        /// Tells a user subroutine call apart from a call written alike: a
-        /// select repeats its index in its bounds and range checks, and the
-        /// copies of one call share its site, so the call runs once.
-        site: Option<usize>,
-    },
-    Unary {
-        op: UnaryOp,
-        expr: Box<ConstExpr>,
-    },
-    Binary {
-        left: Box<ConstExpr>,
-        op: BinaryOp,
-        right: Box<ConstExpr>,
-    },
-    Mux {
-        condition: Box<ConstExpr>,
-        then_expr: Box<ConstExpr>,
-        else_expr: Box<ConstExpr>,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum UnaryOp {
-    Plus,
-    Minus,
-    BitNot,
-    LogicNot,
-    ToTwoState,
-    RedAnd,
-    RedOr,
-    RedXor,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BinaryOp {
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Mod,
-    Pow,
-    Shl,
-    Shr,
-    Sar,
-    BitAnd,
-    BitOr,
-    BitXor,
-    LogicAnd,
-    LogicOr,
-    Eq,
-    Ne,
-    EqCase,
-    NeCase,
-    EqWildcard,
-    NeWildcard,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-}
+// Selection bounds and generate expressions retain their syntax and
+// call sites throughout analysis. Moving them to the IR needs no tree walk.
+pub use crate::ast::{BinaryOp, ConstExpr, UnaryOp};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assignment {
@@ -2944,70 +2862,78 @@ impl ConstExpr {
         }
     }
 
-    /// The expression with each identifier `name` replaced by `f(name)`.
-    /// For a subroutine name only an identifier can replace it.
-    pub(crate) fn map_idents(self, f: &mut impl FnMut(String) -> ConstExpr) -> ConstExpr {
-        let mut boxed = |expr: Box<ConstExpr>| Box::new(expr.map_idents(&mut *f));
+    /// Rewrite in evaluation order, keeping the boxes and argument vectors
+    /// of nodes that survive substitution. A replacement is not revisited.
+    pub(crate) fn rewrite(&mut self, replace: &mut impl FnMut(&mut Self) -> bool) {
+        if replace(self) {
+            return;
+        }
         match self {
-            ConstExpr::Ident(name) => f(name),
-            ConstExpr::Literal(value) => ConstExpr::Literal(value),
-            ConstExpr::SelectRange {
-                expr,
-                msb,
-                lsb,
-                signed,
-            } => ConstExpr::SelectRange {
-                expr: boxed(expr),
-                msb: boxed(msb),
-                lsb: boxed(lsb),
-                signed,
-            },
-            ConstExpr::Select { expr, bit } => ConstExpr::Select {
-                expr: boxed(expr),
-                bit: boxed(bit),
-            },
-            ConstExpr::Function { callee, args, site } => ConstExpr::Function {
-                callee: match callee {
-                    Callee::Subroutine(name) => Callee::Subroutine(match f(name.clone()) {
-                        ConstExpr::Ident(renamed) => renamed,
-                        _ => name,
-                    }),
-                    other => other,
-                },
-                args: args
-                    .into_iter()
-                    .map(|arg| arg.map_idents(&mut *f))
-                    .collect(),
-                site,
-            },
-            ConstExpr::Resize {
-                expr,
-                width,
-                signed,
-            } => ConstExpr::Resize {
-                expr: boxed(expr),
-                width,
-                signed,
-            },
-            ConstExpr::Unary { op, expr } => ConstExpr::Unary {
-                op,
-                expr: boxed(expr),
-            },
-            ConstExpr::Binary { left, op, right } => ConstExpr::Binary {
-                left: boxed(left),
-                op,
-                right: boxed(right),
-            },
-            ConstExpr::Mux {
+            Self::Literal(_) | Self::Ident(_) => {}
+            Self::Select { expr, bit } => {
+                expr.rewrite(replace);
+                bit.rewrite(replace);
+            }
+            Self::SelectRange { expr, msb, lsb, .. } => {
+                expr.rewrite(replace);
+                msb.rewrite(replace);
+                lsb.rewrite(replace);
+            }
+            Self::Resize { expr, .. } | Self::Unary { expr, .. } => expr.rewrite(replace),
+            Self::Function { args, .. } => {
+                for arg in args {
+                    arg.rewrite(replace);
+                }
+            }
+            Self::Binary { left, right, .. } => {
+                left.rewrite(replace);
+                right.rewrite(replace);
+            }
+            Self::Mux {
                 condition,
                 then_expr,
                 else_expr,
-            } => ConstExpr::Mux {
-                condition: boxed(condition),
-                then_expr: boxed(then_expr),
-                else_expr: boxed(else_expr),
-            },
+            } => {
+                condition.rewrite(replace);
+                then_expr.rewrite(replace);
+                else_expr.rewrite(replace);
+            }
         }
+    }
+
+    /// The expression with each identifier `name` replaced by `f(name)`.
+    /// For a subroutine name only an identifier can replace it.
+    pub(crate) fn map_idents(mut self, f: &mut impl FnMut(String) -> ConstExpr) -> ConstExpr {
+        self.rewrite(&mut |node| {
+            if let Self::Function {
+                callee: Callee::Subroutine(name),
+                ..
+            } = node
+                && let Self::Ident(renamed) = f(name.clone())
+            {
+                *name = renamed;
+            }
+            if let Self::Ident(name) = node {
+                *node = f(std::mem::take(name));
+                true
+            } else {
+                false
+            }
+        });
+        self
+    }
+
+    /// The expression with each value identifier `name` replaced by `f(name)`.
+    pub(crate) fn map_values(mut self, f: &mut impl FnMut(String) -> ConstExpr) -> ConstExpr {
+        self.rewrite(&mut |node| {
+            if let Self::Ident(name) = node {
+                *node = f(std::mem::take(name));
+                true
+            } else {
+                false
+            }
+        });
+        self
     }
 
     fn operands(&self) -> Vec<&ConstExpr> {
@@ -3219,118 +3145,6 @@ impl From<InsideItem> for ast::InsideItem {
     }
 }
 
-impl From<ast::ConstExpr> for ConstExpr {
-    fn from(expr: ast::ConstExpr) -> Self {
-        match expr {
-            ast::ConstExpr::Literal(value) => ConstExpr::Literal(value),
-            ast::ConstExpr::Ident(value) => ConstExpr::Ident(value),
-            ast::ConstExpr::Select { expr, bit } => ConstExpr::Select {
-                expr: Box::new((*expr).into()),
-                bit: Box::new((*bit).into()),
-            },
-            ast::ConstExpr::SelectRange {
-                expr,
-                msb,
-                lsb,
-                signed,
-            } => ConstExpr::SelectRange {
-                expr: Box::new((*expr).into()),
-                msb: Box::new((*msb).into()),
-                lsb: Box::new((*lsb).into()),
-                signed,
-            },
-            ast::ConstExpr::Function { callee, args, site } => ConstExpr::Function {
-                callee,
-                site,
-                args: args.into_iter().map(Into::into).collect(),
-            },
-            ast::ConstExpr::Resize {
-                expr,
-                width,
-                signed,
-            } => ConstExpr::Resize {
-                expr: Box::new((*expr).into()),
-                width,
-                signed,
-            },
-            ast::ConstExpr::Unary { op, expr } => ConstExpr::Unary {
-                op: op.into(),
-                expr: Box::new((*expr).into()),
-            },
-            ast::ConstExpr::Binary { left, op, right } => ConstExpr::Binary {
-                left: Box::new((*left).into()),
-                op: op.into(),
-                right: Box::new((*right).into()),
-            },
-            ast::ConstExpr::Mux {
-                condition,
-                then_expr,
-                else_expr,
-            } => ConstExpr::Mux {
-                condition: Box::new((*condition).into()),
-                then_expr: Box::new((*then_expr).into()),
-                else_expr: Box::new((*else_expr).into()),
-            },
-        }
-    }
-}
-
-impl From<ConstExpr> for ast::ConstExpr {
-    fn from(expr: ConstExpr) -> Self {
-        match expr {
-            ConstExpr::Literal(value) => ast::ConstExpr::Literal(value),
-            ConstExpr::Ident(value) => ast::ConstExpr::Ident(value),
-            ConstExpr::Select { expr, bit } => ast::ConstExpr::Select {
-                expr: Box::new((*expr).into()),
-                bit: Box::new((*bit).into()),
-            },
-            ConstExpr::SelectRange {
-                expr,
-                msb,
-                lsb,
-                signed,
-            } => ast::ConstExpr::SelectRange {
-                expr: Box::new((*expr).into()),
-                msb: Box::new((*msb).into()),
-                lsb: Box::new((*lsb).into()),
-                signed,
-            },
-            ConstExpr::Function { callee, args, site } => ast::ConstExpr::Function {
-                callee,
-                site,
-                args: args.into_iter().map(Into::into).collect(),
-            },
-            ConstExpr::Resize {
-                expr,
-                width,
-                signed,
-            } => ast::ConstExpr::Resize {
-                expr: Box::new((*expr).into()),
-                width,
-                signed,
-            },
-            ConstExpr::Unary { op, expr } => ast::ConstExpr::Unary {
-                op: op.into(),
-                expr: Box::new((*expr).into()),
-            },
-            ConstExpr::Binary { left, op, right } => ast::ConstExpr::Binary {
-                left: Box::new((*left).into()),
-                op: op.into(),
-                right: Box::new((*right).into()),
-            },
-            ConstExpr::Mux {
-                condition,
-                then_expr,
-                else_expr,
-            } => ast::ConstExpr::Mux {
-                condition: Box::new((*condition).into()),
-                then_expr: Box::new((*then_expr).into()),
-                else_expr: Box::new((*else_expr).into()),
-            },
-        }
-    }
-}
-
 impl From<ast::Assignment> for Assignment {
     fn from(assignment: ast::Assignment) -> Self {
         let (lhs, rhs) = assignment.into_parts();
@@ -3343,7 +3157,7 @@ impl From<ast::SelectWindow> for SelectWindow {
         SelectWindow {
             lsb: window.lsb,
             msb: window.msb,
-            at: window.at.map(|at| Box::new((*at).into())),
+            at: window.at,
         }
     }
 }
@@ -3353,7 +3167,7 @@ impl From<SelectWindow> for ast::SelectWindow {
         ast::SelectWindow {
             lsb: window.lsb,
             msb: window.msb,
-            at: window.at.map(|at| Box::new((*at).into())),
+            at: window.at,
         }
     }
 }
@@ -3373,9 +3187,9 @@ impl From<ast::LValue> for LValue {
                 ..
             } => LValue::Select {
                 name,
-                msb: msb.into(),
-                lsb: lsb.into(),
-                array_slice_width: array_slice_width.map(|width| Box::new(width.into())),
+                msb,
+                lsb,
+                array_slice_width: array_slice_width.map(Box::new),
                 array_slice_reversed,
                 window: window.map(Into::into),
             },
@@ -3387,7 +3201,7 @@ impl From<ast::CombProcess> for CombProcess {
     fn from(mut process: ast::CombProcess) -> Self {
         let mut result = CombProcess::new(
             process.kind().into(),
-            process.condition().cloned().map(Into::into),
+            process.condition().cloned(),
             process
                 .take_assignments()
                 .into_iter()
@@ -3445,7 +3259,7 @@ impl From<ast::FfProcess> for FfProcess {
 impl From<ast::InitialProcess> for InitialProcess {
     fn from(mut process: ast::InitialProcess) -> Self {
         let mut result = Self::new(
-            process.condition().cloned().map(Into::into),
+            process.condition().cloned(),
             process
                 .take_body()
                 .into_iter()
@@ -3490,13 +3304,13 @@ impl From<ast::Expr> for Expr {
                 signed,
             } => Expr::Select {
                 expr: Box::new((*expr).into()),
-                msb: msb.into(),
-                lsb: lsb.into(),
+                msb,
+                lsb,
                 signed,
             },
             ast::Expr::Concat(parts) => Expr::Concat(parts.into_iter().map(Into::into).collect()),
             ast::Expr::RepeatConcat { count, parts } => Expr::RepeatConcat {
-                count: count.into(),
+                count,
                 parts: parts.into_iter().map(Into::into).collect(),
             },
             ast::Expr::Resize {
@@ -3509,12 +3323,12 @@ impl From<ast::Expr> for Expr {
                 signed,
             },
             ast::Expr::Unary { op, expr } => Expr::Unary {
-                op: op.into(),
+                op,
                 expr: Box::new((*expr).into()),
             },
             ast::Expr::Binary { left, op, right } => Expr::Binary {
                 left: Box::new((*left).into()),
-                op: op.into(),
+                op,
                 right: Box::new((*right).into()),
             },
             ast::Expr::Mux {
@@ -3555,13 +3369,13 @@ impl From<Expr> for ast::Expr {
                 signed,
             } => ast::Expr::Select {
                 expr: Box::new((*expr).into()),
-                msb: msb.into(),
-                lsb: lsb.into(),
+                msb,
+                lsb,
                 signed,
             },
             Expr::Concat(parts) => ast::Expr::Concat(parts.into_iter().map(Into::into).collect()),
             Expr::RepeatConcat { count, parts } => ast::Expr::RepeatConcat {
-                count: count.into(),
+                count,
                 parts: parts.into_iter().map(Into::into).collect(),
             },
             Expr::Resize {
@@ -3574,12 +3388,12 @@ impl From<Expr> for ast::Expr {
                 signed,
             },
             Expr::Unary { op, expr } => ast::Expr::Unary {
-                op: op.into(),
+                op,
                 expr: Box::new((*expr).into()),
             },
             Expr::Binary { left, op, right } => ast::Expr::Binary {
                 left: Box::new((*left).into()),
-                op: op.into(),
+                op,
                 right: Box::new((*right).into()),
             },
             Expr::Mux {
@@ -3604,98 +3418,6 @@ impl From<Expr> for ast::Expr {
                 expr: Box::new((*expr).into()),
                 items: items.into_iter().map(Into::into).collect(),
             },
-        }
-    }
-}
-
-impl From<ast::UnaryOp> for UnaryOp {
-    fn from(op: ast::UnaryOp) -> Self {
-        match op {
-            ast::UnaryOp::Plus => UnaryOp::Plus,
-            ast::UnaryOp::Minus => UnaryOp::Minus,
-            ast::UnaryOp::BitNot => UnaryOp::BitNot,
-            ast::UnaryOp::LogicNot => UnaryOp::LogicNot,
-            ast::UnaryOp::ToTwoState => UnaryOp::ToTwoState,
-            ast::UnaryOp::RedAnd => UnaryOp::RedAnd,
-            ast::UnaryOp::RedOr => UnaryOp::RedOr,
-            ast::UnaryOp::RedXor => UnaryOp::RedXor,
-        }
-    }
-}
-
-impl From<UnaryOp> for ast::UnaryOp {
-    fn from(op: UnaryOp) -> Self {
-        match op {
-            UnaryOp::Plus => ast::UnaryOp::Plus,
-            UnaryOp::Minus => ast::UnaryOp::Minus,
-            UnaryOp::BitNot => ast::UnaryOp::BitNot,
-            UnaryOp::LogicNot => ast::UnaryOp::LogicNot,
-            UnaryOp::ToTwoState => ast::UnaryOp::ToTwoState,
-            UnaryOp::RedAnd => ast::UnaryOp::RedAnd,
-            UnaryOp::RedOr => ast::UnaryOp::RedOr,
-            UnaryOp::RedXor => ast::UnaryOp::RedXor,
-        }
-    }
-}
-
-impl From<ast::BinaryOp> for BinaryOp {
-    fn from(op: ast::BinaryOp) -> Self {
-        match op {
-            ast::BinaryOp::Add => BinaryOp::Add,
-            ast::BinaryOp::Sub => BinaryOp::Sub,
-            ast::BinaryOp::Mul => BinaryOp::Mul,
-            ast::BinaryOp::Div => BinaryOp::Div,
-            ast::BinaryOp::Mod => BinaryOp::Mod,
-            ast::BinaryOp::Pow => BinaryOp::Pow,
-            ast::BinaryOp::Shl => BinaryOp::Shl,
-            ast::BinaryOp::Shr => BinaryOp::Shr,
-            ast::BinaryOp::Sar => BinaryOp::Sar,
-            ast::BinaryOp::BitAnd => BinaryOp::BitAnd,
-            ast::BinaryOp::BitOr => BinaryOp::BitOr,
-            ast::BinaryOp::BitXor => BinaryOp::BitXor,
-            ast::BinaryOp::LogicAnd => BinaryOp::LogicAnd,
-            ast::BinaryOp::LogicOr => BinaryOp::LogicOr,
-            ast::BinaryOp::Eq => BinaryOp::Eq,
-            ast::BinaryOp::Ne => BinaryOp::Ne,
-            ast::BinaryOp::EqCase => BinaryOp::EqCase,
-            ast::BinaryOp::NeCase => BinaryOp::NeCase,
-            ast::BinaryOp::EqWildcard => BinaryOp::EqWildcard,
-            ast::BinaryOp::NeWildcard => BinaryOp::NeWildcard,
-            ast::BinaryOp::Lt => BinaryOp::Lt,
-            ast::BinaryOp::Le => BinaryOp::Le,
-            ast::BinaryOp::Gt => BinaryOp::Gt,
-            ast::BinaryOp::Ge => BinaryOp::Ge,
-        }
-    }
-}
-
-impl From<BinaryOp> for ast::BinaryOp {
-    fn from(op: BinaryOp) -> Self {
-        match op {
-            BinaryOp::Add => ast::BinaryOp::Add,
-            BinaryOp::Sub => ast::BinaryOp::Sub,
-            BinaryOp::Mul => ast::BinaryOp::Mul,
-            BinaryOp::Div => ast::BinaryOp::Div,
-            BinaryOp::Mod => ast::BinaryOp::Mod,
-            BinaryOp::Pow => ast::BinaryOp::Pow,
-            BinaryOp::Shl => ast::BinaryOp::Shl,
-            BinaryOp::Shr => ast::BinaryOp::Shr,
-            BinaryOp::Sar => ast::BinaryOp::Sar,
-            BinaryOp::BitAnd => ast::BinaryOp::BitAnd,
-            BinaryOp::BitOr => ast::BinaryOp::BitOr,
-            BinaryOp::BitXor => ast::BinaryOp::BitXor,
-            BinaryOp::LogicAnd => ast::BinaryOp::LogicAnd,
-            BinaryOp::LogicOr => ast::BinaryOp::LogicOr,
-            BinaryOp::Eq => ast::BinaryOp::Eq,
-            BinaryOp::Ne => ast::BinaryOp::Ne,
-            BinaryOp::EqCase => ast::BinaryOp::EqCase,
-            BinaryOp::NeCase => ast::BinaryOp::NeCase,
-            BinaryOp::EqWildcard => ast::BinaryOp::EqWildcard,
-            BinaryOp::NeWildcard => ast::BinaryOp::NeWildcard,
-            BinaryOp::Lt => ast::BinaryOp::Lt,
-            BinaryOp::Le => ast::BinaryOp::Le,
-            BinaryOp::Gt => ast::BinaryOp::Gt,
-            BinaryOp::Ge => ast::BinaryOp::Ge,
         }
     }
 }

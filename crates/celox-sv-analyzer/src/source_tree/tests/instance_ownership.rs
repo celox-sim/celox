@@ -295,7 +295,7 @@ mod parameter_tests {
     use super::*;
     use crate::ast::{ConstExpr, Source};
     fn number(value: &ConstExpr) -> i128 {
-        let value: crate::ir::ConstExpr = value.clone().into();
+        let value: crate::ir::ConstExpr = value.clone();
         crate::typecheck::eval_const_expr(&value, &ConstEnv::default()).unwrap()
     }
     fn subtract(tree: &mut SourceTree) {

@@ -293,13 +293,13 @@ impl Type {
         // keeps its semantic type.
         let shape = resolved.shape_keeping_binding();
         for range in &mut shape.packed_ranges {
-            let left = eval(&range.left().clone().into())?;
-            let right = eval(&range.right().clone().into())?;
+            let left = eval(range.left())?;
+            let right = eval(range.right())?;
             *range = PackedRange::new(literal(left), literal(right));
         }
         for range in &mut shape.unpacked_ranges {
-            let left = eval(&range.left().clone().into())?;
-            let right = eval(&range.right().clone().into())?;
+            let left = eval(range.left())?;
+            let right = eval(range.right())?;
             *range = UnpackedRange::new(literal(left), literal(right));
         }
         if let Some(container) = self.container() {

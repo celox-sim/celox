@@ -2,7 +2,7 @@ use super::*;
 use crate::ast::ConstEnv;
 use crate::ast::{ConstExpr, Expr, LValue, Stmt};
 fn bound(value: &ConstExpr) -> i128 {
-    let value: crate::ir::ConstExpr = value.clone().into();
+    let value: crate::ir::ConstExpr = value.clone();
     crate::typecheck::eval_const_expr(&value, &ConstEnv::from_iter([("i".into(), 8)])).unwrap()
 }
 #[test]

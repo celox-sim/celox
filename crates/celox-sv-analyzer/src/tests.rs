@@ -5780,8 +5780,7 @@ fn named_constant_calls_retain_parameter_dependencies() {
         .unwrap()
         .value()
         .unwrap()
-        .clone()
-        .into();
+        .clone();
     let values = fxhash::FxHashMap::from_iter([("W".to_string(), 16i128)]);
     assert_eq!(
         typecheck::eval_const_expr_in_env(

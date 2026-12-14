@@ -624,12 +624,8 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             .map(|(name, ty)| (name, (ty.width, ty.signed)))
             .collect::<HashMap<_, _>>();
         let integral = |expr: &ConstExpr| {
-            typecheck::eval_const_integral_literal_with_types(
-                &expr.clone().into(),
-                &*scope.env,
-                &types,
-            )
-            .ok_or_else(|| unsupported("nonconstant case-generate expression"))
+            typecheck::eval_const_integral_literal_with_types(expr, &*scope.env, &types)
+                .ok_or_else(|| unsupported("nonconstant case-generate expression"))
         };
         let selector_value =
             integral(&selector).map_err(|_| unsupported("unknown case-generate selector"))?;
@@ -666,7 +662,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             }
         }
         let normalize = |expr: ConstExpr| {
-            typecheck::eval_generate_case_operand(&expr.into(), &scope.env, &types, width, signed)
+            typecheck::eval_generate_case_operand(&expr, &scope.env, &types, width, signed)
                 .ok_or_else(|| unsupported("case-generate comparison"))
         };
         let selector = normalize(selector)?;

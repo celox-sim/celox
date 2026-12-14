@@ -251,7 +251,7 @@ impl Type {
         constants: &dyn typecheck::ConstantEnvironment,
     ) -> Option<Self> {
         let literal = |expr: &ConstExpr| {
-            typecheck::eval_const_expr_in_env(&expr.clone().into(), constants)
+            typecheck::eval_const_expr_in_env(expr, constants)
                 .map(|value| ConstExpr::Literal(value.to_string()))
         };
         let mut ty = self.clone();

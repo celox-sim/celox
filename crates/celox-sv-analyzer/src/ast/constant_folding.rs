@@ -82,7 +82,7 @@ pub(super) fn simplify_constant_mux_conditions(
                     .map(|(name, r#type)| (name, (r#type.width, r#type.signed)))
                     .collect();
                 if let Some(literal) = typecheck::context_size_const_integral_literal(
-                    &crate::ir::ConstExpr::from(constant.clone()),
+                    &constant,
                     const_env,
                     &parameter_types,
                     width,
@@ -369,7 +369,7 @@ fn eval_const_integral_expr_preserving_mask(
                 parameter_types,
             ) && let Some(literal) = typecheck::eval_const_integral_literal_with_lookup(
                 &crate::ir::ConstExpr::Resize {
-                    expr: Box::new(operand.into()),
+                    expr: Box::new(operand),
                     width: *width,
                     signed: *signed,
                 },
@@ -470,8 +470,7 @@ fn eval_const_integral_expr_preserving_mask(
                 expr,
                 const_env,
                 parameter_types,
-            )?
-            .into();
+            )?;
             typecheck::eval_const_integral_literal_with_lookup(
                 &constant,
                 const_env,
@@ -629,12 +628,12 @@ fn equivalent_constant_mux_value(
         .map(|(name, r#type)| (name.clone(), (r#type.width, r#type.signed)))
         .collect::<HashMap<_, _>>();
     let then_value = typecheck::eval_const_integral_literal_with_types(
-        &expr_to_const(state, then_expr.clone())?.into(),
+        &expr_to_const(state, then_expr.clone())?,
         const_env,
         &ir_parameter_types,
     )?;
     let else_value = typecheck::eval_const_integral_literal_with_types(
-        &expr_to_const(state, else_expr.clone())?.into(),
+        &expr_to_const(state, else_expr.clone())?,
         const_env,
         &ir_parameter_types,
     )?;

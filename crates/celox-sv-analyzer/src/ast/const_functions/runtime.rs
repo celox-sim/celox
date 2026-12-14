@@ -13,9 +13,9 @@ fn lvalue(value: crate::ir::LValue) -> LValue {
             window,
         } => LValue::Select {
             name,
-            msb: msb.into(),
-            lsb: lsb.into(),
-            array_slice_width: array_slice_width.map(|width| (*width).into()),
+            msb,
+            lsb,
+            array_slice_width: array_slice_width.map(|width| *width),
             array_slice_reversed,
             window: window.map(Into::into),
             signed: false,

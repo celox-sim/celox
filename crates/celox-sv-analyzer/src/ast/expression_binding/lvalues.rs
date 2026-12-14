@@ -120,7 +120,7 @@ mod tests {
                     panic!()
                 };
                 let evaluate = |value: ConstExpr| {
-                    let value: crate::ir::ConstExpr = value.into();
+                    let value: crate::ir::ConstExpr = value;
                     crate::typecheck::eval_const_expr(&value, &ConstEnv::default()).unwrap()
                 };
                 assert_eq!((evaluate(msb), evaluate(lsb)), (7, 4));

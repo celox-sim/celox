@@ -1032,14 +1032,9 @@ pub(in crate::ast) fn const_index_has_unknown_value(
 ) -> bool {
     // Evaluate the index's mask rather than looking for X/Z syntax: bitwise
     // operations and case equality can make such an expression fully known.
-    typecheck::eval_const_integral_literal_with_lookup(
-        &index.clone().into(),
-        &*dimensions.const_env,
-        &|name| {
-            parameter_type_from_const_env(&dimensions.const_env, name)
-                .map(|ty| (ty.width, ty.signed))
-        },
-    )
+    typecheck::eval_const_integral_literal_with_lookup(index, &*dimensions.const_env, &|name| {
+        parameter_type_from_const_env(&dimensions.const_env, name).map(|ty| (ty.width, ty.signed))
+    })
     .is_some_and(|value| value.mask != Default::default())
 }
 
@@ -1351,7 +1346,7 @@ fn fold_parameter_selection(
     .ok_or_else(not_constant)?;
     let expression_type = infer_const_expr_type(&constant, &types).ok_or_else(not_constant)?;
     let literal = typecheck::eval_generate_case_operand(
-        &constant.into(),
+        &constant,
         &dimensions.const_env,
         &integral_types,
         assignment_width.unwrap_or(0).max(expression_type.width),
@@ -1633,14 +1628,7 @@ fn self_determined_type(
         }
         ConstExpr::SelectRange {
             msb, lsb, signed, ..
-        } => Some((
-            typecheck::select_range_width(
-                &(**msb).clone().into(),
-                &(**lsb).clone().into(),
-                const_env,
-            )?,
-            *signed,
-        )),
+        } => Some((typecheck::select_range_width(msb, lsb, const_env)?, *signed)),
         ConstExpr::Resize { width, signed, .. } => Some((*width, *signed)),
         ConstExpr::Select { .. } => Some((1, false)),
         ConstExpr::Function { .. } => None,

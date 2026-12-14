@@ -91,7 +91,7 @@ pub(super) fn eval_ast_const_expr(
         &|name| parameter_type_from_const_env(const_env, name),
     );
     typecheck::eval_const_expr_in_env(
-        &expr.into(),
+        &expr,
         &const_functions::Environment {
             constants: const_env,
             functions,
@@ -559,171 +559,35 @@ fn substitute_const_expr_constants_impl(
     preserve_enum_types: bool,
     parameter_literals: Option<&HashMap<String, Expr>>,
 ) -> ConstExpr {
-    match expr {
-        ConstExpr::Ident(name) => {
-            if let Some(Expr::Literal(value)) =
-                parameter_literals.and_then(|values| values.get(&name))
-            {
-                return ConstExpr::Literal(value.clone());
-            }
-            let Some(value) = const_env.get(&name).filter(|_| {
-                !const_env.contains_key(&parameter_marker(&name))
-                    || include_local_parameters
-                        && const_env.contains_key(&local_parameter_marker(&name))
-            }) else {
-                return ConstExpr::Ident(name);
-            };
-            // A dimension such as (A == ~B) depends on the width of its
-            // operands even after substituting their constant values.
-            if include_local_parameters
-                || preserve_enum_types && const_env.contains_key(&enum_marker(&name))
-            {
-                let width = const_env
-                    .get(&parameter_width_marker(&name))
-                    .and_then(|width| usize::try_from(*width).ok());
-                let signed = const_env
-                    .get(&parameter_signed_marker(&name))
-                    .is_some_and(|signed| *signed != 0);
-                if let Some(width) = width {
-                    return ConstExpr::Literal(format_typed_parameter_literal(
-                        *value, width, signed,
-                    ));
-                }
-            }
-            ConstExpr::Literal(value.to_string())
+    expr.map_values(&mut |name| {
+        if let Some(Expr::Literal(value)) = parameter_literals.and_then(|values| values.get(&name))
+        {
+            return ConstExpr::Literal(value.clone());
         }
-        ConstExpr::Literal(value) => ConstExpr::Literal(value),
-        ConstExpr::SelectRange {
-            expr,
-            msb,
-            lsb,
-            signed,
-        } => ConstExpr::SelectRange {
-            expr: Box::new(substitute_const_expr_constants_impl(
-                *expr,
-                const_env,
-                include_local_parameters,
-                preserve_enum_types,
-                parameter_literals,
-            )),
-            msb: Box::new(substitute_const_expr_constants_impl(
-                *msb,
-                const_env,
-                include_local_parameters,
-                preserve_enum_types,
-                parameter_literals,
-            )),
-            lsb: Box::new(substitute_const_expr_constants_impl(
-                *lsb,
-                const_env,
-                include_local_parameters,
-                preserve_enum_types,
-                parameter_literals,
-            )),
-            signed,
-        },
-        ConstExpr::Select { expr, bit } => ConstExpr::Select {
-            expr: Box::new(substitute_const_expr_constants_impl(
-                *expr,
-                const_env,
-                include_local_parameters,
-                preserve_enum_types,
-                parameter_literals,
-            )),
-            bit: Box::new(substitute_const_expr_constants_impl(
-                *bit,
-                const_env,
-                include_local_parameters,
-                preserve_enum_types,
-                parameter_literals,
-            )),
-        },
-        ConstExpr::Function { callee, args, site } => ConstExpr::Function {
-            callee,
-            site,
-            args: args
-                .into_iter()
-                .map(|arg| {
-                    substitute_const_expr_constants_impl(
-                        arg,
-                        const_env,
-                        include_local_parameters,
-                        preserve_enum_types,
-                        parameter_literals,
-                    )
-                })
-                .collect(),
-        },
-        ConstExpr::Resize {
-            expr,
-            width,
-            signed,
-        } => ConstExpr::Resize {
-            expr: Box::new(substitute_const_expr_constants_impl(
-                *expr,
-                const_env,
-                include_local_parameters,
-                preserve_enum_types,
-                parameter_literals,
-            )),
-            width,
-            signed,
-        },
-        ConstExpr::Unary { op, expr } => ConstExpr::Unary {
-            op,
-            expr: Box::new(substitute_const_expr_constants_impl(
-                *expr,
-                const_env,
-                include_local_parameters,
-                preserve_enum_types,
-                parameter_literals,
-            )),
-        },
-        ConstExpr::Binary { left, op, right } => ConstExpr::Binary {
-            left: Box::new(substitute_const_expr_constants_impl(
-                *left,
-                const_env,
-                include_local_parameters,
-                preserve_enum_types,
-                parameter_literals,
-            )),
-            op,
-            right: Box::new(substitute_const_expr_constants_impl(
-                *right,
-                const_env,
-                include_local_parameters,
-                preserve_enum_types,
-                parameter_literals,
-            )),
-        },
-        ConstExpr::Mux {
-            condition,
-            then_expr,
-            else_expr,
-        } => ConstExpr::Mux {
-            condition: Box::new(substitute_const_expr_constants_impl(
-                *condition,
-                const_env,
-                include_local_parameters,
-                preserve_enum_types,
-                parameter_literals,
-            )),
-            then_expr: Box::new(substitute_const_expr_constants_impl(
-                *then_expr,
-                const_env,
-                include_local_parameters,
-                preserve_enum_types,
-                parameter_literals,
-            )),
-            else_expr: Box::new(substitute_const_expr_constants_impl(
-                *else_expr,
-                const_env,
-                include_local_parameters,
-                preserve_enum_types,
-                parameter_literals,
-            )),
-        },
-    }
+        let Some(value) = const_env.get(&name).filter(|_| {
+            !const_env.contains_key(&parameter_marker(&name))
+                || include_local_parameters
+                    && const_env.contains_key(&local_parameter_marker(&name))
+        }) else {
+            return ConstExpr::Ident(name);
+        };
+        // A dimension such as (A == ~B) depends on the width of its
+        // operands even after substituting their constant values.
+        if include_local_parameters
+            || preserve_enum_types && const_env.contains_key(&enum_marker(&name))
+        {
+            let width = const_env
+                .get(&parameter_width_marker(&name))
+                .and_then(|width| usize::try_from(*width).ok());
+            let signed = const_env
+                .get(&parameter_signed_marker(&name))
+                .is_some_and(|signed| *signed != 0);
+            if let Some(width) = width {
+                return ConstExpr::Literal(format_typed_parameter_literal(*value, width, signed));
+            }
+        }
+        ConstExpr::Literal(value.to_string())
+    })
 }
 
 /// Convert an expression to its symbolic constant form when representable.

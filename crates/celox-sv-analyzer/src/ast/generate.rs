@@ -1085,7 +1085,6 @@ impl<'a> Elaborator<'a, '_> {
             .collect();
         self.expression(root, scope)?
             .and_then(|expr| {
-                let expr = expr.into();
                 // Preserve four-state truth first (IEEE 1800-2023 12.4).
                 // The numeric interpreter additionally handles user functions
                 // kept symbolic for declaration-contract specialization.

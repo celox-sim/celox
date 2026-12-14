@@ -2244,7 +2244,7 @@ fn ir_call_expr(name: &str, args: &[crate::ir::ConstExpr]) -> Expr {
         args: args
             .iter()
             .cloned()
-            .map(|arg| Some(parameters::const_expr_to_expr(arg.into())))
+            .map(|arg| Some(parameters::const_expr_to_expr(arg)))
             .collect(),
         arg_order: Vec::new(),
     }
@@ -2607,12 +2607,12 @@ impl<'a> Frame<'a> {
     }
 
     fn eval(&mut self, expr: &Expr) -> Option<Value> {
-        let lowered: crate::ir::ConstExpr = self.lower(expr)?.into();
+        let lowered: crate::ir::ConstExpr = self.lower(expr)?;
         self.integral_value(&lowered)
     }
 
     fn condition_value(&mut self, expr: &Expr) -> Option<Value> {
-        let lowered = self.lower(expr)?.into();
+        let lowered = self.lower(expr)?;
         if typecheck::const_expr_has_real_type(&lowered) {
             let value = self.real_value(lowered)?;
             return Some(Value::integer(i128::from(value != 0.0)));
@@ -2632,7 +2632,7 @@ impl<'a> Frame<'a> {
     }
 
     fn eval_real(&mut self, expr: &Expr) -> Option<f64> {
-        let lowered = self.lower(expr)?.into();
+        let lowered = self.lower(expr)?;
         self.real_value(lowered)
     }
 
@@ -2666,7 +2666,7 @@ impl<'a> Frame<'a> {
         {
             return typecheck::parse_integral_literal(&text).map(Value::from_literal);
         }
-        let lowered: crate::ir::ConstExpr = self.lower(expr)?.into();
+        let lowered: crate::ir::ConstExpr = self.lower(expr)?;
         if typecheck::const_expr_has_real_type(&lowered) {
             return self
                 .real_value(lowered)
@@ -2688,7 +2688,7 @@ impl<'a> Frame<'a> {
         if context.width > constant_folding::MAX_CONSTANT_CONCAT_BITS {
             return None;
         }
-        let lowered = self.lower(expr)?.into();
+        let lowered = self.lower(expr)?;
         typecheck::eval_case_operand_in_env(
             &lowered,
             &self.scope,
@@ -2750,16 +2750,13 @@ impl<'a> Frame<'a> {
             } => {
                 // Indexed selects have a constant width even when their base
                 // calls a function. Cancel the common base without executing it.
-                let width = typecheck::select_range_width(
-                    &msb.clone().into(),
-                    &lsb.clone().into(),
-                    &ConstEnv::default(),
-                )
-                .or_else(|| {
-                    let msb = self.eval_lowered(&msb.clone().into())?;
-                    let lsb = self.eval_lowered(&lsb.clone().into())?;
-                    usize::try_from(msb.abs_diff(lsb)).ok()?.checked_add(1)
-                })?;
+                let width = typecheck::select_range_width(msb, lsb, &ConstEnv::default()).or_else(
+                    || {
+                        let msb = self.eval_lowered(msb)?;
+                        let lsb = self.eval_lowered(lsb)?;
+                        usize::try_from(msb.abs_diff(lsb)).ok()?.checked_add(1)
+                    },
+                )?;
                 return Some(placeholder(ty((width, *signed))));
             }
             Expr::Concat(parts) | Expr::RepeatConcat { parts, .. } => {
@@ -2767,7 +2764,7 @@ impl<'a> Frame<'a> {
                     width.checked_add(self.expression_type(part)?.width)
                 })?;
                 let count = if let Expr::RepeatConcat { count, .. } = expr {
-                    usize::try_from(self.eval_lowered(&count.clone().into())?).ok()?
+                    usize::try_from(self.eval_lowered(count)?).ok()?
                 } else {
                     1
                 };
@@ -2824,11 +2821,10 @@ impl<'a> Frame<'a> {
                 else_expr: Box::new(self.type_placeholder(else_expr)?),
             },
         };
-        let typed = expression.clone().into();
-        if typecheck::const_expr_has_real_type(&typed) {
+        if typecheck::const_expr_has_real_type(&expression) {
             return Some(real());
         }
-        if typecheck::is_real_predicate(&typed, None) {
+        if typecheck::is_real_predicate(&expression, None) {
             return Some(placeholder(ty((1, false))));
         }
         infer_const_expr_type(&expression, &HashMap::default()).map(placeholder)
@@ -2920,8 +2916,8 @@ impl<'a> Frame<'a> {
                 lsb,
                 signed,
             } => {
-                let mut msb = self.eval_lowered(&msb.clone().into())?;
-                let mut lsb = self.eval_lowered(&lsb.clone().into())?;
+                let mut msb = self.eval_lowered(msb)?;
+                let mut lsb = self.eval_lowered(lsb)?;
                 if let Expr::Ident(name) = &**expr {
                     msb = self.position(name, msb)?;
                     lsb = self.position(name, lsb)?;
@@ -2957,11 +2953,10 @@ impl<'a> Frame<'a> {
         // result when every intermediate is known; otherwise runtime lowering
         // supplies the state-mode semantics (including out-of-range selects).
         if self.budget.two_state == Some(true) {
-            let literal = typecheck::eval_const_integral_literal_in_env(
-                &lowered.clone().into(),
-                &self.scope,
-                &|name| self.type_of(name),
-            )?;
+            let literal =
+                typecheck::eval_const_integral_literal_in_env(&lowered, &self.scope, &|name| {
+                    self.type_of(name)
+                })?;
             if literal.mask != BigUint::default() {
                 return None;
             }
@@ -3056,11 +3051,10 @@ impl<'a> Frame<'a> {
                     constant_folding::inside_range(&selector, bound(low)?, bound(high)?)
                 }
             };
-            let comparison = typecheck::eval_const_integral_literal_in_env(
-                &comparison.into(),
-                &self.scope,
-                &|name| self.type_of(name),
-            )?;
+            let comparison =
+                typecheck::eval_const_integral_literal_in_env(&comparison, &self.scope, &|name| {
+                    self.type_of(name)
+                })?;
             result = match (result, typecheck::integral_literal_truth(&comparison)) {
                 (Some(true), _) | (_, Some(true)) => Some(true),
                 (Some(false), Some(false)) => Some(false),
@@ -3084,11 +3078,11 @@ impl<'a> Frame<'a> {
         let (parts, count) = match expr {
             Expr::Concat(parts) => (parts, 1),
             Expr::RepeatConcat { count, parts } => {
-                let count = usize::try_from(self.eval_lowered(&count.clone().into())?).ok()?;
+                let count = usize::try_from(self.eval_lowered(count)?).ok()?;
                 (parts, count)
             }
             _ => {
-                let lowered: crate::ir::ConstExpr = self.lower(expr)?.into();
+                let lowered: crate::ir::ConstExpr = self.lower(expr)?;
                 return crate::typecheck::eval_const_integral_literal_in_env(
                     &lowered,
                     &self.scope,
@@ -3166,8 +3160,8 @@ impl<'a> Frame<'a> {
                 if array_slice_width.is_some() || *array_slice_reversed {
                     return None;
                 }
-                let msb = self.eval_lowered(&msb.clone().into())?;
-                let lsb = self.eval_lowered(&lsb.clone().into())?;
+                let msb = self.eval_lowered(msb)?;
+                let lsb = self.eval_lowered(lsb)?;
                 let (msb, lsb) = (self.position(name, msb)?, self.position(name, lsb)?);
                 let old = self.scope.values.get(name)?.clone();
                 let value = old.write(msb.max(lsb), msb.min(lsb), value)?;
@@ -3256,12 +3250,11 @@ impl<'a> Frame<'a> {
                 let width = match lhs {
                     LValue::Object { .. } => crate::ast::lowered_object(),
                     LValue::Ident(name) => self.type_of(name)?.0,
-                    LValue::Select { msb, lsb, .. } => usize::try_from(
-                        self.eval_lowered(&msb.clone().into())?
-                            .abs_diff(self.eval_lowered(&lsb.clone().into())?),
-                    )
-                    .ok()?
-                    .checked_add(1)?,
+                    LValue::Select { msb, lsb, .. } => {
+                        usize::try_from(self.eval_lowered(msb)?.abs_diff(self.eval_lowered(lsb)?))
+                            .ok()?
+                            .checked_add(1)?
+                    }
                 };
                 let floating = match lhs {
                     LValue::Ident(name) => self.scope.floating.get(name).copied(),

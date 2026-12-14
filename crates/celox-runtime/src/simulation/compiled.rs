@@ -481,6 +481,9 @@ impl<B: SimBackend> SimulationState<B> {
         }
         let scheduler = scheduler_refs(&self.model.scheduler)?;
         self.stats.compiled_slots += count;
+        if result.is_ok() && count > 0 {
+            executor.backend_mut().account_compiled_slots(count);
+        }
         if count > 0 {
             self.scheduler.time = now;
         }

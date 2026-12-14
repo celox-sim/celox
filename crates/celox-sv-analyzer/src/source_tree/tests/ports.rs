@@ -8,7 +8,7 @@ mod tests {
     use crate::ast::{ConstExpr, PortDirection, Source, TypeKind};
     use celox_sv_syntax::{DataTypeKind, Direction, ExprKind};
     fn number(value: &ConstExpr) -> i128 {
-        crate::typecheck::eval_const_expr(&value.clone().into(), &ConstEnv::default()).unwrap()
+        crate::typecheck::eval_const_expr(value, &ConstEnv::default()).unwrap()
     }
     fn subtract(tree: &mut SourceTree) {
         for expression in &mut tree.declarations.expressions {
