@@ -3229,3 +3229,91 @@ fn direct_tier_copies_wide_four_state_buses_in_the_scheduler() {
         );
     }
 }
+
+#[test]
+fn direct_comb_snapshot_tracks_mask_changes_and_destination_overrides() {
+    // Enough independent drivers to enable snapshots. A packed signal
+    // crosses a word boundary, and only its mask changes on the second pass.
+    let mut src = String::from("module Top(input logic [72:0] data");
+    for n in 0..72 {
+        src.push_str(&format!(", output logic [72:0] y{n}"));
+    }
+    src.push_str(");");
+    for n in 0..72 {
+        src.push_str(&format!("assign y{n} = data;"));
+    }
+    src.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src.as_str(), std::path::Path::new("snapshot.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    let input = sim.signal("data");
+    let output = sim.signal("y37");
+    let data = (1u128 << 72) | 0x531;
+    for mask in [0u128, 1 << 71, 1 << 63, 7, 0] {
+        sim.simulator
+            .set_four_state(input, data.into(), mask.into());
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(sim.get_four_state(output), (data.into(), mask.into()));
+        sim.simulator.set_four_state(output, 0u8.into(), 0u8.into());
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(sim.get_four_state(output), (data.into(), mask.into()));
+    }
+}
+
+#[test]
+fn direct_comb_dirty_chain_propagates_across_bitmap_words() {
+    let mut source = String::from("module Top(input logic [7:0] data, output logic [7:0] result);");
+    source.push_str("wire [7:0] s0 = data;");
+    for i in 1..=143 {
+        source.push_str(&format!("wire [7:0] s{i} = s{} ^ 8'h81;", i - 1));
+    }
+    source.push_str("assign result = s143; endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("chain.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    let input = sim.signal("data");
+    let output = sim.signal("result");
+    for byte in [0u8, 128, 3, 3, 0] {
+        sim.simulator.set_four_state(input, byte.into(), 0u8.into());
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(
+            sim.get_four_state(output),
+            ((byte ^ 0x81).into(), 0u8.into())
+        );
+    }
+}
+
+#[test]
+fn direct_wait_scan_rearms_shared_edges_after_checkpoint_restore() {
+    let mut source = String::from("`timescale 1ns/1ns\nmodule Top; bit clk; always #2 clk = ~clk;");
+    for i in 0..70 {
+        source.push_str(&format!(
+            "bit [7:0] count{i}; initial forever begin @(posedge clk); count{i}++; end "
+        ));
+    }
+    source.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("scan.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    sim.run_until(5).unwrap();
+    let saved = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        sim.run_until(19).unwrap();
+        for i in [0, 1, 63, 64, 69] {
+            assert_eq!(sim.get(sim.signal(&format!("count{i}"))), 5u8.into());
+        }
+        sim.restore(&saved).unwrap();
+    }
+}

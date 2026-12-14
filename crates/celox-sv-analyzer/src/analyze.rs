@@ -302,7 +302,6 @@ fn publish(
         // The source module is consumed: its bodies move into the IR instead
         // of being copied.
         let bodies = module.take_bodies();
-        let assignments = bodies.assignments.into_iter().map(Into::into).collect();
         let comb_processes = bodies.comb_processes.into_iter().map(Into::into).collect();
         let ff_processes = bodies.ff_processes.into_iter().map(Into::into).collect();
         let mut lowered = ir::Module::new(
@@ -312,7 +311,6 @@ fn publish(
             ports,
             signals,
             instances,
-            assignments,
             comb_processes,
             ff_processes,
             bodies

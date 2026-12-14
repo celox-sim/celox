@@ -544,7 +544,6 @@ impl ScopeElaboration<'_> {
         self,
         syntax_tree: &AnalysisContext<'_>,
         session: &mut Session,
-        assignments: Vec<Assignment>,
         symbols: Option<scope::ScopeSymbols>,
         imported_parameters: Vec<Parameter>,
     ) -> Module {
@@ -586,7 +585,7 @@ impl ScopeElaboration<'_> {
             ports: self.ports,
             signals,
             instances: self.instances,
-            assignments,
+            assignments: crate::assignment_view::AssignmentView::new(),
             comb_processes: self.comb_processes,
             ff_processes: self.ff_processes,
             initial_processes: self.initial_processes,

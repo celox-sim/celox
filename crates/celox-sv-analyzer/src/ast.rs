@@ -262,7 +262,6 @@ pub struct Source {
 /// The executable bodies of a module, moved out of it (see
 /// [`Module::take_bodies`]).
 pub(crate) struct ModuleBodies {
-    pub assignments: Vec<Assignment>,
     pub comb_processes: Vec<CombProcess>,
     pub ff_processes: Vec<FfProcess>,
     pub initial_processes: Vec<InitialProcess>,
@@ -356,7 +355,7 @@ pub struct Module {
     ports: Vec<Port>,
     signals: Vec<Signal>,
     instances: Vec<Instance>,
-    assignments: Vec<Assignment>,
+    assignments: crate::assignment_view::AssignmentView<Assignment>,
     comb_processes: Vec<CombProcess>,
     ff_processes: Vec<FfProcess>,
     initial_processes: Vec<InitialProcess>,

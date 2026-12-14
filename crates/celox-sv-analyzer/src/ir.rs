@@ -236,7 +236,7 @@ pub struct Module {
     ports: Vec<Port>,
     signals: Vec<Signal>,
     instances: Vec<Instance>,
-    assignments: Vec<Assignment>,
+    assignments: crate::assignment_view::AssignmentView<Assignment>,
     comb_processes: Vec<CombProcess>,
     ff_processes: Vec<FfProcess>,
     initial_processes: Vec<InitialProcess>,
@@ -328,7 +328,7 @@ impl Module {
                     })
                     .collect(),
             )];
-            body.extend(process.body);
+            body.extend(Arc::unwrap_or_clone(process.body));
             self.initial_processes.push(InitialProcess {
                 creation_order: process.creation_order,
                 site: process.site,
@@ -437,14 +437,14 @@ impl Module {
                     ticks_per_precision: 1,
                     precision_steps_per_tick: 1,
                 });
-                loop_body.extend(process.body);
+                loop_body.extend(Arc::unwrap_or_clone(process.body));
                 if defer_rearm {
                     loop_body.push(Stmt::DeferActive);
                 }
                 loop_body.push(wait);
             } else {
                 loop_body.push(wait);
-                loop_body.extend(process.body);
+                loop_body.extend(Arc::unwrap_or_clone(process.body));
                 if defer_rearm {
                     loop_body.push(Stmt::DeferActive);
                 }
@@ -480,11 +480,25 @@ impl Module {
     /// only describe their implicit sensitivity (`true`; see
     /// [`CombProcess::sensitivity_body`]).
     pub fn map_comb_process_bodies(
+        self,
+        rewrite: impl FnMut(usize, Vec<Stmt>, bool) -> Vec<Stmt>,
+    ) -> Self {
+        self.map_selected_comb_process_bodies(|_| true, rewrite)
+    }
+
+    /// Rewrite only selected blocks. Specializations can share the unchanged
+    /// statement trees with the original module, including continuous drivers.
+    pub fn map_selected_comb_process_bodies(
         mut self,
+        select: impl Fn(usize) -> bool,
         mut rewrite: impl FnMut(usize, Vec<Stmt>, bool) -> Vec<Stmt>,
     ) -> Self {
         for (index, process) in self.comb_processes.iter_mut().enumerate() {
-            process.body = rewrite(index, std::mem::take(&mut process.body), false);
+            if !select(index) {
+                continue;
+            }
+            let body = Arc::make_mut(&mut process.body);
+            *body = rewrite(index, std::mem::take(body), false);
             process.sensitivity_body =
                 rewrite(index, std::mem::take(&mut process.sensitivity_body), true);
         }
@@ -531,7 +545,6 @@ impl Module {
         ports: Vec<Port>,
         signals: Vec<Signal>,
         instances: Vec<Instance>,
-        assignments: Vec<Assignment>,
         comb_processes: Vec<CombProcess>,
         ff_processes: Vec<FfProcess>,
         initial_processes: Vec<InitialProcess>,
@@ -545,7 +558,7 @@ impl Module {
             ports,
             signals,
             instances,
-            assignments,
+            assignments: crate::assignment_view::AssignmentView::new(),
             comb_processes,
             ff_processes,
             initial_processes,
@@ -572,7 +585,6 @@ impl Module {
         Self::new(
             ModuleId::synthetic(),
             package.to_string(),
-            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -828,7 +840,11 @@ impl Module {
     }
 
     pub fn assignments(&self) -> &[Assignment] {
-        &self.assignments
+        self.assignments.get(
+            self.comb_processes
+                .iter()
+                .flat_map(CombProcess::assignments),
+        )
     }
 
     pub fn comb_processes(&self) -> &[CombProcess] {
@@ -2127,8 +2143,8 @@ pub struct CombProcess {
     process_site: Option<ProcessSite>,
     kind: CombProcessKind,
     condition: Option<ConstExpr>,
-    assignments: Vec<Assignment>,
-    body: Vec<Stmt>,
+    assignments: Arc<Vec<Assignment>>,
+    body: Arc<Vec<Stmt>>,
     sensitivity_body: Vec<Stmt>,
     explicit_sensitivity: Option<Vec<EventItem>>,
     drive_strength: Option<DriveStrength>,
@@ -2211,8 +2227,8 @@ impl CombProcess {
             three_state_gate: false,
             kind,
             condition,
-            assignments,
-            body,
+            assignments: Arc::new(assignments),
+            body: Arc::new(body),
         }
     }
 
@@ -2250,7 +2266,7 @@ pub struct FfProcess {
     creation_order: usize,
     site: Option<ProcessSite>,
     events: Vec<FfEvent>,
-    body: Vec<Stmt>,
+    body: Arc<Vec<Stmt>>,
 }
 
 impl FfProcess {
@@ -2283,7 +2299,7 @@ impl FfProcess {
             creation_order: 0,
             site: None,
             events,
-            body,
+            body: Arc::new(body),
         }
     }
 
@@ -4514,18 +4530,16 @@ impl Module {
         let expand = |expr: &mut Expr| {
             *expr = expand_expr(std::mem::replace(expr, Expr::Literal(String::new())), ids);
         };
-        for assignment in &mut self.assignments {
-            expand(&mut assignment.rhs);
-        }
+        self.assignments.clear();
         for process in &mut self.comb_processes {
-            for assignment in &mut process.assignments {
+            for assignment in Arc::make_mut(&mut process.assignments) {
                 expand(&mut assignment.rhs);
             }
-            expand_stmts(&mut process.body, ids);
+            expand_stmts(Arc::make_mut(&mut process.body).as_mut_slice(), ids);
             expand_stmts(&mut process.sensitivity_body, ids);
         }
         for process in &mut self.ff_processes {
-            expand_stmts(&mut process.body, ids);
+            expand_stmts(Arc::make_mut(&mut process.body).as_mut_slice(), ids);
         }
         for process in &mut self.initial_processes {
             expand_stmts(&mut process.body, ids);

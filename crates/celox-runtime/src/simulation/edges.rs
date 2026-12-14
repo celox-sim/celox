@@ -222,6 +222,15 @@ impl<B: SimBackend> SimulationState<B> {
     /// The edge level (see [`edge_level`]) of every event signal.
     pub(super) fn event_values(&self, backend: &B, values: &mut Vec<u8>) {
         values.clear();
+        if let Some(events) = &self.model.scalar_events {
+            let state = crate::timing::StateView::new(backend);
+            values.extend(
+                events
+                    .iter()
+                    .map(|&(offset, mask)| state.scalar_level(offset, mask)),
+            );
+            return;
+        }
         values.extend(
             self.model
                 .topo_signals
@@ -233,6 +242,9 @@ impl<B: SimBackend> SimulationState<B> {
     /// Record the event signals that changed since `round.before`.
     pub(super) fn record_transitions(&self, backend: &B, round: &mut Round) {
         self.event_values(backend, &mut round.after);
+        if round.before == round.after {
+            return;
+        }
         for (((_, id), &old), &new) in self
             .model
             .topo_signals

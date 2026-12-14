@@ -49,7 +49,6 @@ pub(crate) fn bind(tree: &SourceTree, name: &str, ticks: u64) -> Option<Module> 
         vec![],
         vec![],
         vec![],
-        vec![],
     );
     for (order, &id) in unit.items.iter().enumerate() {
         let item = data.body_item(id);

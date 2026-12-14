@@ -665,18 +665,11 @@ impl ScopeElaboration<'_> {
         })?;
         self.reject_package_samplers()?;
         self.reject_procedural_net_assignments()?;
-        let assignments = self.assignments();
         let symbols = self.symbols(syntax_tree, session, inline_randomizations);
         self.drop_unreached_covergroup_subroutines();
         let imported_parameters = self.lower_imported()?;
         self.prune_symbolic_functions(syntax_tree);
-        Ok(self.finish(
-            syntax_tree,
-            session,
-            assignments,
-            symbols,
-            imported_parameters,
-        ))
+        Ok(self.finish(syntax_tree, session, symbols, imported_parameters))
     }
 }
 

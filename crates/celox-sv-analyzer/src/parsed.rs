@@ -1449,7 +1449,10 @@ mod native_interface_tests {
                 Some(width)
             );
         }
+        let before = top.clone();
         assert_eq!(top.assignments().len(), 4);
+        assert_eq!(top, &before);
+        assert_eq!(top.assignments(), before.assignments());
     }
 
     #[test]

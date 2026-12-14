@@ -397,9 +397,6 @@ impl Module {
             body_names(&process.body, &mut names);
             body_names(&process.validation_body, &mut names);
         }
-        for each in &self.assignments {
-            assignment(&each.lhs, &each.rhs, &mut names);
-        }
         names
     }
 
