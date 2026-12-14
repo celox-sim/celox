@@ -1219,6 +1219,14 @@ fn lower_execution_unit_for_target(
         // Origins are valid only along the instruction order of this block.
         // A load in another block may have intervening writes on its path here.
         ctx.reg_addrs.clear();
+        // Only a later Slice can use a load origin. Keeping every load
+        // alive through every store makes straight-line bus logic quadratic.
+        let mut last_slice = HashMap::default();
+        for (index, inst) in sir_block.instructions.iter().enumerate() {
+            if let SIRInstruction::Slice(_, source, ..) = inst {
+                last_slice.insert(*source, index);
+            }
+        }
 
         let priority_plans = if native_priority_encode {
             find_priority_encode_plans(sir_block, sir_use_sites.as_ref().unwrap())
@@ -1295,7 +1303,7 @@ fn lower_execution_unit_for_target(
         for (inst_idx, inst) in sir_block.instructions.iter().enumerate() {
             // Track SIR effects before specialized lowering can consume/skip
             // stores, commits, or loads.
-            ctx.update_slice_load_origins(inst);
+            ctx.update_slice_load_origins(inst, inst_idx, &last_slice);
             // A packed comparison reloads state at its Concat. Cached words
             // belong only to the state version in which they were loaded.
             if inst.has_opaque_state_access() {

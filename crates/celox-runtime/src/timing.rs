@@ -343,9 +343,9 @@ pub struct CountedDomainRefs {
     pub domains: Vec<(usize, CounterKind)>,
 }
 
-/// The state of a signal without unpacked dimensions: the bytes of its
+/// The state of a contiguous signal: the bytes of its
 /// value plane followed, for a four-state signal in a four-state layout, by
-/// those of its mask plane. `None` for an unpacked array.
+/// those of its mask plane. `None` for noncontiguous array storage.
 pub fn planes<B: SimBackend>(backend: &B, signal: SignalRef) -> Option<&[u8]> {
     StateView::new(backend).planes(signal)
 }
@@ -383,15 +383,16 @@ impl<'a> StateView<'a> {
 
     /// See [`planes`].
     pub fn planes(&self, signal: SignalRef) -> Option<&'a [u8]> {
-        if signal.array_layout.is_some() {
+        let bytes = signal.width.div_ceil(8);
+        let has_mask = self.four_state && signal.is_4state;
+        if let Some(array) = signal.array_layout
+            && (!array.contiguous()
+                || array.element_extent() != bytes
+                || (has_mask && array.plane_size != bytes))
+        {
             return None;
         }
-        let bytes = signal.width.div_ceil(8);
-        let len = if self.four_state && signal.is_4state {
-            2 * bytes
-        } else {
-            bytes
-        };
+        let len = if has_mask { 2 * bytes } else { bytes };
         Some(&self.memory[signal.offset..signal.offset + len])
     }
 }

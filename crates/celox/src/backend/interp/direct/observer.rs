@@ -529,9 +529,37 @@ impl Declaration {
 
 impl Observer {
     // Check without consuming the inputs of a procedure that must still run.
+    // Sensitivity checks usually find unchanged inputs. Compare the live
+    // bytes with the saved planes before allocating either BigUint pair.
+    fn input_matches(
+        backend: &InterpBackend,
+        signal: SignalRef,
+        lsb: usize,
+        copy: SignalRef,
+    ) -> Option<bool> {
+        use celox_runtime::timing::{StateView, planes_equal};
+        let state = StateView::new(backend);
+        let input = state.planes(signal)?;
+        let saved = state.planes(copy)?;
+        let input = if lsb == 0 && signal.width == copy.width && input.len() == saved.len() {
+            input
+        } else if !backend.four_state
+            && lsb.is_multiple_of(8)
+            && lsb.checked_add(copy.width)? <= signal.width
+        {
+            input.get(lsb / 8..lsb / 8 + saved.len())?
+        } else {
+            return None;
+        };
+        Some(planes_equal(input, saved, copy.width))
+    }
+
     pub(super) fn pending(&self, backend: &InterpBackend) -> bool {
         self.sensitivity.values().any(|gate| {
             gate.inputs.iter().any(|&(signal, lsb, copy)| {
+                if let Some(equal) = Self::input_matches(backend, signal, lsb, copy) {
+                    return !equal;
+                }
                 let (value, mask) = backend.get_four_state(signal);
                 let bits = low_mask(copy.width);
                 ((value >> lsb) & &bits, (mask >> lsb) & bits) != backend.get_four_state(copy)
@@ -545,12 +573,16 @@ impl Observer {
         };
         let mut changed = backend.get_as::<u8>(gate.ran) == 0;
         for &(signal, lsb, copy) in &gate.inputs {
+            let equal = Self::input_matches(backend, signal, lsb, copy);
+            if equal == Some(true) {
+                continue;
+            }
             let mut value = backend.get_four_state(signal);
             if copy.width != signal.width || lsb != 0 {
                 let bits = low_mask(copy.width);
                 value = ((value.0 >> lsb) & &bits, (value.1 >> lsb) & bits);
             }
-            if value != backend.get_four_state(copy) {
+            if equal == Some(false) || value != backend.get_four_state(copy) {
                 backend.set_four_state(copy, value.0, value.1);
                 changed = true;
             }
