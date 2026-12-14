@@ -390,8 +390,12 @@ pub(crate) fn bind_direct_scheduler(program: &mut LaidOutProgram) -> bool {
     let Some(schema) = program.runtime.runtime_schema.scheduler.as_ref() else {
         return false;
     };
-    let Ok(plan) = Plan::new(program, &schema.slots, true) else {
-        return false;
+    let plan = match Plan::new(program, &schema.slots, true) {
+        Ok(plan) => plan,
+        Err(reason) => {
+            tracing::debug!(%reason, "direct scheduler not bound");
+            return false;
+        }
     };
     if plan.kernels.iter().all(Option::is_none) && plan.clocks.is_empty() {
         return false;
@@ -400,6 +404,7 @@ pub(crate) fn bind_direct_scheduler(program: &mut LaidOutProgram) -> bool {
     let scheduler = program.runtime.runtime_schema.scheduler.as_mut().unwrap();
     (scheduler.events, scheduler.clocks, scheduler.kernel_events) = plan.event_bindings();
     scheduler.domain_waits = waits;
+    scheduler.refreshes_sample_shadows = !program.runtime.runtime_schema.sample_shadows.is_empty();
     scheduler.fallback = plan.fallback;
     scheduler.unit = Some(program.sir.processes.len());
     true

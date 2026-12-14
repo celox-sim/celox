@@ -300,7 +300,14 @@ impl Plan {
                         .groups(celox_sir::UpdateEntry::FromInputs)
                         .flat_map(|(_, units)| units),
                 )
-                .chain(sir.processes.iter().take(schema.processes.len()))
+                .chain(
+                    sir.processes
+                        .iter()
+                        .take(schema.processes.len())
+                        .enumerate()
+                        .filter(|(index, _)| !program.runtime_processes.contains(index))
+                        .map(|(_, unit)| unit),
+                )
                 .flat_map(instructions)
         };
         // A native kernel may read and write any state, which none of the

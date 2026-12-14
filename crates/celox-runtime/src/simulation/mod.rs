@@ -368,6 +368,7 @@ impl<B: SimBackend> SimulationState<B> {
         };
         let resolved = ResolvedSchedule::resolve(backend, model);
         self.model.scheduler = resolved.scheduler;
+        self.model.refreshes_sample_shadows = resolved.refreshes_sample_shadows;
         self.model.kernel_fallback = resolved.kernel_fallback;
         self.refresh_kernel_stats();
         self.model.scheduler.is_some()

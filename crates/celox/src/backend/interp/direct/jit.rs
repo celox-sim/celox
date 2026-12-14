@@ -1162,7 +1162,9 @@ impl Job {
         let mut runtime_processes = crate::HashSet::default();
         let mut complete = self.expressions.is_empty()
             && schema.scheduler.is_some()
-            && schema.sample_shadows.is_empty()
+            && schema.sample_shadows.iter().all(|(src, _)| {
+                layout.widths[src] <= 4096 && !layout.unpacked_arrays.contains_key(src)
+            })
             && runtime.testbench.is_none();
         let mut comb = compiler();
         let pure = self.feedback.is_empty()
@@ -1247,7 +1249,6 @@ impl Job {
             } else {
                 // Preserve ordinals. Only this kernel needs the private
                 // service table. Other kernels can run up to its wakeup.
-                complete = false;
                 runtime_processes.insert(id);
                 let mut c = linked();
                 let unit = c
