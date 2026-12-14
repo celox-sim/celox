@@ -27,6 +27,26 @@ use celox_frontend_core::direct::{Action, Expr, Input, Op, Plan, Process, Sample
 use celox_state_layout::{LayoutInput, LayoutSource, MemoryLayoutMode, StateObjectLayout};
 use observer::Observer;
 
+// A direct identity cast records the extension on the result. In
+// particular, repeating one unsigned bit sign-extends both planes before
+// the enclosing expression applies its own sizing.
+fn resize_direct(mut value: SIRValue, from: usize, cast: &Expr) -> SIRValue {
+    if cast.signed && from > 0 && cast.width > from {
+        let high = low_mask(cast.width) ^ low_mask(from);
+        if value.payload.bit(from as u64 - 1) {
+            value.payload |= &high;
+        }
+        if value.mask.bit(from as u64 - 1) {
+            value.mask |= high;
+        }
+    } else if cast.width < from {
+        let mask = low_mask(cast.width);
+        value.payload &= &mask;
+        value.mask &= mask;
+    }
+    value
+}
+
 // Keep every significant bit through rounding. The ordinary floating
 // point ALU accepts and returns only a single machine word.
 fn wide_real(
@@ -955,6 +975,9 @@ impl InterpBackend {
             .map(|i| backend.resolve_signal(&addr(i)))
             .collect();
         let observer = Arc::new(observation.resolve(&backend, &signals));
+        for stmt in &mut plan.comb {
+            comb_cache::pack(stmt, &signals, &observer);
+        }
         let cache = comb_cache::Cache::new(
             &plan.comb,
             &plan.feedback,
@@ -1093,6 +1116,7 @@ struct Eval<'a> {
 
 // Locate one narrow field without gathering a whole bus or memory.
 // A strided element keeps the mask-plane distance of its parent array.
+#[inline(always)]
 fn locate_lane(
     mut signal: SignalRef,
     bit: usize,
@@ -1118,6 +1142,7 @@ fn locate_lane(
     Some((signal, within, layout.plane_size))
 }
 
+#[inline(always)]
 pub(super) fn read_lane(
     backend: &InterpBackend,
     signal: SignalRef,
@@ -1461,6 +1486,7 @@ impl Eval<'_> {
         locate_lane(self.signals[i], bit, width)
     }
 
+    #[inline(always)]
     fn lane_bits(&self, i: usize, bit: usize, width: usize) -> Option<(u64, u64)> {
         if !self.references.is_empty() || self.working.is_some() {
             return None;
@@ -1668,6 +1694,7 @@ impl Eval<'_> {
     }
 
     #[cfg(target_endian = "little")]
+    #[inline(always)]
     fn selected_word(&self, a: &Expr, bit: usize, width: usize) -> Option<u64> {
         if bit.checked_add(width)? > a.width {
             return None;
@@ -1849,23 +1876,7 @@ impl Eval<'_> {
                     value
                 }
             }
-            Op::Unary(UnaryOp::Ident, a) => {
-                let mut value = self.expr(a)?;
-                if e.signed && w > a.width {
-                    let high = low_mask(w) ^ low_mask(a.width);
-                    if value.payload.bit(a.width as u64 - 1) {
-                        value.payload |= &high;
-                    }
-                    if value.mask.bit(a.width as u64 - 1) {
-                        value.mask |= high;
-                    }
-                } else if w < a.width {
-                    let mask = low_mask(w);
-                    value.payload &= &mask;
-                    value.mask &= mask;
-                }
-                value
-            }
+            Op::Unary(UnaryOp::Ident, a) => resize_direct(self.expr(a)?, a.width, e),
             Op::Unary(UnaryOp::Float { op, precision }, a) if a.width > 64 || w > 64 => {
                 wide_real(self.expr(a)?, *op, *precision)
             }

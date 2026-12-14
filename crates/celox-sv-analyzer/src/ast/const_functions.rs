@@ -174,6 +174,17 @@ impl ConstantFunctions {
         Frame::new(&env, &mut Budget::default()).eval_real(expr)
     }
 
+    /// Two empty environments can be built independently during parameter
+    /// binding. Check their scan policy too, without comparing function ASTs.
+    pub(super) fn same_for_generate(&self, other: &Self) -> bool {
+        self.same(other)
+            || (self.functions.is_empty()
+                && self.locals.is_empty()
+                && self.errors.all.is_none()
+                && self.errors.by_name.is_empty()
+                && self == other)
+    }
+
     /// Whether `other` is these functions, not only equal ones.
     pub(super) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.functions, &other.functions)

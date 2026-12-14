@@ -85,18 +85,12 @@ impl<B: SimBackend> SimulationState<B> {
     /// Make `level` the baseline of event `id`'s next edge.
     #[inline]
     fn record_level_in<const FOUR_STATE: bool>(&mut self, id: usize, level: u8) {
-        if level & 1 != 0 {
-            self.last_clock_values.insert(id);
-        } else {
-            self.last_clock_values.remove(id);
-        }
-        if FOUR_STATE {
-            if level & LEVEL_UNKNOWN != 0 {
-                self.last_clock_unknown.insert(id);
-            } else {
-                self.last_clock_unknown.remove(id);
-            }
-        }
+        record_bits::<FOUR_STATE>(
+            &mut self.last_clock_values,
+            &mut self.last_clock_unknown,
+            id,
+            level,
+        );
     }
 
     #[inline]
@@ -130,6 +124,20 @@ impl<B: SimBackend> SimulationState<B> {
 
     #[inline(always)]
     fn record_levels<const FOUR_STATE: bool>(&mut self, backend: &B) {
+        if let Some(events) = &self.model.scalar_events {
+            let state = crate::timing::StateView::new(backend);
+            for &(offset, mask, id) in events {
+                if id != usize::MAX {
+                    record_bits::<FOUR_STATE>(
+                        &mut self.last_clock_values,
+                        &mut self.last_clock_unknown,
+                        id,
+                        state.scalar_level(offset, mask),
+                    );
+                }
+            }
+            return;
+        }
         for index in 0..self.model.topo_signals.len() {
             let (signal, id) = self.model.topo_signals[index];
             if id == usize::MAX {
@@ -155,7 +163,7 @@ impl<B: SimBackend> SimulationState<B> {
     /// Mark the domains whose counters moved since they last triggered.
     pub(super) fn mark_counted_domains(&mut self, backend: &mut B, round: &mut Round) {
         for trigger in &self.model.counted_triggers {
-            let value: u32 = backend.get_as(trigger.counter);
+            let value = crate::timing::StateView::new(backend).counter_at(trigger.offset);
             let (index, kind) = trigger.seen;
             let seen = &mut self.process_state.domain_counters[index][kind];
             if value != *seen {
@@ -177,7 +185,7 @@ impl<B: SimBackend> SimulationState<B> {
         approved: &mut Option<bit_set::BitSet>,
     ) {
         for trigger in &self.model.counted_triggers {
-            let value: u32 = backend.get_as(trigger.counter);
+            let value = crate::timing::StateView::new(backend).counter_at(trigger.offset);
             let (index, kind) = trigger.seen;
             let seen = &mut self.process_state.domain_counters[index][kind];
             if value != *seen {
@@ -227,7 +235,7 @@ impl<B: SimBackend> SimulationState<B> {
             values.extend(
                 events
                     .iter()
-                    .map(|&(offset, mask)| state.scalar_level(offset, mask)),
+                    .map(|&(offset, mask, _)| state.scalar_level(offset, mask)),
             );
             return;
         }
@@ -255,7 +263,7 @@ impl<B: SimBackend> SimulationState<B> {
         {
             let state = crate::timing::StateView::new(backend);
             for &position in positions {
-                let (offset, mask) = events[position];
+                let (offset, mask, _) = events[position];
                 let new = state.scalar_level(offset, mask);
                 let old = &mut round.before[position];
                 if *old != new {
@@ -325,6 +333,27 @@ impl<B: SimBackend> SimulationState<B> {
                 round.track_stable_edges = true;
                 backend.mark_triggered_bit(id);
             }
+        }
+    }
+}
+
+#[inline]
+fn record_bits<const FOUR_STATE: bool>(
+    values: &mut bit_set::BitSet,
+    unknown: &mut bit_set::BitSet,
+    id: usize,
+    level: u8,
+) {
+    if level & 1 != 0 {
+        values.insert(id);
+    } else {
+        values.remove(id);
+    }
+    if FOUR_STATE {
+        if level & LEVEL_UNKNOWN != 0 {
+            unknown.insert(id);
+        } else {
+            unknown.remove(id);
         }
     }
 }

@@ -394,7 +394,10 @@ pub(super) fn reject_silently_ignored_constructs(
     let mut dimensions =
         PackedDimensions::new(parameter_dimensions.clone(), const_env, type_aliases);
     dimensions.parameter_values = parameter_values.clone().into();
-    validate_scope(None, syntax_tree, session, &dimensions)?;
+    // This index describes the root unit's declarations. Entering a
+    // generate block changes bindings and imports, not the authored unit.
+    let mut variables = None;
+    validate_scope(None, syntax_tree, session, &dimensions, &mut variables)?;
     if elaborates_generate_items(syntax_tree) {
         let active = generate::items(syntax_tree, session, const_env, type_aliases)?;
         let mut views = generate::ScopeViews::new(&dimensions);
@@ -403,7 +406,13 @@ pub(super) fn reject_silently_ignored_constructs(
             item.continuous_assignment(syntax_tree.declarations())?;
             let syntax_tree = &item.enter(syntax_tree);
             let syntax_tree = &item.scoped(syntax_tree);
-            validate_scope(Some(item), syntax_tree, session, views.dimensions(item))?;
+            validate_scope(
+                Some(item),
+                syntax_tree,
+                session,
+                views.dimensions(item),
+                &mut variables,
+            )?;
         }
     }
     Ok(())
@@ -1145,6 +1154,7 @@ fn validate_scope(
     syntax_tree: &AnalysisContext<'_>,
     session: &mut Session,
     indexed_dimensions: &PackedDimensions,
+    variables: &mut Option<HashMap<String, bool>>,
 ) -> Converted<()> {
     use celox_sv_syntax::{BodyItemKind, DataTypeKind, DimensionKind, ExprKind};
     let native = syntax_tree.declarations();
@@ -1425,7 +1435,6 @@ fn validate_scope(
             }
         }
     }
-    let mut variables = None;
     for &id in &candidates {
         let expression = native.expression(id);
         match &expression.kind {
