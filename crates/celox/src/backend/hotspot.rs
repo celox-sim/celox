@@ -140,6 +140,7 @@ pub(crate) struct HotspotRuntime {
     scheduler_index: Option<usize>,
     /// Direct startup can compile a scheduler before any other entry.
     standalone_scheduler: bool,
+    scheduler_warmup: u64,
     /// The program of the scheduler, while a later stage may still replace it.
     scheduler_program: Option<Arc<crate::ir::LaidOutProgram>>,
     preparer: Option<JoinHandle<()>>,
@@ -254,6 +255,7 @@ impl HotspotRuntime {
             scheduler: None,
             scheduler_index: None,
             standalone_scheduler: false,
+            scheduler_warmup: 0,
             scheduler_program: None,
             preparer: None,
             finished: false,
@@ -491,6 +493,9 @@ impl HotspotRuntime {
     }
 
     fn request_scheduler(&mut self) {
+        if self.polls < self.scheduler_warmup {
+            return;
+        }
         if self.busy
             || self.cancel.is_cancelled()
             || self.scheduler.is_none()
@@ -539,6 +544,16 @@ impl HotspotRuntime {
     /// combinational entry, and its scheduler can inline or outline its own.
     pub(crate) fn start_scheduler(&mut self, program: &Arc<crate::ir::LaidOutProgram>) {
         self.standalone_scheduler = true;
+        let processes = program.runtime().runtime_schema.processes.len() as u64;
+        // The generated scheduler checks process wait sets at many
+        // suspension points. For large programs its preparation can tie
+        // up the only compiler for longer than a short run. Let individual
+        // kernels warm up first. The number of dispatches per round and
+        // the number of rounds needed to amortize that work both grow
+        // with the process count.
+        if processes >= 64 {
+            self.scheduler_warmup = processes.saturating_mul(processes).saturating_mul(16);
+        }
         self.prepare_scheduler(program, Some(program));
         self.request_scheduler();
     }

@@ -3305,10 +3305,8 @@ impl From<ConstExpr> for ast::ConstExpr {
 
 impl From<ast::Assignment> for Assignment {
     fn from(assignment: ast::Assignment) -> Self {
-        Assignment::new(
-            assignment.lhs_value().clone().into(),
-            assignment.rhs().clone().into(),
-        )
+        let (lhs, rhs) = assignment.into_parts();
+        Assignment::new(lhs.into(), rhs.into())
     }
 }
 
@@ -3358,20 +3356,18 @@ impl From<ast::LValue> for LValue {
 }
 
 impl From<ast::CombProcess> for CombProcess {
-    fn from(process: ast::CombProcess) -> Self {
+    fn from(mut process: ast::CombProcess) -> Self {
         let mut result = CombProcess::new(
             process.kind().into(),
             process.condition().cloned().map(Into::into),
             process
-                .assignments()
-                .iter()
-                .cloned()
+                .take_assignments()
+                .into_iter()
                 .map(Into::into)
                 .collect(),
             process
-                .body()
-                .iter()
-                .cloned()
+                .take_body()
+                .into_iter()
                 .map(|stmt| stmt.map(&mut Into::into, &mut Into::into))
                 .collect(),
         );
@@ -3381,9 +3377,8 @@ impl From<ast::CombProcess> for CombProcess {
         result.drive_strength = process.drive_strength();
         result.three_state_gate = process.is_three_state_gate();
         result.sensitivity_body = process
-            .sensitivity_body()
-            .iter()
-            .cloned()
+            .take_sensitivity_body()
+            .into_iter()
             .map(|stmt| stmt.map(&mut Into::into, &mut Into::into))
             .collect();
         result
@@ -3402,13 +3397,12 @@ impl From<ast::CombProcessKind> for CombProcessKind {
 }
 
 impl From<ast::FfProcess> for FfProcess {
-    fn from(process: ast::FfProcess) -> Self {
+    fn from(mut process: ast::FfProcess) -> Self {
         let mut result = Self::new(
             process.events().iter().cloned().map(Into::into).collect(),
             process
-                .body()
-                .iter()
-                .cloned()
+                .take_body()
+                .into_iter()
                 .map(|stmt| stmt.map(&mut Into::into, &mut Into::into))
                 .collect(),
         );
@@ -3421,13 +3415,12 @@ impl From<ast::FfProcess> for FfProcess {
 }
 
 impl From<ast::InitialProcess> for InitialProcess {
-    fn from(process: ast::InitialProcess) -> Self {
+    fn from(mut process: ast::InitialProcess) -> Self {
         let mut result = Self::new(
             process.condition().cloned().map(Into::into),
             process
-                .body()
-                .iter()
-                .cloned()
+                .take_body()
+                .into_iter()
                 .map(|stmt| stmt.map(&mut Into::into, &mut Into::into))
                 .collect(),
             process.kind(),

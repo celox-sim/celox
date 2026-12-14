@@ -357,6 +357,20 @@ impl LoopBounds<'_> {
         let [sv::ir::Stmt::Local { .. }] = init else {
             return None;
         };
+        self.counted_values(init, condition, step, body, MAX_UNROLLED_ITERATIONS)
+    }
+
+    /// A clocked block also allows a visible iterator. The caller must
+    /// preserve its blocking initialization and every increment, and rule
+    /// out forced values or suspension inside the loop.
+    pub(in crate::lowering) fn counted_values(
+        &self,
+        init: &[sv::ir::Stmt],
+        condition: Option<&sv::ir::Expr>,
+        step: &[sv::ir::Stmt],
+        body: &[sv::ir::Stmt],
+        limit: usize,
+    ) -> Option<LoopVariable> {
         let canonical = canonical_for_loop(init, condition, step)?;
         if body_writes(self.calls, body, &canonical.var) {
             return None;
@@ -394,7 +408,7 @@ impl LoopBounds<'_> {
         let mut value = wrap(constant(&canonical.start)?);
         let mut values = Vec::new();
         while at(condition, value)? != 0 {
-            if values.len() == MAX_UNROLLED_ITERATIONS {
+            if values.len() == limit {
                 return None;
             }
             values.push(value);

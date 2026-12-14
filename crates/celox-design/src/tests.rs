@@ -16,7 +16,11 @@ fn packed_write_runs_match_the_packed_merge() {
             }
         })
     };
-    let (value, mask, current) = (pattern(0x9e37), pattern(0x51ed), pattern(0x2545));
+    let (value, mask, current) = (
+        pattern(0x9e37) | (BigUint::from(1u8) << (width + 1)),
+        pattern(0x51ed) | (BigUint::from(1u8) << (width + 2)),
+        pattern(0x2545),
+    );
     let written_masks = [
         BigUint::default(),
         all.clone(),

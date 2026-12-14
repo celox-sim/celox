@@ -14,6 +14,10 @@ impl ConstExpr {
 }
 
 impl Assignment {
+    pub(crate) fn into_parts(self) -> (LValue, Expr) {
+        (self.lhs, self.rhs)
+    }
+
     pub(super) fn new(lhs: LValue, rhs: Expr) -> Self {
         Self { lhs, rhs }
     }
