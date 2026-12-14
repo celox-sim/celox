@@ -846,11 +846,71 @@ fn context_binary_values(
     ))
 }
 
+// Generated index bounds repeat the same comparisons, conditional offsets
+// and strides. Keep known bits in a machine integer as long as every pair
+// already has its common context. Mixed types, wide values and unknowns
+// still require the full four-state sizing rules below.
+fn small_binary(left: &ConstExpr, op: BinaryOp, right: &ConstExpr) -> Option<(u128, usize, bool)> {
+    fn operand(e: &ConstExpr) -> Option<(u128, usize, bool)> {
+        #[cfg(test)]
+        LITERAL_EVALUATIONS.with(|count| count.set(count.get() + 1));
+        match e {
+            ConstExpr::Literal(text) => parse_small_bits(text).filter(|v| v.1 <= 128),
+            ConstExpr::Binary { left, op, right } => small_binary(left, *op, right),
+            ConstExpr::Mux {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                let (condition, _, _) = operand(condition)?;
+                let (a, width, signed) = operand(then_expr)?;
+                let (b, rhs_width, rhs_signed) = operand(else_expr)?;
+                (width == rhs_width && signed == rhs_signed).then_some((
+                    if condition != 0 { a } else { b },
+                    width,
+                    signed,
+                ))
+            }
+            _ => None,
+        }
+    }
+    let (a, width, signed) = operand(left)?;
+    if op == BinaryOp::LogicAnd && a == 0 {
+        return Some((0, 1, false));
+    }
+    let (b, rhs_width, rhs_signed) = operand(right)?;
+    if width != rhs_width || signed != rhs_signed {
+        return None;
+    }
+    let value = match op {
+        BinaryOp::Add => a.wrapping_add(b),
+        BinaryOp::Sub => a.wrapping_sub(b),
+        BinaryOp::Mul => a.wrapping_mul(b),
+        BinaryOp::LogicAnd => return Some((u128::from(b != 0), 1, false)),
+        BinaryOp::Ge | BinaryOp::Le => {
+            // Bias two's-complement values into unsigned sort order.
+            let sign = if signed { 1u128 << (width - 1) } else { 0 };
+            let cmp = (a ^ sign).cmp(&(b ^ sign));
+            let truth = if op == BinaryOp::Ge {
+                cmp.is_ge()
+            } else {
+                cmp.is_le()
+            };
+            return Some((u128::from(truth), 1, false));
+        }
+        _ => return None,
+    };
+    Some((value & (u128::MAX >> (128 - width)), width, signed))
+}
+
 fn eval_literal_binary(
     left_expr: &ConstExpr,
     op: BinaryOp,
     right_expr: &ConstExpr,
 ) -> Option<i128> {
+    if let Some((value, width, signed)) = small_binary(left_expr, op, right_expr) {
+        return bits_as_i128(value, width, signed);
+    }
     let (mut left, mut right) = integral_binary_operands(left_expr, right_expr)?;
     if matches!(op, BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Sar) {
         let result = eval_integral_shift(left, op, right);
@@ -1644,16 +1704,19 @@ pub(crate) fn integral_literal_as_i128(literal: &IntegralLiteral, signed: bool) 
     if literal.width > 128 || literal.mask != BigUint::default() {
         return None;
     }
-    let value = u128::try_from(literal.value.clone()).ok()?;
+    bits_as_i128(u128::try_from(&literal.value).ok()?, literal.width, signed)
+}
+
+fn bits_as_i128(value: u128, width: usize, signed: bool) -> Option<i128> {
     // The constant environment stores unsigned 128-bit values as bit patterns.
-    if literal.width == 128 {
+    if width == 128 {
         return Some(value as i128);
     }
-    if !signed || literal.width == 0 || value & (1u128 << (literal.width - 1)) == 0 {
+    if !signed || width == 0 || value & (1u128 << (width - 1)) == 0 {
         return i128::try_from(value).ok();
     }
     // Extend the sign as a bit pattern: 2^127 is not a positive i128.
-    Some((value | (u128::MAX << literal.width)) as i128)
+    Some((value | (u128::MAX << width)) as i128)
 }
 
 /// The value of a literal wider than 128 bits in the i128 slot of the
@@ -2005,6 +2068,16 @@ pub fn parse_integral_literal(value: &str) -> Option<IntegralLiteral> {
 /// leaves the literal to [`parse_any_integral_literal`], which gives the
 /// same result for the literals this accepts.
 fn parse_small_literal(value: &str) -> Option<IntegralLiteral> {
+    let (value, width, signed) = parse_small_bits(value)?;
+    Some(IntegralLiteral {
+        width,
+        signed,
+        value: BigUint::from(value),
+        mask: BigUint::default(),
+    })
+}
+
+fn parse_small_bits(value: &str) -> Option<(u128, usize, bool)> {
     let Some((size, based)) = value.split_once('\'') else {
         if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
@@ -2014,12 +2087,11 @@ fn parse_small_literal(value: &str) -> Option<IntegralLiteral> {
             // A sign bit would make it 129 bits wide.
             return None;
         }
-        return Some(IntegralLiteral {
-            width: unsized_signed_width(128 - value.leading_zeros() as usize),
-            signed: true,
-            value: BigUint::from(value),
-            mask: BigUint::default(),
-        });
+        return Some((
+            value,
+            unsized_signed_width(128 - value.leading_zeros() as usize),
+            true,
+        ));
     };
     if !size.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -2064,12 +2136,7 @@ fn parse_small_literal(value: &str) -> Option<IntegralLiteral> {
     } else {
         value
     };
-    Some(IntegralLiteral {
-        width,
-        signed,
-        value: BigUint::from(value),
-        mask: BigUint::default(),
-    })
+    Some((value, width, signed))
 }
 
 fn parse_any_integral_literal(value: &str) -> Option<IntegralLiteral> {
@@ -2720,6 +2787,66 @@ mod literal_tests {
                 shifting(&digits, bits_per_digit),
                 "{digits} with {bits_per_digit} bits per digit"
             );
+        }
+    }
+
+    #[test]
+    fn small_arithmetic_matches_four_state_expression_sizing() {
+        for width in [1, 7, 32, 63, 64, 65, 127, 128] {
+            for sign in ["", "s"] {
+                let literal = |value: u128| ConstExpr::Literal(format!("{width}'{sign}h{value:x}"));
+                let left = ConstExpr::Binary {
+                    left: Box::new(literal(0)),
+                    op: BinaryOp::Sub,
+                    right: Box::new(literal(1)),
+                };
+                let right = literal((1u128 << (width - 1)) | 3);
+                for op in [BinaryOp::Add, BinaryOp::Sub, BinaryOp::Mul] {
+                    let (a, b, signed) = context_binary_operands(&left, &right).unwrap();
+                    let expected = eval_four_state_binary(&a, op, &b, signed);
+                    assert!(small_binary(&left, op, &right).is_some());
+                    assert_eq!(eval_literal_binary(&left, op, &right), expected);
+                }
+            }
+        }
+        let left = ConstExpr::Literal("8'd1".into());
+        for text in ["8'sd2", "9'd2", "8'hx", "'1", "129'd2"] {
+            let right = ConstExpr::Literal(text.into());
+            assert!(small_binary(&left, BinaryOp::Add, &right).is_none());
+        }
+    }
+
+    #[test]
+    fn conditional_offsets_match_four_state_evaluation() {
+        let binary = |a, op, b| ConstExpr::Binary {
+            left: Box::new(a),
+            op,
+            right: Box::new(b),
+        };
+        for signed in ["", "s"] {
+            for width in [1, 8, 32, 64, 128] {
+                let lit = |n: u128| ConstExpr::Literal(format!("{width}'{signed}h{n:x}"));
+                for value in [0, 1, u128::MAX, 1 << (width - 1)] {
+                    let valid = binary(
+                        binary(lit(value), BinaryOp::Ge, lit(0)),
+                        BinaryOp::LogicAnd,
+                        binary(lit(value), BinaryOp::Le, lit(15)),
+                    );
+                    let offset = ConstExpr::Mux {
+                        condition: Box::new(valid),
+                        then_expr: Box::new(binary(lit(15), BinaryOp::Sub, lit(value))),
+                        else_expr: Box::new(lit(16)),
+                    };
+                    let stride = lit(3);
+                    let (a, b, sign) = context_binary_operands(&offset, &stride).unwrap();
+                    let expected = eval_four_state_binary(&a, BinaryOp::Mul, &b, sign);
+                    assert!(small_binary(&offset, BinaryOp::Mul, &stride).is_some());
+                    assert_eq!(
+                        eval_literal_binary(&offset, BinaryOp::Mul, &stride),
+                        expected
+                    );
+                }
+            }
         }
     }
 

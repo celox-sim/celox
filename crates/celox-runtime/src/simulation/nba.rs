@@ -471,21 +471,22 @@ impl<B: SimBackend> SimulationState<B> {
                 self.write_signal(backend, target, |backend| backend.set(target, merged))?;
             }
             Err(value) => {
+                let (part, lsb) = update.array_window();
                 let merged = NbaUpdate {
                     value,
-                    target: update.target,
-                    lsb: update.lsb,
+                    target: part,
+                    lsb,
                     width: update.width,
                     string_index: update.string_index,
                     drive: update.drive,
                     at_event: BigUint::default(),
                 }
-                .merge_into(&read(backend, target));
+                .merge_into(&read(backend, part));
                 self.write_signal(backend, target, |backend| {
                     if target.is_4state {
-                        backend.set_four_state(target, merged.0, merged.1);
+                        backend.set_four_state(part, merged.0, merged.1);
                     } else {
-                        backend.set_wide(target, merged.0);
+                        backend.set_wide(part, merged.0);
                     }
                 })?;
             }
@@ -631,6 +632,26 @@ impl NbaUpdate {
         }
     }
 
+    // Keep the original plane distance so the mask of a selected element
+    // stays in the same place. Event observation still uses the full signal.
+    fn array_window(&self) -> (SignalRef, usize) {
+        let mut part = self.target;
+        let Some(mut layout) = part.array_layout else {
+            return (part, self.lsb);
+        };
+        let end = self.lsb.saturating_add(self.width);
+        if self.width == 0 || end > part.width {
+            return (part, self.lsb);
+        }
+        let first = self.lsb / layout.element_width;
+        let last = end.div_ceil(layout.element_width);
+        part.offset += first * layout.element_stride;
+        layout.element_count = last - first;
+        part.width = layout.element_count * layout.element_width;
+        part.array_layout = Some(layout);
+        (part, self.lsb % layout.element_width)
+    }
+
     /// Write the update into the target's value.
     pub fn merge_into(&self, target: &Value) -> Value {
         let width = self.target.width;
@@ -657,6 +678,54 @@ impl NbaUpdate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_array_publication_matches_full_plane_merge() {
+        let array = crate::SignalArrayLayout {
+            element_count: 9,
+            element_width: 11,
+            element_stride: 2,
+            plane_size: 24,
+        };
+        let target = SignalRef {
+            offset: 4,
+            width: 99,
+            is_4state: true,
+            array_layout: Some(array),
+        };
+        let mut bytes = [0xa5; 52];
+        for (lsb, width) in [(0, 1), (10, 2), (44, 11), (37, 31), (98, 1)] {
+            let update = NbaUpdate {
+                target,
+                lsb,
+                width,
+                value: (0x12345678u32.into(), 0x55aau32.into()),
+                string_index: None,
+                drive: false,
+                at_event: Default::default(),
+            };
+            let read = |bytes: &[u8], signal: SignalRef| {
+                let layout = signal.array_layout.unwrap();
+                (
+                    layout.gather(&bytes[signal.offset..]),
+                    layout.gather(&bytes[signal.offset + layout.plane_size..]),
+                )
+            };
+            let expected = update.merge_into(&read(&bytes, target));
+            let (part, lsb) = update.array_window();
+            let layout = part.array_layout.unwrap();
+            assert!(part.width < target.width);
+            let (data, mask) = NbaUpdate {
+                target: part,
+                lsb,
+                ..update
+            }
+            .merge_into(&read(&bytes, part));
+            layout.scatter(&mut bytes[part.offset..], &data);
+            layout.scatter(&mut bytes[part.offset + layout.plane_size..], &mask);
+            assert_eq!(read(&bytes, target), expected);
+        }
+    }
 
     #[test]
     fn narrow_merges_match_wide_merges() {

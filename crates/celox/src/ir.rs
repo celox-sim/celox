@@ -796,6 +796,14 @@ pub struct LaidOutProgram {
     /// table. A compiled run must stop before waking one of these entries.
     #[cfg(feature = "host-runtime")]
     pub(crate) runtime_processes: HashSet<usize>,
+    /// Single-driver observations whose read of the old value only counts
+    /// changes. They still carry state, but cannot start a new change by
+    /// themselves when settling the same inputs again.
+    #[cfg(feature = "host-runtime")]
+    pub(crate) idempotent_observations: HashSet<AbsoluteAddr>,
+    /// Private invalidation bytes reserved by the direct JIT, by process.
+    #[cfg(feature = "host-runtime")]
+    pub(crate) wait_flags: HashMap<usize, AbsoluteAddr>,
     pub(crate) runtime: RuntimeProgram,
     layout: crate::backend::MemoryLayout,
     /// Native-only generated process entries. Their SIR is expanded for one
@@ -843,6 +851,10 @@ impl LaidOutProgram {
             deferred_derived_edges: HashMap::default(),
             #[cfg(feature = "host-runtime")]
             runtime_processes: HashSet::default(),
+            #[cfg(feature = "host-runtime")]
+            idempotent_observations: HashSet::default(),
+            #[cfg(feature = "host-runtime")]
+            wait_flags: HashMap::default(),
             cone_homes: None,
             #[cfg(feature = "host-runtime")]
             scheduler_callees: Vec::new(),
@@ -889,6 +901,8 @@ impl LaidOutProgram {
             layout: self.layout.clone(),
             deferred_derived_edges: self.deferred_derived_edges.clone(),
             runtime_processes: self.runtime_processes.clone(),
+            idempotent_observations: self.idempotent_observations.clone(),
+            wait_flags: self.wait_flags.clone(),
             cone_homes: self.cone_homes.clone(),
             scheduler_callees: self.scheduler_callees.clone(),
             scheduler_callee_roles: self.scheduler_callee_roles.clone(),

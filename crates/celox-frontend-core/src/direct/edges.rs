@@ -480,6 +480,53 @@ mod tests {
     }
 
     #[test]
+    fn forward_only_private_wires_with_ordered_readers() {
+        let mut plan = plan(13);
+        plan.instances.push(super::super::Instance {
+            path: vec![("child".into(), 0)],
+            name: "child".into(),
+            first: 2,
+            indexed: false,
+            scale: plan.scale,
+        });
+        plan.comb = vec![
+            Stmt::Assign(2, read(0)),
+            Stmt::Assign(3, read(2)),
+            Stmt::Assign(1, read(3)), // root output
+            Stmt::Assign(4, read(5)), // source changes later
+            Stmt::Assign(5, read(0)), // has an earlier reader
+            Stmt::Assign(6, read(0)), // sampled by a clocked process
+            Stmt::Assign(7, read(0)), // event alias
+            Stmt::Assign(8, read(0)), // feedback member
+            Stmt::Assign(9, read(0)), // four-state conversion
+            Stmt::Assign(10, read(0)),
+            Stmt::Assign(10, read(1)),  // multiple writers
+            Stmt::Assign(11, read(12)), // indirectly mutable source
+        ];
+        plan.ff.push((0, vec![Stmt::Assign(12, read(6))]));
+        plan.aliases.insert(7, 0);
+        plan.call_writes.push(12);
+        plan.variables[9].metadata.is_4state = true;
+        plan.feedback.push(super::super::Feedback {
+            range: 7..8,
+            signals: vec![8],
+        });
+        assert_eq!(plan.forward_private_wires(), vec![2, 3]);
+        assert!(matches!(
+            &plan.comb[0],
+            Stmt::Assign(
+                1,
+                Expr {
+                    op: Op::Read(0),
+                    ..
+                }
+            )
+        ));
+        assert_eq!(plan.feedback[0].range, 5..6);
+        assert!(matches!(plan.comb[5], Stmt::Assign(8, _)));
+    }
+
+    #[test]
     fn collapsing_clock_copies_keeps_port_listeners_in_place() {
         use crate::direct::{Action, Process};
         use celox_design::CounterKind;

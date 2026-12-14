@@ -3446,3 +3446,72 @@ fn direct_scheduler_optimizes_large_first_image_without_resetting_time() {
     assert!(sim.scheduler_stats().compiled_slots > before.compiled_slots);
     assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
 }
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_scheduler_rechecks_long_waits_on_publication_and_reentry() {
+    let mut source = String::from(
+        "`timescale 1ns/1ns
+        module Top(input logic ext, output bit [31:0] wakes);
+        bit clk, pending;
+        bit [7:0] q;
+        always #2 clk <= ~clk;
+        always_ff @(posedge clk) q <= q + 1;
+        always #17 pending <= #1 ~pending;
+        ",
+    );
+    for i in 0..72 {
+        source.push_str(&format!("wire w{i} = q == 8'd{i};\n"));
+    }
+    source.push_str("initial forever begin @(ext or pending");
+    for i in 0..72 {
+        source.push_str(&format!(" or w{i}"));
+    }
+    source.push_str("); wakes++; end endmodule");
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("long_wait.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let mut reference = make().build_interpreter().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut time = 0;
+    while sim.scheduler_stats().compiled_slots < 100 {
+        time += 971;
+        sim.run_until(time).unwrap();
+        reference.run_until(time).unwrap();
+        assert_eq!(
+            sim.get(sim.signal("wakes")),
+            reference.get(reference.signal("wakes"))
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    let saved = sim.checkpoint().unwrap();
+    let saved_reference = reference.checkpoint().unwrap();
+    let before = sim.get(sim.signal("wakes"));
+    for _ in 0..2 {
+        for (i, mask) in [0u8, 1, 0].into_iter().enumerate() {
+            sim.simulator
+                .set_four_state(sim.signal("ext"), 1u8.into(), mask.into());
+            reference
+                .simulator
+                .set_four_state(reference.signal("ext"), 1u8.into(), mask.into());
+            let end = time + (i as u64 + 1) * 1111;
+            sim.run_until(end).unwrap();
+            reference.run_until(end).unwrap();
+            let wakes = sim.get(sim.signal("wakes"));
+            assert!(wakes > before);
+            assert_eq!(wakes, reference.get(reference.signal("wakes")));
+        }
+        sim.restore(&saved).unwrap();
+        reference.restore(&saved_reference).unwrap();
+    }
+    assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+}
