@@ -397,6 +397,21 @@ impl<'a> StateView<'a> {
         Some(image[0] & 1 == 1 && image.get(bytes).is_none_or(|unknown| unknown & 1 == 0))
     }
 
+    /// The extent of each plane and the offset of the optional mask.
+    /// A view of part of an array has the original plane stride, even if
+    /// the view itself contains only a few elements.
+    pub(crate) fn storage_planes(&self, signal: SignalRef) -> (usize, Option<usize>) {
+        let (extent, stride) = match signal.array_layout {
+            Some(array) => (array.element_extent(), array.plane_size),
+            None => {
+                let bytes = signal.width.div_ceil(8);
+                (bytes, bytes)
+            }
+        };
+        let mask = (self.four_state && signal.is_4state).then(|| signal.offset + stride);
+        (extent, mask)
+    }
+
     /// Complete storage words for change detection. The wait index
     /// checks terms touching a partial final word on every scan.
     #[inline]
@@ -451,6 +466,12 @@ pub fn planes_equal(left: &[u8], right: &[u8], width: usize) -> bool {
     let top = top_mask(width);
     if left.len() != right.len() {
         return false;
+    }
+    if width.is_multiple_of(8) {
+        return left == right;
+    }
+    if left.len() >= 8 && left == right {
+        return true;
     }
     // Images are a few bytes: compare them in place.
     let mut position = 0;
@@ -728,6 +749,28 @@ pub(crate) fn kind_index(kind: CounterKind) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strided_subarray_scan_uses_the_original_mask_stride() {
+        let signal = SignalRef {
+            offset: 16,
+            width: 15,
+            is_4state: true,
+            array_layout: Some(crate::SignalArrayLayout {
+                element_width: 3,
+                element_stride: 1,
+                element_count: 5,
+                plane_size: 64,
+            }),
+        };
+        let mut state = StateView {
+            memory: &[0; 128],
+            four_state: true,
+        };
+        assert_eq!(state.storage_planes(signal), (5, Some(80)));
+        state.four_state = false;
+        assert_eq!(state.storage_planes(signal), (5, None));
+    }
 
     #[test]
     fn plane_images_ignore_bits_above_the_width() {
