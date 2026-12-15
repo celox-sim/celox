@@ -88,7 +88,7 @@ pub struct Declarations {
     pub nettypes: Vec<NettypeDeclaration>,
     /// Every `let` declaration, whose item stays unconverted.
     pub lets: Vec<LetDeclaration>,
-    pub sequences: Vec<Sequence>,
+    pub sequences: Vec<Sequence<CycleDelayBound>>,
     pub type_aliases: Vec<TypeAlias>,
     pub time_declarations: Vec<TimeDeclaration>,
     pub time_directives: Vec<TimeDirective>,
@@ -341,7 +341,7 @@ impl Declarations {
         &self.coverage_selects[id.0]
     }
 
-    pub fn sequence(&self, id: SequenceId) -> &Sequence {
+    pub fn sequence(&self, id: SequenceId) -> &Sequence<CycleDelayBound> {
         &self.sequences[id.0]
     }
 
@@ -484,7 +484,7 @@ struct Parser<'a> {
     clockings: Vec<ClockingDeclaration>,
     coverage_selects: Vec<SelectExpr>,
     nettypes: Vec<NettypeDeclaration>,
-    sequences: Vec<Sequence>,
+    sequences: Vec<Sequence<CycleDelayBound>>,
     type_aliases: Vec<TypeAlias>,
     time_declarations: Vec<TimeDeclaration>,
     time_directives: Vec<TimeDirective>,

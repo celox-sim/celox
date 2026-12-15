@@ -4,11 +4,12 @@
 use super::*;
 use fxhash::FxHashMap as HashMap;
 
+type SequenceExpr = crate::SequenceExpr<CycleDelayBound>;
+
 /// Sequence and property operators, and the starts of assertion variable
 /// declarations, outside the Boolean subset. A declaration using one keeps
 /// its captured grammar boundary.
 const TEMPORAL: &[&str] = &[
-    "##",
     "[*",
     "[=",
     "[->",
@@ -108,23 +109,15 @@ impl Parser<'_> {
     /// Whether the word at `offset` of a property, after its leading clock,
     /// is outside the Boolean subset; `iff` of `disable iff` is not.
     pub(super) fn temporal(&self, word: &str, offset: usize) -> bool {
-        // Repetition `[*`, `[=`, `[->` and `[+]` (16.9.2) arrives as
-        // separate tokens.
+        // `##[*]` and `##[+]` are shorthand for open delay ranges
+        // (16.7). A bare `[*]` or `[+]` after a sequence is repetition.
         if word == "[" {
-            return match self.nth(offset + 1) {
-                "*" => self.nth(offset + 2) == "]",
-                "=" | "->" => false,
-                "+" => self.nth(offset + 2) == "]",
-                _ => false,
-            };
+            return matches!(self.nth(offset + 1), "*" | "+")
+                && self.nth(offset + 2) == "]"
+                && (offset == 0 || self.nth(offset - 1) != "##");
         }
         TEMPORAL.contains(&word)
             && !(word == "iff" && self.nth(offset - 1) == "disable")
-            // A cycle delay `##n` or `##[m:n]` (16.7), and `|=>` (16.12.7).
-            && !(word == "##"
-                && (self.nth(offset + 1).starts_with(|c: char| c.is_ascii_digit())
-                    || (self.nth(offset + 1) == "["
-                        && self.nth(offset + 2).starts_with(|c: char| c.is_ascii_digit()))))
             && word != "|=>"
             && !SEQUENCE_WORDS.contains(&word)
     }
@@ -257,8 +250,8 @@ impl Parser<'_> {
                 SequenceExpr::Concat {
                     left: None,
                     delay: CycleDelay {
-                        min: 1,
-                        max: Some(1),
+                        min: CycleDelayBound::Ticks(1),
+                        max: Some(CycleDelayBound::Ticks(1)),
                     },
                     right: Box::new(consequent),
                 }
@@ -593,25 +586,32 @@ impl Parser<'_> {
         }))
     }
 
-    /// The delay after `##`: `n` or `[min:max]`, decimal numbers (16.7).
-    fn cycle_delay_range(&mut self) -> Result<CycleDelay> {
+    /// A constant primary or a range of constant expressions (16.7).
+    fn cycle_delay_range(&mut self) -> Result<CycleDelay<CycleDelayBound>> {
         let start = self.at;
         if !self.eat("[") {
-            let ticks = self.cycle_delay()?;
+            let ticks = self.cycle_delay_bound(true)?;
             return Ok(CycleDelay {
                 min: ticks,
                 max: Some(ticks),
             });
         }
-        let min = self.cycle_delay()?;
+        if matches!(self.peek(), "*" | "+") && self.nth(1) == "]" {
+            let min = CycleDelayBound::Ticks(u32::from(self.peek() == "+"));
+            self.at += 2;
+            return Ok(CycleDelay { min, max: None });
+        }
+        let min = self.cycle_delay_bound(false)?;
         self.expect(":")?;
         let max = if self.eat("$") {
             None
         } else {
-            Some(self.cycle_delay()?)
+            Some(self.cycle_delay_bound(false)?)
         };
         self.expect("]")?;
-        if max.is_some_and(|max| max < min) {
+        if let (CycleDelayBound::Ticks(low), Some(CycleDelayBound::Ticks(high))) = (min, max)
+            && high < low
+        {
             return Err(self.error_at(
                 self.range(start),
                 "cycle delay range whose upper bound is below its lower bound (IEEE 1800-2023 16.7)".to_string(),
@@ -620,15 +620,49 @@ impl Parser<'_> {
         Ok(CycleDelay { min, max })
     }
 
-    /// The number of ticks of `##n`, a decimal number.
-    fn cycle_delay(&mut self) -> Result<u32> {
-        let value = self
-            .peek()
-            .replace('_', "")
-            .parse::<u32>()
-            .map_err(|_| self.unsupported("cycle delay other than a decimal number"))?;
-        self.at += 1;
-        Ok(value)
+    fn cycle_delay_bound(&mut self, primary: bool) -> Result<CycleDelayBound> {
+        let first = self.expressions.len();
+        let id = if primary {
+            // In `##N (a or b)` the parentheses begin the next operand.
+            // A system function such as `##$clog2(N)` has its own arguments.
+            let start = self.at;
+            let call = self.peek().starts_with('$') && self.nth(1) == "(";
+            let expression = self.timing_operand()?;
+            if call {
+                let arguments = self
+                    .expression_machine(super::expressions::Job::Arguments)?
+                    .arguments();
+                self.node(
+                    start,
+                    ExprKind::Call {
+                        expression,
+                        arguments,
+                    },
+                )?
+            } else {
+                expression
+            }
+        } else {
+            self.expression(0)?
+        };
+        self.validate_constant_operators(id)?;
+        // A primary may contain nested groups. Reject a min:typ:max
+        // anywhere inside the delay, including beneath those groups.
+        if let Some(expr) = self.expressions[first..]
+            .iter()
+            .find(|expr| matches!(expr.kind, ExprKind::MinTypMax { .. }))
+        {
+            return Err(self.error_at(
+                expr.tokens,
+                "min:typ:max expression in a cycle delay (IEEE 1800-2023 16.7)".to_string(),
+            ));
+        }
+        if let ExprKind::Literal(text) = &self.expressions[id.0].kind
+            && let Ok(n) = text.replace('_', "").parse()
+        {
+            return Ok(CycleDelayBound::Ticks(n));
+        }
+        Ok(CycleDelayBound::Expression(id))
     }
 
     /// Whether the parenthesis at the cursor holds a cycle delay or a

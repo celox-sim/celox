@@ -4222,7 +4222,13 @@ fn named_assertion_declarations_outside_the_subset_keep_their_boundary() {
 /// one, and a parenthesized sequence is an operand.
 #[test]
 fn sequences_keep_their_operators() {
-    fn show(syntax: &Declarations, expr: &SequenceExpr) -> String {
+    fn show(syntax: &Declarations, expr: &SequenceExpr<CycleDelayBound>) -> String {
+        let bound = |bound| match bound {
+            CycleDelayBound::Ticks(ticks) => ticks.to_string(),
+            CycleDelayBound::Expression(id) => {
+                syntax.token_text(syntax.expression(id).tokens).to_owned()
+            }
+        };
         match expr {
             SequenceExpr::Boolean(boolean) => syntax
                 .token_text(syntax.expression(boolean.expression).tokens)
@@ -4232,8 +4238,8 @@ fn sequences_keep_their_operators() {
                 left.as_deref()
                     .map(|left| format!("{} ", show(syntax, left)))
                     .unwrap_or_default(),
-                delay.min,
-                delay.max.map_or_else(|| "$".to_owned(), |n| n.to_string()),
+                bound(delay.min),
+                delay.max.map_or_else(|| "$".to_owned(), bound),
                 show(syntax, right)
             ),
             SequenceExpr::Or(left, right) => {
@@ -4303,6 +4309,28 @@ fn sequences_keep_their_operators() {
         shown("module M; assert property (@(posedge clk) a |-> ##[1:$] b); endmodule"),
         "(##[1:$] b)"
     );
+    assert_eq!(
+        shown(
+            "module M; sequence s; a ##N (b or c); endsequence assert property (@(posedge clk) s ##[LO:HI+1] d); endmodule"
+        ),
+        "((a ##[N:N] (b or c)) ##[LO:HI+1] d)"
+    );
+    assert_eq!(
+        shown("module M; assert property (@(posedge clk) a ##[*] b ##[+] c); endmodule"),
+        "((a ##[0:$] b) ##[1:$] c)"
+    );
+    assert_eq!(
+        shown("module M; assert property (@(posedge clk) a ##$clog2(N) (b or c)); endmodule"),
+        "(a ##[$clog2(N):$clog2(N)] (b or c))"
+    );
+    for delay in ["##(1:2:3)", "##[0:(1:2:3)+1]"] {
+        let source = format!("module M; assert property (@(posedge clk) a {delay} b); endmodule");
+        let error = Declarations::parse(&source, Path::new("delay.sv")).unwrap_err();
+        assert!(
+            error.to_string().contains("min:typ:max"),
+            "{delay}: {error}"
+        );
+    }
     // Redundant parentheses around a sequence.
     assert_eq!(
         shown("module M; assert property (@(posedge clk) ((a or b)) ##1 (((c ##1 d)))); endmodule"),
@@ -4395,14 +4423,17 @@ fn sequences_over_cycles_keep_steps_and_local_variables() {
         let id = property.sequence.unwrap_or_else(|| panic!("{source}"));
         let sequence = syntax.sequence(id).clone();
         // The steps of a linear sequence, each with its delay.
-        fn linear(expr: &SequenceExpr) -> Vec<(u32, SequenceBoolean)> {
+        fn linear(expr: &SequenceExpr<CycleDelayBound>) -> Vec<(u32, SequenceBoolean)> {
             match expr {
                 SequenceExpr::Boolean(boolean) => vec![(0, boolean.clone())],
                 SequenceExpr::Concat { left, delay, right } => {
                     assert_eq!(Some(delay.min), delay.max, "a fixed delay");
                     let mut steps = left.as_deref().map(linear).unwrap_or_default();
                     let mut right = linear(right);
-                    right[0].0 += delay.min;
+                    let CycleDelayBound::Ticks(ticks) = delay.min else {
+                        panic!("a decimal delay")
+                    };
+                    right[0].0 += ticks;
                     steps.extend(right);
                     steps
                 }
@@ -4414,7 +4445,7 @@ fn sequences_over_cycles_keep_steps_and_local_variables() {
                 | SequenceExpr::Clocked { .. } => panic!("a linear sequence"),
             }
         }
-        let steps = |expr: &SequenceExpr| {
+        let steps = |expr: &SequenceExpr<CycleDelayBound>| {
             linear(expr)
                 .into_iter()
                 .map(|(delay, step)| {

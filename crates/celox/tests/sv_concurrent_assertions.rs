@@ -1361,6 +1361,84 @@ endmodule"#;
     }
 }
 
+/// A delay belongs to the instance containing the assertion (16.7).
+/// The one pulse of ack is three ticks after req, exactly the upper
+/// bound in the second instance and outside the first instance's range.
+#[test]
+fn sequence_delay_expressions_use_each_instances_parameters() {
+    let source = r#"`timescale 1ns/1ns
+module Check #(parameter int N = 1) (
+    input bit clk, req, ack, output bit missed, matched, waited
+);
+    localparam int Latency = N + 1;
+    assert property (@(posedge clk) req |-> ##[0:Latency] ack) else missed = 1;
+    sequence response;
+        req ##[N:N+1] ack;
+    endsequence
+    assert property (@(posedge clk) response) matched = 1; else;
+    initial expect (@(posedge clk) req ##(N + 1) ack) waited = 1; else;
+endmodule
+module Top;
+    bit clk, req, ack;
+    wire miss1, match1, wait1, miss2, match2, wait2;
+    Check first(clk, req, ack, miss1, match1, wait1);
+    Check #(.N(2)) second(clk, req, ack, miss2, match2, wait2);
+    initial repeat (5) begin #1 clk = 1; #1 clk = 0; end
+    initial begin req = 1; #2 req = 0; #4 ack = 1; #2 ack = 0; end
+endmodule"#;
+    for four_state in [false, true] {
+        let mut sim =
+            celox::Simulation::from_sv_sources(vec![(source, Path::new("delay.sv"))], "Top")
+                .four_state(four_state)
+                .build()
+                .unwrap();
+        sim.run_until(10).unwrap();
+        for (name, value) in [
+            ("miss1", 1u32),
+            ("match1", 0),
+            ("wait1", 0),
+            ("miss2", 0),
+            ("match2", 1),
+            ("wait2", 1),
+        ] {
+            assert_eq!(
+                sim.get(sim.signal(name)),
+                value.into(),
+                "{name}, four_state={four_state}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sequence_delay_diagnostics_for_invalid_or_unrepresentable_bounds() {
+    for delay in [
+        "##live",
+        "##[0:N-3]",
+        "##[N:1]",
+        "##[0:1'bx]",
+        "##(1.5)",
+        // A legal count beyond the current tick representation must not wrap.
+        "##(64'h1_0000_0000)",
+    ] {
+        let source = format!(
+            "module Top; bit clk, live; localparam int N = 2;
+            assert property (@(posedge clk) live {delay} live); endmodule"
+        );
+        let error = celox::Simulation::from_sv_sources(
+            vec![(source.as_str(), Path::new("bad_delay.sv"))],
+            "Top",
+        )
+        .build()
+        .err()
+        .unwrap_or_else(|| panic!("accepted {delay}"));
+        assert!(
+            error.to_string().contains("cycle delay"),
+            "{delay}: {error}"
+        );
+    }
+}
+
 #[test]
 fn long_pending_delays_allocate_history_as_clocks_arrive() {
     let source = r#"`timescale 1ns/1ns
