@@ -27,7 +27,42 @@ pub struct Token {
     /// Original contributors to a derived token (paste or stringification).
     /// Empty for a token whose spelling is exactly its original source span.
     pub contributors: Vec<Origin>,
-    pub(crate) disabled_macros: Vec<String>,
+    pub(crate) disabled_macros: DisabledMacros,
+}
+
+// Macro expansion disables the same set of spellings in every
+// replacement token. Ordinary tokens carry only a null pointer.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct DisabledMacros(Option<std::sync::Arc<Vec<String>>>);
+impl DisabledMacros {
+    pub(crate) fn with(&self, name: &str) -> Self {
+        let mut names = Vec::with_capacity(self.len() + 1);
+        names.extend_from_slice(self);
+        names.push(name.to_owned());
+        Self(Some(std::sync::Arc::new(names)))
+    }
+
+    pub(crate) fn append(&mut self, other: &Self) {
+        if other.is_empty() {
+            return;
+        }
+        if let Some(names) = &mut self.0 {
+            std::sync::Arc::make_mut(names).extend_from_slice(other);
+        } else {
+            *self = other.clone();
+        }
+    }
+}
+impl std::ops::Deref for DisabledMacros {
+    type Target = [String];
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+}
+impl std::fmt::Debug for DisabledMacros {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self[..].fmt(f)
+    }
 }
 
 impl Token {
@@ -88,7 +123,7 @@ fn lex_with_context(
                 expansion: None,
             },
             contributors: Vec::new(),
-            disabled_macros: Vec::new(),
+            disabled_macros: Default::default(),
         });
     })?;
     Ok(tokens)
@@ -321,14 +356,34 @@ fn scan(
                     "|=", "^=", "::", "+:", "-:", "~&", "~|", "~^", "^~", "->", "=>", "*>", "##",
                     "@@", ":=", ":/", ".*", "(*", "*)",
                 ];
-                // `:` followed by a comment (`3'b0://`, `x:/*`) is not `:/`.
-                let comment_after_colon = source[at..].starts_with(":/")
-                    && matches!(bytes.get(at + 2), Some(b'/' | b'*'));
-                let length = OPERATORS
-                    .iter()
-                    .filter(|op| !(comment_after_colon && **op == ":/"))
-                    .find(|op| op.as_bytes()[0] == b && source[at..].starts_with(**op))
-                    .map_or(1, |op| op.len());
+                // Most punctuation cannot start a multi-byte operator here.
+                // Derive the prefix filter from the longest-match list so a
+                // new operator cannot silently be split into two tokens.
+                const PREFIXES: [u128; 128] = {
+                    let mut prefixes = [0u128; 128];
+                    let mut i = 0;
+                    while i < OPERATORS.len() {
+                        let op = OPERATORS[i].as_bytes();
+                        prefixes[op[0] as usize] |= 1u128 << op[1];
+                        i += 1;
+                    }
+                    prefixes
+                };
+                let length = if bytes
+                    .get(at + 1)
+                    .is_some_and(|&c| c.is_ascii() && PREFIXES[b as usize] & (1u128 << c) != 0)
+                {
+                    // `:` followed by a comment (`3'b0://`, `x:/*`) is not `:/`.
+                    let comment_after_colon = source[at..].starts_with(":/")
+                        && matches!(bytes.get(at + 2), Some(b'/' | b'*'));
+                    OPERATORS
+                        .iter()
+                        .filter(|op| !(comment_after_colon && **op == ":/"))
+                        .find(|op| op.as_bytes()[0] == b && source[at..].starts_with(**op))
+                        .map_or(1, |op| op.len())
+                } else {
+                    1
+                };
                 at += length;
                 TokenKind::Symbol
             }
@@ -425,6 +480,44 @@ mod tests {
                 .file(file)
                 .line_column(escaped.origin.spelling.start),
             (2, 8)
+        );
+    }
+
+    #[test]
+    fn operator_prefixes_keep_longest_match_and_skip_unrelated_symbols() {
+        let text = "a~^b^~c; d<<<=1; ->>x ->x &&& ** @@ ( * ) (* *) :/ +%- +/ - !";
+        let mut sources = SourceMap::default();
+        let file = sources.add("operators.sv", text);
+        let tokens = lex(&sources, file).unwrap();
+        let symbols: Vec<_> = tokens
+            .iter()
+            .filter(|t| t.kind == TokenKind::Symbol)
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(
+            symbols,
+            [
+                "~^", "^~", ";", "<<<=", ";", "->>", "->", "&&&", "**", "@@", "(", "*", ")", "(*",
+                "*)", ":/", "+%-", "+", "/", "-", "!"
+            ]
+        );
+    }
+
+    #[test]
+    fn expanding_one_token_leaves_sibling_recursion_guards_alone() {
+        let outer = DisabledMacros::default().with("OUTER");
+        let mut left = outer.clone();
+        let right = outer.clone();
+        left.append(&DisabledMacros::default().with("INNER"));
+        assert_eq!(&*left, &["OUTER", "INNER"]);
+        assert_eq!(&*right, &["OUTER"]);
+        assert_eq!(
+            std::mem::size_of::<DisabledMacros>(),
+            std::mem::size_of::<usize>()
+        );
+        assert_eq!(
+            std::mem::size_of::<Option<crate::ExpansionId>>(),
+            std::mem::size_of::<usize>()
         );
     }
 
