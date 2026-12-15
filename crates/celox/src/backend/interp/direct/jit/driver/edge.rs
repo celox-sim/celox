@@ -1,0 +1,160 @@
+//! Compile sampling and publication from the same ordered clocked body.
+//! The sample entry captures guards as well as right-hand sides. A different
+//! process can change any of the inputs before the publication entry runs.
+use super::*;
+
+pub(in crate::backend::interp::direct::jit) fn compile(
+    p: &Program,
+    id: usize,
+    slots: &[AbsoluteAddr],
+    layout: &MemoryLayout,
+    size: usize,
+) -> Option<[HotspotCode; 2]> {
+    if slots.is_empty() || slots.len() > 4096 {
+        return None;
+    }
+    let mut pair = Pair {
+        p,
+        slots: slots.iter(),
+        layout,
+        steps: [Vec::new(), Vec::new()],
+    };
+    pair.body(&p.domains.get(id)?.body, 0, false)?;
+    if pair.slots.next().is_some() {
+        return None;
+    }
+    Some([
+        HotspotCode::scalar_block(&pair.steps[0], size)?,
+        HotspotCode::scalar_block(&pair.steps[1], size)?,
+    ])
+}
+
+struct Pair<'a> {
+    p: &'a Program,
+    slots: std::slice::Iter<'a, AbsoluteAddr>,
+    layout: &'a MemoryLayout,
+    steps: [Vec<Step>; 2],
+}
+
+impl Pair<'_> {
+    fn expression(&self, e: &Expr) -> Option<Vec<Emit>> {
+        let mut ops = Expression {
+            signals: &self.p.signals,
+            ops: Vec::with_capacity(12),
+        };
+        ops.expression(e, 0)?;
+        Some(ops.ops)
+    }
+
+    // Match updates::edge_operands. Each private slot is four-state, even
+    // for a two-state destination. Conversion happens at the actual write.
+    fn sample(&mut self, e: &Expr) -> Option<Vec<Emit>> {
+        let addr = self.slots.next()?;
+        if self.layout.widths.get(addr) != Some(&e.width)
+            || self.layout.is_4states.get(addr) != Some(&true)
+            || self.layout.unpacked_arrays.contains_key(addr)
+        {
+            return None;
+        }
+        let offset = *self.layout.offsets.get(addr)?;
+        let ops = self.expression(e)?;
+        let width = u8::try_from(e.width).ok()?;
+        self.steps[0].push(Step::Write(
+            ops,
+            Output {
+                offset,
+                width,
+                four_state: true,
+                changes: None,
+                rises: None,
+                falls: None,
+            },
+        ));
+        Some(vec![
+            Emit::Read(offset.try_into().ok()?, i32::from(width.div_ceil(8)), 0),
+            Emit::Truncate(width),
+        ])
+    }
+
+    fn branch(
+        &mut self,
+        cond: &Expr,
+        yes: &[Stmt],
+        no: &[Stmt],
+        depth: usize,
+        parallel: bool,
+    ) -> Option<()> {
+        let test = self.sample(cond)?;
+        let begin = self.steps.each_ref().map(Vec::len);
+        for block in &mut self.steps {
+            block.push(Step::Unless(test.clone(), 0));
+        }
+        self.body(yes, depth + 1, parallel)?;
+        if !no.is_empty() {
+            for block in &mut self.steps {
+                block.push(Step::Jump(0));
+            }
+        }
+        let otherwise = self.steps.each_ref().map(Vec::len);
+        for (block, from) in self.steps.iter_mut().zip(begin) {
+            let to = block.len();
+            let Step::Unless(_, target) = &mut block[from] else {
+                unreachable!()
+            };
+            *target = to;
+        }
+        if !no.is_empty() {
+            self.body(no, depth + 1, parallel)?;
+            for (block, from) in self.steps.iter_mut().zip(otherwise) {
+                block[from - 1] = Step::Jump(block.len());
+            }
+        }
+        Some(())
+    }
+
+    fn body(&mut self, body: &[Stmt], depth: usize, parallel: bool) -> Option<()> {
+        if depth > 32 {
+            return None;
+        }
+        for s in body {
+            if self.steps.iter().any(|steps| steps.len() >= 8192) {
+                return None;
+            }
+            let (i, rhs, active) = match s {
+                Stmt::If(cond, yes, no) => {
+                    self.branch(cond, yes, no, depth, parallel)?;
+                    continue;
+                }
+                Stmt::Block(parts) | Stmt::Parallel(parts) => {
+                    self.body(parts, depth + 1, parallel || matches!(s, Stmt::Parallel(_)))?;
+                    continue;
+                }
+                Stmt::Active(inner) | Stmt::Blocking(inner) if !parallel => {
+                    let Stmt::Assign(i, e) = &**inner else {
+                        return None;
+                    };
+                    (*i, e, true)
+                }
+                Stmt::Assign(i, e) => (*i, e, false),
+                Stmt::Store(i, pos, w, e) if *w == e.width => {
+                    let value = self.sample(e)?;
+                    self.steps[1].push(slice(self.p, *i, pos, *w, value)?);
+                    continue;
+                }
+                _ => return None,
+            };
+            let out = destination(&self.p.signals, i, &self.p.observer)?;
+            if usize::from(out.width) != rhs.width {
+                return None;
+            }
+            if active {
+                let ops = self.expression(rhs)?;
+                self.steps[0].push(Step::Write(ops, out));
+            } else {
+                let value = self.sample(rhs)?;
+                self.steps[1].push(Step::Write(value, out));
+            }
+        }
+        Some(())
+    }
+}
