@@ -206,6 +206,18 @@ impl ScopeElaboration<'_> {
                 insert_parameter_type_markers(&mut self.const_env, name, *r#type);
             }
         }
+        // Only members declared in this module have a hierarchical name
+        // here (IEEE 1800-2023 6.19, 23.6). Keep the specialized type and
+        // the literal, including unknown bits and values wider than i128.
+        if !self.is_package && !self.enum_constants.declarations.is_empty() {
+            let mut literals = HashMap::default();
+            for (name, binding) in &self.enum_constants.declarations {
+                if let Some(Expr::Literal(literal)) = self.enum_constants.exprs.get(name) {
+                    literals.insert(name.clone(), (literal.clone(), binding.declared_type()));
+                }
+            }
+            self.enum_literals = Arc::new(literals);
+        }
         self.enum_constants
             .extend_missing(&self.imported.enum_constants);
         self.declare_class_scopes(syntax_tree, session);
