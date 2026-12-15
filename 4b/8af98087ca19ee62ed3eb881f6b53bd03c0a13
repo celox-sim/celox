@@ -1,0 +1,6 @@
+Revision history for #5756:
+
+rev 2 (content) 2026-12-15 17:27 UTC — Address review on #5756: truncate overflow before packing masks and match direct-plan X/Z semantics for an ambiguous mux.
+rev 1 (initial) 2026-12-15 17:27 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5756,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"febd202267cd7ad751eb0fbbdb5a2639bd3fc5d4","timestamp_iso":"2026-12-15T17:27:03Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"febd202267cd7ad751eb0fbbdb5a2639bd3fc5d4","new_sha":"f18d1fca85b174c8fd22ff735e3572bc38ac24a2","timestamp_iso":"2026-12-15T17:27:03Z","reason":"Address review on #5756: truncate overflow before packing masks and match direct-plan X/Z semantics for an ambiguous mux.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/febd202267cd7ad751eb0fbbdb5a2639bd3fc5d4...f18d1fca85b174c8fd22ff735e3572bc38ac24a2"}]} -->
