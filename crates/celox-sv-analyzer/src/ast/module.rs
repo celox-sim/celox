@@ -32,6 +32,10 @@ impl Module {
         AnalysisContext::unspecialized(syntax).with_functions(self.constant_functions.clone())
     }
 
+    pub(crate) fn enum_literals(&self) -> &crate::ir::EnumLiterals {
+        &self.enum_literals
+    }
+
     pub(crate) fn generated_parameters(&self) -> &crate::ir::GeneratedParameterLiterals {
         &self.generated_parameters
     }

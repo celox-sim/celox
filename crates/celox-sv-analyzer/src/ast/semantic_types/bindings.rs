@@ -79,6 +79,10 @@ impl ConstantType {
             )
         })
     }
+    pub(in crate::ast) fn declared_type(&self) -> Arc<Type> {
+        self.declared.clone()
+    }
+
     /// The enumerated type the constant is of, or whose elements it has.
     pub(in crate::ast) fn enumeration(&self) -> EnumBinding {
         self.declared.enumeration.binding()
