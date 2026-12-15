@@ -260,6 +260,9 @@ impl ScopeElaboration<'_> {
     /// The lowering of the processes checks those they reach too, with the
     /// writes of the subroutines they call.
     pub(super) fn reject_procedural_net_assignments(&self) -> Result<(), AnalyzerError> {
+        if self.subroutines.is_empty() {
+            return Ok(());
+        }
         let nets: HashSet<&str> = self
             .signals
             .iter()

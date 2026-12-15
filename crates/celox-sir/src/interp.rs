@@ -1229,7 +1229,8 @@ fn normalize(value: SIRValue) -> SIRValue {
     }
 }
 
-fn alu_binary(
+#[doc(hidden)]
+pub fn alu_binary(
     op: &BinaryOp,
     lhs: &SIRValue,
     rhs: &SIRValue,
@@ -1674,11 +1675,13 @@ fn logic_operand_definitely_true(value: &SIRValue, width: usize) -> bool {
 }
 
 /// Boolean truth of a fully-known operand.
-fn logic_truth(value: &SIRValue, width: usize) -> bool {
+#[doc(hidden)]
+pub fn logic_truth(value: &SIRValue, width: usize) -> bool {
     !known_ones(value, width).is_zero()
 }
 
-fn alu_unary(
+#[doc(hidden)]
+pub fn alu_unary(
     op: &UnaryOp,
     src: &SIRValue,
     src_width: usize,
@@ -1835,7 +1838,8 @@ fn alu_unary(
 ///
 /// The condition is evaluated in `cond_width` (its own register width) while
 /// the agreement merge is shaped to `out_width` (the destination width).
-fn eval_mux(
+#[doc(hidden)]
+pub fn eval_mux(
     cond: &SIRValue,
     then_value: &SIRValue,
     else_value: &SIRValue,

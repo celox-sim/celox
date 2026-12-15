@@ -15,6 +15,7 @@ celox-frontend-sdk = { workspace = true }
 celox-heap = { workspace = true }
 celox-sir = { workspace = true }
 celox-slt = { workspace = true }
+celox-testbench = { workspace = true }
 fxhash = { workspace = true }
 miette = { workspace = true }
 num-bigint = { workspace = true }

@@ -824,6 +824,17 @@ pub(in crate::ast) fn value_struct(
     session: &mut Session,
     dims: &PackedDimensions,
 ) -> Option<semantic_types::TyId> {
+    // Binary operators cannot produce an unpacked struct. Each operand
+    // is checked when entered. Asking for the result type here would
+    // retype every prefix of a long arithmetic expression.
+    if matches!(
+        native
+            .expression(expression_binding::ungroup(id, native))
+            .kind,
+        ExprKind::Binary { .. }
+    ) {
+        return None;
+    }
     expression_types::type_of(tree, session, id, native, dims)
         .ok()
         .filter(|ty| session.types.is_unpacked_struct(*ty))

@@ -358,25 +358,22 @@ pub(crate) fn generated_source_declarations(
 /// Validate authored native queries, including operands discarded by folding.
 pub(super) fn validate_queries(
     tree: &AnalysisContext<'_>,
-    ranges: &[celox_sv_syntax::TokenRange],
+    candidates: &[celox_sv_syntax::ExprId],
+    scope: &crate::source_tree::Ranges,
     excluded: &crate::source_tree::Ranges,
 ) -> Converted<()> {
     let native = tree.declarations();
     let facts = validation::Facts::of(tree);
     let (callees, statements) = (&facts.callees, &facts.expression_statements);
-    let scope = crate::source_tree::Ranges::new(ranges.iter().copied());
-    for id in tree.spans().expressions.within(ranges) {
-        let at = native.expression(id).tokens.start;
-        if !scope.covers(at) || excluded.covers(at) {
-            continue;
-        }
-        if callees.contains(&id) {
-            continue;
-        }
-        let Ok((name, _)) = call_parts(id, native) else {
+    for &id in candidates {
+        let Some((name, _)) = call_parts(id, native) else {
             continue;
         };
         if matches!(name, "$timeunit" | "$timeprecision" | "$printtimescale") {
+            let at = native.expression(id).tokens.start;
+            if !scope.covers(at) || excluded.covers(at) || callees.contains(&id) {
+                continue;
+            }
             let site = if statements.contains(&id) {
                 system_functions::CallSite::Statement(system_functions::Body::Subroutine)
             } else {
@@ -395,7 +392,7 @@ pub(super) fn validate_queries(
 fn call_parts(
     root: celox_sv_syntax::ExprId,
     native: &celox_sv_syntax::Declarations,
-) -> Converted<(&str, Option<&[celox_sv_syntax::Argument]>)> {
+) -> Option<(&str, Option<&[celox_sv_syntax::Argument]>)> {
     use celox_sv_syntax::ExprKind;
     let (callee, arguments) = match &native.expression(root).kind {
         ExprKind::Call {
@@ -403,19 +400,19 @@ fn call_parts(
             arguments,
         } => (*expression, Some(arguments.as_slice())),
         ExprKind::Name(_) => (root, None),
-        _ => return Err(unsupported("timescale query name")),
+        _ => return None,
     };
     let ExprKind::Name(name) = &native.expression(callee).kind else {
-        return Err(unsupported("timescale query name"));
+        return None;
     };
-    Ok((&name.spelling, arguments))
+    Some((&name.spelling, arguments))
 }
 
 pub(super) fn is_query(
     root: celox_sv_syntax::ExprId,
     native: &celox_sv_syntax::Declarations,
 ) -> bool {
-    call_parts(root, native).is_ok_and(|(name, _)| matches!(name, "$timeunit" | "$timeprecision"))
+    call_parts(root, native).is_some_and(|(name, _)| matches!(name, "$timeunit" | "$timeprecision"))
 }
 
 fn design_path(
@@ -453,6 +450,20 @@ fn design_path(
         return Err(unsupported("timescale query design-element argument"));
     }
     Ok((absolute, path))
+}
+
+/// Resolve the scale of a closed module before building the package and
+/// interface tables. Require a single scope with the global precision.
+pub(crate) fn standalone(
+    tree: &SyntaxTree,
+    name: &str,
+    options: &crate::AnalysisOptions,
+) -> Option<(i32, i32)> {
+    let scales =
+        Timescales::collect_with_options(&[(tree, tree.compilation_path())], options.clone())
+            .ok()?;
+    let (unit, precision) = scales.scope_scale(name)?;
+    (precision == scales.global_precision()).then_some((unit, precision))
 }
 
 impl Timescales {
@@ -854,7 +865,8 @@ impl Timescales {
         configured_parent: Option<&str>,
     ) -> Converted<ResolvedScope> {
         let native = tree.declarations();
-        let (name, arguments) = call_parts(call, native)?;
+        let (name, arguments) =
+            call_parts(call, native).ok_or_else(|| unsupported("timescale query name"))?;
         let args = arguments.map(|args| {
             args.iter()
                 .map(|arg| {
