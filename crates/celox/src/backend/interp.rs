@@ -2754,6 +2754,24 @@ impl SimBackend for InterpBackend {
                 .is_some_and(|p| p.cache.take_wait_changes(pending, processes))
     }
 
+    fn wait_term_changes(&self) -> &[u64] {
+        if !self.memory.vcd_tracking_enabled() {
+            return &[];
+        }
+        self.direct
+            .as_ref()
+            .map_or(&[], |p| p.cache.wait_term_changes())
+    }
+
+    fn take_wait_terms(&mut self, process: usize) -> u64 {
+        if !self.memory.vcd_tracking_enabled() {
+            return u64::MAX;
+        }
+        self.direct
+            .as_mut()
+            .map_or(u64::MAX, |p| p.cache.take_wait_terms(process))
+    }
+
     fn process_rearms_first_wait(&self, index: usize) -> bool {
         self.direct
             .as_ref()

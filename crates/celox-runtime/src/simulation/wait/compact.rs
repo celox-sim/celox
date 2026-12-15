@@ -137,7 +137,18 @@ impl CompactTerm {
         state: &StateView<'_>,
         last: &mut [Baseline],
         valid: bool,
+        mut changed: u64,
     ) -> bool {
+        if valid && changed != u64::MAX {
+            while changed != 0 {
+                let i = changed.trailing_zeros() as usize;
+                if !terms[i].arm(state, &mut last[i], true) {
+                    return false;
+                }
+                changed &= changed - 1;
+            }
+            return true;
+        }
         terms
             .iter_mut()
             .zip(last)

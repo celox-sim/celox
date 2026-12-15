@@ -226,6 +226,20 @@ impl SimBackend for TieredBackend {
         }
     }
 
+    fn wait_term_changes(&self) -> &[u64] {
+        match &self.phase {
+            Phase::Interpreting(Some(i)) => i.wait_term_changes(),
+            _ => &[],
+        }
+    }
+
+    fn take_wait_terms(&mut self, process: usize) -> u64 {
+        match &mut self.phase {
+            Phase::Interpreting(Some(i)) => i.take_wait_terms(process),
+            _ => u64::MAX,
+        }
+    }
+
     fn process_rearms_first_wait(&self, index: usize) -> bool {
         matches!(&self.phase,Phase::Interpreting(Some(i)) if i.process_rearms_first_wait(index))
     }
