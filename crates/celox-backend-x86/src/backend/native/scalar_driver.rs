@@ -21,6 +21,13 @@ pub enum Operation {
     Shift(u8),
     Sign(u8),
     Save,
+    /// Reduction XOR of a right-justified, truncated value.
+    Parity,
+    /// Select one bit at an unsigned position, or X on a miss.
+    BitSelect(u8),
+    /// Deposit the low bit in a saved word at a saved unsigned
+    /// position. Preserve the whole word if the position misses.
+    InsertBit(u8),
     And,
     Or,
     Compare {
@@ -55,7 +62,7 @@ impl Operation {
         use Operation::*;
         match self {
             Constant(..) | Read(..) => 0,
-            Save | Truncate(_) | Shift(_) | Sign(_) | Not | Invert => 1,
+            Save | Parity | Truncate(_) | Shift(_) | Sign(_) | Not | Invert => 1,
             Add
             | Sub
             | Mul
@@ -66,8 +73,9 @@ impl Operation {
             | Wildcard { .. }
             | Concat(_)
             | Ordered { .. }
+            | BitSelect(_)
             | LogicalShift { .. } => 2,
-            Select => 3,
+            InsertBit(_) | Select => 3,
         }
     }
 }
@@ -92,7 +100,9 @@ fn valid(ops: &[Operation], size: usize) -> bool {
         match op {
             Save => saved += 1,
             Ordered { signed_width, .. } if signed_width > 64 => return false,
-            Truncate(w) | Sign(w) if !(1..=64).contains(&w) => return false,
+            Truncate(w) | Sign(w) | BitSelect(w) | InsertBit(w) if !(1..=64).contains(&w) => {
+                return false;
+            }
             Shift(n) | Concat(n) if n >= 64 => return false,
             Read(offset, plane, shift) => {
                 if offset < 0 || plane < 0 || shift >= 64 {
@@ -292,6 +302,38 @@ fn emit(a: &mut CodeAssembler, ops: &[Operation]) -> Result<(), IcedError> {
                 a.movzx(eax, al)?;
                 a.or(eax, edx)?;
             }
+            Parity => {
+                // Fold the high bytes into the low byte. The parity
+                // flag from the last XOR covers precisely that byte.
+                for n in [32u32, 16, 8] {
+                    a.mov(r10, rax)?;
+                    a.shr(r10, n)?;
+                    a.xor(rax, r10)?;
+                }
+                a.setnp(al)?;
+                a.movzx(eax, al)?;
+                a.test(rdx, rdx)?;
+                a.setnz(dl)?;
+                a.movzx(edx, dl)?;
+                a.or(eax, edx)?;
+            }
+            BitSelect(width) => {
+                // Register BT uses the low six position bits. Force X
+                // in both planes if the full index is unknown or too big.
+                a.cmp(rax, i32::from(width))?;
+                a.setae(r10b)?;
+                a.test(rdx, rdx)?;
+                a.setnz(dl)?;
+                a.or(r10b, dl)?;
+                a.bt(rsi, rax)?;
+                a.setc(dl)?;
+                a.bt(rcx, rax)?;
+                a.setc(al)?;
+                a.or(dl, r10b)?;
+                a.or(al, r10b)?;
+                a.movzx(edx, dl)?;
+                a.movzx(eax, al)?;
+            }
             LogicalShift { right } => {
                 let mut unknown = a.create_label();
                 let mut zero = a.create_label();
@@ -427,6 +469,28 @@ fn emit(a: &mut CodeAssembler, ops: &[Operation]) -> Result<(), IcedError> {
                 a.shl(rsi, u32::from(n))?;
                 a.or(rax, rcx)?;
                 a.or(rdx, rsi)?;
+            }
+            InsertBit(width) => {
+                // r9:r8 is the previous value, rsi:rcx the position,
+                // and rdx:rax the new bit. Keep Z in either value.
+                a.pop(r9)?;
+                a.pop(r8)?;
+                let mut done = a.create_label();
+                a.test(rsi, rsi)?;
+                a.jnz(done)?;
+                a.cmp(rcx, i32::from(width))?;
+                a.jae(done)?;
+                a.btr(r8, rcx)?;
+                a.btr(r9, rcx)?;
+                a.and(eax, 1u32)?;
+                a.and(edx, 1u32)?;
+                a.shl(rax, cl)?;
+                a.shl(rdx, cl)?;
+                a.or(r8, rax)?;
+                a.or(r9, rdx)?;
+                a.set_label(&mut done)?;
+                a.mov(rax, r8)?;
+                a.mov(rdx, r9)?;
             }
             Select => {
                 // Merge under an ambiguous condition (IEEE 1800 Table 11-20).
@@ -763,6 +827,78 @@ mod tests {
         }
     }
 
+    #[test]
+    fn parity_and_bit_selection_preserve_four_state_rules() {
+        for width in [1, 3, 8, 17, 31, 32, 63, 64] {
+            let high = 1u64 << (width - 1);
+            let bits = u64::MAX >> (64 - width);
+            let parity = code(&[Read(0, 8, 0), Truncate(width), Parity], 8);
+            let insert = code(
+                &[
+                    Read(0, 8, 0),
+                    Truncate(width),
+                    Save,
+                    Read(16, 8, 0),
+                    Save,
+                    Read(32, 8, 0),
+                    InsertBit(width),
+                ],
+                8,
+            );
+            let select = code(
+                &[
+                    Read(0, 8, 0),
+                    Truncate(width),
+                    Save,
+                    Read(16, 8, 0),
+                    BitSelect(width),
+                ],
+                8,
+            );
+            for data in [0, 0x23456789abcdef10, high, bits, u64::MAX] {
+                for mask in [0, high, 1, !bits] {
+                    let expected = if mask & bits != 0 {
+                        value(1, 1)
+                    } else {
+                        value(u64::from((data & bits).count_ones() & 1), 0)
+                    };
+                    assert_eq!(run(&parity, [data, mask, 0, 0, 0, 0, 0, 0], 8), expected);
+                    for pos in [0, u64::from(width - 1), u64::from(width), 64, u64::MAX] {
+                        for unknown in [0, 1 << 63] {
+                            let expected = if unknown != 0 || pos >= u64::from(width) {
+                                value(1, 1)
+                            } else {
+                                value(data >> pos & 1, mask >> pos & 1)
+                            };
+                            assert_eq!(
+                                run(&select, [data, mask, pos, unknown, 0, 0, 0, 0], 8),
+                                expected
+                            );
+                            let update = |old: u64, bit: u64| {
+                                if unknown != 0 || pos >= u64::from(width) {
+                                    old & bits
+                                } else {
+                                    (old & bits & !(1 << pos)) | (bit << pos)
+                                }
+                            };
+                            for (v, m) in [(0, 1), (1, 0), (1, 1), (0, 0)] {
+                                assert_eq!(
+                                    run(&insert, [data, mask, pos, unknown, v, m, 0, 0], 8),
+                                    value(update(data, v), update(mask, m))
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for width in [0, 65] {
+            assert!(!valid(
+                &[Constant(0, 0), Save, Constant(0, 0), BitSelect(width)],
+                8
+            ));
+        }
+    }
     #[test]
     fn ordered_and_logical_shift() {
         for width in [1u8, 5, 8, 13, 31, 32, 33, 57, 64] {
