@@ -3813,3 +3813,60 @@ fn direct_sparse_drivers_compile_without_running_cold_fanout() {
     sim.simulator.eval_comb().unwrap();
     assert_eq!(sim.hotspot_stats().unwrap().compiled_calls - before, 8);
 }
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_sparse_edges_plan_split_and_combined_entries_independently() {
+    let mut src = String::from(
+        "module Top(input bit clk, input bit cold, input logic [7:0] d, output logic [7:0] q);
+        always_ff @(posedge clk) q <= d + 8'd1;",
+    );
+    for i in 0..4096 {
+        src.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        src.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i} = 1; end "
+        ));
+    }
+    src.push_str("endmodule");
+    for split_first in [true, false] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(src.as_str(), std::path::Path::new("sparse_edges.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .build_tiered()
+        .unwrap();
+        let clk = sim.simulator.event("clk");
+        let d = sim.signal("d");
+        let q = sim.signal("q");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut entries = 0;
+        for split in [split_first, !split_first] {
+            entries += if split { 2 } else { 1 };
+            loop {
+                sim.simulator.set(d, 0x2au8);
+                if split {
+                    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+                    sim.simulator.set(d, 0xaau8);
+                    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+                    sim.simulator.set(d, 0xffu8);
+                    sim.simulator.backend.apply_ff_at(clk).unwrap();
+                    assert_eq!(sim.simulator.get_as::<u8>(q), 0x2b);
+                    sim.simulator.backend.apply_ff_at(clk).unwrap();
+                    assert_eq!(sim.simulator.get_as::<u8>(q), 0xab);
+                } else {
+                    sim.simulator.backend.eval_apply_ff_at(clk).unwrap();
+                    assert_eq!(sim.simulator.get_as::<u8>(q), 0x2b);
+                }
+                let stats = sim.hotspot_stats().unwrap();
+                if stats.compiled_entries == entries {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "{stats:?}");
+            }
+        }
+        assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+    }
+}
