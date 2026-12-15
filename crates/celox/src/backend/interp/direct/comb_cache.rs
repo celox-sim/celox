@@ -1,11 +1,16 @@
 //! Track changes once per storage word, then visit affected statements in
-//! program order. A snapshot at each pass boundary also catches host writes,
-//! checkpoint restores, and writes made by other execution engines.
+//! program order. Bound writes narrow each pass to the words whose values
+//! could have changed. Unknown writers reconcile the full snapshot.
 use super::*;
 
 #[derive(Default)]
-pub(super) struct Cache {
+pub(in crate::backend::interp) struct Cache {
     pending: Vec<u64>,
+    dirty: Vec<usize>,
+    rescan: bool,
+    pub(in crate::backend::interp) untracked: bool,
+    processes: Vec<Option<Vec<usize>>>,
+    domains: Vec<Option<Vec<usize>>>,
     copies: Vec<Option<WireCopy>>,
     entries: Vec<Option<Entry>>,
     outputs: Vec<usize>,
@@ -543,6 +548,132 @@ impl Cache {
         }
     }
 
+    // Compile the write sets against the final image layout. A slot here
+    // indexes a watched word, not a declaration. This includes aliases,
+    // unaligned writes and both planes of four-state storage.
+    fn slots(&self, writes: impl IntoIterator<Item = SignalRef>) -> Vec<usize> {
+        let mut slots = Vec::new();
+        for signal in writes {
+            let (offset, len) = extent(signal);
+            slots.extend(watched(&self.words, offset, len));
+        }
+        slots.sort_unstable();
+        slots.dedup();
+        slots
+    }
+
+    pub(super) fn bind_writes(program: &mut Program) {
+        let cache = &program.cache;
+        if cache.words.is_empty() {
+            return;
+        }
+        let processes = (0..program.kernels.len())
+            .map(|i| {
+                let mut signals = program.active_writes(i)?;
+                for action in &program.kernels[i].process.actions {
+                    if let Action::Nonblocking(index, ..) = action {
+                        signals.push(program.signals[*index]);
+                    }
+                }
+                Some(cache.slots(signals))
+            })
+            .collect();
+        let domains = program
+            .domains
+            .iter()
+            .map(|domain| {
+                let mut writes = Vec::new();
+                for stmt in domain.body.iter() {
+                    statement(stmt, &mut writes)?;
+                }
+                Some(cache.slots(writes.into_iter().map(|i| program.signals[i])))
+            })
+            .collect();
+        program.cache.domains = domains;
+        program.cache.processes = processes;
+        program.cache.invalidate();
+    }
+
+    pub(in crate::backend::interp) fn process(&mut self, index: usize) {
+        if self.rescan || self.words.is_empty() {
+            return;
+        }
+        if let Some(Some(slots)) = self.processes.get(index)
+            && self.dirty.len().saturating_add(slots.len()) <= self.words.len() / 4
+        {
+            self.dirty.extend_from_slice(slots);
+        } else {
+            self.invalidate();
+        }
+    }
+
+    pub(super) fn sample(&mut self, index: usize) {
+        // The classified statements only stage NBAs. A blocking store or a
+        // call can change a live signal during sampling, before publication.
+        if matches!(self.domains.get(index), Some(None)) {
+            self.invalidate();
+        }
+    }
+
+    pub(in crate::backend::interp) fn domain(&mut self, index: usize) {
+        if self.rescan || self.words.is_empty() {
+            return;
+        }
+        if let Some(Some(slots)) = self.domains.get(index)
+            && self.dirty.len().saturating_add(slots.len()) <= self.words.len() / 4
+        {
+            self.dirty.extend_from_slice(slots);
+        } else {
+            self.invalidate();
+        }
+    }
+
+    pub(in crate::backend::interp) fn invalidate(&mut self) {
+        self.rescan = true;
+        self.dirty.clear();
+    }
+
+    pub(in crate::backend::interp) fn written(&mut self, offset: usize, len: usize) {
+        if self.rescan || len == 0 || self.words.last().is_none_or(|last| offset / 8 > last.index) {
+            return;
+        }
+        let range = watched(&self.words, offset, len);
+        if self.dirty.len().saturating_add(range.len()) > self.words.len() / 4 {
+            self.invalidate();
+        } else {
+            self.dirty.extend(range);
+        }
+    }
+
+    pub(in crate::backend::interp) fn signal(&mut self, signal: SignalRef) {
+        let (offset, len) = extent(signal);
+        self.written(offset, len);
+    }
+
+    pub(super) fn begin(&mut self, backend: &mut InterpBackend) {
+        // Raw views remain live across invocations. They have no write
+        // barrier. Compare all watched words on every pass after exposure.
+        if std::mem::take(&mut self.rescan)
+            || !backend.memory.vcd_tracking_enabled()
+            || self.untracked
+            || self.dirty.len() > self.words.len() / 4
+        {
+            self.dirty.clear();
+            self.refresh(backend);
+            return;
+        }
+        let image = backend.memory.as_slice();
+        for id in self.dirty.drain(..) {
+            let word = &self.words[id];
+            word.observe(
+                image[word.index],
+                &mut self.previous[id],
+                &self.listeners,
+                &mut self.pending,
+            );
+        }
+    }
+
     pub(super) fn refresh(&mut self, backend: &mut InterpBackend) {
         let image = backend.memory.as_mut_slice();
         for range in &self.runs {
@@ -696,6 +827,36 @@ impl Cache {
             self.pending[index / 64] &= !bit;
         }
     }
+}
+
+// A subview of an unpacked array retains the full distance between
+// planes. Cover the last element even when each element has padding.
+fn extent(signal: SignalRef) -> (usize, usize) {
+    let (data, plane) = signal.array_layout.map_or_else(
+        || {
+            let bytes = get_byte_size(signal.width);
+            (bytes, bytes)
+        },
+        |a| {
+            (
+                a.element_count.saturating_mul(a.element_stride),
+                a.plane_size,
+            )
+        },
+    );
+    let size = if signal.is_4state {
+        plane.saturating_add(data)
+    } else {
+        data
+    };
+    (signal.offset, size)
+}
+
+fn watched(words: &[Word], offset: usize, len: usize) -> std::ops::Range<usize> {
+    let start = words.partition_point(|w| w.index < offset / 8);
+    let end = offset.saturating_add(len).div_ceil(8);
+    let limit = start + words[start..].partition_point(|w| w.index < end);
+    start..limit
 }
 
 impl Word {

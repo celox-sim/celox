@@ -3403,6 +3403,62 @@ fn direct_tier_copies_wide_four_state_buses_in_the_scheduler() {
 }
 
 #[test]
+fn direct_comb_tracks_host_bytes_and_retained_views_across_passes() {
+    use crate::backend::SimBackend;
+
+    let mut src = String::from("module Top(input logic [63:0] d");
+    for n in 0..80 {
+        src.push_str(&format!(", output logic [63:0] y{n}"));
+    }
+    src.push_str(");");
+    for n in 0..80 {
+        src.push_str(&format!("assign y{n} = d;"));
+    }
+    src.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src.as_str(), std::path::Path::new("host_bytes.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    let input = sim.simulator.signal("d");
+    let output = sim.signal("y63");
+    sim.simulator.set_four_state(input, 0u8.into(), 0u8.into());
+    sim.simulator.eval_comb().unwrap();
+    let saved = sim.checkpoint().unwrap();
+
+    // A single host write straddles the value and mask planes.
+    sim.simulator
+        .backend
+        .write_memory(input.offset + 7, &[0x45, 0x22]);
+    sim.simulator.eval_comb().unwrap();
+    assert_eq!(
+        sim.get_four_state(output),
+        ((0x45u64 << 56).into(), 0x22u8.into())
+    );
+    sim.restore(&saved).unwrap();
+    sim.simulator.eval_comb().unwrap();
+    assert_eq!(sim.get_four_state(output), (0u8.into(), 0u8.into()));
+
+    let (base, len) = sim.simulator.memory_as_mut_ptr();
+    assert!(input.offset + 8 < len);
+    for value in [3u8, 0x42, 0] {
+        // SAFETY: this live simulator owns the image. The in-bounds
+        // writes are between calls, with no concurrent execution.
+        unsafe {
+            *base.add(input.offset) = value;
+            *base.add(input.offset + 8) = value ^ 0x55;
+        }
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(
+            sim.get_four_state(output),
+            (value.into(), (value ^ 0x55).into())
+        );
+    }
+}
+
+#[test]
 fn direct_comb_snapshot_tracks_mask_changes_and_destination_overrides() {
     // Enough independent drivers to enable snapshots. A packed signal
     // crosses a word boundary, and only its mask changes on the second pass.
