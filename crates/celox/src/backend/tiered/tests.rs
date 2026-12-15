@@ -4962,3 +4962,82 @@ fn direct_sparse_packed_rows_keep_the_sampled_address_and_both_planes() {
     assert_eq!(issue(0, 0, None), (b.0.into(), b.1.into()));
     assert_eq!(issue(7, 0, None), (a.0.into(), a.1.into()));
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_sparse_exclusive_ram_port_tracks_writes_between_sample_and_commit() {
+    let mut sim = sparse_clock_pair(
+        "module Top(input bit clk, cold, we, input logic [6:0] row,
+          input logic [12:0] d, output logic [12:0] q, hold0, hold1, hold2, hold3, hold4, hold5, hold6);
+          logic [12:0] mem [0:127];
+          always_ff @(posedge clk) begin
+            if (we) mem[row] <= d;
+            else q <= mem[row];
+            hold0<=d; hold1<=d; hold2<=d; hold3<=d; hold4<=d; hold5<=d; hold6<=d;
+          end "
+            .into(),
+    );
+    let clk = sim.simulator.event("clk");
+    let (we, row, d, q, mem) = (
+        sim.signal("we"),
+        sim.signal("row"),
+        sim.signal("d"),
+        sim.signal("q"),
+        sim.signal("mem"),
+    );
+    assert!(mem.array_layout.is_some());
+    let fill = |v: u8| {
+        (0..128).fold(num_bigint::BigUint::default(), |bits, _| {
+            (bits << 13usize) + v
+        })
+    };
+    let edge = |sim: &mut crate::Simulation<TieredBackend>| {
+        sim.simulator.backend.eval_comb().unwrap();
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+    };
+    sim.simulator.set(row, 127u8);
+    sim.simulator.set_four_state(mem, fill(0x45), fill(0x84));
+    for _ in 0..4 {
+        edge(&mut sim);
+    }
+    let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+        panic!("expected sparse scheduler")
+    };
+    assert!(interp.skipped_clock_words() > 0);
+    assert_eq!(sim.get_four_state(q), (0x45u8.into(), 0x84u8.into()));
+    let saved = sim.checkpoint().unwrap();
+
+    // A change to the only memory input must cause a new sample,
+    // but cannot change the one already awaiting publication.
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.set_four_state(mem, fill(0x33), fill(0));
+    sim.simulator.set(q, 0u8);
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(q), (0x45u8.into(), 0x84u8.into()));
+    edge(&mut sim);
+    assert_eq!(sim.get_four_state(q), (0x33u8.into(), 0u8.into()));
+
+    // Also repair a host overwrite when a stable write port holds a
+    // previously captured sample.
+    sim.simulator.set(we, 1u8);
+    sim.simulator.set(d, 0x77u8);
+    for _ in 0..4 {
+        edge(&mut sim);
+    }
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.set_four_state(mem, fill(0xaa), fill(0xff));
+    sim.simulator.set(row, 1u8);
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    sim.simulator.set(we, 0u8);
+    sim.simulator.set(row, 127u8);
+    edge(&mut sim);
+    assert_eq!(sim.get_four_state(q), (0x77u8.into(), 0u8.into()));
+    sim.simulator.set(row, 1u8);
+    edge(&mut sim);
+    assert_eq!(sim.get_four_state(q), (0xaau8.into(), 0xffu8.into()));
+
+    sim.restore(&saved).unwrap();
+    edge(&mut sim);
+    assert_eq!(sim.get_four_state(q), (0x45u8.into(), 0x84u8.into()));
+}
