@@ -166,7 +166,6 @@ pub(super) fn analyze_sources_with_requests(
     let interfaces = std::sync::Arc::new(interfaces);
     // The interfaces that virtual interface types name, before their
     // instances are known (see `virtual_interfaces`).
-    let first_duplicate_module = analysis_options.first_duplicate_module;
     let analysis_options = if analysis_options.virtual_interfaces.is_none() {
         let texts = sources
             .iter()
@@ -220,26 +219,8 @@ pub(super) fn analyze_sources_with_requests(
         return Err(error.clone());
     }
     let packages = std::sync::Arc::new(packages);
-    // A unit with only line and timescale directives uses the default
-    // wire rule throughout. If later duplicate declarations are dropped,
-    // tracking their names is necessary only when some unit has other
-    // directives or macros that might affect net permissions.
-    let default_nets = |code: &str| {
-        code.split('`')
-            .skip(1)
-            .all(|s| s.starts_with("timescale ") || s.starts_with("line "))
-    };
-    let track_duplicates =
-        first_duplicate_module && sources.iter().any(|(_, code, _)| !default_nets(code));
-    let mut net_declared_modules = HashSet::default();
-    for (source, code, path) in &sources {
-        let permissions = if track_duplicates {
-            sv::source_first_module_implicit_net_permissions(code, path, &mut net_declared_modules)?
-        } else if first_duplicate_module || default_nets(code) {
-            Vec::new()
-        } else {
-            sv::source_module_implicit_net_permissions(code, path)?
-        };
+    for (source, _, _) in &sources {
+        let permissions = source.implicit_net_permissions()?;
         let mut implicit_net_permissions = HashMap::default();
         for (name, allowed) in permissions {
             implicit_net_permissions.entry(name).or_insert(allowed);
