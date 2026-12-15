@@ -5,6 +5,10 @@ use super::*;
 
 mod activity;
 #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+mod clock;
+#[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+pub(super) use clock::GROUP;
+#[cfg(all(hotspot_jit, target_arch = "x86_64"))]
 mod schedule;
 use activity::{Activity, Readers};
 
@@ -16,6 +20,8 @@ struct Writes {
 struct ClockWrites {
     active: Writes,
     deferred: Writes,
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    groups: Vec<Writes>,
 }
 
 // Follow Eval::statement. A blocking assignment is visible at the
@@ -44,6 +50,8 @@ pub(in crate::backend::interp) struct Cache {
     waits: Activity,
     #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     native: schedule::NativePass,
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    clocks: Vec<Option<clock::Clock>>,
     pending: Vec<u64>,
     dirty: Vec<usize>,
     rescan: bool,
@@ -148,6 +156,41 @@ fn subscription_mask(word: usize, bits: &std::ops::Range<u64>) -> u64 {
     let skip = bits.start.saturating_sub(word * 64);
     let take = (bits.end - word * 64).min(64);
     ((u64::MAX << skip) & (u64::MAX >> (64 - take))).to_le()
+}
+
+// A static part-select only reads its own bits. A wide packed bus
+// may otherwise exhaust the budget or wake all its consumers.
+fn subscribe_words(
+    signal: SignalRef,
+    four_state: bool,
+    selection: Option<(usize, usize)>,
+    mut remaining: usize,
+    mut visit: impl FnMut(usize, u64),
+) -> bool {
+    let plane = signal
+        .array_layout
+        .map_or_else(|| get_byte_size(signal.width), |array| array.plane_size);
+    let has_mask = usize::from(four_state && signal.is_4state);
+    let (bits, last_plane) = if let Some(range) = selected_bits(signal, selection) {
+        (range, has_mask)
+    } else {
+        (0..(plane * (1 + has_mask)) as u64 * 8, 0)
+    };
+    for part in 0..=last_plane {
+        // A byte address fits in usize, its bit address may need
+        // three additional bits on 32-bit hosts.
+        let base = (signal.offset + part * plane) as u64 * 8;
+        let range = base + bits.start..base + bits.end;
+        let words = (range.start / 64) as usize..range.end.div_ceil(64) as usize;
+        if words.len() > remaining {
+            return false;
+        }
+        remaining -= words.len();
+        for word in words {
+            visit(word, subscription_mask(word, &range));
+        }
+    }
+    true
 }
 
 // A repeated write to a watched signal can produce a pulse even if the
@@ -342,9 +385,11 @@ impl Cache {
         feedback: &[celox_frontend_core::direct::Feedback],
         signals: &[SignalRef],
         observer: &Observer,
-        four_state: bool,
-        partitioned: bool,
+        backend: &InterpBackend,
+        #[cfg(all(hotspot_jit, target_arch = "x86_64"))] clocks: Option<(&[Domain], &jit::Source)>,
     ) -> Self {
+        let four_state = backend.four_state;
+        let partitioned = backend.layout.settle.is_some();
         let mut cache = Self::default();
         // Tiny plans cost less to execute directly than to index.
         if body.len() < 64 && !partitioned {
@@ -406,38 +451,23 @@ impl Cache {
             let output_start = cache.outputs.len();
             let inputs = reads.len();
             reads.extend(writes.iter().map(|&i| (i, None)));
-            'signals: for (pos, &(i, selection)) in reads.iter().enumerate() {
-                let s = signals[i];
-                let plane = s
-                    .array_layout
-                    .map_or_else(|| get_byte_size(s.width), |array| array.plane_size);
-                // A static part-select only reads its own bits. A wide
-                // packed bus may otherwise exhaust the budget or wake
-                // every slice when just one word changes. Writes still
-                // cover the whole destination, including other drivers.
-                let has_mask = usize::from(four_state && s.is_4state);
-                let (bits, last_plane) = if let Some(range) = selected_bits(s, selection) {
-                    (range, has_mask)
-                } else {
-                    (0..(plane * (1 + has_mask)) as u64 * 8, 0)
-                };
-                for part in 0..=last_plane {
-                    // A byte address fits in usize, its bit address
-                    // may need three additional bits on 32-bit hosts.
-                    let base = (s.offset + part * plane) as u64 * 8;
-                    let range = base + bits.start..base + bits.end;
-                    let words = (range.start / 64) as usize..range.end.div_ceil(64) as usize;
-                    if subscriptions.len() - start + words.len() > budget {
-                        subscriptions.truncate(start);
-                        cache.outputs.truncate(output_start);
-                        break 'signals;
-                    }
-                    for word in words {
-                        subscriptions.push((word, entry, subscription_mask(word, &range)));
+            for (pos, &(i, selection)) in reads.iter().enumerate() {
+                let remaining = budget - (subscriptions.len() - start);
+                if !subscribe_words(
+                    signals[i],
+                    four_state,
+                    selection,
+                    remaining,
+                    |word, mask| {
+                        subscriptions.push((word, entry, mask));
                         if pos >= inputs {
                             cache.outputs.push(word);
                         }
-                    }
+                    },
+                ) {
+                    subscriptions.truncate(start);
+                    cache.outputs.truncate(output_start);
+                    break;
                 }
             }
             if subscriptions.len() != start {
@@ -446,6 +476,18 @@ impl Cache {
                     self_read,
                     always: false,
                 });
+            }
+        }
+        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+        if let Some((domains, source)) = clocks {
+            for (domain, masks) in domains.iter().zip(&source.masks) {
+                let offsets = masks
+                    .iter()
+                    .map(|slot| backend.resolve_signal(slot).offset)
+                    .collect();
+                let clock =
+                    cache.bind_clock(domain, offsets, signals, observer, &mut subscriptions);
+                cache.clocks.push(clock);
             }
         }
         // Index only referenced words. A large memory elsewhere in the
@@ -628,13 +670,29 @@ impl Cache {
         let domains = program
             .domains
             .iter()
-            .map(|domain| {
+            .enumerate()
+            .map(|(_index, domain)| {
                 let mut active = Vec::new();
                 let mut deferred = Vec::new();
                 for stmt in domain.body.iter() {
                     clock_statement(stmt, &mut active, &mut deferred)?;
                 }
+                #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+                let mut groups = Vec::new();
+                #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+                if !cache.masks(_index).is_empty() {
+                    let mut outputs = Vec::new();
+                    for chunk in domain.body.chunks(GROUP) {
+                        outputs.clear();
+                        for stmt in chunk {
+                            clock_statement(stmt, &mut Vec::new(), &mut outputs)?;
+                        }
+                        groups.push(bind(&outputs));
+                    }
+                }
                 Some(ClockWrites {
+                    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+                    groups,
                     active: bind(&active),
                     deferred: bind(&deferred),
                 })
@@ -662,7 +720,7 @@ impl Cache {
         {
             self.dirty.extend_from_slice(slots);
         } else {
-            self.invalidate();
+            self.reconcile();
         }
     }
 
@@ -671,13 +729,17 @@ impl Cache {
     }
 
     pub(super) fn domain(&mut self, index: usize) {
+        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+        if let Some(Some(clock)) = self.clocks.get(index) {
+            self.pending[clock.blocks.clone()].fill(u64::MAX);
+        }
         self.clock_writes(index, |d| &d.deferred);
     }
 
     #[inline]
     fn clock_writes(&mut self, index: usize, phase: impl FnOnce(&ClockWrites) -> &Writes) {
         let Some(Some(domain)) = self.domains.get(index) else {
-            self.invalidate();
+            self.reconcile();
             return;
         };
         let writes = phase(domain);
@@ -688,7 +750,7 @@ impl Cache {
         if self.dirty.len().saturating_add(writes.slots.len()) <= self.words.len() / 4 {
             self.dirty.extend_from_slice(&writes.slots);
         } else {
-            self.invalidate();
+            self.reconcile();
         }
     }
 
@@ -700,20 +762,41 @@ impl Cache {
         !self.untracked && self.waits.take(pending, processes)
     }
 
-    pub(in crate::backend::interp) fn invalidate(&mut self) {
+    // Process and domain writes can require a complete word comparison
+    // without disturbing the private sample slots of other domains.
+    fn reconcile(&mut self) {
         self.waits.record(Readers::ALL);
         self.rescan = true;
         self.dirty.clear();
     }
 
+    pub(in crate::backend::interp) fn invalidate(&mut self) {
+        self.reconcile();
+        self.invalidate_samples();
+    }
+
+    fn invalidate_samples(&mut self) {
+        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+        if !self.clocks.is_empty() {
+            self.pending[self.entries.len().div_ceil(64)..].fill(u64::MAX);
+        }
+    }
+
     pub(in crate::backend::interp) fn written(&mut self, offset: usize, len: usize) {
+        // Untyped writes, including checkpoint restores, may replace
+        // private sample slots. Honor them even during a pending rescan.
+        self.invalidate_samples();
+        self.track_range(offset, len);
+    }
+
+    fn track_range(&mut self, offset: usize, len: usize) {
         self.waits.written(offset, len);
         if self.rescan || len == 0 || self.words.last().is_none_or(|last| offset / 8 > last.index) {
             return;
         }
         let range = watched(&self.words, offset, len);
         if self.dirty.len().saturating_add(range.len()) > self.words.len() / 4 {
-            self.invalidate();
+            self.reconcile();
         } else {
             self.dirty.extend(range);
         }
@@ -721,22 +804,30 @@ impl Cache {
 
     pub(in crate::backend::interp) fn signal(&mut self, signal: SignalRef) {
         let (offset, len) = extent(signal);
-        self.written(offset, len);
+        self.track_range(offset, len);
     }
 
-    pub(super) fn begin(&mut self, backend: &mut InterpBackend) {
+    pub(super) fn begin(&mut self, memory: &MemoryImage) {
+        if !self.flush(memory) {
+            self.rescan = false;
+            self.dirty.clear();
+            self.refresh(memory);
+        }
+    }
+
+    // Clocked code can run all its groups instead of scanning the
+    // whole image. Only the next combinational pass needs that scan.
+    fn flush(&mut self, memory: &MemoryImage) -> bool {
         // Raw views remain live across invocations. They have no write
         // barrier. Compare all watched words on every pass after exposure.
-        if std::mem::take(&mut self.rescan)
-            || !backend.memory.vcd_tracking_enabled()
+        if self.rescan
+            || !memory.vcd_tracking_enabled()
             || self.untracked
             || self.dirty.len() > self.words.len() / 4
         {
-            self.dirty.clear();
-            self.refresh(backend);
-            return;
+            return false;
         }
-        let image = backend.memory.as_slice();
+        let image = memory.as_slice();
         for id in self.dirty.drain(..) {
             let word = &self.words[id];
             word.observe(
@@ -746,11 +837,12 @@ impl Cache {
                 &mut self.pending,
             );
         }
+        true
     }
 
-    pub(super) fn refresh(&mut self, backend: &mut InterpBackend) {
+    pub(super) fn refresh(&mut self, memory: &MemoryImage) {
         self.waits.record(Readers::ALL);
-        let image = backend.memory.as_mut_slice();
+        let image = memory.as_slice();
         for range in &self.runs {
             let index = self.words[range.start].index;
             let current = &image[index..index + range.len()];
@@ -883,7 +975,7 @@ impl Cache {
         let Some(entry) = entry else {
             // A call may write nonlocal signals. Reconcile the image before
             // visiting the next driver. The caller itself stays scheduled.
-            self.refresh(backend);
+            self.refresh(&backend.memory);
             return;
         };
         let bit = 1u64 << (index % 64);
