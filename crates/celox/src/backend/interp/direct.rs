@@ -147,7 +147,15 @@ pub(super) struct Domain {
     body: Arc<Vec<Stmt>>,
     pending: Vec<Write>,
     pub(super) sampled: bool,
-    superseded: std::collections::VecDeque<Vec<Write>>,
+    #[cfg(hotspot_jit)]
+    native: Option<jit::Publication>,
+    superseded: std::collections::VecDeque<Batch>,
+}
+
+enum Batch {
+    Writes(Vec<Write>),
+    #[cfg(hotspot_jit)]
+    Native(jit::Publication),
 }
 
 struct Nba {
@@ -447,6 +455,8 @@ impl InterpBackend {
                 body: Arc::default(),
                 pending: Vec::new(),
                 sampled: false,
+                #[cfg(hotspot_jit)]
+                native: None,
                 superseded: Default::default(),
             });
         }
@@ -2376,9 +2386,15 @@ impl Program {
         // sample superseded it before the NBA region. An untimed host
         // may combine several samples in a single publication instead.
         if backend.emit_triggers && domain.sampled {
-            domain
-                .superseded
-                .push_back(std::mem::take(&mut domain.pending));
+            let prior = Batch::Writes(std::mem::take(&mut domain.pending));
+            #[cfg(hotspot_jit)]
+            let prior = if let Some(mut native) = domain.native.take() {
+                native.save(backend);
+                Batch::Native(native)
+            } else {
+                prior
+            };
+            domain.superseded.push_back(prior);
         }
         domain.sampled = true;
         #[cfg(hotspot_jit)]
@@ -2407,7 +2423,20 @@ impl Program {
         Ok(())
     }
 
-    pub(super) fn publish(&mut self, backend: &mut InterpBackend, id: usize) {
+    pub(super) fn publish(&mut self, backend: &mut InterpBackend, id: usize) -> Exec {
+        let domain = &mut self.domains[id];
+        let older = domain.superseded.pop_front();
+        #[cfg(hotspot_jit)]
+        if let Some(Batch::Native(native)) = older {
+            return native.run(backend);
+        }
+        if older.is_none() {
+            domain.sampled = false;
+            #[cfg(hotspot_jit)]
+            if let Some(native) = domain.native.take() {
+                return native.run(backend);
+            }
+        }
         let mut eval = Eval {
             index_values: Vec::new(),
             fixed_source: None,
@@ -2423,8 +2452,7 @@ impl Program {
             random: None,
             signed_random: None,
         };
-        let domain = &mut self.domains[id];
-        if let Some(batch) = domain.superseded.pop_front() {
+        if let Some(Batch::Writes(batch)) = older {
             for write in batch {
                 eval.apply(write);
             }
@@ -2432,8 +2460,77 @@ impl Program {
             for write in domain.pending.drain(..) {
                 eval.apply(write);
             }
-            domain.sampled = false;
         }
+        Ok(())
+    }
+
+    pub(super) fn active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
+        // Even an RHS can call a function with nonlocal writes. Only
+        // classify expressions whose effects we know completely.
+        fn pure(e: &Expr) -> bool {
+            match &e.op {
+                Op::Read(_) | Op::Const(..) | Op::Time(_) => true,
+                Op::Unary(_, a)
+                | Op::Select(a, _)
+                | Op::ElementOffset(a, ..)
+                | Op::Window(a, ..)
+                | Op::Index(_, a) => pure(a),
+                Op::Binary(_, a, b) | Op::Slice(a, b) => pure(a) && pure(b),
+                Op::Mux(a, b, c) => pure(a) && pure(b) && pure(c),
+                Op::Concat(parts) | Op::Lookup(parts) => parts.iter().all(pure),
+                _ => false,
+            }
+        }
+        fn sampled<T>(operand: &Sample<T>) -> bool {
+            match operand {
+                Sample::Fixed(_) => true,
+                Sample::Dynamic(e) => pure(e),
+            }
+        }
+        fn statement(s: &Stmt, writes: &mut Vec<usize>) -> Option<()> {
+            match s {
+                Stmt::Assign(i, e) if pure(e) => writes.push(*i),
+                Stmt::Store(i, pos, _, e) if pure(pos) && pure(e) => writes.push(*i),
+                Stmt::Block(parts) | Stmt::Parallel(parts) => {
+                    for part in parts {
+                        statement(part, writes)?;
+                    }
+                }
+                Stmt::If(cond, yes, no) if pure(cond) => {
+                    for part in yes.iter().chain(no) {
+                        statement(part, writes)?;
+                    }
+                }
+                _ => return None,
+            }
+            Some(())
+        }
+        let process = &self.kernels.get(index)?.process;
+        if process.program.is_some() {
+            return None;
+        }
+        let mut writes = Vec::new();
+        for action in &process.actions {
+            match action {
+                Action::Assign(i, e) | Action::Sample(i, e) if pure(e) => writes.push(*i),
+                Action::Execute(s) => statement(s, &mut writes)?,
+                Action::Nonblocking(_, pos, _, e, delay, None, _)
+                    if sampled(pos) && sampled(delay) && pure(e) => {}
+                Action::IfFalse(e, _) if pure(e) => {}
+                Action::Emit(_, args) if args.iter().all(pure) => {}
+                Action::Wait(_)
+                | Action::Jump(_)
+                | Action::Delay(_)
+                | Action::DeferActive
+                | Action::AssertionRegion { .. }
+                | Action::Finish => {}
+                _ => return None,
+            }
+        }
+        writes.sort_unstable();
+        writes.dedup();
+        let writes = writes.into_iter().map(|i| self.signals[i]).collect();
+        Some(writes)
     }
 
     pub(super) fn process(&mut self, backend: &mut InterpBackend, index: usize) -> Exec {

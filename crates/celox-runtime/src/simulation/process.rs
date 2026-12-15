@@ -426,6 +426,8 @@ impl<B: SimBackend> SimulationState<B> {
             return Ok(false);
         }
         self.event_values(executor.backend(), &mut round.before);
+        // The first observation also covers changes made before this batch.
+        let mut observed = false;
         let mut resume_process = round.resume_process.take();
         if let Some(process) = resume_process {
             self.region_ready(reactive).remove(&process);
@@ -461,7 +463,9 @@ impl<B: SimBackend> SimulationState<B> {
                 // one, the check following the settle sees them: a settle
                 // does not write what processes write.
                 if again || !self.region_ready(reactive).is_empty() {
-                    self.observe_driven_unsettled(executor.backend_mut())?;
+                    let writer = (observed && !self.shows_updates).then_some(process);
+                    self.observe_process_writes(executor.backend_mut(), writer)?;
+                    observed = true;
                 }
                 if again && self.settle_event_observer_inputs(executor, None)? {
                     self.record_transitions(executor.backend(), round);

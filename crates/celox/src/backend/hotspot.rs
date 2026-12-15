@@ -584,11 +584,7 @@ impl HotspotRuntime {
             .map(|code| code.run(memory))
     }
 
-    pub(crate) fn prepare(
-        &mut self,
-        key: EntryKey,
-        state_size: usize,
-    ) -> Option<&Arc<HotspotCode>> {
+    fn poll_compiler(&mut self, state_size: usize) {
         self.polls = self.polls.wrapping_add(1);
         if self.busy && self.polls.is_multiple_of(64) {
             match self.completed.try_recv() {
@@ -669,6 +665,31 @@ impl HotspotRuntime {
             }
         }
         self.request_scheduler();
+    }
+
+    /// A split edge uses both compiled entries or neither. Probing a
+    /// single completed half must not count as an executed native call.
+    pub(crate) fn prepare_edge(
+        &mut self,
+        id: usize,
+        state_size: usize,
+    ) -> Result<[&Arc<HotspotCode>; 2], EntryKey> {
+        self.poll_compiler(state_size);
+        let code = |key| match self.entries.get(&key).and_then(|e| e.code.as_ref()) {
+            Some(EntryCode::Group(code)) => Ok(code),
+            _ => Err(key),
+        };
+        let entries = [code(EntryKey::EvalOnly(id))?, code(EntryKey::Apply(id))?];
+        self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(2);
+        Ok(entries)
+    }
+
+    pub(crate) fn prepare(
+        &mut self,
+        key: EntryKey,
+        state_size: usize,
+    ) -> Option<&Arc<HotspotCode>> {
+        self.poll_compiler(state_size);
         if let Some(EntryCode::Group(code)) =
             self.entries.get(&key).and_then(|entry| entry.code.as_ref())
         {

@@ -3008,3 +3008,78 @@ fn direct_tier_observes_source_edges_and_delayed_publications() {
         }
     }
 }
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_keeps_each_sample_until_its_own_publication() {
+    let src = r#"module Top(input bit clk, input logic [7:0] d, output logic [7:0] q);
+        always_ff @(posedge clk) q <= d;
+    endmodule"#;
+    for four_state in [false, true] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(src, std::path::Path::new("ordered_samples.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build_tiered()
+        .unwrap();
+        let clk = sim.simulator.event("clk");
+        let d = sim.signal("d");
+        let q = sim.signal("q");
+        let start = std::time::Instant::now();
+        loop {
+            for value in [0x2au8, 0x53, 0x84] {
+                sim.simulator.set(d, value);
+                sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+            }
+            sim.simulator.set(d, 0xffu8);
+            for value in [0x2au8, 0x53, 0x84] {
+                sim.simulator.backend.apply_ff_at(clk).unwrap();
+                assert_eq!(sim.simulator.get_as::<u8>(q), value);
+            }
+            let stats = sim.hotspot_stats().unwrap();
+            if stats.compiled_calls > 100 {
+                assert!(stats.compiled_entries >= 2, "{stats:?}");
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 8, "{stats:?}");
+        }
+    }
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_loads_unaligned_lanes_of_a_wide_packed_bus() {
+    let src = "module Top(input logic [10239:0] bus, output logic [19:0] lanes);
+        assign lanes = {bus[10239:10230],bus[4102:4093]};
+    endmodule";
+    for four_state in [false, true] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(src, std::path::Path::new("packed_bus.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build_tiered()
+        .unwrap();
+        let bus = sim.signal("bus");
+        let lanes = sim.signal("lanes");
+        let start = std::time::Instant::now();
+        for i in 0u32.. {
+            let bits = (i.wrapping_mul(0x351a1) ^ 0x538ed) & 0xfffff;
+            let x = if four_state { bits & 0x55aaa } else { 0 };
+            let pack = |v: u32| {
+                (num_bigint::BigUint::from(v >> 10) << 10230usize)
+                    | (num_bigint::BigUint::from(v & 1023) << 4093usize)
+            };
+            sim.simulator.set_four_state(bus, pack(bits), pack(x));
+            sim.simulator.eval_comb().unwrap();
+            assert_eq!(sim.get_four_state(lanes), (bits.into(), x.into()));
+            let stats = sim.hotspot_stats().unwrap();
+            if stats.compiled_calls > 100 {
+                assert_eq!(stats.failed_entries, 0);
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 8, "{stats:?}");
+        }
+    }
+}

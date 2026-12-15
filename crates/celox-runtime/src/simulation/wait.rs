@@ -218,22 +218,29 @@ impl<B: SimBackend> SimulationState<B> {
     /// Observe writes before or after combinational settling. Ungated
     /// designs monomorphize away every gate lookup.
     pub(super) fn observe(&mut self, backend: &mut B, only: Option<SignalRef>) -> Result<(), Halt> {
-        self.observe_waits(backend, only, false, false)
+        self.observe_waits(backend, only, false, false, None)
     }
     pub(super) fn observe_settled(&mut self, backend: &mut B) -> Result<(), Halt> {
-        self.observe_waits(backend, None, false, true)
+        self.observe_waits(backend, None, false, true, None)
     }
     pub(super) fn observe_driven(&mut self, backend: &mut B) -> Result<(), Halt> {
         if self.process_state.waiters.none_driven() {
             return Ok(());
         }
-        self.observe_waits(backend, None, true, true)
+        self.observe_waits(backend, None, true, true, None)
     }
     pub(super) fn observe_driven_unsettled(&mut self, backend: &mut B) -> Result<(), Halt> {
+        self.observe_process_writes(backend, None)
+    }
+    pub(super) fn observe_process_writes(
+        &mut self,
+        backend: &mut B,
+        writer: Option<usize>,
+    ) -> Result<(), Halt> {
         if self.process_state.waiters.none_driven() {
             return Ok(());
         }
-        self.observe_waits(backend, None, true, false)
+        self.observe_waits(backend, None, true, false, writer)
     }
     #[inline]
     fn observe_waits(
@@ -242,7 +249,60 @@ impl<B: SimBackend> SimulationState<B> {
         only: Option<SignalRef>,
         driven_only: bool,
         settled: bool,
+        writer: Option<usize>,
     ) -> Result<(), Halt> {
+        if let Some(index) = &self.model.waits_by_offset
+            && self.model.processes.len() == self.kernel_count
+        {
+            // No spawned activations, gates or expression probes. Raw
+            // baselines refer to shared storage, never activation cells.
+            let state = StateView::new(&*backend);
+            let processes = &self.model.processes;
+            let ProcessState {
+                waiters,
+                ready,
+                reactive,
+                activations,
+                ..
+            } = &mut self.process_state;
+            let mut keep = |id: usize, waiter: &mut Waiter| {
+                let refs = &processes[id];
+                for (term, baseline) in refs.wait_sites[waiter.site]
+                    .iter()
+                    .zip(&mut waiter.baselines)
+                {
+                    if term.named
+                        || (driven_only && !term.driven)
+                        || only.is_some_and(|signal| signal != term.signal)
+                    {
+                        continue;
+                    }
+                    if Self::occurred(&state, backend, term, baseline) {
+                        if let Some(activation) = activations.get_mut(id) {
+                            activation.control.named_match = false;
+                        }
+                        wake_in_region(processes, ready, reactive, id);
+                        return false;
+                    }
+                }
+                true
+            };
+            let candidates = if let Some(signal) = only {
+                Some(index.get(&signal.offset).map_or(&[][..], Vec::as_slice))
+            } else {
+                writer.and_then(|id| self.model.wait_listeners[id].as_deref())
+            };
+            if let Some(ids) = candidates {
+                for &id in ids {
+                    if waiters.waiting.get(id) == Some(&true) && !keep(id, &mut waiters.slots[id]) {
+                        waiters.remove(id);
+                    }
+                }
+            } else {
+                waiters.retain(driven_only, keep);
+            }
+            return Ok(());
+        }
         if self.model.wait_gates.is_empty() {
             self.check_waits::<false>(backend, only, driven_only, settled, None)
         } else {
@@ -484,7 +544,7 @@ impl<B: SimBackend> SimulationState<B> {
         }
         let counted = |seen: u32| {
             term.counter
-                .is_some_and(|counter| backend.get_as::<u32>(counter) != seen)
+                .is_some_and(|counter| state.counter(counter) != seen)
         };
         match baseline {
             Baseline::RawCounter { seen, raw } => {

@@ -7,12 +7,15 @@ impl ISelContext<'_> {
     pub(super) fn update_slice_load_origins(
         &mut self,
         inst: &SIRInstruction<RegionedAbsoluteAddr>,
+        index: usize,
+        last_slice: &HashMap<RegisterId, usize>,
     ) {
         // A native kernel or a function unit may write any state.
         if inst.accesses_unknown_state() || matches!(inst, SIRInstruction::Call { .. }) {
             self.reg_addrs.clear();
         }
-        if let Some(write) = inst.memory_write()
+        if !self.reg_addrs.is_empty()
+            && let Some(write) = inst.memory_write()
             && write.width != 0
         {
             let layout = self.layout;
@@ -38,15 +41,19 @@ impl ISelContext<'_> {
                 Some((start, start.checked_add(i64::try_from(size).ok()?)?))
             };
             let written = physical_range(write.addr);
-            self.reg_addrs
-                .retain(|_, (addr, _)| match (physical_range(addr), written) {
-                    (Some((start, end)), Some((write_start, write_end))) => {
-                        end <= write_start || write_end <= start
+            self.reg_addrs.retain(|reg, (addr, _)| {
+                last_slice[reg] > index
+                    && match (physical_range(addr), written) {
+                        (Some((start, end)), Some((write_start, write_end))) => {
+                            end <= write_start || write_end <= start
+                        }
+                        _ => false,
                     }
-                    _ => false,
-                });
+            });
         }
-        if let SIRInstruction::Load(dst, addr, offset, _) = inst {
+        if let SIRInstruction::Load(dst, addr, offset, _) = inst
+            && last_slice.contains_key(dst)
+        {
             match offset {
                 SIROffset::Static(bit_offset) | SIROffset::PackedElements { bit_offset, .. } => {
                     self.reg_addrs.insert(*dst, (*addr, *bit_offset));

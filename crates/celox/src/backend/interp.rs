@@ -2480,8 +2480,7 @@ impl SimBackend for InterpBackend {
                 return result;
             }
             p.sample(backend, event.id())?;
-            p.publish(backend, event.id());
-            Ok(())
+            p.publish(backend, event.id())
         }) {
             return result;
         }
@@ -2528,8 +2527,7 @@ impl SimBackend for InterpBackend {
                 return result;
             }
             p.sample(backend, event.id())?;
-            p.publish(backend, event.id());
-            Ok(())
+            p.publish(backend, event.id())
         }) {
             return result;
         }
@@ -2625,10 +2623,7 @@ impl SimBackend for InterpBackend {
     }
 
     fn apply_ff_at(&mut self, event: InterpEventRef) -> Result<(), SimulatorErrorCode> {
-        if let Some(result) = self.run_direct(|p, backend| {
-            p.publish(backend, event.id());
-            Ok(())
-        }) {
+        if let Some(result) = self.run_direct(|p, backend| p.publish(backend, event.id())) {
             return result;
         }
         #[cfg(hotspot_jit)]
@@ -2690,6 +2685,10 @@ impl SimBackend for InterpBackend {
         }
         #[cfg(not(hotspot_jit))]
         None
+    }
+
+    fn process_active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
+        self.direct.as_ref()?.active_writes(index)
     }
 
     fn run_process(&mut self, index: usize) -> Result<(), SimulatorErrorCode> {
