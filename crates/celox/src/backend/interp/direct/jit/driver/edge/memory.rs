@@ -69,12 +69,9 @@ impl Pair<'_> {
         direction: Direction,
     ) -> Option<Transfer> {
         let memory = self.p.signals[i];
-        let layout = memory.array_layout?;
         if !memory.is_4state
             || pos.signed
             || width == 0
-            || layout.element_width != width
-            || layout.element_count.checked_mul(width)? != memory.width
             || !aligned(pos, width, 0)
                 && !position::whole_elements(pos, width, memory.width, |j| {
                     self.p.signals[j].width == 32
@@ -82,12 +79,30 @@ impl Pair<'_> {
         {
             return None;
         }
+        let (count, stride, plane) = match memory.array_layout {
+            Some(layout)
+                if layout.element_width == width
+                    && layout.element_count.checked_mul(width)? == memory.width =>
+            {
+                (
+                    layout.element_count,
+                    layout.element_stride,
+                    layout.plane_size,
+                )
+            }
+            // A flat packed vector has the same layout only for complete
+            // byte-aligned elements. There is no padding between them.
+            None if width.is_multiple_of(8) && memory.width.is_multiple_of(width) => {
+                (memory.width / width, width / 8, memory.width / 8)
+            }
+            _ => return None,
+        };
         Some(Transfer {
             direction,
             data: memory.offset,
-            mask: memory.offset.checked_add(layout.plane_size)?,
-            count: layout.element_count,
-            stride: layout.element_stride,
+            mask: memory.offset.checked_add(plane)?,
+            count,
+            stride,
             width,
             slot,
         })
@@ -133,7 +148,13 @@ impl Pair<'_> {
             return None;
         }
         let offset = self.sample(pos)?;
-        let slot = self.sample_to(e)?;
+        let slot = if e.width > 64 {
+            let slot = self.slot(e)?;
+            self.capture_wide(e, slot)?;
+            slot
+        } else {
+            self.sample_to(e)?
+        };
         let store = self.indexed(i, pos, e.width, slot, Direction::Store)?;
         self.steps[1].push(Step::Indexed(offset, store));
         Some(())
