@@ -4697,3 +4697,65 @@ fn direct_sparse_indexed_writes_sample_both_address_and_value() {
         );
     }
 }
+
+#[test]
+fn direct_wait_host_suspension_keeps_unrelated_waiters_clean() {
+    use crate::backend::SimBackend;
+    let mut src = String::from(
+        r#"`timescale 1ns/1ns
+        module Top(input bit go, idle, output bit first, output int answer,
+                   output bit saw_first, saw_answer);
+          initial begin
+            @(posedge go);
+            first = 1;
+            if (!$value$plusargs("answer=%d",answer)) answer=0;
+          end
+          initial begin @(posedge first); saw_first = 1; end
+          initial begin @(answer); saw_answer = 1; end
+    "#,
+    );
+    for i in 0..70 {
+        src.push_str(&format!(
+            "wire line{i} = idle & go; bit r{i}; initial begin @(posedge line{i}); r{i} = 1; end "
+        ));
+    }
+    src.push_str("endmodule");
+    let build = || {
+        crate::Simulation::from_sv_sources(
+            vec![(src.as_str(), std::path::Path::new("host_wait.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .plusargs(["+answer=37"])
+        .build_interpreter()
+        .unwrap()
+    };
+    let mut sim = build();
+    let schema = &sim.simulator.program.runtime_schema;
+    let n = schema.processes.len();
+    let id = schema.host_request_sites[0].process.index();
+    let backend = &mut sim.simulator.backend;
+    assert!(n >= 70);
+    // A host call can write during this activation. Only the kernel
+    // itself has a bounded write set at the point where it suspends.
+    assert!(backend.process_active_writes(id).is_none());
+    let mut pending = vec![0; n.div_ceil(64)];
+    assert!(backend.take_wait_changes(&mut pending, n));
+    pending.fill(0);
+    backend.run_process(id).unwrap();
+    assert!(backend.take_wait_changes(&mut pending, n));
+    assert_eq!(pending.iter().map(|b| b.count_ones()).sum::<u32>(), 2);
+
+    let mut sim = build();
+    sim.run_until(0).unwrap();
+    sim.schedule("go", 1, 1).unwrap();
+    sim.run_until(2).unwrap();
+    for (name, value) in [
+        ("saw_first", 1u8),
+        ("saw_answer", 1),
+        ("answer", 37),
+        ("r69", 0),
+    ] {
+        assert_eq!(sim.get(sim.signal(name)), value.into(), "{name}");
+    }
+}

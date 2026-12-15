@@ -651,7 +651,7 @@ impl Cache {
         let mut waits = Activity::new(program);
         let processes = (0..program.kernels.len())
             .map(|i| {
-                let mut signals = program.active_writes(i)?;
+                let mut signals = program.kernel_writes(i)?;
                 for action in &program.kernels[i].process.actions {
                     if let Action::Nonblocking(index, ..) = action {
                         signals.push(program.signals[*index]);

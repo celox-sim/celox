@@ -71,7 +71,7 @@ impl Activity {
         // A process can otherwise reach only its active outputs.
         for i in 0..p.kernels.len() {
             let readers = p
-                .active_writes(i)
+                .kernel_writes(i)
                 .map_or(Readers::ALL, |writes| activity.bind(writes.into_iter()));
             activity.process.push(readers);
         }
