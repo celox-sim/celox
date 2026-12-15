@@ -12,6 +12,34 @@ use crate::{
     },
 };
 
+/// Scalar sources ordered by byte offset, then topology position. A
+/// four-state source has entries for both its value and its unknown bit.
+pub(crate) struct EventSources(Vec<(usize, usize)>);
+
+impl EventSources {
+    pub(crate) fn overlapping(
+        &self,
+        signal: SignalRef,
+        four_state: bool,
+    ) -> impl Iterator<Item = usize> + '_ {
+        let plane = signal
+            .array_layout
+            .map_or_else(|| signal.width.div_ceil(8), |layout| layout.plane_size);
+        let size = if four_state && signal.is_4state {
+            plane * 2
+        } else {
+            plane
+        };
+        let start = self
+            .0
+            .partition_point(|&(offset, _)| offset < signal.offset);
+        self.0[start..]
+            .iter()
+            .take_while(move |&&(offset, _)| offset < signal.offset + size)
+            .map(|&(_, position)| position)
+    }
+}
+
 /// The facts a timed simulation keeps but never changes: event signals,
 /// domain kinds and kernels by event ID, counted signals and process sites,
 /// all resolved from a [`ScheduleModel`] against a backend.
@@ -39,6 +67,7 @@ pub struct ResolvedSchedule<B: SimBackend> {
     /// Scalar event sources reachable from the active writes of each kernel,
     /// in topology order. An unknown write set requires a full observation.
     pub(crate) process_events: Vec<Option<Vec<usize>>>,
+    pub(crate) event_sources: Option<EventSources>,
     /// The kernels of program instances, in declaration order.
     pub(crate) program_processes: Vec<usize>,
     /// The `iff` gate of each term by process, wait site and term; empty
@@ -474,6 +503,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
 
         let mut wait_listeners = Vec::new();
         let mut process_events = Vec::new();
+        let mut event_sources = None;
         if let Some(index) = &waits_by_offset {
             // An array or wider overlapping view can write a scalar
             // source in the middle of its range. Index both bytes of a
@@ -486,6 +516,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                 }
             }
             sources.sort_unstable();
+            let sources = EventSources(sources);
             for (id, process) in processes.iter().enumerate() {
                 let writes = backend.process_active_writes(id);
                 let events = writes.as_ref().map(|writes| {
@@ -495,19 +526,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                         .iter()
                         .flat_map(|frame| frame.private.iter().chain(&frame.locals));
                     for signal in writes.iter().chain(private) {
-                        let plane = signal
-                            .array_layout
-                            .map_or_else(|| signal.width.div_ceil(8), |layout| layout.plane_size);
-                        let size = if backend.layout().four_state && signal.is_4state {
-                            plane * 2
-                        } else {
-                            plane
-                        };
-                        let start = sources.partition_point(|&(offset, _)| offset < signal.offset);
-                        for &(offset, index) in &sources[start..] {
-                            if offset >= signal.offset + size {
-                                break;
-                            }
+                        for index in sources.overlapping(*signal, backend.layout().four_state) {
                             events.push(index);
                         }
                     }
@@ -529,6 +548,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                 });
                 wait_listeners.push(listeners);
             }
+            event_sources = Some(sources);
         }
 
         let combinational_derived = if events.combinational_derived.is_empty() {
@@ -623,6 +643,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             waits_by_offset,
             wait_listeners,
             process_events,
+            event_sources,
             wait_gates,
             gated_writes,
             counted,
@@ -867,4 +888,32 @@ pub fn host_watch<B: SimBackend>(backend: &B, model: &ScheduleModel<AbsoluteAddr
             .collect::<FxHashSet<usize>>(),
     )
     .with_gated(gated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_source_ranges_include_aliases_and_both_array_planes() {
+        let sources = EventSources(vec![(3, 0), (10, 1), (10, 2), (19, 3), (20, 4)]);
+        let target = SignalRef {
+            offset: 4,
+            width: 12,
+            is_4state: true,
+            array_layout: Some(crate::SignalArrayLayout {
+                element_count: 4,
+                element_width: 3,
+                element_stride: 2,
+                plane_size: 8,
+            }),
+        };
+        assert!(sources.overlapping(target, false).eq([1, 2]));
+        assert!(sources.overlapping(target, true).eq([1, 2, 3]));
+        let packed = SignalRef {
+            array_layout: None,
+            ..target
+        };
+        assert!(sources.overlapping(packed, true).next().is_none());
+    }
 }
