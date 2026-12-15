@@ -5,8 +5,10 @@
 //! its right operand. The innermost pair stays in registers.
 //!
 //! These entries have no calls, branches out of the expression, or relocations.
+mod output;
 use super::jit_mem::JitCode;
 use iced_x86::{IcedError, code_asm::*};
+pub use output::{Counter, Output};
 
 #[derive(Clone, Copy)]
 pub enum Operation {
@@ -114,40 +116,46 @@ fn load_size(next: Option<&Operation>, shift: u8) -> Option<u8> {
 /// Compile one complete store. The caller of the resulting entry must
 /// own an exclusive image at least `size` bytes long.
 pub fn compile(ops: &[Operation], to: usize, bytes: usize, size: usize) -> Option<JitCode> {
-    if !matches!(bytes, 1 | 2 | 4 | 8) || to.checked_add(2 * bytes)? > size || !valid(ops, size) {
+    if !matches!(bytes, 1 | 2 | 4 | 8) {
         return None;
     }
-    let code = build(ops, to as i32, bytes as i32).ok()?;
+    compile_to(
+        ops,
+        Output {
+            offset: to,
+            width: (bytes * 8) as u8,
+            four_state: true,
+            changes: None,
+            rises: None,
+            falls: None,
+        },
+        size,
+    )
+}
+
+/// Compile an assignment with the destination's physical representation.
+/// Truncate both words to the physical destination before packing.
+pub fn compile_to(ops: &[Operation], output: Output, size: usize) -> Option<JitCode> {
+    if !output.within(size) || !valid(ops, size) {
+        return None;
+    }
+    let code = build(ops, output).ok()?;
     JitCode::new_named_profiled(&code, "celox_scalar_driver", false).ok()
 }
-fn build(ops: &[Operation], to: i32, bytes: i32) -> Result<Vec<u8>, IcedError> {
+
+fn build(ops: &[Operation], output: Output) -> Result<Vec<u8>, IcedError> {
     let mut a = CodeAssembler::new(64)?;
     emit(&mut a, ops)?;
-    let dst = rdi + to;
-    if bytes < 8 {
-        // Expressions can carry high payload bits (e.g. an overflowing
-        // add or bitwise inversion). Never pack them into the mask.
-        let width = (bytes * 8) as u8;
-        if !matches!(ops.last(), Some(Operation::Truncate(w)) if *w<=width) {
-            emit(&mut a, &[Operation::Truncate(width)])?;
-        }
-        a.shl(rdx, bytes as u32 * 8)?;
-        a.or(rax, rdx)?;
+    // An untruncated result can otherwise spill into the packed mask.
+    if output.width < 64 && !matches!(ops.last(),Some(Operation::Truncate(w)) if *w<=output.width) {
+        emit(&mut a, &[Operation::Truncate(output.width)])?;
     }
-    match bytes {
-        1 => a.mov(word_ptr(dst), ax)?,
-        2 => a.mov(dword_ptr(dst), eax)?,
-        4 => a.mov(qword_ptr(dst), rax)?,
-        8 => {
-            a.mov(qword_ptr(dst), rax)?;
-            a.mov(qword_ptr(dst + 8), rdx)?;
-        }
-        _ => unreachable!(),
-    }
+    output.store(&mut a)?;
     a.xor(eax, eax)?;
     a.ret()?;
     a.assemble(0)
 }
+
 fn emit(a: &mut CodeAssembler, ops: &[Operation]) -> Result<(), IcedError> {
     // rdi points at the state. rdx:rax holds the current mask and
     // payload. rsi:rcx holds the saved operand when it fits.
@@ -756,6 +764,131 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    fn target(width: u8, four_state: bool) -> Output {
+        Output {
+            offset: 0,
+            width,
+            four_state,
+            changes: Some(Counter {
+                offset: 16,
+                four_state: true,
+            }),
+            rises: None,
+            falls: None,
+        }
+    }
+    fn execute(jit: &JitCode, image: &mut [u8; 64]) {
+        // SAFETY: each caller compiles against exactly this image size.
+        assert_eq!(unsafe { jit.call(image) }, 0);
+    }
+
+    #[test]
+    fn counted_scalar_changes() {
+        let out = Output {
+            rises: Some(Counter {
+                offset: 24,
+                four_state: false,
+            }),
+            falls: Some(Counter {
+                offset: 32,
+                four_state: true,
+            }),
+            ..target(1, true)
+        };
+        let jit = compile_to(&[Read(48, 1, 0), Truncate(1)], out, 64).unwrap();
+        for old in 0..4u8 {
+            for new in 0..4u8 {
+                let mut image = [0xff; 64];
+                image[0] = old & 1;
+                image[1] = old >> 1;
+                image[48] = new & 1;
+                image[49] = new >> 1;
+                let mut expected = image;
+                expected[0] = new & 1;
+                expected[1] = new >> 1;
+                if old != new {
+                    // Start at u32::MAX to cover wrapping. The four-state
+                    // counters also clear the old mask when incremented.
+                    expected[16..24].fill(0);
+                    if old == 0 || new == 1 {
+                        expected[24..28].fill(0);
+                    }
+                    if old == 1 || new == 0 {
+                        expected[32..40].fill(0);
+                    }
+                }
+                execute(&jit, &mut image);
+                assert_eq!(image, expected, "{old} -> {new}");
+            }
+        }
+    }
+
+    #[test]
+    fn exact_stores_and_two_state_conversion() {
+        for width in 1..=64u8 {
+            let len = usize::from(width.div_ceil(8));
+            let mask = u64::MAX >> (64 - width);
+            let data = 0xa97453e72c6d8bf5 & mask;
+            let unknown = 0x86bde077eed4416f & mask;
+            for four in [false, true] {
+                let out = target(width, four);
+                let jit = compile_to(&[Constant(data, unknown)], out, 64).unwrap();
+                let mut image = [0xab; 64];
+                image[0] = !((if four { data } else { data & !unknown }) as u8);
+                image[16..20].fill(0);
+                let mut expected = image;
+                let bits = if four { data } else { data & !unknown };
+                expected[..len].copy_from_slice(&bits.to_le_bytes()[..len]);
+                if four {
+                    expected[len..2 * len].copy_from_slice(&unknown.to_le_bytes()[..len]);
+                }
+                expected[16..24].copy_from_slice(&1u64.to_le_bytes());
+                // Repeated writes of the same value do not increment.
+                for _ in 0..2 {
+                    execute(&jit, &mut image);
+                    assert_eq!(image, expected, "width {width} four-state {four}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn reject_invalid_destinations() {
+        let out = target(9, true);
+        for bad in [
+            Output {
+                offset: usize::MAX,
+                ..out
+            },
+            Output { width: 0, ..out },
+            Output { width: 65, ..out },
+            Output {
+                rises: out.changes,
+                ..out
+            },
+            Output {
+                changes: Some(Counter {
+                    offset: 3,
+                    four_state: false,
+                }),
+                ..out
+            },
+            Output {
+                changes: Some(Counter {
+                    offset: 57,
+                    four_state: true,
+                }),
+                ..out
+            },
+            Output {
+                offset: 58,
+                width: 24,
+                ..out
+            },
+        ] {
+            assert!(compile_to(&[Constant(0, 0)], bad, 64).is_none());
         }
     }
 
