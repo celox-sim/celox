@@ -106,6 +106,8 @@ mod locators;
 pub(crate) mod module_overrides;
 mod patterns;
 mod procedural;
+pub(crate) use constants::binary_op_from_text;
+pub(crate) use procedural::{process_site as procedure_site, source_span as expression_span};
 mod scope;
 mod scoped_map;
 mod selects;

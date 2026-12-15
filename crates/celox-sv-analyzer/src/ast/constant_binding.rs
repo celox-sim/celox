@@ -4,6 +4,12 @@ use celox_sv_syntax::{Declarations, Dimension, DimensionKind, ExprId, ExprKind};
 fn disagreement() -> AnalyzerError {
     AnalyzerError::Parse("invalid native constant ownership".into())
 }
+
+fn constant_literal(text: &str) -> bool {
+    typecheck::integral_literal_type_metadata(text).is_some()
+        || (text.contains(['.', 'e', 'E']) && text.replace('_', "").parse::<f64>().is_ok())
+}
+
 pub(super) fn expression(
     root: ExprId,
     native: &Declarations,
@@ -12,6 +18,11 @@ pub(super) fn expression(
     env: impl ToShared<i128, ConstEnv>,
     aliases: impl ToShared<Type, TypeAliases>,
 ) -> Converted<Option<ConstExpr>> {
+    // A literal packed bound such as either end of [31:0] needs no
+    // environment. Use the same check as the general expression binder.
+    if let ExprKind::Literal(text) = &native.expression(root).kind {
+        return Ok(constant_literal(text).then(|| ConstExpr::Literal(text.clone())));
+    }
     bind_in(
         root,
         native,
@@ -202,11 +213,7 @@ fn bind_in_context(
                 ExprKind::Group(inner) | ExprKind::MinTypMax { typical: inner, .. } => {
                     jobs.push(Job::Enter(*inner));
                 }
-                ExprKind::Literal(text)
-                    if typecheck::integral_literal_type_metadata(text).is_some()
-                        || (text.contains(['.', 'e', 'E'])
-                            && text.replace('_', "").parse::<f64>().is_ok()) =>
-                {
+                ExprKind::Literal(text) if constant_literal(text) => {
                     values.push(ConstExpr::Literal(text.clone()))
                 }
                 ExprKind::Name(name) if name.spelling == "$" => {
@@ -1120,6 +1127,42 @@ fn typename_operand(id: ExprId, native: &Declarations) -> Option<ExprId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn literal_binding_matches_general_binding() {
+        let path = Path::new("literal.sv");
+        for text in ["0", "31", "8'sh7f", "4'b1x0z", "1.25", "\"abc\""] {
+            let tree = crate::source_tree::parse_source(
+                &format!("module M #(parameter P={text});endmodule"),
+                path,
+            )
+            .unwrap();
+            let tree = AnalysisContext::unspecialized(&tree);
+            let native = tree.declarations();
+            let celox_sv_syntax::ParameterKind::Value {
+                default: Some(id), ..
+            } = native.units[0].parameters.as_ref().unwrap()[0].kind
+            else {
+                panic!()
+            };
+            let dims = PackedDimensions::default();
+            let session = &mut Session::default();
+            assert_eq!(
+                expression(
+                    id,
+                    native,
+                    &tree,
+                    session,
+                    &dims.const_env,
+                    &dims.type_aliases
+                )
+                .unwrap(),
+                bind(id, &tree, session, &dims).unwrap(),
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn native_constant_literals_and_operators_supply_values() {
         let session = &mut Session::default();

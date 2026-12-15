@@ -370,6 +370,12 @@ impl ScopeElaboration<'_> {
         syntax_tree: &AnalysisContext<'_>,
         session: &mut Session,
     ) -> Result<(), AnalyzerError> {
+        // Both the scope and its generate blocks may contribute array
+        // parameters. Without either source the two publication passes
+        // can leave their initially empty tables alone.
+        if generate::flat_without_parameters(syntax_tree) {
+            return Ok(());
+        }
         self.array_parameters = array_parameters::array_parameters_from_scope(
             syntax_tree,
             session,

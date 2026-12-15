@@ -334,6 +334,11 @@ impl Module {
     /// subroutines and named blocks within modules (23.6), none in a class
     /// or a package.
     pub(crate) fn reached_code(&mut self) -> (HashSet<String>, HashSet<String>) {
+        // With no subroutines or imported locals nothing can be dropped.
+        // Avoid collecting every identifier of the module into root_names.
+        if self.subroutines.is_empty() && self.imported_from.0 == self.locals.len() {
+            return (HashSet::default(), HashSet::default());
+        }
         let roots = self.subroutines[..self.imported_from.1]
             .iter()
             .filter(|subroutine| !subroutine.class_member)

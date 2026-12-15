@@ -1186,7 +1186,8 @@ fn validate_scope(
             end: unit.header.end,
         });
     }
-    let scope = Ranges::new(ranges.iter().copied());
+    let scope = Ranges::new(ranges);
+    let ranges = scope.union();
     let no_controls = Ranges::default();
     let excluded = if defer_generate {
         &facts.controls
@@ -1205,11 +1206,12 @@ fn validate_scope(
             && !excluded.contains(tokens)
             && !facts.specify_blocks.contains(tokens)
     };
-    timescales::validate_queries(syntax_tree, &ranges, excluded)?;
+    let candidates = spans.expressions.within(&ranges);
+    timescales::validate_queries(syntax_tree, &candidates, &scope, excluded)?;
     reject_constant_calls(
         native,
         &selected,
-        &ranges,
+        &candidates,
         syntax_tree,
         session,
         indexed_dimensions,
@@ -1424,16 +1426,13 @@ fn validate_scope(
         }
     }
     let mut variables = None;
-    for id in spans.expressions.within(&ranges) {
+    for &id in &candidates {
         let expression = native.expression(id);
-        if !selected(expression.tokens) {
-            continue;
-        }
         match &expression.kind {
             ExprKind::Select {
-                expression: selected,
+                expression: base,
                 dimension,
-            } => {
+            } if selected(expression.tokens) => {
                 // The bounds of a part-select of a vector shall be constant
                 // (11.5.1); only an indexed part-select has a variable
                 // position. A slice of a queue may have variable bounds
@@ -1441,7 +1440,7 @@ fn validate_scope(
                 if let DimensionKind::Range { left, right } = dimension.kind
                     && !facts.parameter_defaults.contains(dimension.tokens)
                     && let ExprKind::Name(selected) = &native
-                        .expression(expression_binding::ungroup(*selected, native))
+                        .expression(expression_binding::ungroup(*base, native))
                         .kind
                     && variables
                         .get_or_insert_with(|| element_variables(syntax_tree))
@@ -1490,6 +1489,7 @@ fn validate_scope(
                 expressions: operands,
                 ..
             } if !operands.is_empty()
+                && selected(expression.tokens)
                 && operands.iter().all(|operand| {
                     zero_replication(*operand, native, syntax_tree, session, indexed_dimensions)
                 }) =>
@@ -1503,6 +1503,7 @@ fn validate_scope(
                 operator,
                 right,
             } if matches!(operator.as_str(), "==?" | "!=?")
+                && selected(expression.tokens)
                 && [*left, *right]
                     .into_iter()
                     .any(|operand| real_operand(operand, native, syntax_tree)) =>
@@ -1515,7 +1516,6 @@ fn validate_scope(
             _ => {}
         }
     }
-    let candidates = spans.expressions.within(&ranges);
     for id in &candidates {
         let expression = native.expression(*id);
         let celox_sv_syntax::ExprKind::Cast {
@@ -1788,7 +1788,7 @@ fn class_shadows_specparam(
 fn reject_constant_calls(
     native: &celox_sv_syntax::Declarations,
     selected: &impl Fn(celox_sv_syntax::TokenRange) -> bool,
-    ranges: &[celox_sv_syntax::TokenRange],
+    candidates: &[ExprId],
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
@@ -1799,7 +1799,7 @@ fn reject_constant_calls(
         && let Ok(unit) = tree.root_unit()
         && let Some(declarations) = facts.module_specparams.get(&unit.tokens.start)
     {
-        for id in tree.spans().expressions.within(ranges) {
+        for &id in candidates {
             let expression = native.expression(id);
             if !selected(expression.tokens) || facts.named_pattern_keys.contains(&id) {
                 continue;
@@ -1811,7 +1811,7 @@ fn reject_constant_calls(
             }
         }
     }
-    validate_constant_calls(tree, session, dimensions, item, ranges, |id| {
+    validate_constant_calls(tree, session, dimensions, item, candidates, |id| {
         facts.constant_nodes.contains(&id) && selected(native.expression(id).tokens)
     })
 }
@@ -1895,7 +1895,7 @@ pub(super) fn validate_constant_calls(
     session: &mut Session,
     dimensions: &PackedDimensions,
     item: Option<&generate::Item>,
-    ranges: &[celox_sv_syntax::TokenRange],
+    candidates: &[ExprId],
     selected: impl Fn(celox_sv_syntax::ExprId) -> bool,
 ) -> Converted<()> {
     use celox_sv_syntax::ExprKind;
@@ -1915,9 +1915,12 @@ pub(super) fn validate_constant_calls(
                     })
             })
     };
-    for id in tree.spans().expressions.within(ranges) {
+    for &id in candidates {
         let expression = native.expression(id);
-        if !selected(id) || unevaluated(expression.tokens) {
+        if !matches!(expression.kind, ExprKind::Call { .. } | ExprKind::Name(_))
+            || !selected(id)
+            || unevaluated(expression.tokens)
+        {
             continue;
         }
         let (name, arguments) = match &expression.kind {

@@ -899,23 +899,16 @@ fn validate_timing_value(
     dimensions: &PackedDimensions,
     unavailable: &HashSet<String>,
 ) -> Converted<()> {
-    validation::validate_constant_calls(
-        tree,
-        session,
-        dimensions,
-        None,
-        &[tree.declarations().expression(root).tokens],
-        |_| true,
-    )?;
-    skipped::validate(root, tree, session, dimensions, unavailable, true)?;
-    // Binding a min:typ:max subtree selects its typical value. Its minimum
-    // and maximum operands still must type-check, including nested alternatives.
-    expression_binding::bind(root, tree, session, dimensions)?;
     let native = tree.declarations();
     let expressions = tree
         .spans()
         .expressions
         .within(&[native.expression(root).tokens]);
+    validation::validate_constant_calls(tree, session, dimensions, None, &expressions, |_| true)?;
+    skipped::validate(root, tree, session, dimensions, unavailable, true)?;
+    // Binding a min:typ:max subtree selects its typical value. Its minimum
+    // and maximum operands still must type-check, including nested alternatives.
+    expression_binding::bind(root, tree, session, dimensions)?;
     validation::validate_zero_replications(&expressions, tree, session, dimensions)?;
     for id in expressions {
         use celox_sv_syntax::ExprKind;

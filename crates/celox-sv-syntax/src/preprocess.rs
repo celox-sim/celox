@@ -263,6 +263,20 @@ impl Preprocessor {
         self.preprocess_file(code, path.as_ref(), 0)
     }
 
+    /// The token stream for a parser that needs no source observations
+    /// or preprocessor warnings. A literal `` `timescale `` directive passes
+    /// through unchanged. Other backticks may require expansion, source
+    /// mapping or validation, even if the directive appears in the output.
+    pub fn parser_tokens(&mut self, code: &str, path: &Path) -> Result<Vec<Token>, Error> {
+        if !self.options.strip_comments
+            && code.split('`').skip(1).all(|s| s.starts_with("timescale "))
+        {
+            let file = self.sources.add(path, code);
+            return lex(&self.sources, file);
+        }
+        self.preprocess(code, path).map(|source| source.tokens)
+    }
+
     fn preprocess_file(
         &mut self,
         code: &str,
@@ -271,10 +285,10 @@ impl Preprocessor {
     ) -> Result<Preprocessed, Error> {
         let file = self.sources.add(path, code);
         let tokens = lex(&self.sources, file)?;
-        self.process(&tokens, depth)
+        self.process(tokens, depth)
     }
 
-    fn process(&mut self, input: &[Token], include_depth: usize) -> Result<Preprocessed, Error> {
+    fn process(&mut self, input: Vec<Token>, include_depth: usize) -> Result<Preprocessed, Error> {
         if self.context_depth >= MAX_CONTEXT_DEPTH
             && let Some(first) = input.first()
         {
@@ -291,13 +305,13 @@ impl Preprocessor {
 
     fn process_inner(
         &mut self,
-        input: &[Token],
+        input: Vec<Token>,
         include_depth: usize,
     ) -> Result<Preprocessed, Error> {
         // Replacements are pushed onto the front of a queue. Rescanning can
         // consume following original tokens without shifting the remaining
         // source for every macro invocation.
-        let mut tokens: VecDeque<Token> = input.iter().cloned().collect();
+        let mut tokens = VecDeque::from(input);
         let mut output = Preprocessed::default();
         let mut conditions: Vec<Conditional> = Vec::new();
         while let Some(token) = tokens.pop_front() {
@@ -426,7 +440,7 @@ impl Preprocessor {
                         if include_depth >= MAX_INCLUDE_DEPTH {
                             return Err(self.error(origin, "include nesting limit exceeded"));
                         }
-                        let expanded = self.process(&line, include_depth)?;
+                        let expanded = self.process(line, include_depth)?;
                         let argument = significant(&expanded.tokens);
                         let filename = match argument.as_slice() {
                             [token] if token.kind == TokenKind::String => {
@@ -962,7 +976,7 @@ impl Preprocessor {
                 if !quoted && self.ends_with_macro_usage(&result) {
                     let name = result.pop().unwrap();
                     let tick = result.pop().unwrap();
-                    result.extend(self.process(&[tick, name], include_depth)?.tokens);
+                    result.extend(self.process(vec![tick, name], include_depth)?.tokens);
                     continue;
                 }
                 let left = result.pop().unwrap();
@@ -1106,7 +1120,7 @@ impl Preprocessor {
                     token
                 })
                 .collect::<Vec<_>>();
-            let expanded = self.process(&content, include_depth)?;
+            let expanded = self.process(content, include_depth)?;
             let text: String = expanded
                 .tokens
                 .iter()

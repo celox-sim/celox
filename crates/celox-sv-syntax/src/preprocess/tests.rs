@@ -20,6 +20,61 @@ fn words(code: &str) -> String {
 }
 
 #[test]
+fn parser_tokens_preserve_spelling_expansions_and_source_locations() {
+    let path = Path::new("physical.sv");
+    for strip_comments in [false, true] {
+        let mut pp = Preprocessor::new(Options {
+            includes: IncludePolicy::Ignore,
+            strip_comments,
+            ..Default::default()
+        });
+        let mut parser = pp.clone();
+        for code in [
+            "module m; /* keep */ wire x; // trailing\r\nendmodule",
+            "`timescale 1ns/1ps\r\nmodule m; wire \\name ; endmodule\n",
+            "/* `timescale 1ns/1ns */ \"`timescale text\"",
+            "`timescale\t1ps/1ps\n`default_nettype none\n`resetall\n",
+            "`line 42 \"logical.sv\" 0\nmodule m; endmodule",
+            "`include \"ignored.svh\"\n`define W 8\n",
+            "`ifdef W\nmodule n; wire [`W-1:0] data; endmodule\n`endif",
+        ] {
+            let expected = pp.preprocess(code, path).unwrap().tokens;
+            let tokens = parser.parser_tokens(code, path).unwrap();
+            assert_eq!(tokens, expected, "{code}");
+            for token in tokens {
+                let span = token.origin.spelling;
+                assert_eq!(parser.sources.text(span), pp.sources.text(span));
+                assert_eq!(
+                    parser.sources.logical_location(span),
+                    pp.sources.logical_location(span)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn parser_tokens_preserve_lexical_and_directive_errors() {
+    let path = Path::new("invalid.sv");
+    for code in [
+        "`timescale 1ns/1ns\n/* unterminated",
+        "`timescale_unknown 1ns/1ps",
+        "`line 0 \"bad.sv\" 0",
+        "`pragma // missing name",
+        "`ifdef UNFINISHED\n",
+        "``",
+    ] {
+        assert_eq!(
+            Preprocessor::default()
+                .parser_tokens(code, path)
+                .unwrap_err(),
+            Preprocessor::default().preprocess(code, path).unwrap_err(),
+            "{code}"
+        );
+    }
+}
+
+#[test]
 fn pragmas_require_a_name_on_the_directive_line() {
     for code in [
         "`pragma",

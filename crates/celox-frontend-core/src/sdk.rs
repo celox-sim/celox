@@ -1,4 +1,7 @@
-//! Projection from the stable frontend SDK into Celox symbolic internals.
+//! Projection from the stable frontend SDK into executable designs.
+
+mod direct;
+pub use direct::lower_frontend_artifact_direct;
 
 use celox_design::{
     BinaryOp, BitAccess, CounterKind, DomainKind, InitialStateData, InitialStateValue, ModuleId,

@@ -119,11 +119,13 @@ impl Declarations {
             includes: IncludePolicy::Ignore,
             ..Options::default()
         });
-        let source = pp.preprocess(code, path).map_err(|diagnostic| ParseError {
-            kind: ParseErrorKind::MalformedHeader,
-            diagnostic,
-        })?;
-        Self::from_tokens(pp.sources, source.tokens)
+        let tokens = pp
+            .parser_tokens(code, path)
+            .map_err(|diagnostic| ParseError {
+                kind: ParseErrorKind::MalformedHeader,
+                diagnostic,
+            })?;
+        Self::from_tokens(pp.sources, tokens)
     }
 
     pub fn from_tokens(sources: SourceMap, mut tokens: Vec<Token>) -> Result<Self> {
