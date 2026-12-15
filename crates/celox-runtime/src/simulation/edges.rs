@@ -160,20 +160,36 @@ impl<B: SimBackend> SimulationState<B> {
         }
     }
 
-    /// Mark the domains whose counters moved since they last triggered.
-    pub(super) fn mark_counted_domains(&mut self, backend: &mut B, round: &mut Round) {
-        for trigger in &self.model.counted_triggers {
-            let value = crate::timing::StateView::new(backend).counter_at(trigger.offset);
-            let (index, kind) = trigger.seen;
-            let seen = &mut self.process_state.domain_counters[index][kind];
-            if value != *seen {
+    // Scan with one shared view until a write is necessary. Marking a
+    // trigger may mutate backend storage, so renew the view after each hit.
+    fn mark_moved_counters(&mut self, backend: &mut B, mut mark: impl FnMut(usize)) {
+        let mut triggers = self.model.counted_triggers.iter();
+        while !triggers.as_slice().is_empty() {
+            let state = crate::timing::StateView::new(backend);
+            let changed = triggers.find(|trigger| {
+                let value = state.counter_at(trigger.offset);
+                let (index, kind) = trigger.seen;
+                let seen = &mut self.process_state.domain_counters[index][kind];
+                if value == *seen {
+                    return false;
+                }
                 *seen = value;
+                true
+            });
+            if let Some(trigger) = changed {
                 backend.mark_triggered_bit(trigger.id);
-                round.scheduled_trigger_ids.insert(trigger.id);
-                round.counted_triggered.insert(trigger.id);
-                round.track_stable_edges = true;
+                mark(trigger.id);
             }
         }
+    }
+
+    /// Mark the domains whose counters moved since they last triggered.
+    pub(super) fn mark_counted_domains(&mut self, backend: &mut B, round: &mut Round) {
+        self.mark_moved_counters(backend, |id| {
+            round.scheduled_trigger_ids.insert(id);
+            round.counted_triggered.insert(id);
+            round.track_stable_edges = true;
+        });
     }
 
     /// Like [`Self::mark_counted_domains`], for the batch round: a counted
@@ -184,18 +200,9 @@ impl<B: SimBackend> SimulationState<B> {
         backend: &mut B,
         approved: &mut Option<bit_set::BitSet>,
     ) {
-        for trigger in &self.model.counted_triggers {
-            let value = crate::timing::StateView::new(backend).counter_at(trigger.offset);
-            let (index, kind) = trigger.seen;
-            let seen = &mut self.process_state.domain_counters[index][kind];
-            if value != *seen {
-                *seen = value;
-                backend.mark_triggered_bit(trigger.id);
-                approved
-                    .get_or_insert_with(Default::default)
-                    .insert(trigger.id);
-            }
-        }
+        self.mark_moved_counters(backend, |id| {
+            approved.get_or_insert_with(Default::default).insert(id);
+        });
     }
 
     /// Mark the domains a scheduled or process-driven value of an event
