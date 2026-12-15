@@ -896,7 +896,7 @@ impl Expr {
 
     /// A constant selection reads only that range. A dynamic selection
     /// still depends on the whole source, as well as its index.
-    fn input_ranges(&self, f: &mut dyn FnMut(Input, Option<(usize, usize)>)) {
+    pub fn input_ranges(&self, f: &mut dyn FnMut(Input, Option<(usize, usize)>)) {
         match &self.op {
             Op::Read(i) => f(Input::Signal(*i), None),
             Op::Time(_) => f(Input::Time, None),

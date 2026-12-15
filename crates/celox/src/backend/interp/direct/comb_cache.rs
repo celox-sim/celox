@@ -6,7 +6,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Cache {
     pending: Vec<u64>,
-    copies: Vec<Option<ScalarCopy>>,
+    copies: Vec<Option<WireCopy>>,
     entries: Vec<Option<Entry>>,
     outputs: Vec<usize>,
     words: Vec<Word>,
@@ -14,21 +14,26 @@ pub(super) struct Cache {
     runs: Vec<std::ops::Range<usize>>,
     listeners: Vec<Listener>,
     indexed_feedback: Vec<bool>,
+    memory_reads: HashMap<usize, MemoryRead>,
 }
 
 // Repeated clock and input-port wiring is common in flattened designs.
 // Resolve the two byte offsets once, but keep the original driver order
 // and separate storage for host access, waveforms, and checkpoints.
-struct ScalarCopy {
+struct WireCopy {
     counters: Option<Box<celox_runtime::timing::CountedRefs>>,
     source: usize,
     target: usize,
     // One snapshot word covers most scalar stores, including their mask.
     output: Option<std::num::NonZeroUsize>,
-    four_state: bool,
+    // Byte offset from the source data to its unknown plane, or zero
+    // when both ends use two-state storage.
+    plane: usize,
+    shift: u8,
+    width: u8,
 }
 
-impl ScalarCopy {
+impl WireCopy {
     fn bind(
         stmt: &Stmt,
         signals: &[SignalRef],
@@ -38,50 +43,67 @@ impl ScalarCopy {
         let Stmt::Assign(i, expr) = stmt else {
             return None;
         };
-        let Op::Read(j) = expr.op else { return None };
+        let (base, bit) = match &expr.op {
+            Op::Select(base, bit) => (base.as_ref(), *bit),
+            Op::Read(_) => (expr, 0),
+            _ => return None,
+        };
+        let Op::Read(j) = base.op else { return None };
         let source = signals[j];
         let target = signals[*i];
-        if expr.width != 1
-            || source.width != 1
-            || target.width != 1
-            || source.array_layout.is_some()
+        if expr.width != target.width
+            || base.width != source.width
             || target.array_layout.is_some()
             || four_state && source.is_4state != target.is_4state
-            // Gated and slice observers need the full assignment observer.
             || observer.needs_service(*i)
+            || expr.width != 1 && observer.observed(*i)
         {
             return None;
         }
+        let (lane, offset, plane) = locate_lane(source, bit, expr.width)?;
         Some(Self {
             counters: observer.counters(*i).map(Box::new),
-            source: source.offset,
+            source: lane.offset + offset / 8,
+            shift: (offset % 8) as u8,
+            width: expr.width as u8,
+            plane: if four_state && target.is_4state {
+                plane
+            } else {
+                0
+            },
             target: target.offset,
             output: None,
-            four_state: four_state && target.is_4state,
         })
     }
 }
 
-// The byte range of a constant select within one storage plane.
-// Unpacked elements can have padding between them.
-fn selected_bytes(stmt: &Stmt, index: usize, s: SignalRef) -> Option<std::ops::Range<usize>> {
-    let Stmt::Assign(_, rhs) = stmt else {
-        return None;
-    };
-    let Op::Select(base, lsb) = &rhs.op else {
-        return None;
-    };
-    let end = lsb.checked_add(rhs.width)?;
-    if !matches!(base.op, Op::Read(id) if id == index) || rhs.width == 0 || end > s.width {
+// Physical bits within one storage plane. For selections spanning
+// unpacked elements the interval may include padding between elements.
+fn selected_bits(s: SignalRef, selection: Option<(usize, usize)>) -> Option<std::ops::Range<u64>> {
+    let (lsb, width) = selection?;
+    let end = lsb.checked_add(width)?;
+    if width == 0 || end > s.width {
         return None;
     }
     let Some(layout) = s.array_layout else {
-        return Some(lsb / 8..end.div_ceil(8));
+        return Some(lsb as u64..end as u64);
     };
-    let first = lsb / layout.element_width;
-    let last = end.div_ceil(layout.element_width);
-    (last <= layout.element_count)
-        .then(|| first * layout.element_stride..last * layout.element_stride)
+    let physical = |bit: usize| {
+        (bit / layout.element_width * layout.element_stride) as u64 * 8
+            + (bit % layout.element_width) as u64
+    };
+    (end.div_ceil(layout.element_width) <= layout.element_count)
+        .then(|| physical(lsb)..physical(end - 1) + 1)
+}
+
+// Memory words are native endian, but bit zero of each signal lives in
+// its lowest addressed byte. A change in a neighbouring bit must not
+// schedule every one-bit consumer of a wide bus.
+fn subscription_mask(word: usize, bits: &std::ops::Range<u64>) -> u64 {
+    let word = word as u64;
+    let skip = bits.start.saturating_sub(word * 64);
+    let take = (bits.end - word * 64).min(64);
+    ((u64::MAX << skip) & (u64::MAX >> (64 - take))).to_le()
 }
 
 // A repeated write to a watched signal can produce a pulse even if the
@@ -178,6 +200,80 @@ pub(super) fn pack(stmt: &mut Stmt, signals: &[SignalRef], observer: &Observer) 
     Some(())
 }
 
+// A large RAM can exceed the subscription budget. If its address is
+// a pure expression of one signal, reuse only the decoded position.
+// Compare the selected value and destination at the point of execution:
+// either can have changed since the last pass, including via a restore.
+struct MemoryRead {
+    address: SignalRef,
+    memory: SignalRef,
+    target: SignalRef,
+    previous: Option<(u64, u64)>,
+    window: Option<Window>,
+}
+
+impl MemoryRead {
+    fn bind(stmt: &Stmt, signals: &[SignalRef], four_state: bool) -> Option<Self> {
+        let Stmt::Assign(dest, expr) = stmt else {
+            return None;
+        };
+        let Op::Slice(base, index) = &expr.op else {
+            return None;
+        };
+        let Op::Read(slot) = base.op else { return None };
+        let memory = signals[slot];
+        let target = signals[*dest];
+        if memory.width != base.width
+            || expr.width != target.width
+            || !(1..=64).contains(&expr.width)
+            || target.array_layout.is_some()
+            || four_state && !target.is_4state
+            || !pure_with_indices(index, false)
+        {
+            return None;
+        }
+        let mut input = None;
+        let mut single = true;
+        index.inputs(&mut |source| match source {
+            Input::Time => single = false,
+            Input::Signal(i) => single &= *input.get_or_insert(i) == i,
+        });
+        let address = signals[input?];
+        if !single || !(1..=64).contains(&address.width) || address.array_layout.is_some() {
+            return None;
+        }
+        Some(Self {
+            address,
+            memory,
+            target,
+            previous: None,
+            window: None,
+        })
+    }
+
+    fn unchanged(&mut self, eval: &mut Eval<'_>, position: &Expr) -> Exec<bool> {
+        let address = read_lane(eval.backend, self.address, 0, self.address.width);
+        let width = self.target.width;
+        if self.previous != address || address.is_none() {
+            self.window = eval.window(position, self.memory.width, width)?;
+            self.previous = address;
+        }
+        let expected = match self.window {
+            Some(w) if w.width == width => read_lane(eval.backend, self.memory, w.object, width),
+            Some(_) => return Ok(false),
+            None => {
+                let missing = if eval.backend.four_state {
+                    narrow_mask(width)
+                } else {
+                    0
+                };
+                Some((missing, missing))
+            }
+        };
+        Ok(expected.is_some() && expected == read_lane(eval.backend, self.target, 0, width))
+    }
+}
+
 struct Word {
     index: usize,
 
@@ -212,7 +308,7 @@ impl Cache {
         }
         cache.copies = body
             .iter()
-            .map(|s| ScalarCopy::bind(s, signals, observer, four_state))
+            .map(|s| WireCopy::bind(s, signals, observer, four_state))
             .collect();
         cache.pending = vec![u64::MAX; body.len().div_ceil(64)];
         let mut subscriptions = Vec::new();
@@ -227,14 +323,16 @@ impl Cache {
             }
             reads.clear();
             let mut timed = false;
-            stmt.accesses(
-                &mut |source| match source {
-                    Input::Time => timed = true,
-                    Input::Signal(i) => reads.push(i),
-                },
-                &mut |_| {},
-            );
-            reads.sort_unstable_by_key(|&i| signals[i].offset);
+            let mut subscribe = |source, selection| match source {
+                Input::Time => timed = true,
+                Input::Signal(i) => reads.push((i, selection)),
+            };
+            if let Stmt::Assign(_, expr) = stmt {
+                expr.input_ranges(&mut subscribe);
+            } else {
+                stmt.accesses(&mut |source| subscribe(source, None), &mut |_| {});
+            }
+            reads.sort_unstable_by_key(|&(i, range)| (signals[i].offset, range));
             reads.dedup();
             // A sequence of observed writes could pulse even when its
             // final value stays unchanged. Single stores cannot do so.
@@ -250,7 +348,7 @@ impl Cache {
             writes.dedup();
             let self_read = writes.iter().any(|&i| {
                 reads
-                    .binary_search_by_key(&signals[i].offset, |&j| signals[j].offset)
+                    .binary_search_by_key(&signals[i].offset, |&(j, _)| signals[j].offset)
                     .is_ok()
             });
             // For a large parallel scatter the cost of evaluating every
@@ -262,37 +360,37 @@ impl Cache {
             };
             let start = subscriptions.len();
             let output_start = cache.outputs.len();
-            'signals: for (pos, &i) in reads.iter().chain(&writes).enumerate() {
+            let inputs = reads.len();
+            reads.extend(writes.iter().map(|&i| (i, None)));
+            'signals: for (pos, &(i, selection)) in reads.iter().enumerate() {
                 let s = signals[i];
                 let plane = s
                     .array_layout
                     .map_or_else(|| get_byte_size(s.width), |array| array.plane_size);
-                // A static part-select only reads its own bytes. A wide
+                // A static part-select only reads its own bits. A wide
                 // packed bus may otherwise exhaust the budget or wake
                 // every slice when just one word changes. Writes still
                 // cover the whole destination, including other drivers.
                 let has_mask = usize::from(four_state && s.is_4state);
-                let (bytes, last_plane) = if pos < reads.len()
-                    && let Some(range) = selected_bytes(stmt, i, s)
-                {
+                let (bits, last_plane) = if let Some(range) = selected_bits(s, selection) {
                     (range, has_mask)
                 } else {
-                    (0..plane * (1 + has_mask), 0)
+                    (0..(plane * (1 + has_mask)) as u64 * 8, 0)
                 };
                 for part in 0..=last_plane {
-                    let base = s.offset + part * plane;
-                    let first = base + bytes.start;
-                    let limit = base + bytes.end;
-                    if subscriptions.len() - start + limit.div_ceil(8) - first / 8 > budget {
+                    // A byte address fits in usize, its bit address
+                    // may need three additional bits on 32-bit hosts.
+                    let base = (s.offset + part * plane) as u64 * 8;
+                    let range = base + bits.start..base + bits.end;
+                    let words = (range.start / 64) as usize..range.end.div_ceil(64) as usize;
+                    if subscriptions.len() - start + words.len() > budget {
                         subscriptions.truncate(start);
                         cache.outputs.truncate(output_start);
                         break 'signals;
                     }
-                    for word in first / 8..limit.div_ceil(8) {
-                        let mut mask = [0u8; 8];
-                        mask[first.saturating_sub(word * 8)..(limit - word * 8).min(8)].fill(255);
-                        subscriptions.push((word, entry, u64::from_ne_bytes(mask)));
-                        if pos >= reads.len() {
+                    for word in words {
+                        subscriptions.push((word, entry, subscription_mask(word, &range)));
+                        if pos >= inputs {
                             cache.outputs.push(word);
                         }
                     }
@@ -392,6 +490,9 @@ impl Cache {
                     .partition_point(|w| w.index < (signal.offset + bytes).div_ceil(8));
                 cache.outputs.extend(begin..end);
             }
+            if let Some(read) = MemoryRead::bind(&body[id], signals, four_state) {
+                cache.memory_reads.insert(id, read);
+            }
             *entry = Some(Entry {
                 outputs: start..cache.outputs.len(),
                 always: true,
@@ -474,6 +575,28 @@ impl Cache {
         None
     }
 
+    #[inline]
+    pub(super) fn unchanged_memory(
+        &mut self,
+        i: usize,
+        stmt: &Stmt,
+        eval: &mut Eval<'_>,
+    ) -> Exec<bool> {
+        if !self.memory_reads.is_empty()
+            && let Stmt::Assign(
+                _,
+                Expr {
+                    op: Op::Slice(_, position),
+                    ..
+                },
+            ) = stmt
+            && let Some(read) = self.memory_reads.get_mut(&i)
+        {
+            return read.unchanged(eval, position);
+        }
+        Ok(false)
+    }
+
     pub(super) fn indexed_group(&self, index: usize) -> bool {
         self.indexed_feedback.get(index).copied().unwrap_or(false)
     }
@@ -494,24 +617,38 @@ impl Cache {
     }
 
     #[inline]
-    pub(super) fn copy_scalar(&mut self, index: usize, backend: &mut InterpBackend) -> bool {
+    pub(super) fn copy_wire(&mut self, index: usize, backend: &mut InterpBackend) -> bool {
         let Some(Some(copy)) = self.copies.get(index) else {
             return false;
         };
-        celox_runtime::backend::SimBackend::mark_vcd_range(backend, copy.target, 1);
-        let image = backend.memory.as_mut_bytes();
-        let data = image[copy.source] & 1;
-        let old = (
-            image[copy.target] & 1 != 0,
-            copy.four_state && image[copy.target + 1] & 1 != 0,
-        );
-        if copy.four_state {
-            image[copy.target + 1] = image[copy.source + 1] & 1;
-        }
-        image[copy.target] = data;
-        if let Some(counters) = &copy.counters {
-            let new = (data != 0, copy.four_state && image[copy.target + 1] != 0);
-            counters.bump_scalar(backend, old, new);
+        let width = usize::from(copy.width);
+        let bytes = get_byte_size(width);
+        celox_runtime::backend::SimBackend::mark_vcd_range(backend, copy.target, bytes);
+        if width == 1 {
+            let image = backend.memory.as_mut_bytes();
+            let data = (image[copy.source] >> copy.shift) & 1;
+            let mask = copy.plane != 0 && (image[copy.source + copy.plane] >> copy.shift) & 1 != 0;
+            let old = (
+                image[copy.target] & 1 != 0,
+                copy.plane != 0 && image[copy.target + 1] & 1 != 0,
+            );
+            if copy.plane != 0 {
+                image[copy.target + 1] = u8::from(mask);
+            }
+            image[copy.target] = data;
+            if let Some(counters) = &copy.counters {
+                counters.bump_scalar(backend, old, (data != 0, mask));
+            }
+        } else {
+            let image = backend.memory.as_slice();
+            let read = |byte| read_lane_plane(image, byte, usize::from(copy.shift), width);
+            let data = read(copy.source);
+            let mask = (copy.plane != 0).then(|| read(copy.source + copy.plane));
+            let dst = &mut backend.memory.as_mut_bytes()[copy.target..];
+            dst[..bytes].copy_from_slice(&data.to_le_bytes()[..bytes]);
+            if let Some(mask) = mask {
+                dst[bytes..bytes * 2].copy_from_slice(&mask.to_le_bytes()[..bytes]);
+            }
         }
         if let Some(output) = copy.output {
             let id = output.get() - 1;
@@ -624,6 +761,28 @@ pub(super) fn statement(s: &Stmt, writes: &mut Vec<usize>) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscriptions_wake_only_for_selected_bits_across_words_and_strides() {
+        let signal = SignalRef {
+            offset: 0,
+            width: 13 * 8,
+            is_4state: true,
+            array_layout: Some(celox_runtime::SignalArrayLayout {
+                element_width: 13,
+                element_count: 8,
+                element_stride: 2,
+                plane_size: 16,
+            }),
+        };
+        let bits = selected_bits(signal, Some((3 * 13 + 11, 5))).unwrap();
+        assert_eq!(bits, 59..67);
+        assert_eq!(subscription_mask(0, &bits), (0x1fu64 << 59).to_le());
+        assert_eq!(subscription_mask(1, &bits), 7u64.to_le());
+        assert_eq!(subscription_mask(2, &(129..130)), 2u64.to_le());
+        assert_eq!(subscription_mask(1, &(0..128)), u64::MAX);
+        assert_eq!(selected_bits(signal, Some((103, 2))), None);
+    }
 
     #[test]
     fn watched_scatter_requires_disjoint_constant_positions() {
