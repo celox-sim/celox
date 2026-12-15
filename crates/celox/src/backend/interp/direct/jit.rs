@@ -13,6 +13,36 @@ use services::{Service, Services};
 type Unit = ExecutionUnit<RegionedAbsoluteAddr>;
 type Schedule = celox_design::schedule::ScheduleModel<AbsoluteAddr>;
 
+// Large direct schedulers batch drivers and can run the entire batch on
+// each settle, just like standalone Comb. Wait for sustained work before
+// replacing the sparse interpreter. Individual kernels can compile now.
+const FULL_COMB_PASSES: usize = 2048;
+
+pub(super) fn comb_warmup(drivers: usize, kernels: usize) -> usize {
+    if drivers >= 4096 && kernels >= 64 {
+        drivers.saturating_mul(FULL_COMB_PASSES)
+    } else {
+        0
+    }
+}
+
+#[inline]
+pub(super) fn account_comb_pass(remaining: &mut usize, drivers: usize, evaluated: usize) {
+    if *remaining == 0 {
+        return;
+    }
+    // Count only work in excess of 1/16 of the drivers. Sparse rounds
+    // repay earlier bursts so isolated dense passes cannot force promotion.
+    let threshold = drivers.div_ceil(16);
+    if evaluated >= threshold {
+        *remaining = remaining.saturating_sub(evaluated - threshold);
+    } else {
+        *remaining = remaining
+            .saturating_add(threshold - evaluated)
+            .min(drivers.saturating_mul(FULL_COMB_PASSES));
+    }
+}
+
 pub(super) struct Source {
     service_slot: AbsoluteAddr,
     wait_flags: HashMap<usize, AbsoluteAddr>,
@@ -25,7 +55,7 @@ pub(super) struct Source {
 }
 
 pub(crate) enum Compilation {
-    Pending(std::sync::mpsc::Receiver<(Units, Option<Arc<LaidOutProgram>>)>),
+    Pending(std::sync::mpsc::Receiver<Units>),
     Ready(Units),
 }
 
@@ -66,6 +96,7 @@ pub(crate) struct Units {
     services: std::collections::BTreeMap<EntryKey, Arc<Services>>,
     groups: std::collections::BTreeMap<EntryKey, Vec<Unit>>,
     schedule: Option<Box<Schedule>>,
+    pending_scheduler: Option<Arc<LaidOutProgram>>,
 }
 
 // Static root procedures can keep their private slots in the image. A
@@ -1255,7 +1286,7 @@ impl Job {
         self,
         layout: &MemoryLayout,
         cancel: &crate::backend::compile_cancel::CompileCancel,
-    ) -> (Units, Option<Arc<LaidOutProgram>>) {
+    ) -> Units {
         let runtime = self.runtime.as_ref();
         let compiler = || Compiler {
             functions: &self.functions,
@@ -1276,6 +1307,7 @@ impl Job {
             services: Default::default(),
             groups: Default::default(),
             schedule: None,
+            pending_scheduler: None,
         };
         let mut sir = SirProgram {
             updates: Default::default(),
@@ -1330,7 +1362,7 @@ impl Job {
         }
         for (id, domain) in self.domains.iter().enumerate() {
             if cancel.is_cancelled() {
-                return (units, None);
+                return units;
             }
             let event = runtime.design.events.ordered_events[id];
             // The scheduler and the direct time loop share exactly the
@@ -1377,7 +1409,7 @@ impl Job {
         }
         for id in 0..self.kernels.len() {
             if cancel.is_cancelled() {
-                return (units, None);
+                return units;
             }
             if let Some(unit) = compiler().process(id, &self.kernels, &schema.processes[id], schema)
             {
@@ -1425,10 +1457,10 @@ impl Job {
                     &runtime.design,
                     &runtime.runtime_schema,
                 )));
-                return (units, Some(Arc::new(laid_out)));
+                units.pending_scheduler = Some(Arc::new(laid_out));
             }
         }
-        (units, None)
+        units
     }
 }
 
@@ -1517,15 +1549,16 @@ impl InterpBackend {
         let state = self.direct_units.as_deref_mut()?;
         let runtime = self.hotspots.as_mut()?;
         if let Compilation::Pending(rx) = state {
-            let (units, scheduler) = rx.try_recv().ok()?;
-            if let Some(program) = scheduler {
-                runtime.start_scheduler(&program);
-            }
-            *state = Compilation::Ready(units);
+            *state = Compilation::Ready(rx.try_recv().ok()?);
         }
         let Compilation::Ready(units) = state else {
             unreachable!()
         };
+        if program.comb_warmup == 0
+            && let Some(scheduler) = units.pending_scheduler.take()
+        {
+            runtime.start_scheduler(&scheduler);
+        }
         let size = self.memory.len_words() * 8;
         if let EntryKey::EvalOnly(id) = key
             && let Some(slots) = units.paired.get(&id)
@@ -1557,16 +1590,46 @@ impl InterpBackend {
             }
             return Some(code.run(self.memory.as_mut_slice()));
         }
-        // A large native combinational group evaluates every driver, while
-        // the direct evaluator visits only changed drivers. Charge warm-up
-        // against actual work so cold logic doesn't monopolize the compiler.
-        // The whole scheduler and individual clock/process entries still
-        // promote independently.
         if key == EntryKey::Comb && program.comb_warmup != 0 {
             runtime.note_direct_interpretation();
             return None;
         }
         runtime.submit_direct(key, &mut units.groups);
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{account_comb_pass, comb_warmup};
+
+    #[test]
+    fn small_groups_and_few_processes_can_promote_immediately() {
+        assert_eq!(comb_warmup(4095, 64), 0);
+        assert_eq!(comb_warmup(4096, 63), 0);
+        assert_eq!(comb_warmup(4096, 64), 4096 * 2048);
+    }
+
+    #[test]
+    fn isolated_bursts_do_not_replace_sparse_comb_but_sustained_work_can() {
+        let initial = comb_warmup(4097, 64);
+        let mut remaining = initial;
+        for _ in 0..3000 {
+            account_comb_pass(&mut remaining, 4097, 4097);
+            for _ in 0..16 {
+                account_comb_pass(&mut remaining, 4097, 0);
+            }
+        }
+        assert_eq!(remaining, initial);
+        account_comb_pass(&mut remaining, 4097, 257);
+        assert_eq!(remaining, initial);
+        account_comb_pass(&mut remaining, 4097, 258);
+        assert_eq!(remaining, initial - 1);
+        for _ in 0..2200 {
+            account_comb_pass(&mut remaining, 4097, 4097);
+        }
+        assert_eq!(remaining, 0);
+        account_comb_pass(&mut remaining, 4097, 0);
+        assert_eq!(remaining, 0);
     }
 }

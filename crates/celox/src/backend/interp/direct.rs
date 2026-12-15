@@ -997,11 +997,7 @@ impl InterpBackend {
             signals,
             startup: plan.startup,
             #[cfg(hotspot_jit)]
-            comb_warmup: if plan.comb.len() >= 4096 && kernels.len() >= 64 {
-                plan.comb.len().saturating_mul(2048)
-            } else {
-                0
-            },
+            comb_warmup: jit::comb_warmup(plan.comb.len(), kernels.len()),
             comb: Arc::new(plan.comb),
             reactive_comb: plan.reactive_comb,
             feedback: plan.feedback,
@@ -2751,9 +2747,7 @@ impl Program {
             cursor = group.range.end;
         }
         #[cfg(hotspot_jit)]
-        {
-            self.comb_warmup = self.comb_warmup.saturating_sub(evaluated);
-        }
+        jit::account_comb_pass(&mut self.comb_warmup, self.comb.len(), evaluated);
         Ok(())
     }
 }
