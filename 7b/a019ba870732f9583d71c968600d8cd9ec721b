@@ -1,0 +1,1 @@
+Detect background scheduler replacement inside measured windows even when the number of compiled entries is unchanged.
