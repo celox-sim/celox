@@ -2187,6 +2187,65 @@ fn direct_tier_compiles_variable_delay_and_indexed_nba() {
 
 #[cfg(hotspot_jit)]
 #[test]
+fn direct_tier_suppresses_unknown_clocked_guards_and_write_indices() {
+    let source = "`timescale 1ns/1ns
+        module Top(input logic enable, input logic [1:0] index, input bit data,
+                   output logic q, output logic [3:0] lanes);
+            bit clk;
+            always #1 clk = ~clk;
+            always_ff @(posedge clk) begin
+                if (enable) q <= 1'b1;
+                else q <= 1'b0;
+            end
+            always @(posedge clk) lanes[index] = data;
+        endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("unknown_guards.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let (enable, index, data, q, lanes) = (
+        sim.signal("enable"),
+        sim.signal("index"),
+        sim.signal("data"),
+        sim.signal("q"),
+        sim.signal("lanes"),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut time = 0;
+    loop {
+        let compiled = sim.scheduler_stats().compiled_slots >= 256;
+        // Clear all lanes, then try to set one using each unknown encoding.
+        for (pos, mask) in [(0u8, 0u8), (1, 0), (2, 0), (3, 0), (1, 1), (0, 1)] {
+            sim.modify(|io| {
+                io.set_four_state(enable, (pos & 1).into(), mask.into());
+                io.set_four_state(index, pos.into(), mask.into());
+                io.set(data, mask);
+            })
+            .unwrap();
+            time += 32;
+            sim.run_until(time).unwrap();
+            let taken = u8::from(mask == 0 && pos & 1 != 0);
+            assert_eq!(sim.get_four_state(q), (taken.into(), 0u8.into()));
+            if mask != 0 {
+                assert_eq!(sim.get_four_state(lanes), (0u8.into(), 0u8.into()));
+            }
+        }
+        if compiled {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+}
+
+#[cfg(hotspot_jit)]
+#[test]
 fn direct_tier_compiles_signed_part_selects_in_the_scheduler() {
     let source = "`timescale 1ns/1ns
         module Top(input logic signed [5:0] pos, output logic [3:0] y);
@@ -2463,5 +2522,489 @@ fn direct_tier_normalizes_shared_z_only_on_ambiguous_selection() {
             "{:?}",
             sim.hotspot_stats()
         );
+    }
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_fifo_samples_guards_and_ram_addresses_before_publishing() {
+    let source = concat!(
+        "`timescale 1fs/1fs\n",
+        include_str!("../../../testdata/verilator/Fifo.sv"),
+        r#"
+        module Bench(output wire [4:0] used, output wire empty, full, output wire [7:0] data);
+            bit clk, rst;
+            bit [4:0] phase;
+            always #5 clk = ~clk;
+            always_ff @(posedge clk) begin
+                rst <= 1;
+                if (rst) phase <= phase + 5'd1;
+            end
+            Top dut(clk, rst, !phase[4], {4'h0,phase[3:0]}, phase[4], data, empty, full, used);
+        endmodule
+        "#
+    );
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("fifo.sv"))],
+        "Bench",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    assert!(sim.simulator.backend.is_direct());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut n = 0u64;
+    while sim.scheduler_stats().compiled_slots < 128 {
+        n += 1;
+        sim.run_until(10 * n).unwrap();
+        let phase = (n - 1) % 32;
+        let used = phase.min(32 - phase);
+        for (name, value) in [
+            ("used", used),
+            ("empty", u64::from(used == 0)),
+            ("full", u64::from(used == 16)),
+            ("data", phase.saturating_sub(16)),
+        ] {
+            if name != "data" || used != 0 {
+                assert_eq!(
+                    sim.get_four_state(sim.signal(name)),
+                    (value.into(), 0u8.into()),
+                    "{name} at edge {n}"
+                );
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.simulator.backend.promotion_error()
+        );
+    }
+    assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+}
+
+#[test]
+fn direct_memory_file_and_independent_byte_writers_in_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("program.hex");
+    std::fs::write(&path, "1234 abcd 5678 9abc\n").unwrap();
+    let source = format!(
+        r#"
+        `timescale 1ns/1ns
+        module Ram(input bit clk, input bit [1:0] addr, output wire [15:0] y);
+            bit [15:0] mem [0:3];
+            string path;
+            initial begin
+                path = "{}";
+                $readmemh(path,mem,0,3);
+            end
+            always @(posedge clk) if (addr==1) mem[addr][7:0] <= 8'h55;
+            always @(posedge clk) if (addr==2) mem[addr][15:8] <= 8'hee;
+            assign y=mem[addr];
+        endmodule
+        module Top(output wire [15:0] y);
+            bit clk;
+            bit [1:0] addr;
+            always #5 clk=~clk;
+            always @(posedge clk) addr<=addr+1;
+            Ram ram(clk,addr,y);
+        endmodule
+        "#,
+        path.display()
+    );
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(&source, std::path::Path::new("ram.sv"))], "Top")
+            .four_state(false)
+            .build_interpreter()
+            .unwrap();
+    for (n, value) in [0x1234u64, 0xabcd, 0x5678, 0x9abc, 0x1234, 0xab55, 0xee78]
+        .into_iter()
+        .enumerate()
+    {
+        sim.run_until(10 * n as u64 + 1).unwrap();
+        assert_eq!(
+            sim.get_four_state(sim.signal("y")),
+            (value.into(), 0u8.into()),
+            "edge {n}"
+        );
+    }
+}
+
+#[test]
+fn direct_timed_feedback_settles_before_downstream_logic() {
+    let source = "`timescale 1ns/1ns
+        module Top(output wire [2:0] y);
+            bit select;
+            always #5 select = ~select;
+            wire a, b;
+            assign a = select ? b : 1'b0;
+            assign b = select ? 1'b1 : a;
+            assign y = {a,b,a^b};
+        endmodule";
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("feedback.sv"))],
+            "Top",
+        )
+        .four_state(false)
+    };
+    let mut interpreter = make().build_interpreter().unwrap();
+    let mut tiered = make().build_tiered().unwrap();
+    for n in 0..256u64 {
+        let time = 5 * n + 1;
+        let expected = 6 * (n % 2);
+        interpreter.run_until(time).unwrap();
+        tiered.run_until(time).unwrap();
+        assert_eq!(
+            interpreter.get_four_state(interpreter.signal("y")),
+            (expected.into(), 0u8.into())
+        );
+        assert_eq!(
+            tiered.get_four_state(tiered.signal("y")),
+            (expected.into(), 0u8.into())
+        );
+    }
+}
+
+#[test]
+fn direct_unaligned_ram_updates_preserve_other_bits_and_unknowns() {
+    let source = "`timescale 1ns/1ns
+        module Top(output wire [12:0] y, z);
+            logic [12:0] mem [0:1023];
+            bit [9:0] addr;
+            initial begin
+                addr = 10'd1023;
+                mem[0] = 13'h1abc;
+                mem[1023] = 13'h1234;
+                #2 mem[addr][7:3] = 5'b1x001;
+                #2 mem[addr][6] = 1'b0;
+            end
+            assign y = mem[addr];
+            assign z = mem[0];
+        endmodule";
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("unaligned.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut interpreter = make().build_interpreter().unwrap();
+    let mut tiered = make().build_tiered().unwrap();
+    for (time, value, mask) in [(1, 0x1234u64, 0u64), (3, 0x12cc, 0x40), (5, 0x128c, 0)] {
+        interpreter.run_until(time).unwrap();
+        tiered.run_until(time).unwrap();
+        for (name, val, bits) in [("y", value, mask), ("z", 0x1abc, 0)] {
+            assert_eq!(
+                interpreter.get_four_state(interpreter.signal(name)),
+                (val.into(), bits.into())
+            );
+            assert_eq!(
+                tiered.get_four_state(tiered.signal(name)),
+                (val.into(), bits.into())
+            );
+        }
+    }
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_scheduler_refreshes_samples_within_multi_slot_runs() {
+    let src = r#"`timescale 1ns/1ns
+        module Top(output bit [31:0] sampled);
+            bit clk;
+            bit [31:0] count;
+            always #1 clk = ~clk;
+            always_ff @(posedge clk) begin
+                count <= count + 1;
+                sampled <= $sampled(count);
+            end
+        endmodule"#;
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(src, std::path::Path::new("sampled.sv"))], "Top")
+            .build_tiered()
+            .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut end = 0u64;
+    while sim.scheduler_stats().compiled_slots < 64 {
+        end += 128;
+        sim.run_until(end).unwrap();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    let before = sim.scheduler_stats();
+    end += 512;
+    sim.run_until(end).unwrap();
+    assert_eq!(sim.get(sim.signal("sampled")), (end / 2 - 1).into());
+    let after = sim.scheduler_stats();
+    assert_eq!(after.compiled_slots - before.compiled_slots, 512);
+    assert!(after.compiled_runs - before.compiled_runs < 512);
+}
+
+#[test]
+fn direct_scheduler_runs_between_memory_file_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image.hex");
+    std::fs::write(&path, "1234 abcd\n").unwrap();
+    let src = format!(
+        r#"`timescale 1fs/1fs
+        module Top(output wire [15:0] y, output bit [31:0] edges);
+            bit clk;
+            bit [15:0] mem [0:2047];
+            initial begin
+                $readmemh("{}",mem,0,1);
+                #1000002;
+                $readmemh("{}",mem,0,1);
+            end
+            always #1 clk = !clk;
+            always @(posedge clk) edges <= edges + 1;
+            assign y = mem[edges[10:0]];
+        endmodule"#,
+        path.display(),
+        path.display()
+    );
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(&src, std::path::Path::new("mixed.sv"))], "Top")
+            .four_state(false)
+            .build_tiered()
+            .unwrap();
+    assert!(sim.simulator.backend.is_direct());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut n = 0u64;
+    while sim.scheduler_stats().compiled_slots < 64 {
+        n += 1;
+        sim.run_until(2 * n).unwrap();
+        assert_eq!(sim.get(sim.signal("edges")), n.into());
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.scheduler_stats()
+        );
+    }
+    assert!(n < 500000);
+    std::fs::write(&path, "5678 fedc\n").unwrap();
+    for (n, y) in [
+        (499712, 0x1234u16),
+        (499713, 0xabcd),
+        (501760, 0x5678),
+        (501761, 0xfedc),
+    ] {
+        sim.run_until(2 * n).unwrap();
+        assert_eq!(sim.get(sim.signal("edges")), n.into());
+        assert_eq!(sim.get(sim.signal("y")), y.into());
+    }
+    assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+}
+
+#[test]
+fn direct_tier_preserves_cascaded_process_edges_across_inactive_regions() {
+    // The source domain is already scheduled when the process drives src.
+    // The #0 continuation advances the stable levels before NBA publication.
+    let src = r#"`timescale 1fs/1fs
+        module Top(output bit [31:0] root, a, b);
+            bit clk, src, enable = 1;
+            wire first = src & enable;
+            wire second = first & enable;
+            always #1 clk = !clk;
+            always @(clk) src = clk;
+            always @(posedge clk) #0;
+            always @(posedge clk) root <= root + 1;
+            always @(posedge first) a <= a + 1;
+            always @(posedge second) b <= b + 1;
+        endmodule"#;
+    for four_state in [false, true] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(src, std::path::Path::new("cascade.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build_tiered()
+        .unwrap();
+        assert!(sim.simulator.backend.is_direct());
+        for edges in [1u32, 50, 4096] {
+            sim.run_until(2 * u64::from(edges)).unwrap();
+            for name in ["root", "a", "b"] {
+                assert_eq!(
+                    sim.get(sim.signal(name)),
+                    edges.into(),
+                    "{name}, four_state={four_state}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_tier_reads_the_clock_copy_that_woke_a_process() {
+    // On every falling edge both delay kernels are ready. The next
+    // activation must see the same clock value that its wait observed.
+    let src = r#"`timescale 1fs/1fs
+        module Top(output bit [31:0] edges);
+            bit clk, other, value;
+            wire copy_clk = clk;
+            always #1 clk = !clk;
+            always #2 other = !other;
+            always @(copy_clk or other) begin
+                case (other)
+                    0: value = copy_clk;
+                    default: value = copy_clk;
+                endcase
+            end
+            always @(posedge value) edges <= edges + 1;
+        endmodule"#;
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src, std::path::Path::new("clock_copy.sv"))],
+        "Top",
+    )
+    .four_state(false)
+    .build_tiered()
+    .unwrap();
+    assert!(sim.simulator.backend.is_direct());
+    for n in [50u32, 4096] {
+        sim.run_until(2 * u64::from(n)).unwrap();
+        assert_eq!(sim.get(sim.signal("edges")), n.into());
+    }
+}
+
+#[test]
+fn direct_scheduler_bounds_unaligned_ram_lanes() {
+    let src = r#"`timescale 1fs/1fs
+        module Top(output wire [12:0] y);
+            bit clk;
+            bit [10:0] addr;
+            bit [12:0] mem[0:1024];
+            always #1 clk = !clk;
+            always @(posedge clk) begin
+                mem[addr][11:4] <= addr <= 1024 ? 8'h57 : 8'had;
+                addr <= addr + 1;
+            end
+            assign y = mem[addr];
+        endmodule"#;
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(src, std::path::Path::new("lanes.sv"))], "Top")
+            .four_state(false)
+            .build_tiered()
+            .unwrap();
+    assert!(sim.simulator.backend.is_direct());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut time = 0;
+    while sim.scheduler_stats().compiled_slots < 4096 {
+        time += 4096;
+        sim.run_until(time).unwrap();
+        assert_eq!(sim.get(sim.signal("y")), 0x570u32.into());
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.scheduler_stats()
+        );
+    }
+    for (delta, value) in [(2048, 0x570u32), (2050, 0), (4094, 0), (4096, 0x570)] {
+        sim.run_until(time + delta).unwrap();
+        assert_eq!(sim.get(sim.signal("y")), value.into());
+    }
+    assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+}
+
+#[test]
+fn direct_tier_resamples_combinational_inputs_when_rearming_shared_indices() {
+    // Both blocks wake together. The second input follows the first
+    // block's output through a continuous assignment during the rearm.
+    let src = r#"`timescale 1fs/1fs
+        module Top(output bit a, b);
+            bit [3:0] req;
+            integer j;
+            wire [3:0] ready = {4{a}};
+            always @(*) begin
+                a = 0;
+                for (j=0; j<4; j=j+1) a = a | req[j];
+            end
+            always @(*) begin
+                b = 0;
+                for (j=0; j<4; j=j+1) b = b | (req[j] & ready[j]);
+            end
+            always #2 req = req ^ 4'h8;
+        endmodule"#;
+    for four_state in [false, true] {
+        let make = || {
+            crate::Simulation::from_sv_sources(vec![(src, std::path::Path::new("rearm.sv"))], "Top")
+                .four_state(four_state)
+        };
+        let mut interpreter = make().build_interpreter().unwrap();
+        let mut tiered = make().build_tiered().unwrap();
+        assert!(tiered.simulator.backend.is_direct());
+        for i in [1u64, 2, 3, 512, 513, 1025] {
+            interpreter.run_until(2 * i + 1).unwrap();
+            tiered.run_until(2 * i + 1).unwrap();
+            for name in ["a", "b"] {
+                assert_eq!(
+                    interpreter.get(interpreter.signal(name)),
+                    (i % 2).into(),
+                    "interp {name} at {i}"
+                );
+                assert_eq!(
+                    tiered.get(tiered.signal(name)),
+                    (i % 2).into(),
+                    "tiered {name} at {i}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_tier_observes_source_edges_and_delayed_publications() {
+    // Trigger a large fan-out of independent NBAs and a blocking counter.
+    // The derived clock must see the source update even when the clock
+    // generator was the only ready process in the active queue.
+    let mut src = String::from(
+        r#"`timescale 1fs/1fs
+        module Top(output bit [31:0] sampled, observed);
+            bit clk;
+            wire derived = clk;
+            int unsigned count;
+            always #2 clk = ~clk;
+            always @(posedge derived) sampled = count;
+            always @(posedge clk) count = count + 1;
+    "#,
+    );
+    for i in 0..40 {
+        src.push_str(&format!(
+            "bit q{i}; always @(posedge clk) q{i} <= #1 ~q{i};\n"
+        ));
+    }
+    src.push_str("always @(posedge q39) observed = observed + 1; endmodule");
+    for four_state in [false, true] {
+        let make = || {
+            crate::Simulation::from_sv_sources(
+                vec![(&*src, std::path::Path::new("listeners.sv"))],
+                "Top",
+            )
+            .four_state(four_state)
+        };
+        let mut interpreter = make().build_interpreter().unwrap();
+        let mut tiered = make().build_tiered().unwrap();
+        assert!(tiered.simulator.backend.is_direct());
+        for n in [0u64, 1, 17, 255, 512] {
+            for delta in [0, 1] {
+                let time = 4 * n + 2 + delta;
+                interpreter.run_until(time).unwrap();
+                tiered.run_until(time).unwrap();
+                for (name, expected) in [("sampled", n + 1), ("observed", (n + delta).div_ceil(2))]
+                {
+                    assert_eq!(
+                        interpreter.get(interpreter.signal(name)),
+                        expected.into(),
+                        "interp {name} at {time}"
+                    );
+                    assert_eq!(
+                        tiered.get(tiered.signal(name)),
+                        expected.into(),
+                        "tiered {name} at {time}"
+                    );
+                }
+            }
+        }
     }
 }
