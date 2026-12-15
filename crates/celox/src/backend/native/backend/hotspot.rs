@@ -158,13 +158,6 @@ pub(crate) struct HotspotCode {
 
 #[cfg(hotspot_jit)]
 impl HotspotCode {
-    #[cfg(target_arch = "x86_64")]
-    pub(crate) fn scalar_action(
-        &self,
-    ) -> Option<celox_backend_x86::native::scalar_driver::schedule::Action<'_>> {
-        celox_backend_x86::native::scalar_driver::schedule::Action::scalar(&self.code)
-    }
-
     /// A scalar driver only touches the direct image. It has no host
     /// callbacks, imported symbols, or out-of-line callees.
     #[cfg(target_arch = "x86_64")]
@@ -173,15 +166,6 @@ impl HotspotCode {
         output: celox_backend_x86::native::scalar_driver::Output,
         required_state_size: usize,
     ) -> Option<Self> {
-        let header = celox_state_layout::STATE_HEADER_SIZE;
-        if output.offset < header
-            || [output.changes, output.rises, output.falls]
-                .into_iter()
-                .flatten()
-                .any(|c| c.offset < header)
-        {
-            return None;
-        }
         let code =
             celox_backend_x86::native::scalar_driver::compile_to(ops, output, required_state_size)?;
         Some(Self::scalar(code, required_state_size))

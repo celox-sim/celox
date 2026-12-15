@@ -144,7 +144,9 @@ const MIN_DRIVER_CALLS: u16 = 2048;
 #[cfg(target_arch = "x86_64")]
 const MAX_SCALAR_DRIVERS: usize = 8192;
 #[cfg(target_arch = "x86_64")]
-const SCALAR_CALLS: u16 = 12;
+// Give repeatedly selected drivers time to join a shared scheduling
+// page. Sparse tails still get an individual entry when no page fills.
+const SCALAR_CALLS: u16 = 96;
 
 // A larger fanout produces more candidates for one compiler worker.
 // Require proportionally more reuse before paying for an individual mapping.
@@ -168,7 +170,7 @@ pub(crate) struct HotspotRuntime {
     #[cfg(target_arch = "x86_64")]
     scalar_at: u16,
     #[cfg(target_arch = "x86_64")]
-    scalar_drivers: Vec<usize>,
+    scalar_drivers: usize,
     entries: crate::HashMap<EntryKey, Entry>,
     requests: Option<mpsc::SyncSender<Request>>,
     completed: mpsc::Receiver<Completed>,
@@ -223,9 +225,9 @@ impl HotspotRuntime {
         options: &SimulatorOptions,
         setup: impl FnOnce(&crate::backend::MemoryLayout, &CompileCancel) + Send + 'static,
     ) -> std::io::Result<Self> {
-        // One native compilation (tracked by busy) and one direct input
-        // preparation (tracked by the sparse planner) can be outstanding.
-        let (requests, receiver) = mpsc::sync_channel::<Request>(2);
+        // The compiler, direct planner and sparse pass can each have
+        // one outstanding request. No sender waits on a full queue.
+        let (requests, receiver) = mpsc::sync_channel::<Request>(3);
         let (sender, completed) = mpsc::channel();
         let cancel = CompileCancel::new();
         let worker_cancel = cancel.clone();
@@ -321,7 +323,7 @@ impl HotspotRuntime {
             #[cfg(target_arch = "x86_64")]
             scalar_at: 0,
             #[cfg(target_arch = "x86_64")]
-            scalar_drivers: Vec::new(),
+            scalar_drivers: 0,
             entries: crate::HashMap::default(),
             requests: Some(requests),
             completed,
@@ -657,17 +659,6 @@ impl HotspotRuntime {
         self.stats.interpreted_calls = self.stats.interpreted_calls.saturating_add(1);
     }
 
-    #[cfg(target_arch = "x86_64")]
-    pub(super) fn scalar_action(
-        &self,
-        id: usize,
-    ) -> Option<celox_backend_x86::native::scalar_driver::schedule::Action<'_>> {
-        let Driver::Native(code) = self.drivers.get(id)? else {
-            return None;
-        };
-        code.scalar_action()
-    }
-
     /// Admit a service-free entry or a complete sample/publish pair to
     /// the ordinal cache. Check the image and code budget for the entire
     /// group before publishing either half.
@@ -704,7 +695,8 @@ impl HotspotRuntime {
     }
 
     #[cfg(target_arch = "x86_64")]
-    pub(super) fn record_pass(&mut self, bytes: usize, time: Duration) {
+    pub(super) fn record_pass(&mut self, bytes: usize, assignments: usize, time: Duration) {
+        self.stats.compiled_entries += assignments;
         self.stats.code_bytes += bytes;
         self.stats.compile_time += time;
     }
@@ -714,9 +706,9 @@ impl HotspotRuntime {
         self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(calls as u64);
     }
 
-    #[cfg(target_arch = "x86_64")]
-    pub(super) fn scalar_drivers(&self) -> &[usize] {
-        &self.scalar_drivers
+    #[cfg(all(test, target_arch = "x86_64"))]
+    pub(super) fn scalar_drivers(&self) -> usize {
+        self.scalar_drivers
     }
 
     pub(crate) fn track_drivers(&mut self, count: usize) {
@@ -748,7 +740,7 @@ impl HotspotRuntime {
             Driver::Warming(remaining) => {
                 #[cfg(target_arch = "x86_64")]
                 if *remaining == self.scalar_at
-                    && self.scalar_drivers.len() < MAX_SCALAR_DRIVERS
+                    && self.scalar_drivers < MAX_SCALAR_DRIVERS
                     && self.requests.is_some()
                     && self.stats.code_bytes < MAX_CODE_BYTES
                 {
@@ -762,7 +754,7 @@ impl HotspotRuntime {
                         self.stats.code_bytes += code.code_size;
                         self.stats.compiled_entries += 1;
                         self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(1);
-                        self.scalar_drivers.push(id);
+                        self.scalar_drivers += 1;
                         let result = code.run(memory);
                         self.drivers[id] = Driver::Native(Arc::new(code));
                         return Some(result);

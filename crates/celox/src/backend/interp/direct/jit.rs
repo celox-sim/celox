@@ -3,6 +3,8 @@
 //! Stateful kernels use linked runtime services from generated control flow.
 #[cfg(target_arch = "x86_64")]
 mod driver;
+#[cfg(target_arch = "x86_64")]
+pub(super) use driver::bind;
 mod memory;
 mod services;
 mod updates;
