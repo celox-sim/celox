@@ -7,6 +7,21 @@ use celox_sir::SIROffset;
 // Only expressions accepted by Compiler::expr can be speculated here.
 // Enumerate the same slots at layout time and when building each entry.
 pub(super) fn operands(body: &[Stmt], visit: &mut impl FnMut(&Expr) -> Option<()>) -> Option<()> {
+    walk(body, visit, &mut || None)
+}
+
+pub(super) fn edge_operands(
+    body: &[Stmt],
+    visit: &mut impl FnMut(&Expr) -> Option<()>,
+) -> Option<()> {
+    walk(body, visit, &mut || Some(()))
+}
+
+fn walk(
+    body: &[Stmt],
+    visit: &mut impl FnMut(&Expr) -> Option<()>,
+    active: &mut impl FnMut() -> Option<()>,
+) -> Option<()> {
     for stmt in body {
         match stmt {
             Stmt::Assign(_, e) => visit(e)?,
@@ -18,11 +33,13 @@ pub(super) fn operands(body: &[Stmt], visit: &mut impl FnMut(&Expr) -> Option<()
                 }
                 visit(e)?;
             }
-            Stmt::Block(parts) | Stmt::Parallel(parts) => operands(parts, visit)?,
+            Stmt::Block(parts) => walk(parts, visit, active)?,
+            Stmt::Parallel(parts) => operands(parts, visit)?,
+            Stmt::Active(s) | Stmt::Blocking(s) if matches!(**s, Stmt::Assign(..)) => active()?,
             Stmt::If(cond, yes, no) => {
                 visit(cond)?;
-                operands(yes, visit)?;
-                operands(no, visit)?;
+                walk(yes, visit, active)?;
+                walk(no, visit, active)?;
             }
             _ => return None,
         }
@@ -31,11 +48,62 @@ pub(super) fn operands(body: &[Stmt], visit: &mut impl FnMut(&Expr) -> Option<()
 }
 
 impl Compiler<'_> {
+    // Guard active writes in the sample entry. A stored guard, rather
+    // than the possibly modified live condition, selects the NBA arm.
+    fn guarded_sample(
+        &mut self,
+        body: &[Stmt],
+        slots: &mut impl Iterator<Item = AbsoluteAddr>,
+    ) -> Option<()> {
+        for s in body {
+            match s {
+                Stmt::Active(inner) | Stmt::Blocking(inner) => self.statement(inner)?,
+                Stmt::Block(stmts) => self.guarded_sample(stmts, slots)?,
+                Stmt::If(test, yes, no) => {
+                    let cond = self.expr(test)?;
+                    self.store(slots.next()?, cond)?;
+                    let cond = self.branch_bits(cond);
+                    let a = self.b.new_block();
+                    let b = self.b.new_block();
+                    let end = self.b.new_block();
+                    self.b.seal_block(Term::Branch {
+                        cond,
+                        true_block: (a, vec![]),
+                        false_block: (b, vec![]),
+                    });
+                    for (block, arm) in [(a, yes), (b, no)] {
+                        self.b.switch_to_block(block);
+                        self.guarded_sample(arm, slots)?;
+                        self.b.seal_block(Term::Jump(end, vec![]));
+                    }
+                    self.b.switch_to_block(end);
+                }
+                _ => operands(std::slice::from_ref(s), &mut |expr| {
+                    let value = self.expr(expr)?;
+                    self.store(slots.next()?, value)
+                })?,
+            }
+        }
+        Some(())
+    }
+
     pub(super) fn edge(&mut self, id: usize, body: &[Stmt], at: UpdateEntry) -> Option<Vec<Unit>> {
+        let mut active = false;
+        walk(body, &mut |_| Some(()), &mut || {
+            active = true;
+            Some(())
+        })?;
+        if active && at != UpdateEntry::Publish {
+            let mut slots = self.source.shadows.get(id)?.iter().copied();
+            self.guarded_sample(body, &mut slots)?;
+            if at == UpdateEntry::Sample {
+                return Some(self.b.flush_eu().into_iter().collect());
+            }
+        }
         let mut slots = self.source.shadows.get(id).into_iter().flatten();
         let mut captured = Vec::new();
-        operands(body, &mut |expr| {
-            if at == UpdateEntry::Publish {
+        edge_operands(body, &mut |expr| {
+            if active || at == UpdateEntry::Publish {
                 captured.push(self.load(*slots.next()?)?);
             } else {
                 let reg = self.expr(expr)?;
@@ -60,6 +128,7 @@ impl Compiler<'_> {
     ) -> Option<()> {
         for stmt in body {
             match stmt {
+                Stmt::Active(_) | Stmt::Blocking(_) => {}
                 Stmt::Assign(i, _) => self.store(self.dest(*i)?, regs.next()?)?,
                 Stmt::Store(i, pos, width, _) => {
                     let dst = self.dest(*i)?;

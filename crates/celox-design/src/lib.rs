@@ -681,6 +681,32 @@ impl InitialStateData {
         width: usize,
         four_state: bool,
     ) -> Vec<InitialStateWriteRun> {
+        // Whole-array initialization can cover millions of bits. Keep
+        // the packed representation all the way to the storage backend.
+        if width != 0 && written_mask.trailing_ones() >= width as u64 {
+            let bytes = |bits: &BigUint| {
+                let mut data = bits.to_bytes_le();
+                data.resize(width.div_ceil(8), 0);
+                if !width.is_multiple_of(8) {
+                    data[width / 8] &= (1 << (width % 8)) - 1;
+                }
+                data
+            };
+            let mut value_bytes = bytes(value);
+            let mut mask_bytes = bytes(mask);
+            if !four_state {
+                for (value, unknown) in value_bytes.iter_mut().zip(&mut mask_bytes) {
+                    *value &= !*unknown;
+                    *unknown = 0;
+                }
+            }
+            return vec![InitialStateWriteRun {
+                bit_offset: 0,
+                bit_width: width,
+                value_bytes,
+                mask_bytes,
+            }];
+        }
         let (value, mask, written) = (
             value.to_u64_digits(),
             mask.to_u64_digits(),

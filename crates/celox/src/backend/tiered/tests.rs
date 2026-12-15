@@ -3083,3 +3083,149 @@ fn direct_tier_loads_unaligned_lanes_of_a_wide_packed_bus() {
         }
     }
 }
+
+#[test]
+fn direct_partial_write_keeps_neighboring_data_and_mask_bits() {
+    let src = r#"module Top(input bit clk, input logic [63:0] d, input logic [5:0] at,
+        input logic [7:0] divisor, output logic [79:0] q, output logic [7:0] result);
+        always_ff @(posedge clk) q[at +: 64] <= d;
+        assign result = (q[7:0] + 8'd1) / divisor;
+    endmodule"#;
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src, std::path::Path::new("narrow_lanes.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    let clk = sim.simulator.event("clk");
+    let d = sim.signal("d");
+    let at = sim.signal("at");
+    let q = sim.signal("q");
+    let divisor = sim.signal("divisor");
+    let result = sim.signal("result");
+    let mut data = 0x2c31_1234_5678_9abc_def0u128;
+    let mut mask = 0x8000_0000_0000_0000_0100u128;
+    sim.simulator.set_four_state(q, data.into(), mask.into());
+    for (lsb, value, unknown) in [
+        (7u8, 0x8123456789abcdefu64, 0x8000000000000010u64),
+        (3, 0, 0),
+        (17, u64::MAX, 0xaaaa),
+    ] {
+        sim.simulator.set(at, lsb);
+        sim.simulator
+            .set_four_state(d, value.into(), unknown.into());
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        let keep = !(u128::from(u64::MAX) << lsb);
+        let merge =
+            |old: u128, word: u64| ((old & keep) | (u128::from(word) << lsb)) & ((1u128 << 80) - 1);
+        data = merge(data, value);
+        mask = merge(mask, unknown);
+        assert_eq!(sim.get_four_state(q), (data.into(), mask.into()));
+    }
+    for (den, answer, x) in [(0u8, 255u8, 255u8), (1, 1, 0)] {
+        sim.simulator.set(divisor, den);
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(sim.get_four_state(result), (answer.into(), x.into()));
+    }
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_samples_clocked_loops_before_publishing() {
+    let source = "`timescale 1ns/1ns
+        module Top(input logic enable, input logic [7:0] d,
+                   output logic [7:0] q, output integer i);
+            bit clk;
+            always #1 clk = ~clk;
+            Counter dut(clk, enable, d, q, i);
+        endmodule
+        module Counter(input bit clk, input logic enable, input logic [7:0] d,
+                       output logic [7:0] q, output integer i);
+            always_ff @(posedge clk) begin
+                i = 1;
+                if (enable && i == 1) begin
+                    for (i = 0; i < 8; i = i + 1) q[i] <= d[i];
+                end else begin
+                    q <= 8'h35;
+                end
+            end
+        endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("iterator.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut time = 0;
+    let (enable, d, q, i) = (
+        sim.signal("enable"),
+        sim.signal("d"),
+        sim.signal("q"),
+        sim.signal("i"),
+    );
+    while sim.scheduler_stats().compiled_slots < 512 {
+        for (level, x) in [(1u8, 0u8), (0, 0), (1, 1)] {
+            sim.modify(|io| {
+                io.set_four_state(enable, level.into(), x.into());
+                io.set_four_state(d, 0xadu8.into(), 0x18u8.into());
+            })
+            .unwrap();
+            time += 2;
+            sim.run_until(time).unwrap();
+            let taken = level == 1 && x == 0;
+            let (bits, mask) = if taken {
+                (0xadu8, 0x18u8)
+            } else {
+                (0x35u8, 0u8)
+            };
+            assert_eq!(sim.get_four_state(q), (bits.into(), mask.into()));
+            assert_eq!(
+                sim.get_four_state(i),
+                (if taken { 8u8 } else { 1u8 }.into(), 0u8.into())
+            );
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_copies_wide_four_state_buses_in_the_scheduler() {
+    let source = "`timescale 1ns/1ns
+        module Top(input logic [4608:0] data, output logic [4608:0] out, output bit q);
+            bit clk;
+            always #1 clk = ~clk;
+            always_ff @(posedge clk) q <= ~q;
+            assign out = data;
+        endmodule";
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("bus.sv"))], "Top")
+            .four_state(true)
+            .build_tiered()
+            .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let (data, out) = (sim.signal("data"), sim.signal("out"));
+    let mut time = 0;
+    while sim.scheduler_stats().compiled_slots < 512 {
+        let bits = (BigUint::from(1u8) << 4608usize) | BigUint::from(time);
+        let mask = (BigUint::from(3u8) << 4095usize) | BigUint::from(time + 1u64);
+        sim.modify(|io| io.set_four_state(data, bits.clone(), mask.clone()))
+            .unwrap();
+        time += 2;
+        sim.run_until(time).unwrap();
+        assert_eq!(sim.get_four_state(out), (bits, mask));
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+}

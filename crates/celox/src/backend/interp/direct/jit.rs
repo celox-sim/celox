@@ -186,7 +186,7 @@ impl Source {
             }
             for domain in domains {
                 let mut slots = Vec::new();
-                let _ = updates::operands(&domain.body, &mut |e| {
+                let _ = updates::edge_operands(&domain.body, &mut |e| {
                     if e.width == 0 || e.width > 4096 {
                         return None;
                     }
@@ -647,6 +647,24 @@ impl Compiler<'_> {
 
     fn assign(&mut self, i: usize, e: &Expr) -> Option<()> {
         let dst = self.dest(i)?;
+        if e.width > 4096
+            && let Op::Read(src) = e.op
+            && let src = self.source.addresses[src]
+            && self.layout.widths[&src] == e.width
+            && self.layout.widths[&dst] == e.width
+            && !self.layout.unpacked_arrays.contains_key(&src)
+            && !self.layout.unpacked_arrays.contains_key(&dst)
+            && !self.source.watches.contains_key(&dst)
+            && self.b.built().instructions + e.width.div_ceil(64) * 2 < MAX_EXPR_INSTRUCTIONS
+        {
+            for bit in (0..e.width).step_by(64) {
+                let w = 64.min(e.width - bit);
+                let reg = self.reg(w, self.layout.is_4states[&src]);
+                self.b.emit(I::Load(reg, stable(src), Static(bit), w));
+                self.store_part(dst, Static(bit), w, reg)?;
+            }
+            return Some(());
+        }
         let rhs = self.expr(e)?;
         self.store(dst, rhs)
     }
