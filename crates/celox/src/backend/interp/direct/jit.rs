@@ -1,6 +1,8 @@
 //! Compile from the same signal indices, continuation numbers and event
 //! order used by the direct interpreter. Only the JIT consumes these units.
 //! Stateful kernels use linked runtime services from generated control flow.
+#[cfg(target_arch = "x86_64")]
+mod driver;
 mod memory;
 mod services;
 mod updates;
@@ -1530,23 +1532,39 @@ impl Eval<'_> {
         };
         let source = &units.sparse.as_ref()?.job.source;
         let runtime = self.backend.hotspots.as_mut()?;
-        runtime.run_driver(index, self.backend.memory.as_mut_slice(), || {
-            if self.observer.sensitive(index) || !comb_cache::pure_with_indices(expr, false) {
-                return None;
-            }
-            let mut compiler = Compiler {
-                functions: self.functions,
-                active: Vec::new(),
-                services: None,
-                flow: Default::default(),
-                source,
-                layout: &self.backend.layout,
-                observer: self.observer,
-                b: SIRBuilder::new(),
-            };
-            compiler.statement(stmt)?;
-            compiler.finish_unit()
-        })
+        #[cfg(target_arch = "x86_64")]
+        let extent = self.backend.memory.len_words() * 8;
+        runtime.run_driver(
+            index,
+            self.backend.memory.as_mut_slice(),
+            #[cfg(target_arch = "x86_64")]
+            || {
+                if !self.backend.four_state
+                    || self.backend.layout.trace.is_some()
+                    || self.backend.layout.settle.is_some()
+                {
+                    return None;
+                }
+                driver::compile(self.signals, self.observer, index, stmt, extent)
+            },
+            || {
+                if self.observer.sensitive(index) || !comb_cache::pure_with_indices(expr, false) {
+                    return None;
+                }
+                let mut compiler = Compiler {
+                    functions: self.functions,
+                    active: Vec::new(),
+                    services: None,
+                    flow: Default::default(),
+                    source,
+                    layout: &self.backend.layout,
+                    observer: self.observer,
+                    b: SIRBuilder::new(),
+                };
+                compiler.statement(stmt)?;
+                compiler.finish_unit()
+            },
+        )
     }
 }
 

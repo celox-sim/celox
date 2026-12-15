@@ -2231,6 +2231,11 @@ impl InterpBackend {
         Ok(())
     }
 
+    #[cfg(all(test, hotspot_jit, target_arch = "x86_64"))]
+    pub(super) fn scalar_driver_count(&self) -> usize {
+        self.hotspots.as_ref().unwrap().scalar_driver_count()
+    }
+
     #[cfg(hotspot_jit)]
     pub(crate) fn hotspot_stats(&self) -> Option<HotspotStats> {
         self.hotspots.as_ref().map(HotspotRuntime::stats)

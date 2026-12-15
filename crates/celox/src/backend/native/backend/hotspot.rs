@@ -158,6 +158,34 @@ pub(crate) struct HotspotCode {
 
 #[cfg(hotspot_jit)]
 impl HotspotCode {
+    /// A scalar driver only touches the direct image. It has no host
+    /// callbacks, imported symbols, or out-of-line callees.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn scalar_driver(
+        ops: &[celox_backend_x86::native::scalar_driver::Operation],
+        offset: usize,
+        bytes: usize,
+        required_state_size: usize,
+    ) -> Option<Self> {
+        if offset < celox_state_layout::STATE_HEADER_SIZE {
+            return None;
+        }
+        let code = celox_backend_x86::native::scalar_driver::compile(
+            ops,
+            offset,
+            bytes,
+            required_state_size,
+        )?;
+        Some(Self {
+            code_size: code.image().len(),
+            code,
+            required_state_size,
+            following: Vec::new(),
+            callees: Vec::new(),
+            extern_functions: None,
+        })
+    }
+
     pub(crate) fn compile(
         units: &[crate::ir::ExecutionUnit<RegionedAbsoluteAddr>],
         layout: &MemoryLayout,
