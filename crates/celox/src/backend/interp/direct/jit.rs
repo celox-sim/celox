@@ -133,9 +133,22 @@ struct Sparse {
     pending: Option<std::sync::mpsc::Receiver<Units>>,
 }
 
+#[cfg(target_arch = "x86_64")]
+#[derive(Default)]
+enum Staged {
+    #[default]
+    Cold,
+    Ineligible,
+    Ready(Arc<HotspotCode>),
+}
+
 #[derive(Default)]
 pub(crate) struct Units {
     sparse: Option<Box<Sparse>>,
+    #[cfg(target_arch = "x86_64")]
+    staged: Vec<Staged>,
+    #[cfg(all(test, target_arch = "x86_64"))]
+    staged_calls: usize,
     // Only entries with no linked service table can run directly. Their
     // mapping and state requirements are immutable after publication.
     processes: Vec<Option<Arc<HotspotCode>>>,
@@ -1760,6 +1773,14 @@ impl InterpBackend {
     }
 
     #[cfg(all(test, target_arch = "x86_64"))]
+    pub(in crate::backend) fn staged_calls(&self) -> usize {
+        match self.direct_units.as_deref() {
+            Some(Compilation::Ready(units)) => units.staged_calls,
+            _ => 0,
+        }
+    }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
     pub(in crate::backend) fn scalar_processes(&self) -> usize {
         match self.direct_units.as_deref() {
             Some(Compilation::Ready(units)) => units.scalar_processes,
@@ -1830,6 +1851,68 @@ impl InterpBackend {
             program.cache.invalidate();
         }
         Some(result)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::backend::interp) fn run_staged_updates(
+        &mut self,
+        id: usize,
+    ) -> Option<Result<u64, SimulatorErrorCode>> {
+        let p = self.direct.as_ref()?;
+        if p.comb_warmup == 0
+            || !self.four_state
+            || self.layout.trace.is_some()
+            || self.layout.settle.is_some()
+        {
+            return None;
+        }
+        let k = p.kernels.get(id)?;
+        let delay = k.delay;
+        if self.get_as::<u16>(k.resume) != 1
+            || self.get_as::<u8>(k.status) != ProcessStatus::Wait.code()
+            || self.get_as::<u64>(delay) != 0
+        {
+            return None;
+        }
+        let Compilation::Ready(units) = self.direct_units.as_deref_mut()? else {
+            return None;
+        };
+        units.sparse.as_ref()?;
+        let runtime = self.hotspots.as_mut()?;
+        let size = self.memory.len_words() * 8;
+        if units.staged.len() <= id {
+            units.staged.resize_with(id + 1, Staged::default);
+        }
+        let slot = &mut units.staged[id];
+        if matches!(slot, Staged::Cold) {
+            *slot = match runtime.compile_scalars(size, || Some([driver::staged(p, id, size)?])) {
+                Some([code]) => Staged::Ready(code),
+                None => Staged::Ineligible,
+            };
+        }
+        if !matches!(slot, Staged::Ready(_)) {
+            return None;
+        }
+        let p = self.direct.as_mut()?;
+        p.cache.process(id);
+        units.poll_plan(runtime, p.comb_warmup);
+        runtime.run_cached(size);
+        #[cfg(test)]
+        {
+            units.staged_calls += 1;
+        }
+        let Staged::Ready(code) = &units.staged[id] else {
+            unreachable!()
+        };
+        let result = code.run(self.memory.as_mut_slice());
+        if result.is_err() {
+            p.cache.invalidate();
+        }
+        let bits = self.get_as::<u64>(delay);
+        if bits != 0 {
+            self.set(delay, 0u64);
+        }
+        Some(result.map(|()| bits))
     }
 
     pub(in crate::backend::interp) fn dispatch_direct(

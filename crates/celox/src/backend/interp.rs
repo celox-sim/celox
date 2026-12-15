@@ -2772,6 +2772,11 @@ impl SimBackend for InterpBackend {
             .map_or(u64::MAX, |p| p.cache.take_wait_terms(process))
     }
 
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    fn stage_wait_updates(&mut self, index: usize) -> Option<Result<u64, SimulatorErrorCode>> {
+        self.run_staged_updates(index)
+    }
+
     fn process_rearms_first_wait(&self, index: usize) -> bool {
         self.direct
             .as_ref()

@@ -330,3 +330,105 @@ mod edge;
 pub(super) use edge::compile as edge;
 mod process;
 pub(super) use process::compile as process;
+
+// A forward-only body stages each site at most once per wake. Preserve
+// site order, including mutually exclusive branches. The private delay
+// slot is zero at this wait and carries the selected sites until return.
+// Only the scheduler can publish those writes.
+pub(super) fn staged(p: &Program, id: usize, size: usize) -> Option<HotspotCode> {
+    let k = p.kernels.get(id)?;
+    let process = &k.process;
+    if !process.repeats
+        || process.deadline.is_some()
+        || process.waits.len() != 1
+        || process.frame.is_some()
+        || process.program.is_some()
+        || process.assertion
+        || process.kind != celox_design::ProcessKind::Regular
+        || k.loop_count.is_some()
+        || k.nonblocking.is_empty()
+        || k.nonblocking.len() > 64
+        || k.delay.width != 64
+        || k.delay.is_4state
+        || process.actions.len() > 4096
+    {
+        return None;
+    }
+    let flags = plain(k.delay)?;
+    let actions = &process.actions;
+    let wait = actions.iter().position(|a| matches!(a, Action::Wait(0)))?;
+    if k.continuations.get(1) != Some(&(wait + 1)) {
+        return None;
+    }
+    let body = &actions[wait + 1..];
+    // Each NBA expands to a value store and a site bit. Resolve jumps
+    // in the expanded body before appending the next wait's samples.
+    let mut labels = Vec::with_capacity(body.len() + 1);
+    let mut len = 0;
+    for action in body {
+        labels.push(len);
+        len += if matches!(action, Action::Nonblocking(..)) {
+            2
+        } else {
+            1
+        };
+    }
+    labels.push(len);
+    let mut steps = Vec::with_capacity(len + wait);
+    let expression = |e: &Expr| {
+        let mut code = Expression {
+            ops: Vec::with_capacity(12),
+            signals: &p.signals,
+        };
+        code.expression(e, 0)?;
+        Some(code.ops)
+    };
+    let destination = |to: usize| labels.get(to.checked_sub(wait + 1)?).copied();
+    let mut site = 0;
+    for (i, action) in body.iter().enumerate() {
+        let pc = wait + 1 + i;
+        match action {
+            Action::Nonblocking(_, Sample::Fixed(_), width, e, Sample::Fixed(0), None, false) => {
+                let n = k.nonblocking.get(&pc)?;
+                if n.pending.is_some()
+                    || n.delay.is_some()
+                    || n.position.is_some()
+                    || n.string_index.is_some()
+                    || n.value.width != *width
+                    || e.width != *width
+                    || n.site != site
+                    || site >= 64
+                {
+                    return None;
+                }
+                steps.push(Step::Write(expression(e)?, plain(n.value)?));
+                steps.push(Step::Write(
+                    vec![
+                        Emit::Read(flags.offset.try_into().ok()?, 0, 0),
+                        Emit::Save,
+                        Emit::Constant(1u64 << site, 0),
+                        Emit::Or,
+                    ],
+                    flags,
+                ));
+                site += 1;
+            }
+            Action::Jump(to) if *to > pc => steps.push(Step::Jump(destination(*to)?)),
+            Action::IfFalse(e, to) if *to > pc => {
+                steps.push(Step::Unless(expression(e)?, destination(*to)?))
+            }
+            _ => return None,
+        }
+    }
+    for action in &actions[..wait] {
+        let Action::Sample(i, e) = action else {
+            return None;
+        };
+        let to = plain(p.signals[*i])?;
+        if e.width != usize::from(to.width) {
+            return None;
+        }
+        steps.push(Step::Write(expression(e)?, to));
+    }
+    HotspotCode::scalar_block(&steps, size)
+}
