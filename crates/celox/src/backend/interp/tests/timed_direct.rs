@@ -1733,3 +1733,38 @@ fn direct_cached_selections_follow_mask_only_changes_and_restored_memory() {
         sim.restore(&saved).unwrap();
     }
 }
+
+#[test]
+fn direct_scalar_conditional_preserves_z_and_dynamic_selections() {
+    let mut sim = simulation(
+        r#"`timescale 1ns/1ns
+        module tb;
+            logic [95:0] bus;
+            logic [7:0] index;
+            logic sel;
+            wire [7:0] p = bus[index+:8];
+            wire [7:0] q = sel ? p : {p[7:4], 4'b0011};
+            wire signed [63:0] extended = $signed(p);
+            initial begin
+                bus = {24'b0, 8'bz1x0_0110, 64'b0};
+                index = 64; sel = 1;
+                #2 sel = 1'bx;
+                #2 index = 92; sel = 1;
+                #2 index = 'x;
+            end
+        endmodule"#,
+    );
+    let q = sim.signal("q");
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get_four_state(q), (0x66u8.into(), 0xa0u8.into()));
+    assert_eq!(
+        sim.get_four_state(sim.signal("extended")),
+        (0x66u8.into(), (u64::MAX - 0x5f).into())
+    );
+    sim.run_until(3).unwrap();
+    assert_eq!(sim.get_four_state(q), (0xe7u8.into(), 0xa5u8.into()));
+    sim.run_until(5).unwrap();
+    assert_eq!(sim.get_four_state(q), (0xf0u8.into(), 0xf0u8.into()));
+    sim.run_until(7).unwrap();
+    assert_eq!(sim.get_four_state(q), (0xffu8.into(), 0xffu8.into()));
+}
