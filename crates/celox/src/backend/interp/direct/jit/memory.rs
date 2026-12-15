@@ -23,8 +23,9 @@ impl Compiler<'_> {
         Some(r)
     }
 
-    // ElementOffset guarantees a whole lane or a miss. A miss must not
-    // enqueue an NBA or touch memory. Other part selects can partially fit.
+    // Prove that a selection either fits in full or misses. For signed,
+    // guarded addresses the frontend may leave the arithmetic explicit.
+    // Keep the test *before* any NBA issue or native memory access.
     pub(super) fn guard_element(
         &mut self,
         pos: &Expr,
@@ -32,15 +33,17 @@ impl Compiler<'_> {
         total: usize,
         width: usize,
         miss: celox_sir::BlockId,
-    ) -> Option<RegisterId> {
-        let Op::ElementOffset(_, stride, lane) = pos.op else {
-            return None;
+    ) -> Option<(RegisterId, usize, usize)> {
+        let (stride, lane) = match pos.op {
+            Op::ElementOffset(_, stride, lane) => (stride, lane),
+            _ if self.whole_elements(pos, width, total) => (width, 0),
+            _ => return None,
         };
         let hi = total.checked_sub(width)?;
         if stride == 0 || lane.checked_add(width)? > stride || !total.is_multiple_of(stride) {
             return None;
         }
-        self.guard_offset(pos, raw, hi, miss)
+        Some((self.guard_offset(pos, raw, hi, miss)?, stride, lane))
     }
 
     pub(super) fn guard_offset(
@@ -123,6 +126,12 @@ impl Compiler<'_> {
         r
     }
 
+    pub(super) fn whole_elements(&self, index: &Expr, width: usize, total: usize) -> bool {
+        super::super::position::whole_elements(index, width, total, |i| {
+            self.layout.widths[&self.source.addresses[i]] == 32
+        })
+    }
+
     pub(super) fn array_slice(
         &mut self,
         i: usize,
@@ -132,16 +141,19 @@ impl Compiler<'_> {
         let src = self.source.addresses[i];
         let stride = self.layout.unpacked_arrays[&src].element_width;
         let total = self.layout.widths[&src];
-        if index.signed || index.width > 63 || width > stride || stride > 2048 {
+        if !(1..=63).contains(&index.width) || width > stride || stride > 2048 {
+            return None;
+        }
+        let aligned = width == stride && self.whole_elements(index, width, total);
+        // For a signed position, zero extension of a negative bit pattern
+        // must lead to a miss. A partial selection may still overlap bit 0.
+        if index.signed && (!aligned || total > 1usize.checked_shl((index.width - 1) as u32)?) {
             return None;
         }
         let raw = self.expr(index)?;
         let offset = self.extend_offset(raw, index.width)?;
         let lo = self.array_word(src, offset, total, stride);
-        // Any one-bit offset in a bit array starts at the first bit of its
-        // element. Keep the checked load, including its value for X/Z or a
-        // missing address. There is never a second element to merge.
-        if stride == 1 && width == 1 {
+        if aligned {
             return Some(lo);
         }
         let step = self.imm64(stride);

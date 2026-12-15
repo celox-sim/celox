@@ -1115,7 +1115,7 @@ impl Compiler<'_> {
                         let slots = nba.position?;
                         let total = self.layout.widths[&self.source.addresses[*dest]];
                         let raw = self.expr(offset)?;
-                        let at = self.guard_element(offset, raw, total, *width, next)?;
+                        let (at, _, _) = self.guard_element(offset, raw, total, *width, next)?;
                         self.store(slots.offset, at)?;
                         self.put(slots.width, *width as u64)?;
                     }
