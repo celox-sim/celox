@@ -51,6 +51,7 @@ use crate::procedural::{
 use assertions::{assertion_failure, attribute_reports, deferred_action};
 pub(super) use class_methods::*;
 use display_formats::*;
+pub(crate) use initial_processes::process_site;
 pub(super) use initial_processes::*;
 pub(super) use places::*;
 pub(super) use subroutines::*;
@@ -1569,7 +1570,7 @@ pub(super) fn substitute_stmt_constants(
 }
 
 /// Original invocation span of a native token range, when it belongs to one file.
-pub(super) fn source_span(
+pub(crate) fn source_span(
     tokens: celox_sv_syntax::TokenRange,
     tree: &SyntaxTree,
 ) -> Option<crate::procedural::SourceSpan> {

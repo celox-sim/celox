@@ -340,6 +340,16 @@ impl Item {
             .unwrap_or_else(|| name.to_string())
     }
 
+    /// Keep the existing allocation for identifiers that already name
+    /// their declaration, as most references outside generate blocks do.
+    fn qualify_name(&self, name: &mut String) {
+        if name.starts_with(OUTER_BINDING) {
+            name.drain(..OUTER_BINDING.len());
+        } else if let Some(qualified) = self.names.get(name.as_str()) {
+            name.clone_from(qualified);
+        }
+    }
+
     pub fn instance_name(&self, name: &str) -> String {
         if self.scope.is_empty() {
             name.to_string()
@@ -534,7 +544,7 @@ impl Item {
 
     pub fn expr(&self, expr: &mut Expr) {
         match expr {
-            Expr::Ident(name) => *name = self.name(name),
+            Expr::Ident(name) => self.qualify_name(name),
             Expr::Literal(_) => {}
             Expr::Select { expr, msb, lsb, .. } => {
                 self.expr(expr);
@@ -575,7 +585,7 @@ impl Item {
             }
             Expr::Call { callee, args, .. } => {
                 if let Callee::Subroutine(name) = callee {
-                    *name = self.name(name);
+                    self.qualify_name(name);
                 }
                 args.iter_mut().flatten().for_each(|e| self.expr(e));
             }
@@ -584,7 +594,7 @@ impl Item {
 
     fn constant(&self, expr: &mut ConstExpr) {
         match expr {
-            ConstExpr::Ident(name) => *name = self.name(name),
+            ConstExpr::Ident(name) => self.qualify_name(name),
             ConstExpr::Literal(_) => {}
             ConstExpr::SelectRange { expr, msb, lsb, .. } => {
                 self.constant(expr);
@@ -597,7 +607,7 @@ impl Item {
             }
             ConstExpr::Function { callee, args, .. } => {
                 if let Callee::Subroutine(name) = callee {
-                    *name = self.name(name);
+                    self.qualify_name(name);
                 }
                 args.iter_mut().for_each(|e| self.constant(e));
             }
@@ -626,7 +636,7 @@ impl Item {
     pub fn lvalue(&self, lvalue: &mut LValue) {
         match lvalue {
             LValue::Object { .. } => lowered_object(),
-            LValue::Ident(name) => *name = self.name(name),
+            LValue::Ident(name) => self.qualify_name(name),
             LValue::Select {
                 name,
                 msb,
@@ -635,7 +645,7 @@ impl Item {
                 window,
                 ..
             } => {
-                *name = self.name(name);
+                self.qualify_name(name);
                 self.constant(msb);
                 self.constant(lsb);
                 if let Some(width) = array_slice_width {
@@ -778,6 +788,31 @@ fn items_with_literal_use(
     })
 }
 
+/// These root items are all emitted directly by `item_job`: none can
+/// introduce a nested scope, select another item, or declare a parameter.
+pub(super) fn flat_without_parameters(tree: &AnalysisContext<'_>) -> bool {
+    use celox_sv_syntax::BodyItemKind;
+    tree.scope_handle()
+        .unit(tree.declarations())
+        .is_some_and(|unit| {
+            unit.parameters.as_ref().is_none_or(Vec::is_empty)
+                && unit.items.iter().all(|&id| {
+                    matches!(
+                        tree.declarations().body_item(id).kind,
+                        BodyItemKind::Data(_)
+                            | BodyItemKind::Net(_)
+                            | BodyItemKind::Instance(_)
+                            | BodyItemKind::Assign(_)
+                            | BodyItemKind::LogicGate(_)
+                            | BodyItemKind::Procedure(_)
+                            | BodyItemKind::Subroutine(_)
+                            | BodyItemKind::TypeAlias(_)
+                            | BodyItemKind::Time(_)
+                    )
+                })
+        })
+}
+
 fn elaborate(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -786,15 +821,16 @@ fn elaborate(
     literal_use: LiteralUse,
 ) -> Result<ElaboratedItems, AnalyzerError> {
     let parameters = parameters_from_scope(tree, session, aliases, env, &tree.parameter_overrides)?;
-    let references = parameter_literal_references(tree, literal_use)?;
-    let mut literals = parameters::parameter_value_env_for_references(
-        tree,
-        session,
-        &parameters,
-        env,
-        &references,
-    );
-    let functions = if elaboration::needs_functions(tree)? {
+    // The reference walk indexes expressions throughout the scope, even
+    // though it can only retain names declared in `parameters`.
+    let mut literals = if parameters.is_empty() {
+        HashMap::default()
+    } else {
+        let references = parameter_literal_references(tree, literal_use)?;
+        parameters::parameter_value_env_for_references(tree, session, &parameters, env, &references)
+    };
+    let flat = flat_without_parameters(tree);
+    let functions = if !flat && elaboration::needs_functions(tree)? {
         module_constant_functions(tree, session, env, aliases, &literals)?
     } else {
         HashMap::default()
@@ -825,8 +861,10 @@ fn elaborate(
         .scope_handle()
         .unit(tree.declarations())
         .is_none_or(|unit| unit.kind == celox_sv_syntax::UnitKind::Package);
-    if is_package {
-        for id in tree.body_membership()? {
+    if is_package || flat {
+        let ids = tree.body_membership()?;
+        elaborator.items.reserve(ids.len());
+        for id in ids {
             elaborator.push(id, &scope);
         }
     } else {

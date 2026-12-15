@@ -420,6 +420,9 @@ impl ScopeElaboration<'_> {
     /// It runs before the bodies are validated, which checks the calls of
     /// the continuous assignments as those of any other (13.4.1).
     pub(super) fn hoist_call_actuals(&mut self) {
+        if self.instances.is_empty() {
+            return;
+        }
         let mut taken = self
             .ports
             .iter()

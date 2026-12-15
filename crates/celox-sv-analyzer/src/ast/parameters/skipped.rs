@@ -1170,6 +1170,11 @@ pub(in crate::ast) fn validate_scope(
         }
         statements.extend(kind.children().map(|id| (id, scope.clone())));
     }
+    // This also runs for each statement scope. Avoid rescanning all module
+    // variables in every scope that has no parameters to check.
+    if values.is_empty() {
+        return Ok(());
+    }
     values.sort_by_key(|(parameter, _, _)| parameter.tokens.start);
     let prefix = values
         .iter()

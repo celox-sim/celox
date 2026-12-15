@@ -3,6 +3,7 @@
 use crate::{ast, symbol::ModuleId, typecheck};
 use std::sync::Arc;
 
+pub(crate) mod flat;
 mod overrides;
 pub use crate::ast::module_overrides::MODULE_HANDLE;
 pub use overrides::{ExportedOverride, ModuleClasses, OverrideArm, merge_overrides};

@@ -67,7 +67,9 @@ fn lex_with_context(
 ) -> Result<Vec<Token>, Error> {
     let source = &sources.file(file).text;
     let bytes = source.as_bytes();
-    let mut tokens = Vec::new();
+    // Punctuation and whitespace each occupy a token. Bound the initial
+    // reservation for sources dominated by comments or long literals.
+    let mut tokens = Vec::with_capacity((bytes.len() / 2).min(16_384));
     let mut at = 0;
     while at < bytes.len() {
         let start = at;
@@ -286,7 +288,7 @@ fn lex_with_context(
                 let length = OPERATORS
                     .iter()
                     .filter(|op| !(comment_after_colon && **op == ":/"))
-                    .find(|op| source[at..].starts_with(**op))
+                    .find(|op| op.as_bytes()[0] == b && source[at..].starts_with(**op))
                     .map_or(1, |op| op.len());
                 at += length;
                 TokenKind::Symbol

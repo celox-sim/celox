@@ -1,0 +1,472 @@
+//! Event dependencies of an elaborated interpreter plan.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::Hash;
+
+use celox_design::{BinaryOp, CombDerivedClock, EventTopology, GateOp, UnaryOp, edges::polarity};
+
+use super::{Expr, Op, Plan, Stmt};
+use crate::{HashMap, HashSet};
+
+type Links = BTreeMap<usize, BTreeSet<usize>>;
+
+impl Plan {
+    /// Top-level one-bit inputs that only feed process waits still need a
+    /// host event so a scheduled clock can drive them. Follow simple port
+    /// and net copies in evaluation order, preserving existing polarities.
+    pub(super) fn declare_waited_inputs(&mut self) {
+        use celox_design::{DomainKind, ValueKind};
+        if self.processes.iter().all(|p| p.waits.is_empty())
+            && !self
+                .comb
+                .iter()
+                .any(|s| matches!(s, Stmt::OnChange(_, _, Some(_))))
+        {
+            return;
+        }
+        let n = self.variables.len();
+        let top = self.instances.first().map_or(n, |instance| instance.first);
+        let mut roots: Vec<_> = (0..n).collect();
+        for stmt in &self.comb {
+            if let Stmt::Assign(i, rhs) = stmt {
+                let width = self.variables[*i].width;
+                let mut expr = rhs;
+                while expr.width == width
+                    && let Op::Unary(UnaryOp::Ident, inner) = &expr.op
+                {
+                    expr = inner;
+                }
+                if expr.width == width
+                    && let Op::Read(source) = expr.op
+                    && self.variables[source].width == width
+                    && (!self.variables[source].is_4state || self.variables[*i].is_4state)
+                {
+                    roots[*i] = roots[source];
+                }
+            }
+        }
+        let mut procedural = vec![false; n];
+        for stmt in &self.comb {
+            stmt.visit(&mut |_| {}, &mut |i| procedural[i] = true);
+        }
+        // A retained process must observe a pulse even when its input
+        // port has not yet settled from the parent process's last write.
+        for stmt in &mut self.comb {
+            if let Stmt::OnChange(terms, _, Some(_)) = stmt {
+                for (i, _, _) in terms {
+                    if !procedural[roots[*i]] {
+                        *i = roots[*i];
+                    }
+                }
+            }
+        }
+        let mut waited = vec![false; n];
+        for process in &mut self.processes {
+            let levels: HashSet<_> = process
+                .actions
+                .iter()
+                .filter_map(|a| match a {
+                    super::Action::LevelWait(site) => Some(*site),
+                    _ => None,
+                })
+                .collect();
+            for (site, terms) in process.waits.iter_mut().enumerate() {
+                for (signal, _) in terms {
+                    // A net or port copy settles after the process yields. Watch
+                    // the driver so a pulse ending before settle is still counted
+                    // and the first copy of a declaration value is not an event.
+                    // A procedural combinational output, on the other hand,
+                    // publishes only its settled value through the port.
+                    let root = roots[*signal];
+                    // A level predicate instead reads the settled copy. The
+                    // initial propagation into that copy can satisfy the wait.
+                    if !procedural[root] && !levels.contains(&site) {
+                        *signal = root;
+                    }
+                    waited[root] = true;
+                }
+            }
+        }
+        for (var, &root) in self.variables.iter().zip(&roots) {
+            if polarity(var.kind).is_some() {
+                waited[root] = false;
+            }
+        }
+        for (var, waited) in self.variables[..top].iter_mut().zip(waited) {
+            if waited
+                && var.var_kind == crate::VariableKind::Input
+                && var.kind == DomainKind::Other
+                && var.value_kind == ValueKind::Bits
+                && var.width == 1
+                && var.array_dims.is_empty()
+            {
+                var.metadata.kind = DomainKind::ClockPosedge;
+            }
+        }
+    }
+
+    /// Populate the event order and edge relationships. The caller projects
+    /// the alias and reset maps separately when consuming the plan.
+    pub fn populate_edges<A: Copy + Ord + Hash>(
+        &self,
+        events: &mut EventTopology<A>,
+        addr: impl Fn(usize) -> A + Copy,
+    ) {
+        let canonical = |i| self.aliases.get(&i).copied().unwrap_or(i);
+        let mut clocks: BTreeSet<_> = self.ff.iter().map(|(i, _)| canonical(*i)).collect();
+        for (i, var) in self.variables.iter().enumerate() {
+            if polarity(var.kind).is_some() {
+                clocks.insert(canonical(i));
+            }
+        }
+        if clocks.is_empty() {
+            return;
+        }
+
+        // schedule() ensures a single combinational driver per variable.
+        // Only trace its inputs when that variable actually feeds a clock.
+        let mut drivers = vec![None; self.variables.len()];
+        for stmt in &self.comb {
+            stmt.visit(
+                &mut |i| {
+                    let source = canonical(i);
+                    if clocks.contains(&source) {
+                        events.combinationally_read.insert(addr(source));
+                    }
+                },
+                &mut |i| drivers[i] = Some(stmt),
+            );
+        }
+
+        let mut dependencies = Links::new();
+        let mut gated = Links::new();
+        let mut inputs = HashMap::default();
+        // For a register feeding a clock through logic, find its downstream
+        // clocks while visiting the register's writers below.
+        let mut consumers: HashMap<usize, Vec<usize>> = HashMap::default();
+        for &clock in &clocks {
+            if drivers[clock].is_none() {
+                continue;
+            }
+            let mut cone = BTreeSet::new();
+            let mut pending = vec![clock];
+            while let Some(i) = pending.pop() {
+                if !cone.insert(i) {
+                    continue;
+                }
+                let source = canonical(i);
+                if source != clock && clocks.contains(&source) {
+                    gated.entry(source).or_default().insert(clock);
+                    dependencies.entry(clock).or_default().insert(source);
+                }
+                if let Some(driver) = drivers[i] {
+                    driver.visit(&mut |input| pending.push(input), &mut |_| {});
+                } else {
+                    consumers.entry(i).or_default().push(clock);
+                }
+            }
+            inputs.insert(clock, cone);
+        }
+
+        // An edge on a gated signal is judged before the source commits.
+        // A change to a register the source writes can cause a later edge.
+        let mut triggers = gated.clone();
+        let mut domains: HashMap<usize, Vec<&Stmt>> = HashMap::default();
+        events
+            .level_unread_by_domain
+            .extend(clocks.iter().copied().map(addr));
+        for (source, body) in &self.ff {
+            let source = canonical(*source);
+            if !gated.is_empty() {
+                domains.entry(source).or_default().extend(body);
+            }
+            for stmt in body {
+                stmt.visit(
+                    &mut |i| {
+                        if canonical(i) == source {
+                            events.level_unread_by_domain.remove(&addr(source));
+                        }
+                    },
+                    &mut |i| {
+                        let target = canonical(i);
+                        if clocks.contains(&target) {
+                            events.cascaded_events.insert(addr(target));
+                            if source != target {
+                                dependencies.entry(target).or_default().insert(source);
+                                triggers.entry(source).or_default().insert(target);
+                            }
+                        }
+                        for &clock in consumers.get(&i).into_iter().flatten() {
+                            events.cascaded_events.insert(addr(clock));
+                            if source != clock {
+                                triggers.entry(source).or_default().insert(clock);
+                            }
+                        }
+                    },
+                );
+            }
+        }
+        for (&clock, sources) in &dependencies {
+            events.cascaded_events.insert(addr(clock));
+            events
+                .cascaded_events
+                .extend(sources.iter().copied().map(addr));
+        }
+
+        let order = ordered(clocks, &dependencies);
+        events
+            .ordered_events
+            .extend(order.iter().copied().map(addr));
+        for &source in triggers.keys() {
+            let mut reached = HashSet::default();
+            let mut pending = vec![source];
+            while let Some(i) = pending.pop() {
+                for &next in triggers.get(&i).into_iter().flatten() {
+                    if next != source && reached.insert(next) {
+                        pending.push(next);
+                    }
+                }
+            }
+            let mut derived = Vec::new();
+            let mut comb = Vec::new();
+            let mut coincident = Vec::new();
+            for &clock in &order {
+                if !reached.contains(&clock) {
+                    continue;
+                }
+                if gated.get(&source).is_some_and(|set| set.contains(&clock)) {
+                    coincident.push(clock);
+                    comb.push(CombDerivedClock {
+                        clock: addr(clock),
+                        gate: gate(source, clock, &drivers, canonical, addr),
+                        inputs: Some(inputs[&clock].iter().copied().map(addr).collect()),
+                    });
+                } else {
+                    derived.push(addr(clock));
+                }
+            }
+            if !derived.is_empty() {
+                events.derived_events.insert(addr(source), derived);
+            }
+            if !comb.is_empty() {
+                coincident.push(source);
+                if independent(&coincident, &domains) {
+                    events.independent_derived.insert(addr(source));
+                }
+                events.combinational_derived.insert(addr(source), comb);
+            }
+        }
+    }
+}
+
+/// Fused ticks can run in sequence if no domain can observe a previous
+/// commit. The runtime runs the gated domains first and the source last.
+fn independent(order: &[usize], domains: &HashMap<usize, Vec<&Stmt>>) -> bool {
+    let mut committed = HashSet::default();
+    let mut writes = Vec::new();
+    for domain in order {
+        for stmt in domains.get(domain).into_iter().flatten() {
+            let mut reads_previous = false;
+            stmt.visit(
+                &mut |i| reads_previous |= committed.contains(&i),
+                &mut |i| writes.push(i),
+            );
+            if reads_previous {
+                return false;
+            }
+        }
+        if writes.iter().any(|i| committed.contains(i)) {
+            return false;
+        }
+        committed.extend(writes.drain(..));
+    }
+    true
+}
+
+/// Evaluate a small one-bit gate directly from the source edge and current
+/// register values. Larger cones and procedural drivers use normal settling.
+fn gate<A: Copy>(
+    source: usize,
+    clock: usize,
+    drivers: &[Option<&Stmt>],
+    canonical: impl Fn(usize) -> usize,
+    addr: impl Fn(usize) -> A,
+) -> Option<Vec<GateOp<A>>> {
+    let Stmt::Assign(_, expr) = drivers[clock]? else {
+        return None;
+    };
+    let mut program = Vec::new();
+    let mut pending: Vec<Result<&Expr, GateOp<A>>> = vec![Ok(expr)];
+    let mut remaining = 64usize;
+    while let Some(task) = pending.pop() {
+        remaining = remaining.checked_sub(1)?;
+        let expr = match task {
+            Ok(expr) if expr.width == 1 => expr,
+            Ok(_) => return None,
+            Err(op) => {
+                program.push(op);
+                continue;
+            }
+        };
+        match &expr.op {
+            Op::Read(i) if canonical(*i) == source => program.push(GateOp::Source),
+            Op::Read(i) => match drivers[*i] {
+                Some(Stmt::Assign(_, value)) => pending.push(Ok(value)),
+                Some(_) => return None,
+                None => program.push(GateOp::Load {
+                    address: addr(*i),
+                    lsb: 0,
+                    width: 1,
+                }),
+            },
+            Op::Const(v, mask) if mask.bits() == 0 => {
+                program.push(GateOp::Const(u64::from(v.bit(0))));
+            }
+            Op::Unary(UnaryOp::Ident | UnaryOp::ToTwoState, a) => pending.push(Ok(a)),
+            Op::Unary(UnaryOp::BitNot | UnaryOp::LogicNot, a) => {
+                pending.push(Err(GateOp::LogicNot));
+                pending.push(Ok(a));
+            }
+            Op::Binary(op, a, b) => {
+                pending.push(Err(match op {
+                    BinaryOp::And | BinaryOp::LogicAnd => GateOp::And,
+                    BinaryOp::Or | BinaryOp::LogicOr => GateOp::Or,
+                    BinaryOp::Xor | BinaryOp::Ne => GateOp::Xor,
+                    BinaryOp::Eq => GateOp::Eq,
+                    _ => return None,
+                }));
+                pending.push(Ok(b));
+                pending.push(Ok(a));
+            }
+            Op::Mux(c, a, b) => {
+                pending.push(Err(GateOp::Mux));
+                pending.push(Ok(b));
+                pending.push(Ok(a));
+                pending.push(Ok(c));
+            }
+            _ => return None,
+        }
+    }
+    Some(program)
+}
+
+/// Visit dependencies first, using declaration order for unrelated clocks.
+/// A feedback edge back to an active ancestor is handled in cascade rounds.
+fn ordered(clocks: BTreeSet<usize>, dependencies: &Links) -> Vec<usize> {
+    if dependencies.is_empty() {
+        return clocks.into_iter().collect();
+    }
+    let mut result = Vec::with_capacity(clocks.len());
+    let mut visited = HashSet::default();
+    let mut stack = Vec::new();
+    for clock in clocks {
+        stack.push((clock, false));
+        while let Some((i, exiting)) = stack.pop() {
+            if exiting {
+                result.push(i);
+            } else if visited.insert(i) {
+                stack.push((i, true));
+                if let Some(sources) = dependencies.get(&i) {
+                    stack.extend(sources.iter().rev().map(|&source| (source, false)));
+                }
+            }
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SourceVarId, VariableInfo, VariableKind};
+    use celox_design::{DomainKind, PortTypeKind, VariableMetadata};
+
+    fn plan(count: usize) -> Plan {
+        Plan {
+            variables: (0..count)
+                .map(|i| VariableInfo {
+                    id: SourceVarId(i as u32),
+                    path: Vec::new(),
+                    var_kind: VariableKind::Variable,
+                    signed: false,
+                    metadata: VariableMetadata {
+                        width: 1,
+                        is_4state: false,
+                        kind: DomainKind::Other,
+                        type_kind: PortTypeKind::Bit,
+                        array_dims: Vec::new(),
+                        value_kind: Default::default(),
+                    },
+                    packed_dims: Vec::new(),
+                    packed_ranges: Vec::new(),
+                    unpacked_ranges: Vec::new(),
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn read(i: usize) -> Expr {
+        Expr {
+            width: 1,
+            signed: false,
+            op: Op::Read(i),
+        }
+    }
+
+    #[test]
+    fn gated_and_divided_edges_follow_distinct_commit_phases() {
+        let mut plan = plan(7);
+        plan.comb.push(Stmt::Assign(
+            0,
+            Expr {
+                width: 1,
+                signed: false,
+                op: Op::Binary(BinaryOp::And, Box::new(read(2)), Box::new(read(3))),
+            },
+        ));
+        plan.ff.push((0, vec![Stmt::Assign(1, read(4))]));
+        plan.ff.push((1, vec![Stmt::Assign(5, read(1))]));
+        plan.ff.push((2, vec![Stmt::Assign(4, read(5))]));
+        plan.variables[6].metadata.kind = DomainKind::ClockNegedge;
+        let mut events = EventTopology::default();
+        plan.populate_edges(&mut events, |i| i);
+        assert_eq!(events.ordered_events, [2, 0, 1, 6]);
+        assert_eq!(events.derived_events[&2], [1]);
+        assert_eq!(events.derived_events[&0], [1]);
+        let gate = &events.combinational_derived[&2][0];
+        assert_eq!(gate.clock, 0);
+        assert_eq!(gate.inputs.as_deref(), Some([0, 2, 3].as_slice()));
+        assert_eq!(
+            gate.gate,
+            Some(vec![
+                GateOp::Source,
+                GateOp::Load {
+                    address: 3,
+                    lsb: 0,
+                    width: 1
+                },
+                GateOp::And,
+            ])
+        );
+        assert!(events.independent_derived.contains(&2));
+        assert!(!events.level_unread_by_domain.contains(&1));
+        assert!(events.combinationally_read.contains(&2));
+    }
+
+    #[test]
+    fn aliased_clock_and_feedback_require_coincident_sampling() {
+        let mut plan = plan(5);
+        plan.aliases.insert(1, 0);
+        plan.comb.push(Stmt::Assign(1, read(0)));
+        plan.comb.push(Stmt::Assign(2, read(1)));
+        plan.ff.push((2, vec![Stmt::Assign(3, read(4))]));
+        plan.ff.push((0, vec![Stmt::Assign(4, read(3))]));
+        let mut events = EventTopology::default();
+        plan.populate_edges(&mut events, |i| i + 10);
+        assert_eq!(events.ordered_events, [10, 12]);
+        assert_eq!(events.combinational_derived[&10][0].clock, 12);
+        assert!(events.independent_derived.is_empty());
+        assert!(events.derived_events.is_empty());
+    }
+}
