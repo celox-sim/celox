@@ -510,8 +510,38 @@ fn array_parameter_elements_check_unselected_conditional_branch_types() {
 }
 
 #[test]
+fn accepts_matching_non_ansi_port_ranges_from_typedefs() {
+    let source = r#"
+        typedef logic [7:0] ByteT;
+        typedef ByteT [3:0] WordT;
+        module Top(a, b);
+            parameter N = 4;
+            output [N-1:0][7:0] a, b;
+            WordT a;
+            ByteT [3:0] b;
+        endmodule
+    "#;
+    Simulator::from_sv_sources(vec![(source, Path::new("ranges.sv"))], "Top")
+        .build_cranelift()
+        .unwrap();
+}
+
+#[test]
 fn rejects_malformed_non_ansi_port_declarations() {
     for (source, message) in [
+        (
+            "typedef logic [7:0] ByteT; typedef ByteT [3:0] WordT;
+             module Top(a); output [31:0] a; WordT a; endmodule",
+            "its net or variable declaration of `a` differ",
+        ),
+        (
+            "typedef bit [0:7] ByteT; module Top(a); ByteT a; output [7:0] a; endmodule",
+            "its net or variable declaration of `a` differ",
+        ),
+        (
+            "typedef logic [7:0] ByteT; module Top(a); output [3:0] a; ByteT [3:0] a; endmodule",
+            "its net or variable declaration of `a` differ",
+        ),
         (
             "module Top(a, y); input a; endmodule",
             "port `y` has no port declaration",
