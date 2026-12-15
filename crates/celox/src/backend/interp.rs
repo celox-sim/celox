@@ -2503,17 +2503,7 @@ impl SimBackend for InterpBackend {
     }
 
     fn eval_apply_ff_at(&mut self, event: InterpEventRef) -> Result<(), SimulatorErrorCode> {
-        if let Some(result) = self.run_direct(|p, backend| {
-            #[cfg(hotspot_jit)]
-            if !p.domains[event.id()].sampled
-                && let Some(result) = backend.dispatch_direct(p, EntryKey::EvalApply(event.id()))
-            {
-                p.cache.domain(event.id());
-                return result;
-            }
-            p.sample(backend, event.id())?;
-            p.publish(backend, event.id())
-        }) {
+        if let Some(result) = self.run_direct(|p, backend| p.transition(backend, event.id())) {
             return result;
         }
         #[cfg(hotspot_jit)]
@@ -2552,15 +2542,7 @@ impl SimBackend for InterpBackend {
     fn eval_comb_apply_ff_at(&mut self, event: InterpEventRef) -> Result<(), SimulatorErrorCode> {
         if let Some(result) = self.run_direct(|p, backend| {
             p.comb(backend)?;
-            #[cfg(hotspot_jit)]
-            if !p.domains[event.id()].sampled
-                && let Some(result) = backend.dispatch_direct(p, EntryKey::EvalApply(event.id()))
-            {
-                p.cache.domain(event.id());
-                return result;
-            }
-            p.sample(backend, event.id())?;
-            p.publish(backend, event.id())
+            p.transition(backend, event.id())
         }) {
             return result;
         }
