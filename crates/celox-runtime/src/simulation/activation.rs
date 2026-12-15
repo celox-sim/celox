@@ -138,7 +138,7 @@ impl<B: SimBackend> SimulationState<B> {
 
     pub(super) fn restore_activation(&mut self, backend: &mut B, process: usize) -> usize {
         if self.process_state.activations.is_empty() {
-            if !self.model.processes.iter().any(|p| p.frame.is_some()) {
+            if self.frame_kernels.is_empty() {
                 return process;
             }
             self.process_state.activations = (0..self.kernel_count).map(Activation::root).collect();
@@ -560,7 +560,14 @@ impl<B: SimBackend> SimulationState<B> {
         executor: &mut E,
     ) {
         let mut values = Vec::new();
-        for (id, activation) in self.process_state.activations.iter().enumerate() {
+        let activations = &self.process_state.activations;
+        let roots = self
+            .frame_kernels
+            .iter()
+            .copied()
+            .take_while(|&id| id < activations.len());
+        for id in roots.chain(self.kernel_count..activations.len()) {
+            let activation = &activations[id];
             if !activation.live {
                 continue;
             }
