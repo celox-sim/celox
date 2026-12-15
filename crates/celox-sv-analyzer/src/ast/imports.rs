@@ -626,6 +626,25 @@ fn active_ranges(tree: &SyntaxTree) -> Converted<Vec<celox_sv_syntax::TokenRange
             start: unit.tokens.start,
             end,
         });
+        // Non-ANSI port declarations and their separate object declarations
+        // have been folded into the header. Their type and initializer may
+        // follow an ordinary body item, outside the header's token range.
+        let native = tree.declarations();
+        let mut include = |tokens: celox_sv_syntax::TokenRange| {
+            if tokens.end > end {
+                ranges.push(tokens);
+            }
+        };
+        for id in tree.header_port_ids()? {
+            let port = &unit.ports[id];
+            include(port.tokens);
+            for ty in port.data_type.into_iter().chain(port.declared_type) {
+                include(native.data_type(ty).tokens);
+            }
+            if let Some(expr) = port.default {
+                include(native.expression(expr).tokens);
+            }
+        }
     }
     ranges.sort_unstable_by_key(|range| range.start);
     let mut merged: Vec<celox_sv_syntax::TokenRange> = Vec::new();
