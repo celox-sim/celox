@@ -2,7 +2,7 @@
 //! A stage matches when some preceding match is in its window (16.7). Within
 //! one assertion attempt only existence at a given endpoint matters (16.12).
 use super::*;
-use celox_sv_syntax::{CycleDelay, ExprId, SequenceExpr, SequenceId};
+use celox_sv_syntax::{CycleDelay, ExprId, Sequence, SequenceExpr};
 use system_functions::ContainerOp;
 
 fn assign(name: &str, rhs: Expr) -> Stmt {
@@ -94,10 +94,9 @@ fn windows(
 impl BodyBuilder<'_, '_, '_> {
     pub(super) fn window_monitor(
         &mut self,
-        id: SequenceId,
+        sequence: &Sequence,
         disable: Option<ExprId>,
     ) -> Converted<Option<multiclock::Multiclock>> {
-        let sequence = self.syntax().declarations().sequence(id);
         let (consequent, throughout) = match &sequence.consequent {
             SequenceExpr::Throughout {
                 condition,

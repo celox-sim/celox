@@ -1,6 +1,6 @@
 //! Positive Boolean repetition (IEEE 1800-2023 16.9.2).
 use super::*;
-use celox_sv_syntax::{CycleDelay, ExprId, SequenceExpr, SequenceId, TransitionRepeatKind};
+use celox_sv_syntax::{CycleDelay, ExprId, Sequence, SequenceExpr, TransitionRepeatKind};
 use num_bigint::BigUint;
 use system_functions::ContainerOp;
 
@@ -51,48 +51,20 @@ fn adjacent(expr: &SequenceExpr) -> Option<(&SequenceExpr, &SequenceExpr)> {
 impl BodyBuilder<'_, '_, '_> {
     pub(super) fn bounded_monitor(
         &mut self,
-        id: SequenceId,
+        sequence: &Sequence,
         disable: Option<ExprId>,
     ) -> Converted<Option<multiclock::Multiclock>> {
-        match self.window_monitor(id, disable)? {
+        match self.window_monitor(sequence, disable)? {
             Some(monitor) => Ok(Some(monitor)),
-            None => self.repetition_monitor(id, disable),
+            None => self.repetition_monitor(sequence, disable),
         }
-    }
-
-    fn repeat_bound(&mut self, id: ExprId) -> Converted<BigUint> {
-        let value = self.native_scalar_value(id)?;
-        let value = substitute_expr_constants_with_parameter_literals(
-            &self.tree,
-            self.session,
-            value,
-            &self.dims.const_env,
-            &self.dims.parameter_values,
-        );
-        let folded = fold_const_integral_expr_preserving_mask(
-            &self.tree,
-            self.session,
-            value,
-            &self.dims.const_env,
-        );
-        if let Expr::Literal(text) = folded
-            && let Some(n) = typecheck::parse_integral_literal(&text)
-            && n.mask == BigUint::default()
-            && !(n.signed && n.value.bit((n.width - 1) as u64))
-        {
-            return Ok(n.value);
-        }
-        Err(unsupported(
-            "nonconstant or invalid sequence repetition bound",
-        ))
     }
 
     pub(super) fn repetition_monitor(
         &mut self,
-        id: SequenceId,
+        sequence: &Sequence,
         disable: Option<ExprId>,
     ) -> Converted<Option<multiclock::Multiclock>> {
-        let sequence = self.syntax().declarations().sequence(id);
         let expr = &sequence.consequent;
         let (head, tail) = match adjacent(expr) {
             Some((left, right)) if right.boolean().is_some() => (left, right.boolean()),
@@ -121,7 +93,7 @@ impl BodyBuilder<'_, '_, '_> {
             ));
         }
         let range = range.clone();
-        let low = self.repeat_bound(range.low)?;
+        let low = self.sequence_bound(range.low, "sequence repetition bound")?;
         if low == BigUint::default() {
             return Err(unsupported("empty sequence repetition"));
         }
@@ -130,7 +102,7 @@ impl BodyBuilder<'_, '_, '_> {
         let high = if unbounded {
             low.clone()
         } else if let Some(high) = range.high {
-            self.repeat_bound(high)?
+            self.sequence_bound(high, "sequence repetition bound")?
         } else {
             low.clone()
         };
