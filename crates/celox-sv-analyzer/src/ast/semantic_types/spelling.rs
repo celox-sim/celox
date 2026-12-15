@@ -61,6 +61,11 @@ impl TyTable {
             TyData::String => "string".into(),
             TyData::Null => "null".into(),
             TyData::Chandle => "chandle".into(),
+            TyData::Class(Decl::Class(decl))
+                if self.decl(*decl).name.as_ref() == super::super::events::CLASS =>
+            {
+                "event".into()
+            }
             TyData::Class(decl) => format!("class {}", self.spell_decl(decl)),
             TyData::VirtualInterface { interface, modport } => match modport {
                 Some(modport) => format!("virtual {}.{modport}", self.spell_decl(interface)),
