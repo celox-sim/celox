@@ -3862,6 +3862,21 @@ fn direct_sparse_edges_plan_split_and_combined_entries_independently() {
                 }
                 let stats = sim.hotspot_stats().unwrap();
                 if stats.compiled_entries == entries {
+                    let before = stats.compiled_calls;
+                    for byte in [0x2du8, 0x3e, 0x4f] {
+                        sim.simulator.set(d, byte);
+                        if split {
+                            sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+                            sim.simulator.backend.apply_ff_at(clk).unwrap();
+                        } else {
+                            sim.simulator.backend.eval_apply_ff_at(clk).unwrap();
+                        }
+                        assert_eq!(sim.simulator.get_as::<u8>(q), byte + 1);
+                    }
+                    assert_eq!(
+                        sim.hotspot_stats().unwrap().compiled_calls - before,
+                        if split { 6 } else { 3 }
+                    );
                     break;
                 }
                 assert!(std::time::Instant::now() < deadline, "{stats:?}");
