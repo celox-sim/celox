@@ -71,7 +71,12 @@ impl<B: SimBackend> SimulationState<B> {
         if let Some(activation) = self.process_state.activations.get_mut(process) {
             activation.control.named_match = false;
         }
-        self.wait_scan.mark(process);
+        // A tracked writer will report every subsequent write, including
+        // a return to the old value. A snapshot comparison can miss that
+        // return when the waiter rearmed between scans.
+        if !self.wait_scan.tracked {
+            self.wait_scan.mark(process);
+        }
         let state = StateView::new(backend);
         // Spawned activations use the general walker, which may have
         // advanced a baseline without updating this cache.
@@ -1057,7 +1062,9 @@ impl WaitScan {
                 let (extent, mask) = state.storage_planes(term.signal);
                 if extent > 128 {
                     scan.always[id / 64] |= bit;
-                    break;
+                    // Later terms may be host-driven. Record them even
+                    // when this process needs an unconditional raw scan.
+                    continue;
                 }
                 let mut add = |offset: usize, len: usize| {
                     for word in offset / 8..(offset + len).div_ceil(8) {
@@ -1162,7 +1169,12 @@ impl WaitScan {
             self.scan_words(state);
         }
         for (i, block) in self.pending.iter_mut().enumerate() {
-            let mut pending = *block | self.always[i];
+            // The unconditional set covers signals omitted from the raw
+            // snapshot. It is redundant with a complete write barrier.
+            let mut pending = *block;
+            if !self.tracked {
+                pending |= self.always[i];
+            }
             // A driven-only observation cannot consume an outstanding
             // change to a host-driven term of the same process.
             *block = if driven_only {
