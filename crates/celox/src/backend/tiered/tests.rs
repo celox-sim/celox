@@ -3464,6 +3464,71 @@ fn direct_comb_dirty_chain_propagates_across_bitmap_words() {
 }
 
 #[test]
+fn direct_wait_scan_handles_mixed_widths_and_host_edges_after_rearm() {
+    let mut source = String::from(
+        "`timescale 1ns/1ns\nmodule Top(input logic clk, input logic [2:0] x, input logic [69:0] bus);",
+    );
+    for i in 0..66 {
+        source.push_str(&format!(
+            "bit [7:0] count{i}; initial forever begin @(posedge clk or x or bus); count{i}++; end "
+        ));
+    }
+    source.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("host_edges.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    let clk = sim.signal("clk");
+    let x = sim.signal("x");
+    let bus = sim.signal("bus");
+    sim.modify(|io| {
+        io.set(clk, 0u8);
+        io.set(x, 0u8);
+        io.set(bus, 0u8);
+    })
+    .unwrap();
+    sim.run_until(1).unwrap();
+    for time in [2, 3, 4] {
+        sim.modify(|io| io.set(x, time as u8)).unwrap();
+        sim.run_until(time).unwrap();
+    }
+    let saved = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        for (time, (gate, masks, high, count)) in [
+            (1u8, 0u8, 0u8, 4u8),
+            (0, 0, 0, 4), // Falling only: advance the baseline without waking.
+            (1, 0, 0, 5),
+            (1, 2, 0, 6), // Mask only, on the narrow input.
+            (1, 2, 1, 7), // Mask only, beyond the first word.
+            (1, 2, 1, 7),
+            (1, 0, 0, 8), // Two terms wake the same waiter once.
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sim.modify(|io| {
+                io.set(clk, gate);
+                io.set_four_state(x, 4u8.into(), masks.into());
+                io.set_four_state(bus, 0u8.into(), num_bigint::BigUint::from(high) << 69usize);
+            })
+            .unwrap();
+            sim.run_until(time as u64 + 5).unwrap();
+            for i in [0, 31, 63, 64, 65] {
+                assert_eq!(
+                    sim.get(sim.signal(&format!("count{i}"))),
+                    count.into(),
+                    "step {time} process {i}"
+                );
+            }
+        }
+        sim.restore(&saved).unwrap();
+    }
+}
+
+#[test]
 fn direct_wait_scan_rearms_shared_edges_after_checkpoint_restore() {
     let mut source = String::from("`timescale 1ns/1ns\nmodule Top; bit clk; always #2 clk = ~clk;");
     for i in 0..70 {
