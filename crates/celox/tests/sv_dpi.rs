@@ -801,6 +801,41 @@ fn imports_of_one_c_name_must_share_a_prototype() {
     );
 }
 
+#[test]
+fn unused_linkage_accepts_equivalent_builtin_and_native_int_arguments() {
+    let source = r#"
+        module Child;
+            import "DPI-C" function string uvm_dpi_get_next_arg_c(input int signed n);
+        endmodule
+        module Top;
+            import "DPI-C" function string uvm_dpi_get_next_arg_c(input int n);
+            Child u();
+        endmodule
+    "#;
+    builder(source).build_cranelift().unwrap();
+}
+
+#[test]
+fn unused_linkage_checks_packed_bounds_across_scopes() {
+    let source = r#"
+        module Child;
+            import "DPI-C" sink = function void send(input bit [0:7] x);
+        endmodule
+        module Top;
+            import "DPI-C" function void sink(input bit [7:0] a);
+            Child u();
+        endmodule
+    "#;
+    let error = match builder(source).build_cranelift() {
+        Ok(_) => panic!("conflicting DPI-C ranges built"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("packed bounds") && error.contains("sink"),
+        "{error}"
+    );
+}
+
 /// A generate block that imports a DPI-C function hides a constant function of
 /// the same name from the module, so a constant expression of the block
 /// cannot call either (#1206).
