@@ -2874,7 +2874,30 @@ impl SimBackend for InterpBackend {
         }
     }
 
+    fn set_four_state_word(&mut self, signal: SignalRef, value: u64, mask: u64) {
+        if signal.width > 64 || signal.array_layout.is_some() {
+            self.set_four_state(signal, value.into(), mask.into());
+            return;
+        }
+        celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
+        let bytes = get_byte_size(signal.width);
+        let image = memory_bytes(self.memory.as_mut_slice());
+        let offset = signal.offset;
+        image[offset..offset + bytes].copy_from_slice(&value.to_le_bytes()[..bytes]);
+        if self.four_state && signal.is_4state {
+            let start = offset + bytes;
+            image[start..start + bytes].copy_from_slice(&mask.to_le_bytes()[..bytes]);
+        }
+    }
+
     fn set_four_state(&mut self, signal: SignalRef, value: BigUint, mask: BigUint) {
+        if signal.width <= 64 && signal.array_layout.is_none() {
+            return self.set_four_state_word(
+                signal,
+                value.iter_u64_digits().next().unwrap_or(0),
+                mask.iter_u64_digits().next().unwrap_or(0),
+            );
+        }
         celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
         if let Some(ref arr) = signal.array_layout {
             let base = self.memory.as_mut_ptr() as *mut u8;
@@ -2891,21 +2914,6 @@ impl SimBackend for InterpBackend {
         }
         let allocated_size = get_byte_size(signal.width);
 
-        if allocated_size <= 8 {
-            // The low limb covers the complete object. Keep the padding
-            // convention of the byte-vector path, including partial bytes.
-            let image = memory_bytes(self.memory.as_mut_slice());
-            let mut write = |offset, bits: BigUint| {
-                let word = bits.iter_u64_digits().next().unwrap_or(0);
-                image[offset..offset + allocated_size]
-                    .copy_from_slice(&word.to_le_bytes()[..allocated_size]);
-            };
-            write(signal.offset, value);
-            if self.four_state && signal.is_4state {
-                write(signal.offset + allocated_size, mask);
-            }
-            return;
-        }
         let mut v_bytes = value.to_bytes_le();
         if v_bytes.len() > allocated_size {
             v_bytes.truncate(allocated_size);

@@ -195,6 +195,13 @@ pub trait SimBackend {
     }
     fn set_wide(&mut self, signal: SignalRef, val: BigUint);
     fn set_four_state(&mut self, signal: SignalRef, val: BigUint, mask: BigUint);
+
+    /// Store the two planes of a value already sized to a scalar of at most 64 bits.
+    #[doc(hidden)]
+    fn set_four_state_word(&mut self, signal: SignalRef, value: u64, mask: u64) {
+        self.set_four_state(signal, value.into(), mask.into());
+    }
+
     fn get(&self, signal: SignalRef) -> BigUint;
     fn get_as<T: Default + Copy>(&self, signal: SignalRef) -> T;
     /// Read a slot of the compiled scheduler ([`Self::set_scheduler_slot`]).

@@ -102,13 +102,18 @@ impl<B: SimBackend> SimulationState<B> {
     fn replace_triggers_in<const FOUR_STATE: bool>(&self, backend: &mut B) {
         backend.clear_triggered_bits();
         if let Some(events) = &self.model.scalar_events {
-            for &(offset, mask, id) in events {
-                if id == usize::MAX {
-                    continue;
-                }
-                let was = self.last_level_in::<FOUR_STATE>(id);
-                let is = crate::timing::StateView::new(backend).scalar_level(offset, mask);
-                if was != is && settled_edge::<FOUR_STATE>(self.model.domain_kinds[id], was, is) {
+            let mut events = events.iter();
+            while !events.as_slice().is_empty() {
+                let state = crate::timing::StateView::new(backend);
+                let edge = events.find(|&&(offset, mask, id)| {
+                    if id == usize::MAX {
+                        return false;
+                    }
+                    let was = self.last_level_in::<FOUR_STATE>(id);
+                    let is = state.scalar_level(offset, mask);
+                    was != is && settled_edge::<FOUR_STATE>(self.model.domain_kinds[id], was, is)
+                });
+                if let Some(&(_, _, id)) = edge {
                     backend.mark_triggered_bit(id);
                 }
             }
