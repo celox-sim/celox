@@ -2839,6 +2839,49 @@ mod tests {
     }
 
     #[test]
+    fn direct_array_bounds_only_disappear_for_a_full_address_range() {
+        for (left, high, full) in [(3, 1, true), (3, 2, false), (2, 1, false)] {
+            let plan = plan(&format!(
+                "module Top(input logic clk, d, input logic [{high}:0] addr, output logic q);
+                   logic mem [{left}:0];
+                   always_ff @(posedge clk) mem[addr] <= d;
+                   assign q = mem[addr];
+                 endmodule"
+            ))
+            .unwrap();
+            let [Stmt::Store(_, write, 1, _)] = &plan.ff[0].1[..] else {
+                panic!("{:?}", plan.ff)
+            };
+            let [
+                Stmt::Assign(
+                    _,
+                    Expr {
+                        op: Op::Slice(_, read),
+                        ..
+                    },
+                ),
+            ] = &plan.comb[..]
+            else {
+                panic!("{:?}", plan.comb)
+            };
+            let position = match &write.op {
+                Op::ElementOffset(offset, 1, 0) => offset.as_ref(),
+                _ => write,
+            };
+            for offset in [position, read.as_ref()] {
+                assert_eq!(
+                    matches!(offset.op, Op::Binary(BinaryOp::Sub, ..)),
+                    full,
+                    "{offset:?}"
+                );
+                if !full {
+                    assert!(matches!(offset.op, Op::Mux(..)), "{offset:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn parameter_slices_keep_negative_offsets_for_partial_reads() {
         let plan = plan(
             "module Top(input logic [2:0] idx, output logic [1:0] y);
