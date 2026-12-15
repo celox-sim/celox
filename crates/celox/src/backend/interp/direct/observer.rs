@@ -235,6 +235,14 @@ pub(super) fn declare(
     if counted.is_empty() {
         return declaration;
     }
+    // Each wait contributes its resolved addresses once. Looking up
+    // the three transition kinds must not scan every site for every
+    // observed signal, including aliases of another process's inputs.
+    let waits: crate::HashSet<_> = schema
+        .wait_sites
+        .iter()
+        .flat_map(|site| site.terms.iter().copied())
+        .collect();
     let kinds = design.event_kinds();
     for i in counted {
         let signal = addresses[i];
@@ -260,12 +268,8 @@ pub(super) fn declare(
                 );
                 return Some(id);
             }
-            (!domains.is_empty()
-                || schema
-                    .wait_sites
-                    .iter()
-                    .any(|site| site.terms.contains(&(signal, kind))))
-            .then(|| design.allocate_testbench_slot(EVENT_COUNTER_WIDTH, false))
+            (!domains.is_empty() || waits.contains(&(signal, kind)))
+                .then(|| design.allocate_testbench_slot(EVENT_COUNTER_WIDTH, false))
         };
         let watch = EventWatch {
             signal,
