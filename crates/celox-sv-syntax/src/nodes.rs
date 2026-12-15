@@ -1501,54 +1501,54 @@ pub struct SequenceId(pub(crate) usize);
 /// one tick later. The local variables are those its declaration declares
 /// (16.10).
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Sequence {
-    pub antecedent: Option<SequenceExpr>,
-    pub consequent: SequenceExpr,
+pub struct Sequence<T = u32> {
+    pub antecedent: Option<SequenceExpr<T>>,
+    pub consequent: SequenceExpr<T>,
     pub locals: Vec<SequenceLocal>,
 }
 
 /// A sequence expression in the supported subset of Syntax 16-3.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SequenceExpr {
+pub enum SequenceExpr<T = u32> {
     /// A Boolean expression, which matches in one tick, with the match items
     /// it runs when it matches (16.10, 16.11).
     Boolean(SequenceBoolean),
     /// Consecutive, goto, or nonconsecutive repetition (16.9.2).
     Repeat {
-        sequence: Box<SequenceExpr>,
+        sequence: Box<SequenceExpr<T>>,
         range: TransitionRepeat,
     },
     /// `left ##delay right` (16.7): `right` starts `delay` ticks after the
     /// tick `left` ends its match at, or after the start of the sequence
     /// without `left`.
     Concat {
-        left: Option<Box<SequenceExpr>>,
-        delay: CycleDelay,
-        right: Box<SequenceExpr>,
+        left: Option<Box<SequenceExpr<T>>>,
+        delay: CycleDelay<T>,
+        right: Box<SequenceExpr<T>>,
     },
     /// `left or right` (16.9.7): a match of either.
-    Or(Box<SequenceExpr>, Box<SequenceExpr>),
+    Or(Box<SequenceExpr<T>>, Box<SequenceExpr<T>>),
     /// `left and right` (16.9.5): both start at one tick, and the sequence
     /// matches at the later of their matches.
-    And(Box<SequenceExpr>, Box<SequenceExpr>),
+    And(Box<SequenceExpr<T>>, Box<SequenceExpr<T>>),
     /// `left intersect right` (16.9.6): both start at one tick and match at
     /// one tick.
-    Intersect(Box<SequenceExpr>, Box<SequenceExpr>),
+    Intersect(Box<SequenceExpr<T>>, Box<SequenceExpr<T>>),
     /// `condition throughout sequence` (16.9.9): `condition` holds at each
     /// tick from the start of `sequence` to its match.
     Throughout {
         condition: SequenceBoolean,
-        sequence: Box<SequenceExpr>,
+        sequence: Box<SequenceExpr<T>>,
     },
     /// `@(event) sequence` (16.13): `sequence` clocked by `clock`, which
     /// starts at a tick of it.
     Clocked {
         clock: TimingControlId,
-        sequence: Box<SequenceExpr>,
+        sequence: Box<SequenceExpr<T>>,
     },
 }
 
-impl SequenceExpr {
+impl<T> SequenceExpr<T> {
     /// The Boolean expressions of the sequence, from left to right.
     pub fn booleans(&self) -> Vec<&SequenceBoolean> {
         let mut found = Vec::new();
@@ -1600,12 +1600,22 @@ pub struct SequenceBoolean {
     pub tokens: TokenRange,
 }
 
-/// A cycle delay `##n` or `##[min:max]` (16.7), in ticks.
+/// A bound as written in a sequence (IEEE 1800-2023 16.7). A decimal
+/// count is already in ticks. A constant expression can depend on the
+/// parameter values of the instance that uses the sequence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CycleDelay {
-    pub min: u32,
+pub enum CycleDelayBound {
+    Ticks(u32),
+    Expression(ExprId),
+}
+
+/// A cycle delay `##n` or `##[min:max]` (16.7). The syntax tree holds
+/// [`CycleDelayBound`]s and elaboration resolves them to ticks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CycleDelay<T = u32> {
+    pub min: T,
     /// A missing upper bound denotes `$`.
-    pub max: Option<u32>,
+    pub max: Option<T>,
 }
 
 /// A Boolean expression `delay` ticks after the previous step (after the

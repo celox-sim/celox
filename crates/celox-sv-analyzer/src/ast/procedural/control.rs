@@ -993,6 +993,9 @@ impl BodyBuilder<'_, '_, '_> {
                                 if !matches!(keyword.as_str(), "assert" | "assume" | "cover") {
                                     return Err(unsupported("concurrent assertion directive"));
                                 }
+                                let sequence =
+                                    sequence.map(|id| self.bind_sequence(id)).transpose()?;
+                                let sequence = sequence.as_ref();
                                 if let Some(until) = until {
                                     let monitor = self.until_monitor(
                                         *antecedent,
@@ -1012,7 +1015,7 @@ impl BodyBuilder<'_, '_, '_> {
                                     (Expr::Literal("1'b1".into()), &None, Some(None))
                                 } else if let Some(sequence) = sequence
                                     && let Some(decisions) =
-                                        self.bounded_monitor(*sequence, *disable)?
+                                        self.bounded_monitor(sequence, *disable)?
                                 {
                                     stages = Some(assertions::SequenceMonitor {
                                         stages: Vec::new(),
@@ -1025,13 +1028,7 @@ impl BodyBuilder<'_, '_, '_> {
                                     });
                                     (Expr::Literal("1'b1".into()), &None, Some(None))
                                 } else if let Some(sequence) = sequence
-                                    && multiclock::clocked(
-                                        &self
-                                            .syntax()
-                                            .declarations()
-                                            .sequence(*sequence)
-                                            .consequent,
-                                    )
+                                    && multiclock::clocked(&sequence.consequent)
                                 {
                                     // A multiclocked sequence (16.13): its
                                     // own decisions over each of its clocks.
@@ -1040,9 +1037,7 @@ impl BodyBuilder<'_, '_, '_> {
                                             "disable iff of a multiclocked sequence",
                                         ));
                                     }
-                                    let body =
-                                        self.syntax().declarations().sequence(*sequence).clone();
-                                    let multiclock = self.multiclock_monitor(clock, &body)?;
+                                    let multiclock = self.multiclock_monitor(clock, sequence)?;
                                     stages = Some(assertions::SequenceMonitor {
                                         stages: Vec::new(),
                                         ticks: None,
@@ -1054,7 +1049,7 @@ impl BodyBuilder<'_, '_, '_> {
                                     });
                                     (Expr::Literal("1'b1".into()), &None, Some(None))
                                 } else if let Some(sequence) = sequence {
-                                    let mut monitor = self.sequence_stages(*sequence)?;
+                                    let mut monitor = self.sequence_stages(sequence)?;
                                     let disable = disable
                                         .map(|id| {
                                             self.native_scalar_value(id)
@@ -2517,7 +2512,7 @@ impl BodyBuilder<'_, '_, '_> {
         Ok(arms.iter().find(|arm| arm.default).map(|arm| arm.body))
     }
 
-    /// The steps of sequence `id` as each tick of the assertion clock decides
+    /// The steps of `sequence` as each tick of the assertion clock decides
     /// them, in the order of their offsets (IEEE 1800-2023 16.7, 16.10,
     /// 16.12.7). Each tick starts an attempt; with fixed delays, the attempt
     /// that started `k` ticks ago reaches the step at offset `k` if every
@@ -2526,10 +2521,8 @@ impl BodyBuilder<'_, '_, '_> {
     /// tick reads it from a register of the monitor.
     pub(super) fn sequence_stages(
         &mut self,
-        id: celox_sv_syntax::SequenceId,
+        sequence: &celox_sv_syntax::Sequence,
     ) -> Converted<assertions::SequenceMonitor> {
-        let native = self.syntax().declarations();
-        let sequence = native.sequence(id).clone();
         // Local variables bind as locals of the monitor; their reads become
         // the values their assignments sampled.
         self.push_scope();
@@ -3108,7 +3101,7 @@ impl BodyBuilder<'_, '_, '_> {
                 }
             }
             Some(id) => {
-                let sequence = self.syntax().declarations().sequence(id).clone();
+                let sequence = self.bind_sequence(id)?;
                 if !sequence.locals.is_empty() {
                     return Err(unsupported(
                         "local variable of a sequence in an expect statement",

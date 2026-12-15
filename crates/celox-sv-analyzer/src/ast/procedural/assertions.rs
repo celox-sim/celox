@@ -1,6 +1,9 @@
 //! Native immediate predicates feed the shared procedural truth conversion.
 use super::*;
-use celox_sv_syntax::AssertionHeader;
+use celox_sv_syntax::{
+    AssertionHeader, CycleDelay, CycleDelayBound, Sequence, SequenceExpr, SequenceId,
+};
+use num_bigint::BigUint;
 
 impl BodyBuilder<'_, '_, '_> {
     pub(super) fn native_assertion_condition(
@@ -549,13 +552,124 @@ pub(super) fn attribute_reports(
     }
 }
 
+impl BodyBuilder<'_, '_, '_> {
+    /// The nonnegative integral constant shared by cycle delays (16.7)
+    /// and repetition bounds (16.9.2), including instance overrides.
+    pub(super) fn sequence_bound(
+        &mut self,
+        id: celox_sv_syntax::ExprId,
+        description: &str,
+    ) -> Converted<BigUint> {
+        let value = self.native_scalar_value(id)?;
+        let value = substitute_expr_constants_with_parameter_literals(
+            &self.tree,
+            self.session,
+            value,
+            &self.dims.const_env,
+            &self.dims.parameter_values,
+        );
+        let folded = fold_const_integral_expr_preserving_mask(
+            &self.tree,
+            self.session,
+            value,
+            &self.dims.const_env,
+        );
+        if let Expr::Literal(text) = folded
+            && let Some(n) = typecheck::parse_integral_literal(&text)
+            && n.mask == BigUint::default()
+            && !(n.signed && n.value.bit((n.width - 1) as u64))
+        {
+            return Ok(n.value);
+        }
+        Err(unsupported(format!("nonconstant or invalid {description}")))
+    }
+
+    /// Resolve bounds once, before selecting the monitor. Named sequences
+    /// share syntax across instances, so leave the original tree intact.
+    pub(super) fn bind_sequence(&mut self, id: SequenceId) -> Converted<Sequence> {
+        let sequence = self.syntax().declarations().sequence(id);
+        Ok(Sequence {
+            antecedent: sequence
+                .antecedent
+                .as_ref()
+                .map(|expr| self.bind_delays(expr))
+                .transpose()?,
+            consequent: self.bind_delays(&sequence.consequent)?,
+            locals: sequence.locals.clone(),
+        })
+    }
+
+    fn bind_delays(&mut self, expr: &SequenceExpr<CycleDelayBound>) -> Converted<SequenceExpr> {
+        Ok(match expr {
+            SequenceExpr::Boolean(test) => SequenceExpr::Boolean(test.clone()),
+            SequenceExpr::Repeat { sequence, range } => SequenceExpr::Repeat {
+                sequence: Box::new(self.bind_delays(sequence)?),
+                range: range.clone(),
+            },
+            SequenceExpr::Concat { left, delay, right } => SequenceExpr::Concat {
+                left: left
+                    .as_deref()
+                    .map(|expr| self.bind_delays(expr).map(Box::new))
+                    .transpose()?,
+                delay: self.bind_cycle_delay(*delay)?,
+                right: Box::new(self.bind_delays(right)?),
+            },
+            SequenceExpr::Or(a, b) => SequenceExpr::Or(
+                Box::new(self.bind_delays(a)?),
+                Box::new(self.bind_delays(b)?),
+            ),
+            SequenceExpr::And(a, b) => SequenceExpr::And(
+                Box::new(self.bind_delays(a)?),
+                Box::new(self.bind_delays(b)?),
+            ),
+            SequenceExpr::Intersect(a, b) => SequenceExpr::Intersect(
+                Box::new(self.bind_delays(a)?),
+                Box::new(self.bind_delays(b)?),
+            ),
+            SequenceExpr::Throughout {
+                condition,
+                sequence,
+            } => SequenceExpr::Throughout {
+                condition: condition.clone(),
+                sequence: Box::new(self.bind_delays(sequence)?),
+            },
+            SequenceExpr::Clocked { clock, sequence } => SequenceExpr::Clocked {
+                clock: *clock,
+                sequence: Box::new(self.bind_delays(sequence)?),
+            },
+        })
+    }
+
+    fn bind_cycle_delay(&mut self, delay: CycleDelay<CycleDelayBound>) -> Converted<CycleDelay> {
+        let mut ticks = |bound| match bound {
+            CycleDelayBound::Ticks(n) => Ok(n),
+            CycleDelayBound::Expression(id) => {
+                let value = self.sequence_bound(id, "cycle delay")?;
+                u32::try_from(value)
+                    .map_err(|_| unsupported("cycle delay overflows its representation"))
+            }
+        };
+        let min = ticks(delay.min)?;
+        let max = match delay.max {
+            Some(high) if high == delay.min => Some(min),
+            Some(high) => Some(ticks(high)?),
+            None => None,
+        };
+        if max.is_some_and(|high| high < min) {
+            return Err(unsupported(
+                "cycle delay range whose upper bound is below its lower bound (IEEE 1800-2023 16.7)",
+            ));
+        }
+        Ok(CycleDelay { min, max })
+    }
+}
+
 /// The most Boolean operands of a sequence the analyzer expands.
 const MAX_SEQUENCE_OPERANDS: usize = 1024;
 
 /// A single-path consumer can reject an explicit choice before expanding
 /// its range. Intersection can discard choices with different lengths.
-fn has_alternatives(expr: &celox_sv_syntax::SequenceExpr) -> bool {
-    use celox_sv_syntax::SequenceExpr;
+fn has_alternatives(expr: &SequenceExpr) -> bool {
     match expr {
         SequenceExpr::Or(..) => true,
         SequenceExpr::Concat { left, delay, right } => {
@@ -570,7 +684,7 @@ fn has_alternatives(expr: &celox_sv_syntax::SequenceExpr) -> bool {
 }
 
 pub(super) fn single_path(
-    expr: &celox_sv_syntax::SequenceExpr,
+    expr: &SequenceExpr,
     diagnostic: &str,
 ) -> Converted<Vec<celox_sv_syntax::SequenceStep>> {
     if has_alternatives(expr) {
@@ -590,7 +704,7 @@ pub(super) fn single_path(
 /// `intersect` a way of each matching at one tick, and `throughout` a way
 /// of its sequence with its condition at each of its ticks.
 pub(super) fn sequence_paths(
-    expr: &celox_sv_syntax::SequenceExpr,
+    expr: &SequenceExpr,
 ) -> Result<Vec<Vec<celox_sv_syntax::SequenceStep>>, AnalyzerError> {
     // The expansion follows the tree, as deep as it has operands.
     if expr.booleans().len() > MAX_SEQUENCE_OPERANDS {
@@ -602,9 +716,9 @@ pub(super) fn sequence_paths(
 }
 
 fn expand_paths(
-    expr: &celox_sv_syntax::SequenceExpr,
+    expr: &SequenceExpr,
 ) -> Result<Vec<Vec<celox_sv_syntax::SequenceStep>>, AnalyzerError> {
-    use celox_sv_syntax::{SequenceExpr, SequenceStep};
+    use celox_sv_syntax::SequenceStep;
     Ok(match expr {
         SequenceExpr::Repeat { .. } => {
             return Err(unsupported("repetition in this sequence expression"));
