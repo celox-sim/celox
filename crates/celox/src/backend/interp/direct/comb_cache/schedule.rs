@@ -3,31 +3,50 @@
 //! A hole (e.g. a driver with a call) returns its ordinal to the same
 //! ordered pass. Feedback ranges keep their regular fixed-point boundary.
 use super::*;
-use crate::backend::hotspot::HotspotRuntime;
 use crate::backend::native::scalar_driver::{
     Counter, Output,
-    schedule::{self, Action, Driver, Layout, Progress, Schedule, Watch},
+    schedule::{self, Action, Driver, Layout, PreparedPage, Progress, Schedule, Watch},
+};
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
 };
 
 // Assemble only newly active drivers. Inspecting the entire design for
 // every batch makes the total cost quadratic in the number of drivers.
 // Bound both page size and fanout so compilation cannot grow quadratically
 // on designs with a single heavily shared word.
-const BATCH: usize = 128;
-// Direct wire copies have no expression compiler to count visits.
-// Wait for repeated use so the first batch skips reset-only wiring.
-const WIRE_VISITS: u8 = 6;
-const PAGE_ENTRIES: usize = 16_384;
+const BATCH: usize = 64;
+// Do not compile drivers selected only during initial settling.
+const VISITS: u8 = 6;
+const PAGE_ENTRIES: usize = 2048;
 const MAX_LISTENERS: usize = 192;
 
 #[derive(Default)]
 pub(super) struct NativePass {
     code: Option<Schedule>,
     visits: Vec<u8>,
-    collected: usize,
     candidates: Vec<usize>,
+    pending: Option<mpsc::Receiver<Compiled>>,
     #[cfg(test)]
     runs: usize,
+    #[cfg(test)]
+    expressions: usize,
+}
+
+// Only immutable design data crosses the worker boundary. In particular
+// there are no references to the running state, pending bits or JIT pages.
+struct Candidate {
+    index: usize,
+    wire: Option<Action<'static>>,
+    writes: Vec<Watch>,
+    activity: Vec<(usize, u64)>,
+}
+
+struct Compiled {
+    page: Option<PreparedPage>,
+    assignments: usize,
+    time: Duration,
 }
 
 impl WireCopy {
@@ -63,23 +82,23 @@ impl WireCopy {
 
 impl Cache {
     #[cfg(test)]
-    pub(in crate::backend::interp) fn scheduled_passes(&self) -> usize {
-        self.native.runs
+    pub(in crate::backend::interp) fn scheduled_passes(&self) -> (usize, usize) {
+        (self.native.runs, self.native.expressions)
     }
 
     #[inline]
-    pub(in crate::backend::interp::direct) fn wire_visit(&mut self, index: usize) {
+    pub(in crate::backend::interp::direct) fn visit(&mut self, index: usize) {
         if let Some(n) = self.native.visits.get_mut(index)
-            && *n < WIRE_VISITS
+            && *n < VISITS
         {
             *n += 1;
-            if *n == WIRE_VISITS {
+            if *n == VISITS {
                 self.native.candidates.push(index);
             }
         }
     }
 
-    fn compile_driver<'a>(&'a self, i: usize, runtime: &'a HotspotRuntime) -> Option<Driver<'a>> {
+    fn candidate(&self, i: usize) -> Option<Candidate> {
         let entry = self.entries[i].as_ref()?;
         if entry.always
             || entry.self_read
@@ -89,10 +108,9 @@ impl Cache {
         {
             return None;
         }
-        let action = match &self.copies[i] {
-            Some(copy) if self.native.visits[i] == WIRE_VISITS => copy.action()?,
-            Some(_) => return None,
-            None => runtime.scalar_action(i)?,
+        let wire = match &self.copies[i] {
+            Some(copy) => Some(copy.action()?),
+            None => None,
         };
         let activity = self.waits.driver_blocks(i)?;
         let ids = &self.outputs[entry.outputs.clone()];
@@ -124,9 +142,10 @@ impl Cache {
                 }
             })
             .collect();
-        Some(Driver {
-            action,
-            activity,
+        Some(Candidate {
+            index: i,
+            wire,
+            activity: activity.to_vec(),
             writes,
         })
     }
@@ -134,6 +153,9 @@ impl Cache {
     pub(in crate::backend::interp::direct) fn prepare_schedule(
         &mut self,
         backend: &mut InterpBackend,
+        signals: &Arc<Vec<SignalRef>>,
+        observer: &Arc<Observer>,
+        statements: &Arc<Vec<Stmt>>,
     ) {
         let Some(runtime) = backend.hotspots.as_mut() else {
             return;
@@ -150,49 +172,121 @@ impl Cache {
         if self.native.visits.is_empty() {
             self.native.visits.resize(self.entries.len(), 0);
         }
-        // Wire visits only cross the threshold once, and a scalar driver
-        // is published at most once. Keep both streams until a page fills.
-        let ready = runtime.scalar_drivers();
-        self.native
-            .candidates
-            .extend_from_slice(&ready[self.native.collected..]);
-        self.native.collected = ready.len();
+        if let Some(rx) = &self.native.pending {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {}
+                Ok(done) => {
+                    let installed = done.page.and_then(|page| {
+                        self.native
+                            .code
+                            .as_mut()?
+                            .install(page, runtime.pass_budget())
+                    });
+                    let count = if installed.is_some() {
+                        done.assignments
+                    } else {
+                        0
+                    };
+                    runtime.record_pass(installed.unwrap_or_default(), count, done.time);
+                    #[cfg(test)]
+                    {
+                        self.native.expressions += count;
+                    }
+                }
+            }
+            self.native.pending = None;
+        }
         if self.native.candidates.len() < BATCH {
             return;
         }
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         let layout = Layout {
             state: backend.memory.len_words(),
             pending: self.pending.len(),
             previous: self.previous.len(),
             activity: self.waits.activity_words().len(),
         };
-        let mut page = self
-            .native
-            .code
-            .take()
-            .or_else(|| Schedule::new(self.entries.len(), layout));
-        let bytes = if let Some(pass) = &mut page {
-            let mut candidates = std::mem::take(&mut self.native.candidates);
-            let n = candidates.len().min(PAGE_ENTRIES);
-            candidates[..n].sort_unstable();
-            let drivers = candidates
-                .drain(..n)
-                .filter_map(|i| {
-                    let driver = self.compile_driver(i, runtime)?;
-                    driver.valid(layout).then_some((i, driver))
-                })
-                .collect::<Vec<_>>();
-            let bytes = pass
-                .extend_sparse(&drivers, runtime.pass_budget())
-                .unwrap_or(0);
-            self.native.candidates = candidates;
-            bytes
-        } else {
-            0
+        if self.native.code.is_none() {
+            self.native.code = Schedule::new(self.entries.len(), layout);
+        }
+        let Some(pass) = &self.native.code else {
+            return;
         };
-        self.native.code = page;
-        runtime.record_pass(bytes, start.elapsed());
+        let target = pass.builder();
+        let n = self.native.candidates.len().min(PAGE_ENTRIES);
+        let base = self.native.candidates.len() - n;
+        let ids = &mut self.native.candidates[base..];
+        ids.sort_unstable();
+        let batch = self.native.candidates[base..]
+            .iter()
+            .filter_map(|&i| self.candidate(i))
+            .collect::<Vec<_>>();
+        if batch.is_empty() {
+            self.native.candidates.truncate(base);
+            return;
+        }
+        let budget = runtime.pass_budget();
+        let signals = signals.clone();
+        let statements = statements.clone();
+        let observer = observer.clone();
+        let (tx, rx) = mpsc::channel();
+        let setup = start.elapsed();
+        // The worker can be occupied with a clocked process or promotion.
+        // Keep the candidate indices on the simulation thread until the
+        // request is accepted. A page becomes visible only between passes.
+        let submitted = runtime.plan_direct(
+            EntryKey::Comb,
+            Box::new(move |_, cancel| {
+                let start = Instant::now();
+                let mut assignments = 0;
+                let (actions, activity): (Vec<_>, Vec<_>) = batch
+                    .into_iter()
+                    .map(|c| ((c.index, c.wire, c.writes), c.activity))
+                    .unzip();
+                let drivers = actions
+                    .into_iter()
+                    .zip(&activity)
+                    .filter_map(|((i, wire, writes), active)| {
+                        let scalar = wire.is_none();
+                        let action = match wire {
+                            Some(action) => action,
+                            None => {
+                                let (ops, out) = super::super::jit::bind(
+                                    &signals,
+                                    &observer,
+                                    i,
+                                    &statements[i],
+                                )?;
+                                Action::expression(ops, out)
+                            }
+                        };
+                        let driver = Driver {
+                            action,
+                            writes,
+                            activity: active,
+                        };
+                        if !driver.valid(layout) {
+                            return None;
+                        }
+                        assignments += usize::from(scalar);
+                        Some((i, driver))
+                    })
+                    .collect::<Vec<_>>();
+                if !cancel.is_cancelled() {
+                    let page = target.prepare(&drivers, budget);
+                    let _ = tx.send(Compiled {
+                        page,
+                        assignments,
+                        time: setup + start.elapsed(),
+                    });
+                }
+            }),
+        );
+        if submitted {
+            self.native.pending = Some(rx);
+            self.native.candidates.truncate(base);
+        }
     }
 
     #[inline]
