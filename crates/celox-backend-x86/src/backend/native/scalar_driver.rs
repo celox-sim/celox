@@ -5,6 +5,7 @@
 //! its right operand. The innermost pair stays in registers.
 //!
 //! These entries have no calls, branches out of the expression, or relocations.
+pub mod block;
 mod encode;
 mod output;
 pub mod schedule;
