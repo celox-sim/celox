@@ -1,0 +1,6 @@
+Revision history for #5701:
+
+rev 2 (content) 2026-12-15 06:31 UTC — Use expect_err in the nonconstant input default regression to fix CI clippy::err_expect.
+rev 1 (initial) 2026-12-15 06:31 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5701,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"82ac4ed6af5fe9f455444003d025e6a053362470","timestamp_iso":"2026-12-15T06:31:22Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"82ac4ed6af5fe9f455444003d025e6a053362470","new_sha":"b4828b1483e252f31256e2bc6b949dfbc119f5ee","timestamp_iso":"2026-12-15T06:31:22Z","reason":"Use expect_err in the nonconstant input default regression to fix CI clippy::err_expect.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/82ac4ed6af5fe9f455444003d025e6a053362470...b4828b1483e252f31256e2bc6b949dfbc119f5ee"}]} -->
