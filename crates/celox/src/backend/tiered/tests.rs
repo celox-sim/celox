@@ -5041,3 +5041,31 @@ fn direct_sparse_exclusive_ram_port_tracks_writes_between_sample_and_commit() {
     edge(&mut sim);
     assert_eq!(sim.get_four_state(q), (0x45u8.into(), 0x84u8.into()));
 }
+
+#[test]
+fn direct_wide_parallel_assignment_preserves_unordered_data_and_mask_lanes() {
+    use num_bigint::BigUint;
+    let src = "module Top(input logic [191:0] d, output logic [191:0] q);
+        assign {q[63:0], q[191:128], q[127:64]} = d;
+    endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src, std::path::Path::new("wide_parallel.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    let d = sim.signal("d");
+    let q = sim.signal("q");
+    let rotate = |x: &BigUint| ((x & BigUint::from(u128::MAX)) << 64usize) | (x >> 128usize);
+    for k in [0u8, 5, 242] {
+        let bytes: Vec<_> = (0u8..24)
+            .map(|i| i.wrapping_mul(37).wrapping_add(k))
+            .collect();
+        let data = BigUint::from_bytes_le(&bytes);
+        let mask = BigUint::from_bytes_be(&bytes);
+        sim.modify(|io| io.set_four_state(d, data.clone(), mask.clone()))
+            .unwrap();
+        assert_eq!(sim.get_four_state(q), (rotate(&data), rotate(&mask)));
+    }
+}
