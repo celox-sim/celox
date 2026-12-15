@@ -129,69 +129,48 @@ pub(in crate::ast) fn classify(
     for process in std::mem::take(comb) {
         let effects = body_effects(&process.body, &known, &definitions);
         let blocks = effects.suspends;
-        if !blocks && !effects.uses_kernel() {
-            if process.kind == CombProcessKind::AlwaysLatch && assigns_nonblocking(&process.body) {
-                let wait =
-                    timing::implicit_event_kind(&process.body, &process.sensitivity_body, true);
-                let mut body = process.body;
-                // always_latch executes once at time zero, then rearms its
-                // implicit sensitivity before the queued NBA updates land.
-                body.push(wait);
-                processes.push(InitialProcess {
-                    creation_order: process.creation_order,
-                    site: process.process_site,
-                    condition: process.condition,
-                    body: vec![Stmt::Loop {
-                        kind: LoopKind::Forever,
-                        init: Vec::new(),
-                        condition: None,
-                        step: Vec::new(),
-                        body,
-                    }],
-                    kind: celox_design::ProcessKind::Regular,
-                    validation_body: Vec::new(),
-                    synthetic: false,
-                    repeats: true,
-                    assertion_actions: false,
-                    deadline: None,
-                });
-                continue;
-            }
-            // A formatting request needs a scheduled process, as does an
-            // `always @*` that assigns nonblocking (10.4.2). Preserve the
-            // implicit sensitivity and startup of each kind of procedure.
-            // `always_comb` and `always_latch` run once at time zero,
-            // then after each change of their implicit sensitivity (IEEE
-            // 1800-2023 9.2.2.2.1), and `always @*` after each change of its
-            // implicit event list (9.4.2.2).
-            let nonblocking =
-                process.kind == CombProcessKind::AlwaysStar && assigns_nonblocking(&process.body);
-            if (effects.scheduled_format && process.kind != CombProcessKind::ContinuousAssign)
-                || nonblocking
-            {
-                let always_star = process.kind == CombProcessKind::AlwaysStar;
+        // A named event trigger (15.5.1) or formatting request needs the
+        // scheduler but does not block the caller (9.2.2.2.2). Use the same
+        // implicit sensitivity as for a queued nonblocking assignment.
+        if !blocks
+            && !effects.controls
+            && !effects.reads_process
+            && process.kind != CombProcessKind::ContinuousAssign
+        {
+            let always_star = process.kind == CombProcessKind::AlwaysStar;
+            let nonblocking = (always_star || process.kind == CombProcessKind::AlwaysLatch)
+                && assigns_nonblocking(&process.body);
+            if effects.triggers || effects.scheduled_format || nonblocking {
                 let wait = timing::implicit_event_kind(
                     &process.body,
                     &process.sensitivity_body,
                     !always_star,
                 );
-                let mut body = process.body;
+                let mut iteration = process.body;
+                let mut body = Vec::new();
                 if always_star {
-                    body.insert(0, wait);
+                    iteration.insert(0, wait);
                 } else {
-                    body.push(wait);
+                    // The first trigger must reach waiters even when the
+                    // always_comb or always_latch precedes them in the
+                    // source (9.2.2.2, 9.2.2.3). Stay in the Active region.
+                    if effects.triggers {
+                        body.push(Stmt::DeferActive);
+                    }
+                    iteration.push(wait);
                 }
+                body.push(Stmt::Loop {
+                    kind: LoopKind::Forever,
+                    init: Vec::new(),
+                    condition: None,
+                    step: Vec::new(),
+                    body: iteration,
+                });
                 processes.push(InitialProcess {
                     creation_order: process.creation_order,
                     site: process.process_site,
                     condition: process.condition,
-                    body: vec![Stmt::Loop {
-                        kind: LoopKind::Forever,
-                        init: Vec::new(),
-                        condition: None,
-                        step: Vec::new(),
-                        body,
-                    }],
+                    body,
                     kind: celox_design::ProcessKind::Regular,
                     validation_body: Vec::new(),
                     synthetic: false,
@@ -201,6 +180,8 @@ pub(in crate::ast) fn classify(
                 });
                 continue;
             }
+        }
+        if !blocks && !effects.uses_kernel() {
             retained.push(process);
             continue;
         }
@@ -500,8 +481,10 @@ struct Effects {
     /// They may suspend the calling process, or need its process kernel as
     /// if they did: a delay, an event control, a wait, a fork.
     suspends: bool,
-    /// They wake, schedule or control other processes: an event trigger,
-    /// `disable fork`, `kill`, keys returned to a semaphore.
+    /// They trigger a named event (15.5.1).
+    triggers: bool,
+    /// They otherwise control processes, e.g. `disable fork`, `kill`,
+    /// or keys returned to a semaphore.
     controls: bool,
     /// They read or update the state of a process or synchronization
     /// object, such as `e.triggered` or `process::self()`, which only a
@@ -523,6 +506,7 @@ impl Effects {
     fn union(self, other: Self) -> Self {
         Self {
             suspends: self.suspends || other.suspends,
+            triggers: self.triggers || other.triggers,
             controls: self.controls || other.controls,
             reads_process: self.reads_process || other.reads_process,
             nonblocking: self.nonblocking || other.nonblocking,
@@ -531,9 +515,13 @@ impl Effects {
         }
     }
 
+    fn schedules(&self) -> bool {
+        self.triggers || self.controls
+    }
+
     /// Whether only a process kernel can run them without suspending.
     fn uses_kernel(self) -> bool {
-        self.controls || self.reads_process
+        self.schedules() || self.reads_process
     }
 }
 
@@ -612,6 +600,7 @@ fn expression_effects(expr: &Expr) -> Effects {
         } else if let Callee::System(SystemFunction::Process(op)) = callee {
             match events::process_effect(*op) {
                 events::ProcessEffect::Blocks => effects.suspends = true,
+                events::ProcessEffect::Triggers => effects.triggers = true,
                 events::ProcessEffect::Schedules => effects.controls = true,
                 events::ProcessEffect::Reads => effects.reads_process = true,
             }
@@ -1016,10 +1005,10 @@ fn concurrent_actions(
                 callee(|effects| effects.suspends)
             )));
         }
-        if effects.controls {
+        if effects.schedules() {
             return Err(unsupported(format!(
                 "concurrent assertion action that triggers an event or controls a process{}",
-                callee(|effects| effects.controls)
+                callee(Effects::schedules)
             )));
         }
         if effects.nonblocking {
