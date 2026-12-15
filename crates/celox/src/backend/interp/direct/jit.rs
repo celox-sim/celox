@@ -4,6 +4,8 @@
 #[cfg(target_arch = "x86_64")]
 mod driver;
 #[cfg(target_arch = "x86_64")]
+mod warmup;
+#[cfg(target_arch = "x86_64")]
 pub(super) use driver::bind;
 mod memory;
 mod services;
@@ -130,6 +132,8 @@ struct Sparse {
     requested: crate::HashSet<EntryKey>,
     #[cfg(target_arch = "x86_64")]
     tried_scalar: crate::HashSet<EntryKey>,
+    #[cfg(target_arch = "x86_64")]
+    warmup: warmup::Edges,
     pending: Option<std::sync::mpsc::Receiver<Units>>,
 }
 
@@ -1745,6 +1749,22 @@ impl InterpBackend {
         options.x86_options = options
             .x86_options
             .with_native_callees([self.memory.len_words() * 8]);
+        // The worker may prepare clock entries while the simulator runs
+        // the initial blocks. Only immutable layout and plan data cross
+        // this boundary. The live masks stay in the simulation image.
+        #[cfg(target_arch = "x86_64")]
+        let warmup = (program.comb_warmup != 0
+            && self.emit_triggers
+            && self.four_state
+            && self.layout.trace.is_none()
+            && self.layout.settle.is_none()
+            && !program.domains.is_empty())
+        .then(|| {
+            warmup::Inputs::new(
+                program,
+                self.memory.len_words() * 8 + crate::backend::hotspot::SCRATCH_BYTES,
+            )
+        });
         self.hotspots = Some(
             HotspotRuntime::with_setup(&self.layout, &options, move |layout, cancel| {
                 let units = if comb_warmup(job.comb.len(), job.kernels.len()) == 0 {
@@ -1756,12 +1776,21 @@ impl InterpBackend {
                             requested: Default::default(),
                             #[cfg(target_arch = "x86_64")]
                             tried_scalar: Default::default(),
+                            #[cfg(target_arch = "x86_64")]
+                            warmup: warmup.as_ref().map(|w| w.edges.clone()).unwrap_or_default(),
                             pending: None,
                         })),
                         ..Units::default()
                     }
                 };
-                let _ = tx.send(units);
+                #[cfg(target_arch = "x86_64")]
+                let sparse_job = units.sparse.as_ref().map(|s| s.job.clone());
+                if tx.send(units).is_ok() {
+                    #[cfg(target_arch = "x86_64")]
+                    if let (Some(inputs), Some(job)) = (warmup, sparse_job) {
+                        inputs.prepare(&job, layout, cancel);
+                    }
+                }
             })
             .map_err(|error| crate::CodegenError::message(format!("hotspot worker: {error}")))?,
         );
@@ -1968,8 +1997,16 @@ impl InterpBackend {
             && !sparse.requested.contains(&key)
             && sparse.tried_scalar.insert(key)
             && let Some(slots) = sparse.job.source.shadows.get(id)
-            && let Some([sample, publish]) = runtime.compile_scalars(size, || {
-                driver::edge(program, id, slots, &self.layout, size)
+            && let Some([sample, publish]) = sparse.warmup.admit(id, runtime, size, || {
+                driver::edge(
+                    &program.signals,
+                    &program.observer,
+                    &program.domains[id].body,
+                    program.cache.masks(id),
+                    slots,
+                    &self.layout,
+                    size,
+                )
             })
         {
             let slots = Arc::new(slots.clone());

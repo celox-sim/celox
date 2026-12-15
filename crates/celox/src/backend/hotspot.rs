@@ -675,8 +675,23 @@ impl HotspotRuntime {
         }
         let start = Instant::now();
         let code = compile();
-        self.stats.compile_time += start.elapsed();
+        self.admit_scalars(size, code, start.elapsed())
+    }
+
+    // A background result is subject to the current budget, including
+    // cancellation or another entry consuming the remaining space.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn admit_scalars<const N: usize>(
+        &mut self,
+        size: usize,
+        code: Option<[HotspotCode; N]>,
+        elapsed: Duration,
+    ) -> Option<[Arc<HotspotCode>; N]> {
+        self.stats.compile_time += elapsed;
         let code = code?;
+        if self.pass_budget() == 0 {
+            return None;
+        }
         let bytes = code
             .iter()
             .try_fold(0usize, |n, c| n.checked_add(c.code_size))?;
