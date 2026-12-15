@@ -23,8 +23,24 @@ impl Span {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub struct ExpansionId(pub(crate) usize);
+// Keep a missing expansion in the same word as a real one. Every
+// source token has an origin, including those outside all macros.
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+pub struct ExpansionId(std::num::NonZeroUsize);
+impl ExpansionId {
+    fn new(i: usize) -> Self {
+        Self(std::num::NonZeroUsize::new(i + 1).expect("expansion id"))
+    }
+    fn index(self) -> usize {
+        self.0.get() - 1
+    }
+}
+
+impl fmt::Debug for ExpansionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ExpansionId").field(&self.index()).finish()
+    }
+}
 
 /// Spelling location plus the expansion that introduced a token, if any.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -103,7 +119,9 @@ impl SourceMap {
         };
         let origin = move |origin: Origin| Origin {
             spelling: span(origin.spelling),
-            expansion: origin.expansion.map(|id| ExpansionId(id.0 + expansions)),
+            expansion: origin
+                .expansion
+                .map(|id| ExpansionId::new(id.index() + expansions)),
         };
         self.files.extend_from_slice(&other.files);
         self.expansions
@@ -127,7 +145,7 @@ impl SourceMap {
         &self.file(span.file).text[span.range()]
     }
     pub fn expansion(&self, id: ExpansionId) -> &Expansion {
-        &self.expansions[id.0]
+        &self.expansions[id.index()]
     }
 
     /// Logical filename/line after `line directives, separate from the physical
@@ -169,7 +187,7 @@ impl SourceMap {
     }
 
     pub(crate) fn add_expansion(&mut self, expansion: Expansion) -> ExpansionId {
-        let id = ExpansionId(self.expansions.len());
+        let id = ExpansionId::new(self.expansions.len());
         self.expansions.push(expansion);
         id
     }
