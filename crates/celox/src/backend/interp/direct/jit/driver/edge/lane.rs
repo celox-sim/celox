@@ -79,6 +79,35 @@ impl Expression<'_> {
 }
 
 impl Pair<'_> {
+    // Both a direct target and a dynamically selected row must take
+    // their entire value from the sample before any store publishes.
+    pub(super) fn capture_wide(&mut self, e: &Expr, shadow: usize) -> Option<()> {
+        if !(1..=4096).contains(&e.width) {
+            return None;
+        }
+        if let Some(step) = self.read_element(e, shadow) {
+            self.steps[0].push(step);
+            return Some(());
+        }
+        let stride = get_byte_size(e.width);
+        for start in (0..e.width).step_by(56) {
+            let n = (e.width - start).min(56);
+            let data = shadow.checked_add(start / 8)?;
+            let mut value = Expression {
+                signals: &self.p.signals,
+                ops: Vec::new(),
+            };
+            value.part(e, start, n, 0)?;
+            self.steps[0].push(Step::WritePlanes {
+                ops: value.ops,
+                data,
+                mask: data.checked_add(stride)?,
+                width: n as u8,
+            });
+        }
+        Some(())
+    }
+
     pub(super) fn transfer(&mut self, i: usize, bit: usize, e: &Expr) -> Option<()> {
         let signal = self.p.signals[i];
         let whole = bit == 0
@@ -110,6 +139,7 @@ impl Pair<'_> {
         } else {
             None
         };
+        self.capture_wide(e, shadow)?;
         if whole {
             self.steps[1].push(Step::Publish {
                 sample: shadow,
@@ -117,32 +147,11 @@ impl Pair<'_> {
                 words_per_plane: signal.width / 64,
                 changes,
             });
-        }
-        let load = self.read_element(e, shadow);
-        let indexed = load.is_some();
-        if let Some(step) = load {
-            self.steps[0].push(step);
+            return Some(());
         }
         for start in (0..e.width).step_by(56) {
             let n = (e.width - start).min(56);
             let data = shadow.checked_add(start / 8)?;
-            if !indexed {
-                let mut value = Expression {
-                    signals: &self.p.signals,
-                    ops: Vec::new(),
-                };
-                value.part(e, start, n, 0)?;
-
-                self.steps[0].push(Step::WritePlanes {
-                    ops: value.ops,
-                    data,
-                    mask: data.checked_add(stride)?,
-                    width: n as u8,
-                });
-            }
-            if whole {
-                continue;
-            }
             // Adjacent stores can share a destination byte. Read its
             // remaining bits at publication, including previous stores.
             let at = bit + start;
