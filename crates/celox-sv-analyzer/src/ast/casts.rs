@@ -161,7 +161,7 @@ pub(super) fn cast_constant_target(
         );
     }
     fn contains_real(expr: &ConstExpr, functions: &const_functions::ConstantFunctions) -> bool {
-        if typecheck::const_expr_has_real_type_with(&expr.clone().into(), Some(functions)) {
+        if typecheck::const_expr_has_real_type_with(expr, Some(functions)) {
             return true;
         }
         match expr {
@@ -179,7 +179,7 @@ pub(super) fn cast_constant_target(
     }
     if contains_real(&operand, &tree.functions) {
         let value = typecheck::eval_real_const_expr(
-            &operand.clone().into(),
+            &operand,
             &const_functions::Environment {
                 constants: const_env,
                 functions: &tree.functions,
@@ -230,12 +230,11 @@ pub(super) fn cast_constant_target(
     let literal = if let ConstExpr::Literal(literal) = &operand {
         typecheck::parse_integral_literal(literal)?
     } else {
-        let ir_operand: crate::ir::ConstExpr = operand.clone().into();
         // A cast to a wider type evaluates its operand as an assignment to a
         // variable of that type (IEEE 1800-2023 6.24.1): the target width is
         // the context of its context-determined operands (11.6.1).
         typecheck::eval_const_assignment_in_env(
-            &ir_operand,
+            &operand,
             const_env,
             &|name| {
                 parameter_types

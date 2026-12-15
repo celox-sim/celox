@@ -6,7 +6,7 @@ use super::*;
 #[cfg(hotspot_jit)]
 pub(crate) struct PreparedHotspotScheduler {
     pub(super) program: Arc<LaidOutProgram>,
-    /// Its inline budget outlined units a later stage can inline.
+    /// A later stage can inline more units or optimize the initial image.
     pub(crate) budgeted: bool,
     pub(super) allocated: emit::AllocatedFunction,
     // Only the shared Comb entry is unresolved. All other outlined kernels
@@ -53,7 +53,20 @@ impl PreparedHotspotScheduler {
         bind_scheduler_callees(&mut unit, base as u32, &calls)?;
         HotspotCode::validate_units(std::slice::from_ref(&unit))?;
         let mut native = options.x86_options.clone();
-        native.baseline = false;
+        // A large standalone time loop spends much of its first compilation
+        // in MIR optimization and register allocation. Use the linear allocator
+        // for the first image, then compile the optimizing image in parallel
+        // with execution. Tiny loops are cheaper to optimize just once.
+        native.baseline = cfg!(target_arch = "x86_64")
+            && !share_comb
+            && inline_budget.is_some()
+            && unit
+                .blocks
+                .values()
+                .map(|block| block.instructions.len())
+                .sum::<usize>()
+                >= 4096;
+        let budgeted = budgeted || native.baseline;
         native.native_tick_loop = false;
         let unit = prepare_merged_sir(
             &[&unit],

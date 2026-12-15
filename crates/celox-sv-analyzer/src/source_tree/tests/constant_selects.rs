@@ -94,7 +94,7 @@ fn native_lightweight_value_indices_drive_instance_overrides() {
         _ => panic!("{value:?}"),
     };
     assert_eq!(
-        crate::typecheck::eval_const_expr(&value.clone().into(), &ConstEnv::default()),
+        crate::typecheck::eval_const_expr(value, &ConstEnv::default()),
         Some(1)
     );
     assert!(matches!(
@@ -171,8 +171,7 @@ fn native_constant_selects_follow_native_name_count_and_index_class() {
                 crate::typecheck::eval_const_expr(
                     &source.modules()[0].signals()[0].r#type().packed_ranges()[0]
                         .left()
-                        .clone()
-                        .into(),
+                        .clone(),
                     &ConstEnv::default()
                 ),
                 Some(10)

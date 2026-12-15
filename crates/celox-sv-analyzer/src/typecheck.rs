@@ -752,95 +752,18 @@ pub(crate) fn substitute_typed_constants_with_lookup(
     constants: &dyn ConstantEnvironment,
     types: &impl Fn(&str) -> Option<(usize, bool)>,
 ) -> ConstExpr {
-    match expr {
-        ConstExpr::Ident(name) => {
-            if let Some(literal) = constants.literal(&name) {
-                ConstExpr::Literal(format_integral_literal_binary(literal))
-            } else {
-                match (constants.get(&name), types(&name)) {
-                    (Some(value), Some((width, signed))) => {
-                        ConstExpr::Literal(format_typed_constant_literal(*value, width, signed))
-                    }
-                    _ => ConstExpr::Ident(name),
+    expr.map_values(&mut |name| {
+        if let Some(literal) = constants.literal(&name) {
+            ConstExpr::Literal(format_integral_literal_binary(literal))
+        } else {
+            match (constants.get(&name), types(&name)) {
+                (Some(value), Some((width, signed))) => {
+                    ConstExpr::Literal(format_typed_constant_literal(*value, width, signed))
                 }
+                _ => ConstExpr::Ident(name),
             }
         }
-        ConstExpr::Literal(value) => ConstExpr::Literal(value),
-        ConstExpr::SelectRange {
-            expr,
-            msb,
-            lsb,
-            signed,
-        } => ConstExpr::SelectRange {
-            expr: Box::new(substitute_typed_constants_with_lookup(
-                *expr, constants, types,
-            )),
-            msb: Box::new(substitute_typed_constants_with_lookup(
-                *msb, constants, types,
-            )),
-            lsb: Box::new(substitute_typed_constants_with_lookup(
-                *lsb, constants, types,
-            )),
-            signed,
-        },
-        ConstExpr::Select { expr, bit } => ConstExpr::Select {
-            expr: Box::new(substitute_typed_constants_with_lookup(
-                *expr, constants, types,
-            )),
-            bit: Box::new(substitute_typed_constants_with_lookup(
-                *bit, constants, types,
-            )),
-        },
-        ConstExpr::Function { callee, args, site } => ConstExpr::Function {
-            callee,
-            site,
-            args: args
-                .into_iter()
-                .map(|arg| substitute_typed_constants_with_lookup(arg, constants, types))
-                .collect(),
-        },
-        ConstExpr::Resize {
-            expr,
-            width,
-            signed,
-        } => ConstExpr::Resize {
-            expr: Box::new(substitute_typed_constants_with_lookup(
-                *expr, constants, types,
-            )),
-            width,
-            signed,
-        },
-        ConstExpr::Unary { op, expr } => ConstExpr::Unary {
-            op,
-            expr: Box::new(substitute_typed_constants_with_lookup(
-                *expr, constants, types,
-            )),
-        },
-        ConstExpr::Binary { left, op, right } => ConstExpr::Binary {
-            left: Box::new(substitute_typed_constants_with_lookup(
-                *left, constants, types,
-            )),
-            op,
-            right: Box::new(substitute_typed_constants_with_lookup(
-                *right, constants, types,
-            )),
-        },
-        ConstExpr::Mux {
-            condition,
-            then_expr,
-            else_expr,
-        } => ConstExpr::Mux {
-            condition: Box::new(substitute_typed_constants_with_lookup(
-                *condition, constants, types,
-            )),
-            then_expr: Box::new(substitute_typed_constants_with_lookup(
-                *then_expr, constants, types,
-            )),
-            else_expr: Box::new(substitute_typed_constants_with_lookup(
-                *else_expr, constants, types,
-            )),
-        },
-    }
+    })
 }
 
 fn format_typed_constant_literal(value: i128, width: usize, signed: bool) -> String {

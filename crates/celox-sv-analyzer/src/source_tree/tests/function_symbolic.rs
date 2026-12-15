@@ -19,7 +19,7 @@ fn inline(tree: &SourceTree, input: i128) -> i128 {
         &expression,
         &HashMap::default(),
     );
-    crate::typecheck::eval_const_expr(&expression.into(), &ConstEnv::default()).unwrap()
+    crate::typecheck::eval_const_expr(&expression, &ConstEnv::default()).unwrap()
 }
 #[test]
 fn native_function_operands_drive_symbolic_returns_and_local_continuations() {

@@ -2440,6 +2440,26 @@ impl SimBackend for InterpBackend {
         false
     }
 
+    fn compiled_scheduler_budget(&self) -> u64 {
+        #[cfg(hotspot_jit)]
+        if self
+            .hotspots
+            .as_ref()
+            .is_some_and(HotspotRuntime::scheduler_upgrade_pending)
+        {
+            // Return to the host to account slots and publish a ready upgrade.
+            return 4096;
+        }
+        u64::MAX
+    }
+
+    #[cfg(hotspot_jit)]
+    fn account_compiled_slots(&mut self, count: u64) {
+        if let Some(runtime) = &mut self.hotspots {
+            runtime.account_scheduler_slots(count);
+        }
+    }
+
     type Event = InterpEventRef;
 
     fn eval_comb(&mut self) -> Result<(), SimulatorErrorCode> {
@@ -2868,6 +2888,21 @@ impl SimBackend for InterpBackend {
         }
         let allocated_size = get_byte_size(signal.width);
 
+        if allocated_size <= 8 {
+            // The low limb covers the complete object. Keep the padding
+            // convention of the byte-vector path, including partial bytes.
+            let image = memory_bytes(self.memory.as_mut_slice());
+            let mut write = |offset, bits: BigUint| {
+                let word = bits.iter_u64_digits().next().unwrap_or(0);
+                image[offset..offset + allocated_size]
+                    .copy_from_slice(&word.to_le_bytes()[..allocated_size]);
+            };
+            write(signal.offset, value);
+            if self.four_state && signal.is_4state {
+                write(signal.offset + allocated_size, mask);
+            }
+            return;
+        }
         let mut v_bytes = value.to_bytes_le();
         if v_bytes.len() > allocated_size {
             v_bytes.truncate(allocated_size);
@@ -2970,6 +3005,9 @@ impl SimBackend for InterpBackend {
     }
 
     fn get_four_state(&self, signal: SignalRef) -> (BigUint, BigUint) {
+        if let Some((value, mask)) = direct::read_lane(self, signal, 0, signal.width) {
+            return (value.into(), mask.into());
+        }
         if let Some(ref arr) = signal.array_layout {
             let base = self.memory.as_ptr() as *const u8;
             let value = unsafe { gather_strided(base, signal.offset, arr) };

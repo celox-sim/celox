@@ -451,7 +451,7 @@ impl<B: SimBackend> SimulationState<B> {
                 // pulse across two runs is an edge. A stop keeps those of its
                 // run for the rest of the round.
                 if matches!(again, Ok(_) | Err(Halt::Stop)) {
-                    self.record_transitions(executor.backend(), round);
+                    self.record_process_transitions(executor.backend(), round, process);
                 }
                 // A run that stops or finishes the simulation made its
                 // updates all the same.

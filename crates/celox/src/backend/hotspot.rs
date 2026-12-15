@@ -142,6 +142,8 @@ pub(crate) struct HotspotRuntime {
     /// Direct startup can compile a scheduler before any other entry.
     standalone_scheduler: bool,
     scheduler_warmup: u64,
+    // Remaining native slots before starting the optimizing stage.
+    upgrade_after_slots: Option<u64>,
     /// The program of the scheduler, while a later stage may still replace it.
     scheduler_program: Option<Arc<crate::ir::LaidOutProgram>>,
     preparer: Option<JoinHandle<()>>,
@@ -267,6 +269,7 @@ impl HotspotRuntime {
             scheduler_index: None,
             standalone_scheduler: false,
             scheduler_warmup: 0,
+            upgrade_after_slots: None,
             scheduler_program: None,
             preparer: None,
             finished: false,
@@ -459,6 +462,7 @@ impl HotspotRuntime {
 
     fn scheduler_failed(&mut self) {
         self.scheduler_program = None;
+        self.upgrade_after_slots = None;
         let key = EntryKey::Process(self.scheduler_index.unwrap());
         let entry = self.entries.entry(key).or_default();
         // A published earlier stage keeps running.
@@ -555,6 +559,10 @@ impl HotspotRuntime {
     /// combinational entry, and its scheduler can inline or outline its own.
     pub(crate) fn start_scheduler(&mut self, program: &Arc<crate::ir::LaidOutProgram>) {
         self.standalone_scheduler = true;
+        // The initial direct scheduler has no shared compiled Comb.
+        // Outline repeated datapaths early so they use one optimizing
+        // callee even while the time loop uses the linear allocator.
+        self.inline_budget = self.inline_budget.min(4096);
         let processes = program.runtime().runtime_schema.processes.len() as u64;
         // The generated scheduler checks process wait sets at many
         // suspension points. For large programs its preparation can tie
@@ -567,6 +575,22 @@ impl HotspotRuntime {
         }
         self.prepare_scheduler(program, Some(program));
         self.request_scheduler();
+    }
+
+    pub(crate) fn scheduler_upgrade_pending(&self) -> bool {
+        self.upgrade_after_slots.is_some()
+    }
+
+    pub(crate) fn account_scheduler_slots(&mut self, count: u64) {
+        let Some(left) = &mut self.upgrade_after_slots else {
+            return;
+        };
+        *left = left.saturating_sub(count);
+        if *left == 0
+            && let Some(program) = self.scheduler_program.take()
+        {
+            self.prepare_scheduler_stage(program, None);
+        }
     }
 
     pub(crate) fn note_direct_interpretation(&mut self) {
@@ -602,6 +626,7 @@ impl HotspotRuntime {
         self.requests.take();
         self.scheduler = None;
         self.scheduler_program = None;
+        self.upgrade_after_slots = None;
         self.busy = false;
         active
     }
@@ -620,7 +645,7 @@ impl HotspotRuntime {
 
     fn poll_compiler(&mut self, state_size: usize) {
         self.polls = self.polls.wrapping_add(1);
-        if self.busy && self.polls.is_multiple_of(64) {
+        if self.busy && (self.upgrade_after_slots == Some(0) || self.polls.is_multiple_of(64)) {
             match self.completed.try_recv() {
                 Ok(completed) => {
                     self.busy = false;
@@ -630,6 +655,7 @@ impl HotspotRuntime {
                     if scheduler && completed.code.is_err() {
                         // No later stage can follow a failed one.
                         self.scheduler_program = None;
+                        self.upgrade_after_slots = None;
                     }
                     let entry = self.entries.entry(completed.key).or_default();
                     // A later scheduler stage replaces the published one.
@@ -655,15 +681,22 @@ impl HotspotRuntime {
                             entry.code = Some(code);
                             if scheduler {
                                 self.scheduler_stages += 1;
+                                self.upgrade_after_slots = None;
                                 match self.scheduler_program.take() {
-                                    // Inline what the budget outlined: the
-                                    // final scheduler is the fastest. On a
-                                    // single CPU only when it can yield.
+                                    // The final scheduler optimizes and inlines
+                                    // the first image. Only run it on a single
+                                    // CPU when it can yield.
                                     Some(program)
                                         if completed.budgeted
                                             && (CAN_LOWER_PRIORITY || !single_cpu()) =>
                                     {
-                                        self.prepare_scheduler_stage(program, None);
+                                        if self.standalone_scheduler {
+                                            // Short runs should only pay for one compiler pass.
+                                            self.upgrade_after_slots = Some(128 * 1024);
+                                            self.scheduler_program = Some(program);
+                                        } else {
+                                            self.prepare_scheduler_stage(program, None);
+                                        }
                                     }
                                     _ => {}
                                 }
@@ -681,6 +714,7 @@ impl HotspotRuntime {
                             self.stats.rejected_entries += 1;
                             if scheduler {
                                 self.scheduler_program = None;
+                                self.upgrade_after_slots = None;
                             }
                         }
                         Err(error) => {

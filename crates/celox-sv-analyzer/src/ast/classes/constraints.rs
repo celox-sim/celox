@@ -230,7 +230,6 @@ fn constant_unsigned(
         ..
     } = bound
     {
-        let args = args.into_iter().map(Into::into).collect::<Vec<_>>();
         const_functions::eval_call_literal(&tree.functions, &name, &args, env)?
     } else {
         let bound =
@@ -238,7 +237,7 @@ fn constant_unsigned(
                 dimensions::parameter_type_from_const_env(env, name)
             });
         typecheck::eval_const_integral_literal_in_env(
-            &bound.into(),
+            &bound,
             &const_functions::Environment {
                 constants: env,
                 functions: &tree.functions,

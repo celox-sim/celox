@@ -16,7 +16,7 @@ fn parsed(code: &str) -> SourceTree {
     tree
 }
 fn number(value: &crate::ast::ConstExpr) -> i128 {
-    crate::typecheck::eval_const_expr(&value.clone().into(), &ConstEnv::default()).unwrap()
+    crate::typecheck::eval_const_expr(value, &ConstEnv::default()).unwrap()
 }
 
 #[test]

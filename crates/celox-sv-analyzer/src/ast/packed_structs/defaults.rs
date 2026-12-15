@@ -94,7 +94,7 @@ fn default_bits(
 fn literal_bits(default: &Expr, kind: TypeKind) -> Option<(BigUint, BigUint)> {
     if matches!(kind, TypeKind::Real | TypeKind::Shortreal) {
         let constant = expr_to_const(&mut Session::default(), default.clone())?;
-        let real = typecheck::eval_real_const_expr(&constant.into(), &ConstEnv::default())?;
+        let real = typecheck::eval_real_const_expr(&constant, &ConstEnv::default())?;
         let bits = if kind == TypeKind::Real {
             real.to_bits()
         } else {
