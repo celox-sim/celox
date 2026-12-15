@@ -3333,6 +3333,54 @@ fn flattens_partial_unpacked_array_selections() {
 }
 
 #[test]
+fn generated_array_offsets_use_the_substituted_parameter_of_each_body() {
+    let source = r#"
+        module Top #(parameter LOG = 2, parameter COUNT = 1 <<< LOG)
+                    (input wire [COUNT-1:0] d, output wire [COUNT-1:0] q[1:0]);
+            for (genvar i = 0; i < COUNT; ++i) begin : g
+                assign q[0][i] = d[i];
+            end
+        endmodule
+    "#;
+    // The element at index zero follows element one in flat storage.
+    // A new specialization changes both the stride and the loop trip count.
+    for (overrides, count) in [
+        (HashMap::default(), 4i128),
+        ([("LOG".to_owned(), 3)].into_iter().collect(), 8),
+        (
+            [("LOG".to_owned(), 3), ("COUNT".to_owned(), 5)]
+                .into_iter()
+                .collect(),
+            5,
+        ),
+    ] {
+        let ir = analyze_source_module_with_parameter_overrides(
+            source,
+            Path::new("generated_offset.sv"),
+            "Top",
+            &overrides,
+        )
+        .unwrap();
+        let body = ir.modules()[0].comb_processes();
+        assert_eq!(body.len(), count as usize);
+        for (i, process) in body.iter().enumerate() {
+            let assignment = &process.assignments()[0];
+            let ir::LValue::Select { msb, lsb, .. } = assignment.lhs_value() else {
+                panic!("expected a flat array bit select")
+            };
+            for bound in [msb, lsb] {
+                if overrides.is_empty() {
+                    assert!(!matches!(bound, ir::ConstExpr::Literal(_)), "{bound:?}");
+                } else {
+                    assert!(matches!(bound, ir::ConstExpr::Literal(_)), "{bound:?}");
+                    assert_eq!(eval_test_const_expr(bound), Some(count + i as i128));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn flattens_partial_unpacked_array_lvalue_selections() {
     let ir = analyze_source(
         r#"
