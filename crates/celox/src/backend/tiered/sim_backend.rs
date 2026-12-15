@@ -219,6 +219,10 @@ impl SimBackend for TieredBackend {
         }
     }
 
+    fn process_rearms_first_wait(&self, index: usize) -> bool {
+        matches!(&self.phase,Phase::Interpreting(Some(i)) if i.process_rearms_first_wait(index))
+    }
+
     fn process_active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
         match &self.phase {
             Phase::Interpreting(Some(interp)) => interp.process_active_writes(index),

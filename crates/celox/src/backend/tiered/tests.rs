@@ -3520,6 +3520,69 @@ fn direct_comb_dirty_chain_propagates_across_bitmap_words() {
 }
 
 #[test]
+fn direct_wait_rearms_only_static_single_wait_loops() {
+    use crate::backend::SimBackend;
+    let sv = r#"
+        `timescale 1ns/1ns
+        module Top(input bit clk, gate, data, extra, output bit q);
+            always @(posedge clk or negedge gate or posedge extra)
+                if (!gate) q = 0;
+                else if (data) q = ~q;
+            bit a, b;
+            always begin @(posedge clk); @(negedge clk); a = ~a; end
+            always begin @(posedge clk); #1; b = ~b; end
+        endmodule
+    "#;
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(sv, std::path::Path::new("rearm.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+    let backend = &sim.simulator.backend;
+    assert!(backend.process_rearms_first_wait(0));
+    assert!(!backend.process_rearms_first_wait(1));
+    assert!(!backend.process_rearms_first_wait(2));
+    assert!(!backend.process_rearms_first_wait(3));
+    let clk = sim.signal("clk");
+    let gate = sim.signal("gate");
+    let data = sim.signal("data");
+    let q = sim.signal("q");
+    sim.modify(|io| {
+        io.set(clk, 0u8);
+        io.set(gate, 1u8);
+        io.set(data, 0u8);
+    })
+    .unwrap();
+    sim.run_until(1).unwrap();
+    let saved = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        for (step, (clock, enable, d, expected)) in [
+            (1u8, 1u8, 0u8, 0u8),
+            (0, 1, 1, 0),
+            (1, 1, 1, 1),
+            (1, 0, 1, 0),
+            (0, 1, 1, 0),
+            (1, 1, 1, 1),
+            (0, 1, 1, 1),
+            (1, 1, 1, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sim.modify(|io| {
+                io.set(clk, clock);
+                io.set(gate, enable);
+                io.set(data, d);
+            })
+            .unwrap();
+            sim.run_until((step + 2) as u64).unwrap();
+            assert_eq!(sim.get(q), expected.into(), "step {step}");
+        }
+        sim.restore(&saved).unwrap();
+    }
+}
+
+#[test]
 fn direct_wait_scan_handles_mixed_widths_and_host_edges_after_rearm() {
     let mut source = String::from(
         "`timescale 1ns/1ns\nmodule Top(input logic clk, input logic [2:0] x, input logic [69:0] bus);",
