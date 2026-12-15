@@ -2760,6 +2760,7 @@ impl Program {
                         continue;
                     }
                     if !eval.combinational(index, stmt)? {
+                        self.cache.unchanged(index);
                         continue;
                     }
                 }
