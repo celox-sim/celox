@@ -1,7 +1,1 @@
-Revision history for #5681:
-
-rev 3 (rebase) 2026-12-15 07:38 UTC
-rev 2 (content) 2026-12-15 07:18 UTC — Resolve ordinary inout drivers at their final net owner for the new shared wire readback case.
-rev 1 (initial) 2026-12-15 07:18 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":5681,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"200d12bc31644b43a436b8ba05fcc8c2d26a94c5","timestamp_iso":"2026-12-15T07:18:45Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"200d12bc31644b43a436b8ba05fcc8c2d26a94c5","new_sha":"58a0abf7a9ab386a75ea481ec5788c0b5e58dd74","timestamp_iso":"2026-12-15T07:18:45Z","reason":"Resolve ordinary inout drivers at their final net owner for the new shared wire readback case.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/200d12bc31644b43a436b8ba05fcc8c2d26a94c5...58a0abf7a9ab386a75ea481ec5788c0b5e58dd74"},{"number":3,"change_type":"rebase","old_sha":"58a0abf7a9ab386a75ea481ec5788c0b5e58dd74","new_sha":"b98a042368ed0867e0aa1bd4b9648f77727591e3","timestamp_iso":"2026-12-15T07:38:12Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/58a0abf7a9ab386a75ea481ec5788c0b5e58dd74...b98a042368ed0867e0aa1bd4b9648f77727591e3"}]} -->
+Prepare both language bindings before enabling direct execution in the simulator.
