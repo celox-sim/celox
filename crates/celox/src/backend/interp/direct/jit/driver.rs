@@ -235,6 +235,16 @@ pub(super) fn compile(
     stmt: &Stmt,
     memory: usize,
 ) -> Option<HotspotCode> {
+    let (ops, out) = bind(signals, observer, index, stmt)?;
+    HotspotCode::scalar_driver(&ops, out, memory)
+}
+
+pub(in crate::backend::interp::direct) fn bind(
+    signals: &[SignalRef],
+    observer: &Observer,
+    index: usize,
+    stmt: &Stmt,
+) -> Option<(Vec<Emit>, Output)> {
     let Stmt::Assign(i, e) = stmt else {
         return None;
     };
@@ -250,7 +260,16 @@ pub(super) fn compile(
         ops: Vec::with_capacity(12),
     };
     program.expression(e, 0)?;
-    HotspotCode::scalar_driver(&program.ops, out, memory)
+    let header = celox_state_layout::STATE_HEADER_SIZE;
+    if out.offset < header
+        || [out.changes, out.rises, out.falls]
+            .into_iter()
+            .flatten()
+            .any(|c| c.offset < header)
+    {
+        return None;
+    }
+    Some((program.ops, out))
 }
 
 fn plain(signal: SignalRef) -> Option<Output> {
