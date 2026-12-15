@@ -424,6 +424,14 @@ impl SimBackend for TieredBackend {
         }
     }
 
+    fn set_four_state_word(&mut self, signal: SignalRef, value: u64, mask: u64) {
+        if let Phase::Interpreting(Some(interp)) = &mut self.phase {
+            interp.set_four_state_word(signal, value, mask);
+        } else {
+            self.set_four_state(signal, value.into(), mask.into());
+        }
+    }
+
     fn set_four_state(&mut self, signal: SignalRef, value: BigUint, mask: BigUint) {
         match &mut self.phase {
             Phase::Interpreting(Some(interp)) => interp.set_four_state(signal, value, mask),
