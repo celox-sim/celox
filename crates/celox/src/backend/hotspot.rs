@@ -37,6 +37,7 @@ const HOT_COST: Duration = Duration::from_millis(2);
 pub(crate) enum EntryKey {
     Comb,
     CombApply(usize),
+    Driver(usize),
     EvalApply(usize),
     EvalOnly(usize),
     Apply(usize),
@@ -53,6 +54,7 @@ impl EntryKey {
             Self::EvalOnly(id) => (3, id),
             Self::Apply(id) => (4, id),
             Self::Process(id) => (5, id),
+            Self::Driver(id) => (6, id),
             Self::Block(..) => unreachable!("block keys do not contain groups"),
         };
         Self::Block(kind, event, unit, block)
@@ -128,7 +130,30 @@ enum SchedulerState {
     Prepared(Box<PreparedHotspotScheduler>),
 }
 
+// A driver has its own executable mapping. Cap their count independently
+// of the payload byte budget, since small functions still consume pages.
+const MAX_DRIVER_ENTRIES: usize = 4096;
+const MIN_DRIVER_CALLS: u16 = 2048;
+
+// A larger fanout produces more candidates for one compiler worker.
+// Require proportionally more reuse before paying for an individual mapping.
+fn driver_warmup(drivers: usize) -> u16 {
+    u16::try_from(drivers.div_ceil(4))
+        .unwrap_or(u16::MAX)
+        .max(MIN_DRIVER_CALLS)
+}
+
+// A sparse pass touches only a few drivers. Keep their entry points
+// indexed by source order, without a hash lookup or compiler poll per store.
+enum Driver {
+    Warming(u16),
+    Inactive,
+    Native(Arc<HotspotCode>),
+}
+
 pub(crate) struct HotspotRuntime {
+    drivers: Vec<Driver>,
+    driver_entries: usize,
     entries: crate::HashMap<EntryKey, Entry>,
     requests: Option<mpsc::SyncSender<Request>>,
     completed: mpsc::Receiver<Completed>,
@@ -270,6 +295,8 @@ impl HotspotRuntime {
                 }
             })?;
         Ok(Self {
+            drivers: Vec::new(),
+            driver_entries: 0,
             entries: crate::HashMap::default(),
             requests: Some(requests),
             completed,
@@ -605,6 +632,48 @@ impl HotspotRuntime {
         self.stats.interpreted_calls = self.stats.interpreted_calls.saturating_add(1);
     }
 
+    pub(crate) fn track_drivers(&mut self, count: usize) {
+        let warmup = driver_warmup(count);
+        self.drivers.resize_with(count, || Driver::Warming(warmup));
+    }
+
+    // Count selected executions, not settle passes. Only lower a hot driver
+    // once the worker is free. Publication uses the ordinary code and image
+    // budgets and happens between calls to the enclosing Comb entry.
+    #[inline]
+    pub(crate) fn run_driver(
+        &mut self,
+        id: usize,
+        memory: &mut [u64],
+        lower: impl FnOnce() -> Option<ExecutionUnit<RegionedAbsoluteAddr>>,
+    ) -> Option<Result<(), SimulatorErrorCode>> {
+        match &mut self.drivers[id] {
+            Driver::Native(code) => {
+                self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(1);
+                return Some(code.run(memory));
+            }
+            Driver::Inactive => return None,
+            Driver::Warming(remaining) => {
+                *remaining = remaining.saturating_sub(1);
+                if *remaining != 0
+                    || self.busy
+                    || self.requests.is_none()
+                    || self.driver_entries >= MAX_DRIVER_ENTRIES
+                {
+                    return None;
+                }
+            }
+        }
+        self.drivers[id] = Driver::Inactive;
+        if let Some(unit) = lower() {
+            self.driver_entries += 1;
+            let key = EntryKey::Driver(id);
+            self.entries.entry(key).or_default();
+            self.finish(key, None, Some(vec![unit]));
+        }
+        None
+    }
+
     pub(crate) fn submit_direct(
         &mut self,
         key: EntryKey,
@@ -685,6 +754,11 @@ impl HotspotRuntime {
                                 self.stats.code_bytes - replaced + code.native().code_size;
                             if entry.code.is_none() {
                                 self.stats.compiled_entries += 1;
+                            }
+                            if let (EntryKey::Driver(id), EntryCode::Group(native)) =
+                                (completed.key, &code)
+                            {
+                                self.drivers[id] = Driver::Native(native.clone());
                             }
                             entry.code = Some(code);
                             if scheduler {
@@ -1002,6 +1076,13 @@ mod tests {
     use super::*;
     use crate::{Simulator, backend::SimBackend};
     use num_bigint::BigUint;
+
+    #[test]
+    fn sparse_driver_warmup_scales_with_the_number_of_candidates() {
+        assert_eq!(driver_warmup(4096), MIN_DRIVER_CALLS);
+        assert_eq!(driver_warmup(32_769), 8193);
+        assert_eq!(driver_warmup(usize::MAX), u16::MAX);
+    }
 
     #[test]
     fn direct_scheduler_warmup_accounts_for_event_sampling_on_large_designs() {
