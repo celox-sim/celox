@@ -122,11 +122,15 @@ def execute(command, cwd, log, timeout, cpu):
     return {'exitCode': code, 'timedOut': code in (124, 137), 'elapsedNs': time.monotonic_ns() - start}
 
 
+def check_testbench(stdout):
+    if re.search(r'TEST[\s_]+FAIL(?:ED)?|Time Out !!!|simulation finished with error|\$fatal|%Error:', stdout, re.I):
+        raise ValueError('testbench reported failure')
+
+
 def accept(stdout, cycles, outcome, payload, success_marker='TEST PASSED'):
     if outcome['timedOut'] or outcome['exitCode'] != 0:
         raise ValueError('process failed or timed out')
-    if re.search(r'TEST[\s_]+FAIL(?:ED)?|Time Out !!!|simulation finished with error|\$fatal|%Error:', stdout, re.I):
-        raise ValueError('testbench reported failure')
+    check_testbench(stdout)
     payload_count = sum(1 for line in stdout.splitlines() if line == payload or line.startswith(payload))
     if stdout.splitlines().count(success_marker) != 1 or payload_count != 1:
         raise ValueError('missing unique upstream success marker or expected program output')
