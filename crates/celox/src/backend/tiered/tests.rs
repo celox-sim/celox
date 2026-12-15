@@ -4402,3 +4402,103 @@ fn direct_clock_tracks_active_and_deferred_writes_at_separate_boundaries() {
     assert_eq!(sim.get(a), 0xbau8.into());
     assert_eq!(sim.get(q), 0xefu8.into());
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_sparse_clock_reuses_samples_and_rechecks_overridden_outputs() {
+    // More than 64 independent groups exercise both mask words. The last
+    // assignment samples a different input so the first word can stay idle.
+    let mut src = String::from(
+        "module Top(input bit clk, input bit cold,
+        input logic [7:0] d, input logic [7:0] other",
+    );
+    for i in 0..131 {
+        src.push_str(&format!(", output logic [7:0] q{i}"));
+    }
+    src.push_str("); always_ff @(posedge clk) begin ");
+    for i in 0..130 {
+        src.push_str(&format!("q{i} <= d; "));
+    }
+    src.push_str("q130 <= other; end ");
+    for i in 0..4096 {
+        src.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        src.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i} = 1; end "
+        ));
+    }
+    src.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src.as_str(), std::path::Path::new("sparse_guard.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let clk = sim.simulator.event("clk");
+    let (d, other) = (sim.signal("d"), sim.signal("other"));
+    let (first, high, last) = (sim.signal("q0"), sim.signal("q127"), sim.signal("q130"));
+    sim.simulator.set(d, 0x32u8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for value in (0..=255u8).cycle() {
+        sim.simulator.set(other, value);
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get(last), value.into());
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler")
+        };
+        if interp.skipped_clock_words() > 1 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    let saved = sim.checkpoint().unwrap();
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator
+        .set_four_state(d, 0x32u8.into(), 0x41u8.into());
+    sim.simulator.set(first, 0xeeu8);
+    sim.simulator.set(high, 0x11u8);
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    for q in [first, high] {
+        assert_eq!(sim.get_four_state(q), (0x32u8.into(), 0u8.into()));
+    }
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(first), (0x32u8.into(), 0x41u8.into()));
+
+    sim.restore(&saved).unwrap();
+    for _ in 0..3 {
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+    }
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.set(d, 0x77u8);
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.set(first, 0x88u8);
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(first), (0x32u8.into(), 0u8.into()));
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get(first), 0x77u8.into());
+
+    let (base, len) = sim.simulator.memory_as_mut_ptr();
+    assert!(d.offset < len && high.offset < len);
+    for value in [3, 7, 0] {
+        // SAFETY: These single-byte writes are inside this simulator's
+        // live image and happen between synchronous backend calls.
+        unsafe {
+            *base.add(d.offset) = value;
+        }
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        unsafe {
+            *base.add(high.offset) = 0xff;
+        }
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get(high), value.into());
+    }
+}
