@@ -37,7 +37,7 @@ impl Expression<'_> {
         }
         match &expr.op {
             Op::Read(i) if self.signals.get(*i)?.width == w => self.read(*i, w, 0)?,
-            Op::ElementOffset(x, 1, 0) if x.width == w && !x.signed => {
+            Op::ElementOffset(x, ..) if x.width == w && !x.signed => {
                 self.expression(x, depth + 1)?
             }
             Op::Const(v, m) => {
