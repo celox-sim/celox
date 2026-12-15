@@ -4884,3 +4884,37 @@ fn direct_sparse_publication_crosses_native_blocks_in_order() {
         assert_eq!(sim.get(last), expected.into());
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_sparse_publishes_a_wide_observed_word_once() {
+    let mut sim=sparse_clock_pair("module Top(input bit clk,cold, input logic [127:0] d, output logic [127:0] q, output int n);
+           always_ff @(posedge clk) q <= d;
+           initial begin n=0; forever begin @(q); n++; end end ".into());
+    let (d, q, n) = (sim.signal("d"), sim.signal("q"), sim.signal("n"));
+    let clk = sim.simulator.event("clk");
+    let high = 1u128 << 127;
+    for (data, mask) in [
+        (0u128, 0u128),
+        (high + 7, 1u128 << 65),
+        (high + 7, 1u128 << 65),
+        (high + 7, 0),
+        (1, high),
+    ] {
+        sim.simulator.set_four_state(d, data.into(), mask.into());
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.set(d, 2u128);
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get_four_state(q), (data.into(), mask.into()));
+    }
+    sim.run_until(0).unwrap();
+    let before = sim.get(n);
+    let clock = sim.signal("clk");
+    sim.modify(|io| {
+        io.set(d, 3u128);
+        io.set(clock, 1u8);
+    })
+    .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(n), before + 1u8);
+}
