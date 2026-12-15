@@ -9,7 +9,8 @@ use crate::backend::native::scalar_driver::{
     schedule::{self, Action, Driver, Layout, Progress, Schedule, Watch},
 };
 
-// Amortize the table walk over a batch of newly published scalar entries.
+// Assemble only newly active drivers. Inspecting the entire design for
+// every batch makes the total cost quadratic in the number of drivers.
 // Bound both page size and fanout so compilation cannot grow quadratically
 // on designs with a single heavily shared word.
 const BATCH: usize = 128;
@@ -22,9 +23,9 @@ const MAX_LISTENERS: usize = 192;
 #[derive(Default)]
 pub(super) struct NativePass {
     code: Option<Schedule>,
-    next: usize,
     visits: Vec<u8>,
-    hot_wires: usize,
+    collected: usize,
+    candidates: Vec<usize>,
     #[cfg(test)]
     runs: usize,
 }
@@ -73,7 +74,7 @@ impl Cache {
         {
             *n += 1;
             if *n == WIRE_VISITS {
-                self.native.hot_wires += 1;
+                self.native.candidates.push(index);
             }
         }
     }
@@ -149,13 +150,16 @@ impl Cache {
         if self.native.visits.is_empty() {
             self.native.visits.resize(self.entries.len(), 0);
         }
-        let count = runtime
-            .scalar_driver_count()
-            .saturating_add(self.native.hot_wires);
-        if count < self.native.next.max(BATCH) {
+        // Wire visits only cross the threshold once, and a scalar driver
+        // is published at most once. Keep both streams until a page fills.
+        let ready = runtime.scalar_drivers();
+        self.native
+            .candidates
+            .extend_from_slice(&ready[self.native.collected..]);
+        self.native.collected = ready.len();
+        if self.native.candidates.len() < BATCH {
             return;
         }
-        self.native.next = count.saturating_add(BATCH);
         let start = std::time::Instant::now();
         let layout = Layout {
             state: backend.memory.len_words(),
@@ -169,21 +173,21 @@ impl Cache {
             .take()
             .or_else(|| Schedule::new(self.entries.len(), layout));
         let bytes = if let Some(pass) = &mut page {
-            let mut remaining = PAGE_ENTRIES;
-            let drivers = (0..self.entries.len())
-                .map(|i| {
-                    if remaining == 0 || pass.has(i) {
-                        return None;
-                    }
+            let mut candidates = std::mem::take(&mut self.native.candidates);
+            let n = candidates.len().min(PAGE_ENTRIES);
+            candidates[..n].sort_unstable();
+            let drivers = candidates
+                .drain(..n)
+                .filter_map(|i| {
                     let driver = self.compile_driver(i, runtime)?;
-                    if !driver.valid(layout) {
-                        return None;
-                    }
-                    remaining -= 1;
-                    Some(driver)
+                    driver.valid(layout).then_some((i, driver))
                 })
                 .collect::<Vec<_>>();
-            pass.extend(&drivers, runtime.pass_budget()).unwrap_or(0)
+            let bytes = pass
+                .extend_sparse(&drivers, runtime.pass_budget())
+                .unwrap_or(0);
+            self.native.candidates = candidates;
+            bytes
         } else {
             0
         };

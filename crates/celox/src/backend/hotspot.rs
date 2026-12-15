@@ -168,7 +168,7 @@ pub(crate) struct HotspotRuntime {
     #[cfg(target_arch = "x86_64")]
     scalar_at: u16,
     #[cfg(target_arch = "x86_64")]
-    scalar_drivers: usize,
+    scalar_drivers: Vec<usize>,
     entries: crate::HashMap<EntryKey, Entry>,
     requests: Option<mpsc::SyncSender<Request>>,
     completed: mpsc::Receiver<Completed>,
@@ -321,7 +321,7 @@ impl HotspotRuntime {
             #[cfg(target_arch = "x86_64")]
             scalar_at: 0,
             #[cfg(target_arch = "x86_64")]
-            scalar_drivers: 0,
+            scalar_drivers: Vec::new(),
             entries: crate::HashMap::default(),
             requests: Some(requests),
             completed,
@@ -688,8 +688,8 @@ impl HotspotRuntime {
     }
 
     #[cfg(target_arch = "x86_64")]
-    pub(super) fn scalar_driver_count(&self) -> usize {
-        self.scalar_drivers
+    pub(super) fn scalar_drivers(&self) -> &[usize] {
+        &self.scalar_drivers
     }
 
     pub(crate) fn track_drivers(&mut self, count: usize) {
@@ -721,7 +721,7 @@ impl HotspotRuntime {
             Driver::Warming(remaining) => {
                 #[cfg(target_arch = "x86_64")]
                 if *remaining == self.scalar_at
-                    && self.scalar_drivers < MAX_SCALAR_DRIVERS
+                    && self.scalar_drivers.len() < MAX_SCALAR_DRIVERS
                     && self.requests.is_some()
                     && self.stats.code_bytes < MAX_CODE_BYTES
                 {
@@ -735,7 +735,7 @@ impl HotspotRuntime {
                         self.stats.code_bytes += code.code_size;
                         self.stats.compiled_entries += 1;
                         self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(1);
-                        self.scalar_drivers += 1;
+                        self.scalar_drivers.push(id);
                         let result = code.run(memory);
                         self.drivers[id] = Driver::Native(Arc::new(code));
                         return Some(result);
