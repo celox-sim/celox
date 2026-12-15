@@ -1,1 +1,1 @@
-Synchronize the merged direct frontend and scheduler dependencies and carry master's analyzer changes through the remaining stack.
+Rebase the remaining stack after #5708 through #5710 merged, preserving the tested resolution of the analyzer changes on master.
