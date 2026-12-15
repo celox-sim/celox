@@ -5,6 +5,7 @@
 //! its right operand. The innermost pair stays in registers.
 //!
 //! These entries have no calls, branches out of the expression, or relocations.
+mod encode;
 mod output;
 pub mod schedule;
 use super::jit_mem::JitCode;
@@ -151,8 +152,8 @@ pub fn compile_to(ops: &[Operation], output: Output, size: usize) -> Option<JitC
     Some(mapped)
 }
 
-fn build(ops: &[Operation], output: Output) -> Result<Vec<u8>, IcedError> {
-    let mut a = CodeAssembler::new(64)?;
+fn build(ops: &[Operation], output: Output) -> Result<Vec<u8>, encode::Error> {
+    let mut a = encode::assembler()?;
     emit(&mut a, ops)?;
     // An untruncated result can otherwise spill into the packed mask.
     if output.width < 64 && !matches!(ops.last(),Some(Operation::Truncate(w)) if *w<=output.width) {
@@ -161,7 +162,7 @@ fn build(ops: &[Operation], output: Output) -> Result<Vec<u8>, IcedError> {
     output.store(&mut a)?;
     a.xor(eax, eax)?;
     a.ret()?;
-    a.assemble(0)
+    encode::local(&a, &mut [])
 }
 
 fn emit(a: &mut CodeAssembler, ops: &[Operation]) -> Result<(), IcedError> {

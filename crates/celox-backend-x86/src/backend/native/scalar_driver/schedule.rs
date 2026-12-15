@@ -5,8 +5,8 @@
 //! New work at or behind the cursor belongs to the next pass. The same
 //! bitset and snapshots remain authoritative across a return to the caller.
 
-use super::{JitCode, Operation, Output};
-use iced_x86::{BlockEncoderOptions, IcedError, code_asm::*};
+use super::{JitCode, Operation, Output, encode};
+use iced_x86::{IcedError, code_asm::*};
 use std::mem::offset_of;
 
 /// Dimensions in u64 words, including pending bits for consumers that
@@ -246,12 +246,11 @@ struct Page {
     offsets: Vec<(usize, usize)>,
 }
 
-fn assemble(drivers: &[Option<Driver<'_>>]) -> Result<Page, IcedError> {
-    let mut a = CodeAssembler::new(64)?;
+fn assemble(drivers: &[Option<Driver<'_>>]) -> Result<Page, encode::Error> {
+    let mut a = encode::assembler()?;
     let mut search = a.create_label();
     let mut next_word = a.create_label();
     let mut hit = a.create_label();
-    let mut miss = a.create_label();
     let mut done = a.create_label();
 
     // All pages share this register convention. rbx is the cursor,
@@ -296,7 +295,7 @@ fn assemble(drivers: &[Option<Driver<'_>>]) -> Result<Page, IcedError> {
     a.jmp(qword_ptr(rdx + rbx * 8))?;
     a.set_label(&mut done)?;
     a.mov(rbx, limit)?;
-    a.set_label(&mut miss)?;
+    let mut entries = vec![a.instructions().len()];
     a.mov(qword_ptr(rbp + offset_of!(Frame, cursor) as i32), rbx)?;
     a.xor(eax, eax)?;
     for r in [r15, r14, r13, r12, rbx, rbp] {
@@ -304,14 +303,13 @@ fn assemble(drivers: &[Option<Driver<'_>>]) -> Result<Page, IcedError> {
     }
     a.ret()?;
 
-    let mut labels = Vec::new();
+    let mut indices = Vec::new();
     for (i, d) in drivers.iter().enumerate() {
         let Some(d) = d else {
             continue;
         };
-        let mut entry = a.create_label();
-        a.set_label(&mut entry)?;
-        labels.push((i, entry));
+        indices.push(i);
+        entries.push(a.instructions().len());
         d.action.emit(&mut a)?;
         a.inc(qword_ptr(rbp + offset_of!(Frame, processed) as i32))?;
         let selected = qword_ptr(r13 + (i / 64 * 8) as i32);
@@ -332,14 +330,14 @@ fn assemble(drivers: &[Option<Driver<'_>>]) -> Result<Page, IcedError> {
             a.jmp(search)?;
         }
     }
-    let encoded = a.assemble_options(0, BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS)?;
-    let miss = encoded.label_ip(&miss)? as usize;
-    let offsets = labels
+    let bytes = encode::local(&a, &mut entries)?;
+    let miss = entries[0];
+    let offsets = indices
         .into_iter()
-        .map(|(i, label)| Ok((i, encoded.label_ip(&label)? as usize)))
-        .collect::<Result<_, IcedError>>()?;
+        .zip(entries.into_iter().skip(1))
+        .collect();
     Ok(Page {
-        bytes: encoded.inner.code_buffer,
+        bytes,
         miss,
         offsets,
     })
