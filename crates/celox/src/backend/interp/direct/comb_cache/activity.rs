@@ -88,14 +88,15 @@ impl Activity {
         activity
     }
 
-    fn overlapping(&self, offset: usize, len: usize) -> std::ops::Range<usize> {
+    pub(super) fn overlapping(&self, offset: usize, len: usize) -> std::ops::Range<usize> {
         let start = self.ranges.partition_point(|r| r.through <= offset);
-        let end = start + self.ranges[start..].partition_point(|r| r.start < offset + len);
+        let end =
+            start + self.ranges[start..].partition_point(|r| r.start < offset.saturating_add(len));
         start..end
     }
 
-    pub(super) fn written(&mut self, offset: usize, len: usize) {
-        for r in &self.ranges[self.overlapping(offset, len)] {
+    pub(super) fn written(&mut self, offset: usize, range: std::ops::Range<usize>) {
+        for r in &self.ranges[range] {
             if r.end > offset {
                 self.pending[r.process / 64] |= 1u64 << (r.process % 64);
             }
