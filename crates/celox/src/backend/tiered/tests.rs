@@ -4502,3 +4502,94 @@ fn direct_sparse_clock_reuses_samples_and_rechecks_overridden_outputs() {
         assert_eq!(sim.get(high), value.into());
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_sparse_wide_slices_keep_adjacent_lanes_and_sampled_masks() {
+    use num_bigint::BigUint;
+    let mut src = String::from(
+        "module Top(input bit clk, input bit cold, input logic sel,
+                    input logic [128:0] d, output logic [144:0] q,
+                    output bit [128:0] known);
+           always_ff @(posedge clk) begin
+             q[139:11] <= sel ? d : {d[63:0], d[128:64]};
+             q[69:65] <= d[93:89];
+             known <= d;
+           end ",
+    );
+    for i in 0..4096 {
+        src.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        src.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i} = 1; end "
+        ));
+    }
+    src.push_str("endmodule");
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(src.as_str(), std::path::Path::new("sparse_wide.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let mut reference = make().build_interpreter().unwrap();
+    let clk = sim.simulator.event("clk");
+    let reference_clk = reference.simulator.event("clk");
+    let all = (BigUint::from(1u8) << 145usize) - 1u8;
+    let input = (&all >> 16usize) ^ (BigUint::from(0x9735u32) << 50usize);
+    let mask = (BigUint::from(0x55u8) << 87usize) | (BigUint::from(3u8) << 55usize);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        for (v, m) in [(0u8, 0u8), (1, 0), (0, 1), (1, 1)] {
+            sim.simulator
+                .set_four_state(sim.signal("sel"), v.into(), m.into());
+            reference
+                .simulator
+                .set_four_state(reference.signal("sel"), v.into(), m.into());
+            sim.simulator
+                .set_four_state(sim.signal("d"), input.clone(), mask.clone());
+            reference
+                .simulator
+                .set_four_state(reference.signal("d"), input.clone(), mask.clone());
+            sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+            reference
+                .simulator
+                .backend
+                .eval_only_ff_at(reference_clk)
+                .unwrap();
+            sim.simulator.set(sim.signal("d"), 0u8);
+            reference.simulator.set(reference.signal("d"), 0u8);
+            sim.simulator
+                .set_four_state(sim.signal("q"), all.clone(), all.clone());
+            reference
+                .simulator
+                .set_four_state(reference.signal("q"), all.clone(), all.clone());
+            sim.simulator.backend.apply_ff_at(clk).unwrap();
+            reference
+                .simulator
+                .backend
+                .apply_ff_at(reference_clk)
+                .unwrap();
+            for name in ["q", "known"] {
+                assert_eq!(
+                    sim.get_four_state(sim.signal(name)),
+                    reference.get_four_state(reference.signal(name)),
+                    "{name}, sel = {v}/{m}"
+                );
+            }
+        }
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler")
+        };
+        if interp.scalar_edges() > 0 && sim.hotspot_stats().unwrap().compiled_calls >= 8 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+}
