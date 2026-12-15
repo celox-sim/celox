@@ -285,6 +285,12 @@ pub trait SimBackend {
     fn runtime_event_buffer(&self) -> Option<Arc<RuntimeEventBuffer>> {
         None
     }
+    /// Read the producer sequence without taking ownership of the event
+    /// buffer. Backends exposing only raw storage leave this to the host.
+    fn runtime_event_sequence(&self) -> Option<u64> {
+        self.runtime_event_buffer()
+            .map(|buffer| buffer.load_atomic_u64(0, std::sync::atomic::Ordering::Acquire))
+    }
     fn set_comb_capture_event_enabled(&mut self, _active_sites: &[bool]) {}
     /// Which runtime event sites are enabled for combinational capture, by
     /// the host before an evaluation or by the evaluation for observers

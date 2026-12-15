@@ -636,6 +636,24 @@ impl SimBackend for TieredBackend {
         }
     }
 
+    fn runtime_event_sequence(&self) -> Option<u64> {
+        match &self.phase {
+            Phase::Interpreting(Some(interp)) => interp.runtime_event_sequence(),
+            #[cfg(feature = "cranelift")]
+            Phase::Compiled(CompiledTier::Jit(jit)) => Some(
+                jit.runtime_event_buffer()
+                    .load_atomic_u64(0, std::sync::atomic::Ordering::Acquire),
+            ),
+            #[cfg(any(
+                target_arch = "x86_64",
+                feature = "arm64-codegen",
+                target_arch = "aarch64"
+            ))]
+            Phase::Compiled(CompiledTier::Native(native)) => native.runtime_event_sequence(),
+            Phase::Interpreting(None) => unreachable!("promoted backend left no interpreter"),
+        }
+    }
+
     fn set_comb_capture_event_enabled(&mut self, active_sites: &[bool]) {
         match &mut self.phase {
             Phase::Interpreting(Some(interp)) => {

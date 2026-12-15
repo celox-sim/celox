@@ -3108,6 +3108,13 @@ impl SimBackend for InterpBackend {
         Some(Arc::clone(&self.runtime_event_buffer))
     }
 
+    fn runtime_event_sequence(&self) -> Option<u64> {
+        Some(
+            self.runtime_event_buffer
+                .load_atomic_u64(0, std::sync::atomic::Ordering::Acquire),
+        )
+    }
+
     fn set_comb_capture_event_enabled(&mut self, active_sites: &[bool]) {
         self.comb_capture_enabled.fill(0);
         for (idx, active) in active_sites.iter().copied().enumerate() {

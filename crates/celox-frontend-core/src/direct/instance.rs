@@ -457,9 +457,33 @@ impl Process {
     }
 }
 
+// Combining domains must not move a visible action, a blocking update,
+// or an evaluation with side effects past another process.
+fn simple_nba(stmt: &Stmt) -> bool {
+    fn pure(e: &Expr) -> bool {
+        match &e.op {
+            Op::Read(_) | Op::Const(..) => true,
+            Op::Unary(_, a) | Op::Select(a, _) | Op::Window(a, ..) | Op::ElementOffset(a, ..) => {
+                pure(a)
+            }
+            Op::Binary(_, a, b) | Op::Slice(a, b) => pure(a) && pure(b),
+            Op::Mux(c, a, b) => pure(c) && pure(a) && pure(b),
+            Op::Concat(parts) => parts.iter().all(pure),
+            _ => false,
+        }
+    }
+    match stmt {
+        Stmt::Assign(_, e) => pure(e),
+        Stmt::Store(_, pos, _, e) => pure(pos) && pure(e),
+        Stmt::Block(body) | Stmt::Parallel(body) => body.iter().all(simple_nba),
+        Stmt::If(c, a, b) => pure(c) && a.iter().chain(b).all(simple_nba),
+        _ => false,
+    }
+}
+
 impl Plan {
-    /// Forward private scalar nets used exclusively by subsequent
-    /// combinational expressions. Return the slots whose stores were removed
+    /// Forward private scalar nets to ordered combinational readers and
+    /// share identical clock copies. Return the slots whose stores were removed
     /// so the host applies the same visibility rules as other dead stores.
     pub fn forward_private_wires(&mut self) -> Vec<usize> {
         let n = self.variables.len();
@@ -479,10 +503,42 @@ impl Plan {
             aliases: &[],
             referenced: &mut used,
         };
+        // Distinguish a clock used only as a trigger from one whose
+        // actual level is read. Keep the full walk of the clocked bodies.
+        let mut domains = std::mem::take(&mut self.ff);
         self.relocate(&mut mark, 0, None);
-        for (&a, &b) in self.aliases.iter().chain(&self.bindings) {
+        let mut clocks = vec![false; n];
+        let mut active_writes = crate::HashSet::default();
+        for (clock, stmts) in &mut domains {
+            clocks[*clock] = true;
+            for stmt in stmts {
+                if !simple_nba(stmt) {
+                    mark.referenced[*clock] = true;
+                    if stmt.commits_in_active() {
+                        stmt.visit(&mut |_| {}, &mut |i| {
+                            active_writes.insert(i);
+                        });
+                    }
+                }
+                stmt.relocate(&mut mark);
+            }
+        }
+        self.ff = domains;
+        for (&a, &b) in &self.bindings {
             mark.referenced[a] = true;
             mark.referenced[b] = true;
+        }
+        // bind_events has already moved the edge controls to their owner.
+        // Keep that owner and the alias map, but a private port need not
+        // copy the clock just to give the same edge another name. Actual
+        // value reads in processes, waits and clocked code still pin it.
+        for (&alias, &owner) in &self.aliases {
+            mark.referenced[owner] |= !clocks[owner];
+            if self.variables[owner].kind == celox_design::DomainKind::Other
+                || self.variables[owner].kind != self.variables[alias].kind
+            {
+                mark.referenced[alias] = true;
+            }
         }
         let top = self.instances[0].first;
         // A function can mutate its caller's state between two drivers.
@@ -512,8 +568,7 @@ impl Plan {
         // could make the copy differ from a direct read.
         let mut aliases: Vec<_> = (0..n).collect();
         let mut removed = Vec::new();
-        let mut prefix = Vec::with_capacity(body.len() + 1);
-        prefix.push(0);
+        let mut candidates = Vec::new();
         for (id, stmt) in body.iter().enumerate() {
             if let Stmt::Assign(i, expr) = stmt
                 && let Op::Read(j) = expr.op
@@ -529,12 +584,47 @@ impl Plan {
                 && self.variables[*i].array_dims.is_empty()
                 && self.variables[j].array_dims.is_empty()
             {
-                aliases[*i] = aliases[j];
-                removed.push(*i);
+                if clocks[*i] {
+                    if matches!(
+                        self.variables[*i].kind,
+                        celox_design::DomainKind::ClockPosedge
+                            | celox_design::DomainKind::ClockNegedge
+                    ) && !self.aliases.contains_key(i)
+                    {
+                        candidates.push((*i, aliases[j]));
+                    }
+                } else {
+                    aliases[*i] = aliases[j];
+                    removed.push(*i);
+                }
             }
-            prefix.push(id + 1 - removed.len());
+        }
+        if candidates.len() > 1 {
+            // Sampling an NBA earlier or later must not cross a blocking
+            // write to its inputs, even from an unrelated clock domain.
+            active_writes.extend(self.call_writes.iter().copied());
+            if !active_writes.is_empty() {
+                for (clock, stmts) in &self.ff {
+                    for stmt in stmts {
+                        stmt.visit(
+                            &mut |i| used[*clock] |= active_writes.contains(&i),
+                            &mut |_| {},
+                        );
+                    }
+                }
+            }
+            // Only the remaining drivers can observe a clock's level.
+            for stmt in &body {
+                if !matches!(stmt, Stmt::Assign(i, _) if aliases[*i] != *i) {
+                    stmt.visit(&mut |i| used[aliases[i]] = true, &mut |_| {});
+                }
+            }
+            self.share_private_clocks(candidates, &mut used, &mut aliases, &mut removed);
         }
         if !removed.is_empty() {
+            let mut prefix = Vec::with_capacity(body.len() + 1);
+            prefix.push(0);
+            let mut retained = 0;
             let mut base = Relocation {
                 offset: 0,
                 sites: 0,
@@ -543,11 +633,13 @@ impl Plan {
                 referenced: &mut [],
             };
             body.retain_mut(|stmt| {
-                if matches!(stmt, Stmt::Assign(i, _) if aliases[*i] != *i) {
-                    return false;
+                let keep = !matches!(stmt, Stmt::Assign(i, _) if aliases[*i] != *i);
+                if keep {
+                    stmt.relocate(&mut base);
+                    retained += 1;
                 }
-                stmt.relocate(&mut base);
-                true
+                prefix.push(retained);
+                keep
             });
             // Count retained drivers before each component boundary.
             for group in &mut self.feedback {
@@ -556,6 +648,72 @@ impl Plan {
         }
         self.comb = body;
         removed
+    }
+
+    /// Keep one continuous driver for sibling clock copies. Do not move
+    /// the edge to the source itself: a procedural pulse can end before
+    /// the copies settle. The first copy retains that update boundary.
+    fn share_private_clocks(
+        &mut self,
+        candidates: Vec<(usize, usize)>,
+        used: &mut [bool],
+        aliases: &mut [usize],
+        removed: &mut Vec<usize>,
+    ) {
+        // Even identical copies can have different first edges if they
+        // start at different levels. Require a single packed initializer
+        // or the same implicit default on both copies.
+        let mut initial = HashMap::default();
+        for init in &self.initial {
+            if !matches!(init.data, celox_design::InitialStateData::Packed { .. })
+                || initial.insert(init.address, &init.data).is_some()
+            {
+                used[init.address] = true;
+            }
+        }
+        // Large process sets defer compilation of the time loop. Limit
+        // how much clocked code must compile before the first group can
+        // run natively. With a small scheduler, keep a single shared edge.
+        const CLOCKS_PER_GROUP: usize = 4;
+        let batch = if self.processes.len() >= 64 {
+            CLOCKS_PER_GROUP
+        } else {
+            usize::MAX
+        };
+        let mut groups = HashMap::default();
+        let before = removed.len();
+        for (clock, source) in candidates {
+            if used[clock] {
+                continue;
+            }
+            let var = &self.variables[clock];
+            let group = groups.entry((source, var.kind)).or_insert((clock, 0));
+            if group.1 == batch {
+                *group = (clock, 0);
+            }
+            let owner = group.0;
+            if owner == clock {
+                group.1 = 1;
+            } else if self.variables[owner].var_kind == var.var_kind
+                && self.variables[owner].type_kind == var.type_kind
+                && initial.get(&owner) == initial.get(&clock)
+            {
+                group.1 += 1;
+                aliases[clock] = owner;
+                removed.push(clock);
+            }
+        }
+        if before != removed.len() {
+            for (clock, _) in &mut self.ff {
+                *clock = aliases[*clock];
+            }
+            for owner in self.aliases.values_mut() {
+                *owner = aliases[*owner];
+            }
+            for &clock in &removed[before..] {
+                self.aliases.insert(clock, aliases[clock]);
+            }
+        }
     }
 
     /// Replace references to other instances' signals before ordering

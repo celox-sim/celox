@@ -527,6 +527,156 @@ mod tests {
     }
 
     #[test]
+    fn private_event_aliases_preserve_clocked_reads_and_trigger_identity() {
+        let mut plan = plan(8);
+        plan.instances.push(super::super::Instance {
+            path: vec![("child".into(), 0)],
+            name: "child".into(),
+            first: 2,
+            indexed: false,
+            scale: plan.scale,
+        });
+        for variable in &mut plan.variables[..5] {
+            variable.metadata.kind = DomainKind::ClockPosedge;
+        }
+        plan.comb = vec![
+            Stmt::Assign(2, read(0)),
+            Stmt::Assign(3, read(2)),
+            Stmt::Assign(4, read(0)),
+            Stmt::Assign(1, read(3)),
+        ];
+        plan.ff.push((3, vec![Stmt::Assign(5, read(4))]));
+        plan.ff.push((4, vec![Stmt::Assign(6, read(7))]));
+        plan.bind_events(false).unwrap();
+        assert_eq!(plan.forward_private_wires(), vec![2, 3]);
+        assert_eq!(plan.aliases[&3], 0);
+        assert_eq!(plan.aliases[&4], 0);
+        assert!(plan.ff.iter().all(|(clock, _)| *clock == 0));
+        assert!(matches!(plan.comb[0], Stmt::Assign(4, _)));
+        assert!(matches!(
+            plan.comb[1],
+            Stmt::Assign(
+                1,
+                Expr {
+                    op: Op::Read(0),
+                    ..
+                }
+            )
+        ));
+    }
+
+    #[test]
+    fn sibling_clocks_share_a_settled_driver_only_for_identical_edges() {
+        use celox_design::{InitialStateData, InitialStateValue};
+        let mut plan = plan(24);
+        plan.instances.push(super::super::Instance {
+            path: vec![("child".into(), 0)],
+            name: "child".into(),
+            first: 2,
+            indexed: false,
+            scale: plan.scale,
+        });
+        for clock in 2..=9 {
+            plan.variables[clock].metadata.kind = DomainKind::ClockPosedge;
+            plan.comb.push(Stmt::Assign(clock, read(0)));
+            plan.ff
+                .push((clock, vec![Stmt::Assign(clock + 10, read(1))]));
+        }
+        plan.variables[4].metadata.kind = DomainKind::ClockNegedge;
+        for clock in [2, 3, 4, 5, 6, 7, 8, 9] {
+            plan.initial.push(InitialStateValue {
+                address: clock,
+                data: InitialStateData::Packed {
+                    value: u8::from(clock == 5).into(),
+                    mask: 0u8.into(),
+                    written_mask: 1u8.into(),
+                },
+            });
+        }
+        plan.comb.push(Stmt::Assign(20, read(6)));
+        plan.sample_shadows.push((20, 11));
+        plan.ff
+            .push((7, vec![Stmt::Active(Box::new(Stmt::Assign(21, read(1))))]));
+        plan.ff.push((8, vec![Stmt::Assign(22, read(8))]));
+        plan.reset_clock_map.insert(23, 9);
+        // An input port further down the hierarchy already tracks clock 3.
+        plan.variables[10].metadata.kind = DomainKind::ClockPosedge;
+        plan.aliases.insert(10, 3);
+        plan.comb.push(Stmt::Assign(10, read(3)));
+        assert_eq!(plan.forward_private_wires(), vec![10, 3]);
+        assert_eq!(plan.aliases[&10], 2);
+        assert_eq!(plan.aliases[&3], 2);
+        assert_eq!(
+            plan.ff.iter().map(|(clock, _)| *clock).collect::<Vec<_>>(),
+            [2, 2, 4, 5, 6, 7, 8, 9, 7, 8]
+        );
+        assert!(matches!(
+            plan.comb[0],
+            Stmt::Assign(
+                2,
+                Expr {
+                    op: Op::Read(0),
+                    ..
+                }
+            )
+        ));
+        let mut events = EventTopology::default();
+        plan.populate_edges(&mut events, |i| i);
+        assert_eq!(events.ordered_events, [2, 4, 5, 6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn clock_batches_keep_their_own_settled_driver() {
+        use crate::direct::{Action, Process};
+
+        for process_count in [1, 64] {
+            let mut plan = plan(20);
+            plan.instances.push(super::super::Instance {
+                path: vec![("child".into(), 0)],
+                name: "child".into(),
+                first: 1,
+                indexed: false,
+                scale: plan.scale,
+            });
+            for clock in 1..=9 {
+                plan.variables[clock].metadata.kind = DomainKind::ClockPosedge;
+                plan.comb.push(Stmt::Assign(clock, read(0)));
+                plan.ff
+                    .push((clock, vec![Stmt::Assign(clock + 9, read(19))]));
+            }
+            plan.processes.extend((0..process_count).map(|id| Process {
+                sv_index: Some(id),
+                deadline: None,
+                assertion: false,
+                program: None,
+                frame: None,
+                origin: Default::default(),
+                kind: Default::default(),
+                actions: vec![Action::Finish],
+                repeats: false,
+                waits: vec![],
+            }));
+            plan.forward_private_wires();
+            let expected = if process_count == 1 {
+                [1; 9]
+            } else {
+                [1, 1, 1, 1, 5, 5, 5, 5, 9]
+            };
+            for (index, (clock, _)) in plan.ff.iter().enumerate() {
+                assert_eq!(*clock, expected[index]);
+                let signal = index + 1;
+                assert_eq!(*plan.aliases.get(&signal).unwrap_or(&signal), *clock);
+                assert!(
+                    plan.comb
+                        .iter()
+                        .any(|s| matches!(s, Stmt::Assign(i, _) if i==clock))
+                );
+            }
+            assert_eq!(plan.comb.len(), if process_count == 1 { 1 } else { 3 });
+        }
+    }
+
+    #[test]
     fn collapsing_clock_copies_keeps_port_listeners_in_place() {
         use crate::direct::{Action, Process};
         use celox_design::CounterKind;
