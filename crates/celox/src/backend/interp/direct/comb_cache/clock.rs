@@ -41,6 +41,40 @@ fn span(signal: SignalRef) -> std::ops::Range<usize> {
     offset..offset + len
 }
 
+// A group that can write an observed destination twice may create a
+// pulse even when its final value is unchanged. Count writes along a
+// single execution path. Only one arm of an if can run at an edge.
+fn possible_writes(
+    body: &[Stmt],
+    signals: &[SignalRef],
+    range: &std::ops::Range<usize>,
+    budget: &mut usize,
+) -> usize {
+    let mut writes = 0;
+    for stmt in body {
+        if *budget == 0 {
+            return 2;
+        }
+        *budget -= 1;
+        writes += match stmt {
+            Stmt::Assign(i, _) | Stmt::Store(i, ..) => {
+                let target = span(signals[*i]);
+                usize::from(range.start < target.end && target.start < range.end)
+            }
+            Stmt::If(_, yes, no) => possible_writes(yes, signals, range, budget)
+                .max(possible_writes(no, signals, range, budget)),
+            Stmt::Block(stmts) | Stmt::Parallel(stmts) => {
+                possible_writes(stmts, signals, range, budget)
+            }
+            _ => return 2,
+        };
+        if writes >= 2 {
+            return 2;
+        }
+    }
+    writes
+}
+
 impl Cache {
     pub(super) fn bind_clock(
         &mut self,
@@ -77,6 +111,9 @@ impl Cache {
         // Preserve ordered writes across groups, and any intermediate
         // pulses on watched signals within a group. Include storage aliases.
         destinations.sort_unstable();
+        // Bound the total number of visits across all observed destinations
+        // in a group, even if a large block writes many of them repeatedly.
+        let mut budget = vec![512; domain.body.len().div_ceil(GROUP)];
         let mut rest = destinations.as_slice();
         while let Some(&(_, mut end, bit, _)) = rest.first() {
             let mut n = 1;
@@ -85,13 +122,23 @@ impl Cache {
                 n += 1;
             }
             let (overlap, tail) = rest.split_at(n);
-            if n > 1
-                && overlap
-                    .iter()
-                    .any(|&(_, _, group, watched)| group != bit || watched)
-            {
-                for &(_, _, group, _) in overlap {
-                    force(group);
+            if n > 1 {
+                let shared = overlap.iter().any(|&(_, _, group, _)| group != bit);
+                let watched = overlap.iter().any(|&(_, _, _, watched)| watched);
+                let lo = bit * GROUP;
+                let hi = (lo + GROUP).min(domain.body.len());
+                if shared
+                    || watched
+                        && possible_writes(
+                            &domain.body[lo..hi],
+                            signals,
+                            &(overlap[0].0..end),
+                            &mut budget[bit],
+                        ) > 1
+                {
+                    for &(_, _, group, _) in overlap {
+                        force(group);
+                    }
                 }
             }
             rest = tail;
@@ -226,5 +273,48 @@ impl Cache {
     #[cfg(test)]
     pub(in crate::backend) fn skipped_clock_words(&self) -> usize {
         self.clocks.iter().flatten().map(|c| c.skipped).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn count_writes_on_one_clocked_path_including_aliases() {
+        let signal = |offset| SignalRef {
+            offset,
+            width: 16,
+            is_4state: true,
+            array_layout: None,
+        };
+        let signals = [signal(0), signal(3), signal(8)];
+        let value = || Expr {
+            width: 1,
+            signed: false,
+            op: Op::Const(1u8.into(), 0u8.into()),
+        };
+        let write = |i| Stmt::Assign(i, value());
+        let select = || {
+            Stmt::If(
+                value(),
+                vec![write(0)],
+                vec![Stmt::Store(1, value(), 1, value())],
+            )
+        };
+        let count = |body: &[Stmt]| possible_writes(body, &signals, &(0..7), &mut 32);
+        assert_eq!(possible_writes(&[select()], &signals, &(0..7), &mut 1), 2);
+        assert_eq!(count(&[write(2)]), 0);
+        assert_eq!(count(&[select(), write(2)]), 1);
+        assert_eq!(
+            count(&[Stmt::If(value(), vec![select()], vec![write(0)])]),
+            1
+        );
+        assert_eq!(count(&[select(), write(1)]), 2);
+        assert_eq!(
+            count(&[Stmt::If(value(), vec![write(0), write(1)], vec![])]),
+            2
+        );
+        assert_eq!(count(&[Stmt::Parallel(vec![write(0), write(1)])]), 2);
     }
 }
