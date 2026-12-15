@@ -42,6 +42,10 @@ pub struct JitCode {
     // pointer Send/Sync implementation.
     image_base: JitFn,
     pub fn_ptr: JitFn,
+    // Only the scalar emitter produces position-independent, call-free
+    // driver bodies. Retain the checked extent with this immutable image.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) scalar_extent: Option<usize>,
 }
 
 impl JitCode {
@@ -141,6 +145,8 @@ impl JitCode {
             _mmap: Some(mmap),
             _external_owner: None,
             code_len,
+            #[cfg(target_arch = "x86_64")]
+            scalar_extent: None,
             image_base: fn_ptr,
             fn_ptr,
         })
@@ -176,6 +182,8 @@ impl JitCode {
             _mmap: None,
             _external_owner: Some(owner),
             code_len: len,
+            #[cfg(target_arch = "x86_64")]
+            scalar_extent: None,
             image_base: fn_ptr,
             fn_ptr,
         })
