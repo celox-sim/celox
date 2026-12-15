@@ -235,7 +235,7 @@ fn scatter_ranges(parts: &[Stmt], target: usize) -> Option<Vec<(usize, usize, us
         .then_some(ranges)
 }
 
-// Publish a complete parallel assignment to a narrow packed signal with
+// Publish a complete parallel assignment to a packed signal with
 // one store. Preserve the original stores for watched destinations and
 // expressions whose evaluation order matters, including captured indices.
 pub(super) fn pack(stmt: &mut Stmt, signals: &[SignalRef], observer: &Observer) -> Option<()> {
@@ -247,7 +247,8 @@ pub(super) fn pack(stmt: &mut Stmt, signals: &[SignalRef], observer: &Observer) 
     };
     let dest = *dest;
     let signal = signals[dest];
-    if !(1..=64).contains(&signal.width)
+    if !(1..=4096).contains(&signal.width)
+        || parts.len() > 128
         || signal.array_layout.is_some()
         || observer.observed(dest)
         || parts.len() > signal.width
