@@ -55,8 +55,8 @@ impl PreparedHotspotScheduler {
         let mut native = options.x86_options.clone();
         // A large standalone time loop spends much of its first compilation
         // in MIR optimization and register allocation. Use the linear allocator
-        // for the first image, then compile the optimizing image in parallel
-        // with execution. Tiny loops are cheaper to optimize just once.
+        // for the first image and its callees. Compile the optimizing image
+        // during execution. Tiny loops are cheaper to optimize just once.
         native.baseline = cfg!(target_arch = "x86_64")
             && !share_comb
             && inline_budget.is_some()
@@ -118,6 +118,7 @@ impl PreparedHotspotScheduler {
                     options,
                     cancel,
                     NATIVE_REGIONS,
+                    native.baseline,
                 )?))
             };
             callees.push(code);
@@ -163,7 +164,7 @@ impl HotspotCode {
         options: &SimulatorOptions,
         cancel: &CompileCancel,
     ) -> Result<Self, SimulatorError> {
-        Self::compile_entry(units, layout, options, cancel, false)
+        Self::compile_entry(units, layout, options, cancel, false, false)
     }
 
     /// Direct lowering cuts observe units at statement boundaries with
@@ -212,10 +213,11 @@ impl HotspotCode {
         options: &SimulatorOptions,
         cancel: &CompileCancel,
         region_entry: bool,
+        baseline: bool,
     ) -> Result<Self, SimulatorError> {
         Self::validate_units(units)?;
         let mut native = options.x86_options.clone();
-        native.baseline = false;
+        native.baseline = baseline;
         native.native_tick_loop = false;
         let refs = units.iter().collect::<Vec<_>>();
         let compiled = compile_unit_refs_inspected(

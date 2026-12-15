@@ -462,7 +462,15 @@ impl<'a> PlanBuilder<'a> {
                 .filter(|target| retained.contains(target))
                 .collect(),
         };
-        let stateful = forward.affected_storage(retained.iter().copied());
+        // A single unconditional watched assignment reads its previous
+        // value solely to detect a change. Its ordinary input edges remain
+        // in the forward graph, including those from retained drivers.
+        let stateful = forward.affected_storage(
+            retained
+                .iter()
+                .copied()
+                .filter(|a| !program.idempotent_observations.contains(a)),
+        );
         let outputs: Vec<HashSet<_>> = sir
             .updates
             .observe

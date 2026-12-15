@@ -34,6 +34,13 @@ pub(crate) fn edge_level<const FOUR_STATE: bool, B: SimBackend>(
     backend: &B,
     signal: SignalRef,
 ) -> u8 {
+    // Match the scalar event snapshots taken before process writes.
+    // Both the stable edge filter and the new baseline only need bit 0
+    // of the value and (when present) the adjacent unknown plane.
+    if signal.width == 1 && signal.array_layout.is_none() {
+        return crate::timing::StateView::new(backend)
+            .scalar_level(signal.offset, u8::from(FOUR_STATE && signal.is_4state));
+    }
     let value = u8::from(event_level(backend, signal) != 0);
     if FOUR_STATE && signal.is_4state && event_unknown(backend, signal) {
         value | LEVEL_UNKNOWN

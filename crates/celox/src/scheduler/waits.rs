@@ -237,6 +237,32 @@ endmodule"#
     }
 
     #[test]
+    fn counted_change_lists_rearm_after_hidden_pulses() {
+        // The value and mask planes match at every process boundary. Only
+        // the occurrence counters can wake the waiters. Exercise both the
+        // inline scan and a second group after a short-circuiting first one.
+        for terms in ["a or e", "a or b or c or d or e"] {
+            let source = format!(
+                r#"`timescale 1ns/1ns
+module Top;
+    logic a = 0, b = 0, c = 0, d = 0, e = 0;
+    bit phase = 0;
+    int count = 0;
+    always #2 begin
+        phase = ~phase;
+        if (phase) begin a = 1; a = 0; end
+        else begin e = 1; e = 0; end
+    end
+    initial forever begin
+        @({terms}); count = count + 1;
+    end
+endmodule"#
+            );
+            check_backends(&source, 25);
+        }
+    }
+
+    #[test]
     fn different_event_lists_stay_compiled() {
         check_backends(
             r#"`timescale 1ns/1ns

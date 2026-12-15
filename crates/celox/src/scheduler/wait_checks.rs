@@ -6,11 +6,12 @@ use celox_design::schedule::{CompiledWaitLayout, CompiledWaitTerm};
 /// own ([`Generator::check_waits_at`]): a call and its return cost a few
 /// instructions where the scan runs, and the scan is compiled once instead of
 /// at each of the places it runs.
-const OUTLINED_SCAN_INSTRUCTIONS: usize = 1024;
+const OUTLINED_SCAN_INSTRUCTIONS: usize = 256;
 
-/// Fewer waits than this always scan where they run: their scan cannot reach
-/// [`OUTLINED_SCAN_INSTRUCTIONS`].
-const OUTLINED_SCAN_MIN_WAITS: usize = 16;
+/// Even a few waits can exceed the instruction threshold with wide
+/// four-state snapshots and occurrence counters. Below this cutoff leave
+/// large individual lists to [`Generator::wait_body`].
+const OUTLINED_SCAN_MIN_WAITS: usize = 4;
 
 /// The instructions of the observation of a wait from which it is a callee
 /// of its own ([`Generator::wait_body`]), compiled once for every place that
@@ -31,10 +32,9 @@ pub(crate) const CALLEE_INTERNAL_STATUS: i64 = i64::MIN;
 type WaitSamples = HashMap<(AbsoluteAddr, usize, bool), RegisterId>;
 
 impl Wait {
-    fn change_list(&self) -> Option<&CompiledWaitLayout> {
+    pub(super) fn change_list(&self) -> Option<&CompiledWaitLayout> {
         self.raw.as_ref().filter(|_| {
-            self.counters.iter().all(Option::is_none)
-                && self.gates.iter().all(Option::is_none)
+            self.gates.iter().all(Option::is_none)
                 && self
                     .terms
                     .iter()
@@ -529,12 +529,32 @@ impl Generator<'_> {
         // An unqualified change consumes the whole wait. Its snapshot stays
         // valid until rearm, so unchanged inputs need no process-state reads.
         let short = wait.change_list().filter(|raw| raw.terms.len() <= 4);
+        let flag = self
+            .outlined
+            .as_ref()
+            .and_then(|o| o.wait_flags.get(&(check.index, wait.terms.len())).copied());
         let test = if let Some(raw) = short {
-            self.changed_terms(check.index, &wait.terms, &raw.terms, samples)
+            self.changed_terms(
+                check.index,
+                &wait.terms,
+                &raw.terms,
+                &wait.counters,
+                samples,
+            )
         } else {
-            self.waiting_for_edge(check)
+            let waiting = self.waiting_for_edge(check);
+            if let Some(flag) = flag {
+                let dirty = self.load(flag, SCHEDULER_FLAG_WIDTH);
+                self.binary(1, dirty, BinaryOp::And, waiting)
+            } else {
+                waiting
+            }
         };
         self.if_bit(test, 0, |g| {
+            if let Some(flag) = flag {
+                let zero = g.constant(0, SCHEDULER_FLAG_WIDTH);
+                g.store(flag, SCHEDULER_FLAG_WIDTH, zero);
+            }
             if short.is_some() {
                 let wake = g.waiting_for_edge(check);
                 g.wake(check, wake);
@@ -747,11 +767,22 @@ impl Generator<'_> {
         process: usize,
         signals: &[(AbsoluteAddr, CounterKind)],
         terms: &[CompiledWaitTerm],
+        counters: &[Option<AbsoluteAddr>],
         samples: &mut WaitSamples,
     ) -> RegisterId {
         let mut differences = self.constant(0, 1);
         let mut difference_width = 1;
-        for (&(signal, _), term) in signals.iter().zip(terms) {
+        for ((&(signal, _), term), &counter) in signals.iter().zip(terms).zip(counters) {
+            // A pulse may already have returned to the captured value. A
+            // changed counter consumes this wait just like a changed plane,
+            // and capture_raw_wait refreshes both together on rearm.
+            if let (Some(offset), Some(counter)) = (term.counter_offset, counter) {
+                let seen = self.load_at(self.slots.baseline[process], offset, 32);
+                let current = self.load(counter, 32);
+                let different = self.binary(32, seen, BinaryOp::Xor, current);
+                difference_width = difference_width.max(32);
+                differences = self.binary(difference_width, differences, BinaryOp::Or, different);
+            }
             let width = if term.mask_offset.is_some() {
                 term.plane_bits * 2
             } else {
@@ -785,8 +816,13 @@ impl Generator<'_> {
         let done = self.b.new_block_with(vec![result]);
         let raw = wait.raw.as_ref().unwrap();
         let mut samples = WaitSamples::default();
-        for (signals, terms) in wait.terms.chunks(4).zip(raw.terms.chunks(4)) {
-            let changed = self.changed_terms(process, signals, terms, &mut samples);
+        for ((signals, terms), counters) in wait
+            .terms
+            .chunks(4)
+            .zip(raw.terms.chunks(4))
+            .zip(wait.counters.chunks(4))
+        {
+            let changed = self.changed_terms(process, signals, terms, counters, &mut samples);
             let next = self.b.new_block();
             self.b.seal_block(SIRTerminator::Branch {
                 cond: changed,
@@ -814,6 +850,7 @@ impl Generator<'_> {
                     process,
                     &wait.terms,
                     &raw.terms,
+                    &wait.counters,
                     &mut WaitSamples::default(),
                 );
             }
@@ -893,5 +930,114 @@ impl Generator<'_> {
             );
         }
         occurred
+    }
+}
+
+#[cfg(hotspot_jit)]
+impl Plan {
+    /// Invalidate long change lists at their writers, after outlining so
+    /// that event bodies, inlined kernels and generated NBA stores are all
+    /// covered. On every entry host writes and restored state are unknown.
+    pub(super) fn instrument_wait_flags(
+        &self,
+        program: &LaidOutProgram,
+        unit: &mut Unit,
+        outlines: &mut Outlines,
+    ) {
+        let shared = program.shared_storage();
+        let home = |a| shared.get(&a).copied().unwrap_or(a);
+        let mut watches: HashMap<_, BTreeSet<_>> = HashMap::default();
+        let mut all = BTreeSet::new();
+        for (&(i, _), &flag) in &outlines.wait_flags {
+            let wait = self.kernels[i].as_ref().unwrap().wait.as_ref().unwrap();
+            all.insert(flag);
+            for signal in wait
+                .terms
+                .iter()
+                .map(|t| t.0)
+                .chain(wait.counters.iter().flatten().copied())
+            {
+                watches.entry(home(signal)).or_default().insert(flag);
+            }
+        }
+        let functions = &program.runtime.runtime_schema.extern_functions;
+        for (index, body) in std::iter::once(unit)
+            .chain(&mut outlines.callees)
+            .enumerate()
+        {
+            let mut next = body.register_map.keys().map(|r| r.0 + 1).max().unwrap_or(0);
+            for (id, block) in &mut body.blocks {
+                let mut marks = Vec::new();
+                let mut marked = BTreeSet::new();
+                if index == 0 && *id == body.entry_block_id {
+                    marks.extend(all.iter().map(|&flag| (0, flag)));
+                    marked.clone_from(&all);
+                }
+                for (pos, inst) in block.instructions.iter().enumerate() {
+                    if let SIRInstruction::ExternCall { func, .. } = inst
+                        && celox_sir::extern_abi::native_kernel_index(*func).is_some()
+                    {
+                        // These callees are themselves instrumented. They
+                        // can also check a wait, consuming its flag.
+                        marked.clear();
+                        continue;
+                    }
+                    let mut mark = |&flag| {
+                        if marked.insert(flag) {
+                            marks.push((pos + 1, flag));
+                        }
+                    };
+                    if makes_opaque_calls(inst, functions)
+                        || inst.state_writes().objects().is_none()
+                    {
+                        all.iter().for_each(mark);
+                    } else {
+                        for write in written_storage(inst).filter(|w| w.region == STABLE_REGION) {
+                            let address = write.absolute_addr();
+                            if let Some(flags) = watches.get(&home(address)) {
+                                flags.iter().for_each(&mut mark);
+                            }
+                        }
+                        for write in written_storage(inst) {
+                            marked.remove(&write.absolute_addr());
+                        }
+                    }
+                }
+                if marks.is_empty() {
+                    continue;
+                }
+                let one = RegisterId(next);
+                next += 1;
+                body.register_map.insert(
+                    one,
+                    celox_sir::RegisterType::Bit {
+                        width: SCHEDULER_FLAG_WIDTH,
+                        signed: false,
+                    },
+                );
+                let old = std::mem::take(&mut block.instructions);
+                block.instructions.reserve(old.len() + marks.len() + 1);
+                block
+                    .instructions
+                    .push(SIRInstruction::Imm(one, SIRValue::new(1u64)));
+                let mut instructions = old.into_iter();
+                let mut prev = 0;
+                for (pos, flag) in marks {
+                    block
+                        .instructions
+                        .extend(instructions.by_ref().take(pos - prev));
+                    block.instructions.push(SIRInstruction::Store(
+                        stable(flag),
+                        SIROffset::Static(0),
+                        SCHEDULER_FLAG_WIDTH,
+                        one,
+                        Vec::new(),
+                        Vec::new(),
+                    ));
+                    prev = pos;
+                }
+                block.instructions.extend(instructions);
+            }
+        }
     }
 }

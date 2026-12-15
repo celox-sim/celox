@@ -41,6 +41,9 @@ pub(super) struct Round {
     /// same domain superseded (IEEE 1800-2023 4.5: their nonblocking
     /// assignments wait for the NBA region).
     deferred: Vec<(usize, Option<Vec<u8>>)>,
+    /// Latest deferred evaluation by canonical domain. Indices may survive
+    /// a drain or reset, so always check the entry's domain before use.
+    deferred_index: Vec<usize>,
     /// Kernels ran in this round, so pending nonblocking flags may be set.
     pub(super) kernels_ran: bool,
     pub(super) nba_published: bool,
@@ -71,6 +74,26 @@ pub(super) struct Round {
 }
 
 impl Round {
+    fn defer(&mut self, id: usize) {
+        if self.deferred_index.len() <= id {
+            self.deferred_index.resize(id + 1, usize::MAX);
+        }
+        self.deferred_index[id] = self.deferred.len();
+        self.deferred.push((id, None));
+    }
+
+    /// Only the last evaluation of a domain can still own its working state.
+    /// A second trigger after it was saved must not replace that snapshot.
+    fn supersede(&mut self, id: usize, snapshot: impl FnOnce() -> Vec<u8>) {
+        if let Some(&index) = self.deferred_index.get(id)
+            && let Some((domain, image)) = self.deferred.get_mut(index)
+            && *domain == id
+            && image.is_none()
+        {
+            *image = Some(snapshot());
+        }
+    }
+
     /// Start a scan of transitions over `events` event ids against a new
     /// baseline.
     fn begin_scan(&mut self, events: usize) {
@@ -392,27 +415,14 @@ impl<B: SimBackend> SimulationState<B> {
     where
         E: SimulationExecutor<Backend = B>,
     {
-        self.supersede(executor.backend(), round, info.canonical_id);
+        round.supersede(info.canonical_id, || working_image(executor.backend()));
         let Some(event) = info.eval_only_event else {
             return Err(SimulatorErrorCode::InternalError.into());
         };
         executor.stage_external_event(info.eval_ff_event.unwrap_or(event), current_time)?;
         executor.eval_only_ff_at(event)?;
-        round.deferred.push((info.canonical_id, None));
+        round.defer(info.canonical_id);
         Ok(())
-    }
-
-    /// A domain with an unpublished evaluation is evaluated again: keep the
-    /// earlier evaluation's working state for the NBA region.
-    fn supersede(&self, backend: &B, round: &mut Round, canonical: usize) {
-        if let Some((_, image)) = round
-            .deferred
-            .iter_mut()
-            .rev()
-            .find(|(id, image)| *id == canonical && image.is_none())
-        {
-            *image = Some(working_image(backend));
-        }
     }
 
     /// Apply the domains evaluated before an inactive region.
@@ -420,7 +430,7 @@ impl<B: SimBackend> SimulationState<B> {
     where
         E: SimulationExecutor<Backend = B>,
     {
-        let deferred = std::mem::take(&mut round.deferred);
+        let mut deferred = std::mem::take(&mut round.deferred);
         if deferred.is_empty() {
             return Ok(Vec::new());
         }
@@ -444,7 +454,7 @@ impl<B: SimBackend> SimulationState<B> {
             restore_working_image(executor.backend_mut(), &live);
         }
         let mut applied = Vec::new();
-        for (id, image) in deferred {
+        for (id, image) in deferred.drain(..) {
             if image.is_none() {
                 if let Some(event) = self.model.event_info[id].apply_event {
                     executor.apply_ff_at(event)?;
@@ -454,6 +464,7 @@ impl<B: SimBackend> SimulationState<B> {
         }
         // The domains' last evaluations may still publish with the NBA
         // region: their edges are marked once that is done.
+        round.deferred = deferred;
         round.publishing = superseded;
         Ok(applied)
     }
@@ -617,6 +628,7 @@ impl<B: SimBackend> SimulationState<B> {
         let mut discovered_in_this_step = BitSet::with_capacity(num_events);
         let mut comb_already_done = false;
         let mut deferred_pending = !round.deferred.is_empty();
+        let mut woke_on_publication = false;
         loop {
             let mut any_new_outer_loop_trigger = false;
             let mut newly_triggered = Vec::new();
@@ -646,19 +658,21 @@ impl<B: SimBackend> SimulationState<B> {
                     .collect();
                 if !pending.is_empty() {
                     self.observe_driven(executor.backend_mut())?;
-                    // Only a process that waited on the pending domains'
-                    // own event defers them: a process a combinational
-                    // change woke does not split a wave set whose domains
-                    // publish together.
-                    let woke_on_pending = self.process_state.ready.iter().any(|&process| {
-                        self.process_state
-                            .waiters
-                            .last_site(process)
-                            .and_then(|site| self.model.processes[process].wait_sites.get(site))
-                            .is_some_and(|terms| {
-                                terms.iter().any(|term| pending.contains(&term.signal))
-                            })
-                    });
+                    // A process woken directly by another NBA in this
+                    // publication also runs before the next NBA wave. Its
+                    // wait may need to rearm before a newly clocked domain
+                    // publishes. Pure comb changes still keep the domains
+                    // of a wave set together.
+                    let woke_on_pending = woke_on_publication
+                        || self.process_state.ready.iter().any(|&process| {
+                            self.process_state
+                                .waiters
+                                .last_site(process)
+                                .and_then(|site| self.model.processes[process].wait_sites.get(site))
+                                .is_some_and(|terms| {
+                                    terms.iter().any(|term| pending.contains(&term.signal))
+                                })
+                        });
                     if woke_on_pending {
                         for id in pending_ids {
                             round.carried_triggers.insert(id);
@@ -667,6 +681,7 @@ impl<B: SimBackend> SimulationState<B> {
                     }
                 }
             }
+            woke_on_publication = false;
             // The host sees the wave's edges before its domains commit, and
             // its writes are in state before they evaluate.
             if executor.before_domains(current_time)? {
@@ -696,7 +711,9 @@ impl<B: SimBackend> SimulationState<B> {
                             executor.stage_external_event(event, current_time)?;
                             executor.eval_apply_ff_at(event)?;
                             executor.fire_external_event(event, current_time)?;
+                            let ready = self.process_state.ready.len();
                             self.publish_nba(executor, &mut round)?;
+                            woke_on_publication = self.process_state.ready.len() > ready;
                             self.report_update(executor)?;
                             executor.eval_comb()?;
                             if round.track_stable_edges {
@@ -745,7 +762,7 @@ impl<B: SimBackend> SimulationState<B> {
                     newly_triggered.push(info.canonical_id);
 
                     if !round.deferred.is_empty() {
-                        self.supersede(executor.backend(), &mut round, info.canonical_id);
+                        round.supersede(info.canonical_id, || working_image(executor.backend()));
                     }
                     if let Some(event) = info.eval_only_event {
                         executor.stage_external_event(
@@ -774,7 +791,9 @@ impl<B: SimBackend> SimulationState<B> {
                 // Domains evaluated before an inactive region that did not
                 // trigger again publish with this NBA region.
                 for id in self.apply_deferred(executor, &mut round)? {
-                    if !newly_triggered.contains(&id)
+                    // Deferred updates publish in the first iteration only,
+                    // when triggered_domains contains exactly this batch.
+                    if !triggered_domains.contains(id)
                         && let Some(event) = self.model.event_info[id].eval_ff_event
                     {
                         executor.fire_external_event(event, current_time)?;
@@ -790,7 +809,9 @@ impl<B: SimBackend> SimulationState<B> {
                 }
                 // The NBA region still publishes the processes' assignments,
                 // which may trigger further domains.
+                let ready = self.process_state.ready.len();
                 if self.publish_nba(executor, &mut round)? || published {
+                    woke_on_publication = self.process_state.ready.len() > ready;
                     self.report_update(executor)?;
                     self.settle_marked(executor, &mut round)?;
                     continue;
@@ -844,5 +865,32 @@ impl<B: SimBackend> SimulationState<B> {
 
         self.scratch = Some(round);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod deferred_tests {
+    use super::Round;
+
+    #[test]
+    fn snapshots_follow_the_latest_evaluation_in_this_batch() {
+        let mut round = Round::default();
+        round.defer(17);
+        round.defer(2);
+        round.supersede(17, || vec![11]);
+        round.supersede(17, || panic!("already saved"));
+        round.defer(17);
+        round.supersede(17, || vec![22]);
+        assert_eq!(
+            round.deferred,
+            [(17, Some(vec![11])), (2, None), (17, Some(vec![22]))]
+        );
+        round.reset(false, false);
+        round.defer(5);
+        round.defer(7);
+        round.supersede(2, || panic!("stale index"));
+        round.supersede(17, || panic!("outside the batch"));
+        round.supersede(7, || vec![33]);
+        assert_eq!(round.deferred, [(5, None), (7, Some(vec![33]))]);
     }
 }

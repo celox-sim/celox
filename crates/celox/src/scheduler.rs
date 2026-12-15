@@ -116,6 +116,7 @@ pub(crate) fn hotspot_scheduler(
     let base = u32::try_from(program.runtime.runtime_schema.extern_functions.len())
         .map_err(|_| "too many extern functions")?;
     let mut outlines = Outlines {
+        wait_flags: HashMap::default(),
         callees: Vec::new(),
         roles: Vec::new(),
         inline_budget,
@@ -123,7 +124,17 @@ pub(crate) fn hotspot_scheduler(
         cancel: cancel.cloned(),
         cancelled: false,
     };
-    let unit = plan.generate_with_outlines(program, &schema.slots, Some(&mut outlines), base);
+    for (&i, &flag) in &program.wait_flags {
+        if let Some(wait) = plan.kernels[i].as_ref().and_then(|k| k.wait.as_ref())
+            && wait.change_list().is_some()
+        {
+            outlines.wait_flags.insert((i, wait.terms.len()), flag);
+        }
+    }
+    let mut unit = plan.generate_with_outlines(program, &schema.slots, Some(&mut outlines), base);
+    if !outlines.wait_flags.is_empty() {
+        plan.instrument_wait_flags(program, &mut unit, &mut outlines);
+    }
     if outlines.cancelled {
         return Err("scheduler generation was cancelled".into());
     }
@@ -145,6 +156,8 @@ pub(crate) struct HotspotScheduler {
 
 /// The bodies a generated scheduler calls instead of inlining them.
 struct Outlines {
+    /// Direct JIT only. Guard the full wait, never a partial host replay.
+    wait_flags: HashMap<(usize, usize), AbsoluteAddr>,
     callees: Vec<Unit>,
     /// The role of each callee: what the generator was running when it
     /// outlined it (`Generator::role`).
@@ -531,6 +544,7 @@ fn generate_unit(
     // OUTLINE_MIN_INSTRUCTIONS; smaller ones stay inline, where a call
     // would cost more than the body.
     let mut outlines = Outlines {
+        wait_flags: HashMap::default(),
         callees: Vec::new(),
         roles: Vec::new(),
         inline_budget: Some(0),
