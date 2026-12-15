@@ -2706,16 +2706,37 @@ impl Program {
         #[cfg(hotspot_jit)]
         let mut evaluated = 0;
         self.cache.begin(eval.backend);
+        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+        if self.comb_warmup != 0 {
+            self.cache.prepare_schedule(eval.backend);
+        }
         let mut groups = self.feedback.iter().enumerate().peekable();
         let mut cursor = 0;
         while cursor < self.comb.len() {
             let end = groups
                 .peek()
                 .map_or(self.comb.len(), |(_, group)| group.range.start);
-            while let Some(index) = self.cache.next(cursor, end) {
+            while cursor < end {
+                #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+                if self.comb_warmup != 0
+                    && let Some(progress) = self.cache.scheduled(eval.backend, cursor, end)
+                {
+                    evaluated += progress.processed;
+                    cursor = progress.cursor;
+                    if cursor == end {
+                        break;
+                    }
+                }
+                let Some(index) = self.cache.next(cursor, end) else {
+                    break;
+                };
                 cursor = index + 1;
                 let stmt = &self.comb[index];
                 let copied = self.cache.copy_wire(index, eval.backend);
+                #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+                if copied && self.comb_warmup != 0 {
+                    self.cache.wire_visit(index);
+                }
                 if !copied {
                     if self.cache.unchanged_memory(index, stmt, &mut eval)? {
                         continue;

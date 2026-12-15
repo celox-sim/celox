@@ -4031,6 +4031,95 @@ fn direct_sparse_drivers_compile_without_running_cold_fanout() {
     assert_eq!(sim.hotspot_stats().unwrap().compiled_calls - before, 12);
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+#[test]
+fn direct_sparse_scheduler_preserves_intervening_drivers_and_restores() {
+    let mut src = String::from(
+        "module Top(input logic [7:0] data,input bit cold,output logic [7:0] quotient, output logic [7:0] probe",
+    );
+    for i in 0..140 {
+        src.push_str(&format!(", output logic [7:0] y{i}"));
+    }
+    src.push_str(");assign probe=y69;");
+    for i in 0..140 {
+        if i == 70 {
+            // Division is not a scalar entry. A native pass must stop at
+            // this ordinal, let it run, then select its consumers.
+            src.push_str("assign quotient = y69 / 8'd5;");
+        }
+        let input = if i < 70 { "data" } else { "quotient" };
+        src.push_str(&format!("assign y{i} = ({input} ^ 8'd{i}) + 8'd7;"));
+    }
+    for i in 0..4096 {
+        src.push_str(&format!("wire w{i} = cold;"));
+    }
+    for i in 0..64 {
+        src.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i} = 1; end "
+        ));
+    }
+    src.push_str("endmodule");
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(src.as_str(), std::path::Path::new("scheduled.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let data = sim.signal("data");
+    let output = sim.signal("y139");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut value = 0u8;
+    loop {
+        value = value.wrapping_add(19);
+        sim.simulator.set(data, value);
+        sim.simulator.eval_comb().unwrap();
+        let quotient = (value ^ 69).wrapping_add(7) / 5;
+        assert_eq!(
+            sim.simulator.get_as::<u8>(output),
+            (quotient ^ 139).wrapping_add(7)
+        );
+        if let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase
+            && interp.scheduled_passes() > 8
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    let saved = sim.checkpoint().unwrap();
+    let mut reference = make().build_interpreter().unwrap();
+    for (value, mask) in [(0x35u8, 0x10u8), (0xc2, 0), (0, 0xff), (0x87, 0)] {
+        sim.simulator
+            .set_four_state(data, value.into(), mask.into());
+        sim.simulator.eval_comb().unwrap();
+        reference
+            .simulator
+            .set_four_state(reference.signal("data"), value.into(), mask.into());
+        reference.simulator.eval_comb().unwrap();
+        for name in [
+            "y0", "y63", "y69", "probe", "quotient", "y70", "y127", "y139",
+        ] {
+            assert_eq!(
+                sim.get_four_state(sim.signal(name)),
+                reference.get_four_state(reference.signal(name)),
+                "{name}"
+            );
+        }
+    }
+    sim.restore(&saved).unwrap();
+    sim.simulator.set(data, 77u8);
+    sim.simulator.eval_comb().unwrap();
+    assert_eq!(
+        sim.simulator.get_as::<u8>(output),
+        (((77u8 ^ 69).wrapping_add(7) / 5) ^ 139).wrapping_add(7)
+    );
+}
+
 #[cfg(hotspot_jit)]
 #[test]
 fn direct_sparse_edges_plan_split_and_combined_entries_independently() {

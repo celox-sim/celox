@@ -2232,6 +2232,13 @@ impl InterpBackend {
     }
 
     #[cfg(all(test, hotspot_jit, target_arch = "x86_64"))]
+    pub(super) fn scheduled_passes(&self) -> usize {
+        self.direct
+            .as_ref()
+            .map_or(0, |p| p.cache.scheduled_passes())
+    }
+
+    #[cfg(all(test, hotspot_jit, target_arch = "x86_64"))]
     pub(super) fn scalar_driver_count(&self) -> usize {
         self.hotspots.as_ref().unwrap().scalar_driver_count()
     }
