@@ -21,6 +21,14 @@ pub enum Step {
         mask: usize,
         width: u8,
     },
+    /// Publish a whole four-state value, counting a change only once
+    /// even when several words in both planes differ.
+    Publish {
+        sample: usize,
+        target: usize,
+        words_per_plane: usize,
+        changes: Option<super::Counter>,
+    },
     /// Jump unless the expression contains at least one known one.
     Unless(Vec<Operation>, usize),
     Jump(usize),
@@ -80,6 +88,44 @@ fn checked(steps: &[Step], first_write: usize, size: usize) -> bool {
                 remaining -= cost;
                 ops
             }
+            Step::Publish {
+                sample,
+                target,
+                words_per_plane,
+                changes,
+            } => {
+                if !(1..=64).contains(words_per_plane)
+                    || *target < first_write
+                    || *target > size
+                    || *sample > size
+                {
+                    return false;
+                }
+                let bytes = 16 * words_per_plane;
+                let overlaps = |a: usize, b: usize| a < b + bytes && b < a + bytes;
+                if *sample + bytes > size
+                    || *target + bytes > size
+                    || overlaps(*sample, *target)
+                    || bytes > remaining
+                {
+                    return false;
+                }
+                if let Some(c) = changes {
+                    if c.offset < first_write || c.offset > size {
+                        return false;
+                    }
+                    let end = c.offset + if c.four_state { 8 } else { 4 };
+                    if end > size
+                        || [*sample, *target]
+                            .iter()
+                            .any(|&base| base < end && c.offset < base + bytes)
+                    {
+                        return false;
+                    }
+                }
+                remaining -= bytes;
+                continue;
+            }
             Step::Unless(ops, target) if forward(*target) => ops,
             Step::Jump(target) if forward(*target) => continue,
             _ => return false,
@@ -127,6 +173,35 @@ fn build(steps: &[Step]) -> Result<Vec<u8>, encode::Error> {
             Step::Indexed(ops, transfer) => {
                 emit(&mut a, ops)?;
                 transfer.emit(&mut a)?;
+            }
+            Step::Publish {
+                sample,
+                target,
+                words_per_plane,
+                changes,
+            } => {
+                if changes.is_some() {
+                    a.xor(edx, edx)?;
+                }
+                for word in 0..2 * words_per_plane {
+                    let src = rdi + (*sample + word * 8) as i32;
+                    let dst = rdi + (*target + word * 8) as i32;
+                    a.mov(rax, qword_ptr(src))?;
+                    if changes.is_some() {
+                        a.mov(rcx, qword_ptr(dst))?;
+                        a.xor(rcx, rax)?;
+                        a.or(rdx, rcx)?;
+                    }
+                    a.mov(qword_ptr(dst), rax)?;
+                }
+                if let Some(c) = changes {
+                    a.test(rdx, rdx)?;
+                    a.jz(labels[i + 1])?;
+                    a.inc(dword_ptr(rdi + c.offset as i32))?;
+                    if c.four_state {
+                        a.mov(dword_ptr(rdi + c.offset as i32 + 4), 0i32)?;
+                    }
+                }
             }
             Step::Unless(ops, to) => {
                 match ops.as_slice() {
@@ -373,6 +448,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn whole_publication_counts_all_lanes_as_one_change() {
+        let publish = |sample, target, words_per_plane, offset| Step::Publish {
+            sample,
+            target,
+            words_per_plane,
+            changes: Some(Counter {
+                offset,
+                four_state: true,
+            }),
+        };
+        for step in [
+            publish(0, 7, 2, 64),
+            publish(1, 32, 2, 64),
+            publish(0, 32, 0, 64),
+            publish(0, 32, usize::MAX, 64),
+            publish(0, 32, 2, 63),
+            publish(0, 32, 2, 65),
+            publish(0, 32, 2, 0),
+            publish(usize::MAX, 32, 2, 64),
+        ] {
+            assert!(compile(&[step], 8, 72).is_none());
+        }
+        let code = compile(&[publish(0, 32, 2, 64)], 8, 72).unwrap();
+        let mut image = [0u8; 72];
+        for (k, expected) in [(0, 1u32), (1, 1), (2, 2), (3, 3)] {
+            match k {
+                0 => image[..32].fill(0x98),
+                2 => image[31] ^= 1,
+                3 => image[0] ^= 1,
+                _ => {}
+            }
+            // SAFETY: the exclusive image matches the validated entry size.
+            assert_eq!(unsafe { code.call(&mut image) }, 0);
+            assert_eq!(image[..32], image[32..64]);
+            assert_eq!(image[64..], u64::from(expected).to_le_bytes());
+        }
+    }
     #[test]
     fn reject_unsafe_steps_even_behind_an_unconditional_jump() {
         let counted = Output {
